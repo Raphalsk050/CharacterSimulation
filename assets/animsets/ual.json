@@ -1,0 +1,68 @@
+// Animation set: which file/take fills each slot the character asks for.
+// Swap an animation by pointing a slot at another file (FBX, GLB, BVH...). Clips made for a
+// different rig (e.g. Mixamo) are retargeted automatically; give "sourceRig" a file of that rig
+// in T-pose when the animation file has no mesh.
+//   "loop": false        one-shot clip
+//   "root": "linear" | "smooth" | "none"   how root motion is extracted (default: auto)
+//   "speed": 3.0         ground speed of an in-place clip, when the estimate is off
+//   "rate": 1.2          playback rate
+//   "convert": "position"   cross-rig clips: also place hands and feet where the source has them
+//                           (see README, "Conversão de animações de outro esqueleto")
+//   "reference": "auto"  raw motion capture (BVH): build the reference pose from the take itself
+//   "trimStart"/"trimEnd", "closeLoop": true   a loop cut out of a longer take
+{
+  "model": "packs/ual1/UAL1_Standard_RM.glb",
+  "height": 1.80,
+  "clips": {
+    "idle":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Idle_Loop" },
+
+    "walk_f":      { "file": "characters/ybot/animations/YBot_Walking.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "walk_b":      { "file": "characters/ybot/animations/YBot_Walking_Backward.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "walk_l":      { "file": "characters/ybot/animations/YBot_Left_Strafe_Walking.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "walk_r":      { "file": "characters/ybot/animations/YBot_Right_Strafe_Walking.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "jog_f":       { "file": "characters/ybot/animations/YBot_Jog_Forward.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "run_b":       { "file": "characters/ybot/animations/YBot_Running_Backward.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "run_l":       { "file": "characters/ybot/animations/YBot_Strafe_left.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "run_r":       { "file": "characters/ybot/animations/YBot_Strafe_right.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx" },
+    "run_f":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jog_Fwd_Loop" },
+    "sprint_f":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sprint_Loop" },
+
+    "crouch_idle": { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Idle_Loop" },
+    "crouch_f":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Fwd_Loop" },
+
+    "jump_start":  { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jump_Start", "loop": false, "root": "none" },
+    "jump_loop":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jump_Loop", "root": "none" },
+    "jump_land":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jump_Land", "loop": false, "root": "none" },
+    "roll":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Roll", "loop": false },
+    "climb_1m":    { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "ClimbUp_1m", "loop": false },
+
+    "pistol_idle":     { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Idle_Loop", "root": "none" },
+    "pistol_aim":      { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Aim_Neutral", "root": "none" },
+    "pistol_aim_up":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Aim_Up", "root": "none" },
+    "pistol_aim_down": { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Aim_Down", "root": "none" },
+    "pistol_shoot":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Shoot", "loop": false, "root": "none" },
+    "pistol_reload":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Reload", "loop": false, "root": "none" },
+
+    "rifle_aim":   { "file": "characters/ybot/animations/YBot_Rifle_Aiming_Idle.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "root": "none" },
+    "rifle_lower": { "file": "characters/ybot/animations/YBot_Rifle_Aim_To_Down.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "loop": false, "root": "none" },
+    "rifle_run":   { "file": "characters/ybot/animations/YBot_Rifle_Run.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "root": "none" },
+
+    "carry":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Walk_Carry_Loop" },
+    "throw":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "OverhandThrow", "loop": false, "root": "none" },
+    "pickup_table":{ "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "PickUp_Table", "loop": false, "root": "none" },
+    "interact":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Interact", "loop": false, "root": "none" },
+    "drive":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Driving_Loop", "root": "none" },
+    "sit_idle":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Idle_Loop", "root": "none" },
+    "sit_enter":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Enter", "loop": false, "root": "none" },
+    "sit_exit":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Exit", "loop": false, "root": "none" },
+
+    "hit_chest":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Chest", "loop": false, "root": "none" },
+    "hit_head":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Head", "loop": false, "root": "none" },
+    "knockback":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Hit_Knockback", "loop": false },
+    "getup":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "LayToIdle", "loop": false },
+    "death":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Death01", "loop": false },
+    "talk":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Idle_Talking_Loop" },
+    "phone":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_TalkingPhone_Loop" },
+    "fold_arms":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_FoldArms_Loop" }
+  }
+}

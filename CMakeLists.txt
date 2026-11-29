@@ -1,0 +1,99 @@
+cmake_minimum_required(VERSION 3.16)
+project(LocoLab LANGUAGES CXX C)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ---------------------------------------------------------------------------------------------
+# Monster Engine is consumed as a library: this project never builds inside the engine tree.
+# ---------------------------------------------------------------------------------------------
+set(MONSTER_ENGINE_DIR "C:/dev/jogos/Monster-Engine" CACHE PATH "Path to the Monster Engine checkout")
+if (NOT EXISTS "${MONSTER_ENGINE_DIR}/engine/CMakeLists.txt")
+    message(FATAL_ERROR "Monster Engine not found at '${MONSTER_ENGINE_DIR}'. Pass -DMONSTER_ENGINE_DIR=<path>.")
+endif ()
+
+cmake_policy(SET CMP0079 NEW)
+set(CMAKE_POLICY_DEFAULT_CMP0079 NEW)
+
+# The engine expects its binary dir to be <build>/engine (generated assimp headers live there).
+add_subdirectory("${MONSTER_ENGINE_DIR}/libs/mmath" "${CMAKE_BINARY_DIR}/mmath" EXCLUDE_FROM_ALL)
+add_subdirectory("${MONSTER_ENGINE_DIR}/engine" "${CMAKE_BINARY_DIR}/engine" EXCLUDE_FROM_ALL)
+
+set(LOCO_RUN_DIR "${CMAKE_BINARY_DIR}/run")
+set(LOCO_ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets")
+
+function(loco_common target)
+    target_include_directories(${target} PUBLIC "${CMAKE_SOURCE_DIR}/src")
+    target_compile_definitions(${target} PUBLIC LOCO_ASSETS_DIR="${LOCO_ASSETS_DIR}" NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    if (MSVC)
+        target_compile_options(${target} PRIVATE /utf-8 /W3 /MP)
+    endif ()
+    set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endfunction()
+
+# ---------------------------------------------------------------------------------------------
+# loco_core: animation, physics, character, camera and test scenarios. No rendering, no window:
+# everything here runs headless, which is what the e2e tests use.
+# ---------------------------------------------------------------------------------------------
+file(GLOB_RECURSE LOCO_CORE_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/src/core/*.cpp" "${CMAKE_SOURCE_DIR}/src/core/*.h"
+        "${CMAKE_SOURCE_DIR}/src/anim/*.cpp" "${CMAKE_SOURCE_DIR}/src/anim/*.h"
+        "${CMAKE_SOURCE_DIR}/src/physics/*.cpp" "${CMAKE_SOURCE_DIR}/src/physics/*.h"
+        "${CMAKE_SOURCE_DIR}/src/character/*.cpp" "${CMAKE_SOURCE_DIR}/src/character/*.h"
+        "${CMAKE_SOURCE_DIR}/src/camera/*.cpp" "${CMAKE_SOURCE_DIR}/src/camera/*.h"
+        "${CMAKE_SOURCE_DIR}/src/world/*.cpp" "${CMAKE_SOURCE_DIR}/src/world/*.h"
+        "${CMAKE_SOURCE_DIR}/src/vehicle/*.cpp" "${CMAKE_SOURCE_DIR}/src/vehicle/*.h"
+        "${CMAKE_SOURCE_DIR}/src/sim/*.cpp" "${CMAKE_SOURCE_DIR}/src/sim/*.h"
+)
+add_library(loco_core STATIC ${LOCO_CORE_SOURCES})
+loco_common(loco_core)
+target_link_libraries(loco_core PUBLIC simple_engine)
+
+# ---------------------------------------------------------------------------------------------
+# loco_lab: the playable app (Monster Engine renderer + Dear ImGui debug panels).
+# ---------------------------------------------------------------------------------------------
+file(GLOB_RECURSE LOCO_APP_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/src/app/*.cpp" "${CMAKE_SOURCE_DIR}/src/app/*.h"
+)
+add_executable(loco_lab ${LOCO_APP_SOURCES})
+loco_common(loco_lab)
+target_link_libraries(loco_lab PRIVATE loco_core)
+set_property(TARGET loco_lab PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${LOCO_RUN_DIR}")
+set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT loco_lab)
+
+# ---------------------------------------------------------------------------------------------
+# loco_tests: headless e2e + unit tests. Prints numeric metrics; never opens a window.
+# ---------------------------------------------------------------------------------------------
+file(GLOB_RECURSE LOCO_TEST_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/tests/*.cpp" "${CMAKE_SOURCE_DIR}/tests/*.h"
+)
+# meshoptimizer: car_bake decimates car meshes, `loco_tests mannequin` the generated body.
+file(GLOB LOCO_MESHOPT_SOURCES "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/*.cpp")
+add_executable(loco_tests ${LOCO_TEST_SOURCES} ${LOCO_MESHOPT_SOURCES})
+loco_common(loco_tests)
+target_include_directories(loco_tests PRIVATE "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer")
+target_link_libraries(loco_tests PRIVATE loco_core)
+
+# ---------------------------------------------------------------------------------------------
+# car_bake: offline tool that turns a car model file into assets/vehicles/<name> (see README).
+# ---------------------------------------------------------------------------------------------
+add_executable(car_bake "${CMAKE_SOURCE_DIR}/tools/car_bake/main.cpp" ${LOCO_MESHOPT_SOURCES})
+loco_common(car_bake)
+target_include_directories(car_bake PRIVATE "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer")
+target_link_libraries(car_bake PRIVATE loco_core)
+
+# ---------------------------------------------------------------------------------------------
+# Engine assets (shaders, fonts, IBL) are looked up as ./assets relative to the working dir.
+# ---------------------------------------------------------------------------------------------
+add_custom_target(loco_engine_assets ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LOCO_RUN_DIR}/assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${MONSTER_ENGINE_DIR}/assets/shaders" "${LOCO_RUN_DIR}/assets/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${MONSTER_ENGINE_DIR}/assets/fonts" "${LOCO_RUN_DIR}/assets/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${MONSTER_ENGINE_DIR}/assets/textures/ibl" "${LOCO_RUN_DIR}/assets/textures/ibl"
+        COMMENT "Copying Monster Engine shaders, fonts and IBL maps to ${LOCO_RUN_DIR}/assets"
+        VERBATIM
+)
+add_dependencies(loco_lab loco_engine_assets)
+
+enable_testing()
+add_test(NAME loco_e2e COMMAND loco_tests WORKING_DIRECTORY "${LOCO_RUN_DIR}")

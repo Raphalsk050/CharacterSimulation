@@ -1,0 +1,148 @@
+// loco_tests - headless checks. Every check prints numbers; nothing here opens a window.
+//   loco_tests inspect <model> [animation file or folder]   skeleton + clip statistics
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "anim/ClipImporter.h"
+#include "anim/Skeleton.h"
+#include "engine/animation/SkinnedModelLoader.h"
+
+using namespace loco;
+
+static void PrintClip(const Clip& c, const ClipImportReport& rep, const Skeleton& sk) {
+    int cl = 0, cr = 0;
+    for (auto v : c.contact[kLeft]) cl += v;
+    for (auto v : c.contact[kRight]) cr += v;
+    const auto& end = c.motion.back();
+    std::printf("## %-34s %5.2f %4d %5.2f %6.2f %6.2f %6.1f %6.2f %5.2f %5.3f %5.2f | L%3.0f%% R%3.0f%% | end (%.2f,%.2f) %5.0fdeg | %d/%d\n",
+                c.name.c_str(), c.duration, c.inPlace ? 1 : 0, c.speed, c.velocity.x, c.velocity.z, Degrees(c.turnRate), c.strideTime,
+                c.phaseOffset, c.maxFootSlide, rep.hipHeightRatio, 100.0f * cl / c.frames, 100.0f * cr / c.frames, end.pos.x, end.pos.z,
+                Degrees(end.yaw), rep.matchedBones, sk.Count());
+}
+
+static int Inspect(const std::string& modelPath, const std::string& animPath, bool loop) {
+    auto data = se::SkinnedModelLoader::Load(modelPath);
+    if (!data) {
+        std::puts("## FAIL could not load model");
+        return 1;
+    }
+    Skeleton sk;
+    if (!sk.Build(*data, 0.0f)) {
+        std::puts("## FAIL skeleton build");
+        return 1;
+    }
+    const auto& m = sk.Map();
+    std::printf("## skeleton bones=%d root=%s height=%.3f hip=%.3f unit=%.5f bindScale=%.5f leg=%.3f ankle=%.3f spine=%zu neck=%zu\n",
+                sk.Count(), sk[sk.Root()].name.c_str(), sk.Height(), sk.HipHeight(), sk.UnitScale(), sk.BindScale(), sk.LegLength(kLeft),
+                sk.AnkleHeight(kLeft), m.spineChain.size(), m.neckChain.size());
+    auto p = [&](const char* label, int b) {
+        if (b < 0) return;
+        const auto& g = sk[b].bindGlobal.pos;
+        std::printf("##   %-8s %-24s (%.3f, %.3f, %.3f)\n", label, sk[b].name.c_str(), g.x, g.y, g.z);
+    };
+    p("hips", m.hips);
+    p("chest", m.chest);
+    p("head", m.head);
+    p("handL", m.hand[kLeft]);
+    p("footL", m.foot[kLeft]);
+    p("toeL", m.toe[kLeft]);
+    if (animPath.empty()) return 0;
+
+    std::printf("## %-34s %5s %4s %5s %6s %6s %6s %6s %5s %5s %5s\n", "clip", "dur", "inpl", "speed", "velX", "velZ", "turn/s", "stride",
+                "phase", "slide", "hipR");
+    std::vector<std::string> files;
+    if (std::filesystem::is_directory(animPath)) {
+        for (auto& e : std::filesystem::directory_iterator(animPath)) files.push_back(e.path().string());
+    } else {
+        files.push_back(animPath);
+    }
+    for (const auto& f : files) {
+        std::string err;
+        auto        file = AnimFile::Open(f, &err);
+        if (!file) {
+            std::printf("## FAIL open %s: %s\n", f.c_str(), err.c_str());
+            continue;
+        }
+        {
+            // Where the file's own nodes stand at rest (scene space, the file's units and axes).
+            std::printf("## rest %s:", std::filesystem::path(f).filename().string().c_str());
+            for (int b : {sk.Root(), m.hips, m.head, m.foot[kLeft], m.foot[kRight], m.thigh[kLeft]}) {
+                glm::mat4 g;
+                if (b >= 0 && file->NodeGlobalBind(sk[b].name, g)) std::printf(" %s (%.3f, %.3f, %.3f)", sk[b].name.c_str(), g[3].x, g[3].y, g[3].z);
+            }
+            std::printf("\n");
+            // Same rig family: how far each bone's rest frame (relative to its parent) is from ours.
+            // Local rotations copy over only where these agree; the bone axis (towards the child)
+            // says whether the frames match even when the rest poses differ (A-pose, T-pose).
+            float worst = 0.0f, sum = 0.0f;
+            int   n = 0, worstBone = -1;
+            for (int b = 0; b < sk.Count(); ++b) {
+                int pa = sk[b].parent;
+                if (pa < 0 || sk[pa].parent < 0) continue;
+                glm::mat4 gb, gp;
+                if (!file->NodeGlobalBind(sk[b].name, gb) || !file->NodeGlobalBind(sk[pa].name, gp)) continue;
+                glm::vec3 lp = glm::vec3(glm::inverse(gp) * gb[3]);
+                glm::vec3 tp = sk[b].bindLocal.pos;
+                if (glm::length(lp) < 1e-4f || glm::length(tp) < 1e-4f) continue;
+                float a = Degrees(std::acos(std::clamp(glm::dot(glm::normalize(lp), glm::normalize(tp)), -1.0f, 1.0f)));
+                sum += a;
+                ++n;
+                if (a > worst) worst = a, worstBone = b;
+                if (a > 3.0f && std::getenv("LOCO_INSPECT_BONES")) std::printf("##   axis %-24s %.1f deg\n", sk[b].name.c_str(), a);
+            }
+            if (n > 0)
+                std::printf("## bone axes vs ours: mean %.1f deg, worst %.1f deg (%s), %d bones\n", sum / n, worst,
+                            worstBone >= 0 ? sk[worstBone].name.c_str() : "-", n);
+        }
+        for (const auto& take : file->Takes()) {
+            ClipImportSettings s;
+            s.loop = loop;
+            ClipImportReport rep;
+            auto             c = file->Import(file->Takes().size() > 1 ? take.name : "", sk, s, &rep);
+            if (!c) {
+                std::printf("## %-34s FAIL %s\n", take.name.c_str(), rep.error.c_str());
+                continue;
+            }
+            PrintClip(*c, rep, sk);
+            if (file->Takes().size() == 1) break;
+        }
+    }
+    return 0;
+}
+
+int RunScenarios(const std::string& filter);
+int RunProbe(int argc, char** argv);
+int VehicleProbe(int argc, char** argv);
+int RunAudit(int argc, char** argv);
+int RunClipAudit(int argc, char** argv);
+int RunSeatFit(int argc, char** argv);
+int RunBodyProbe(int argc, char** argv);
+int RunMannequin(int argc, char** argv);
+int RunBalanceAudit(int argc, char** argv);
+int RunLoopCheck(int argc, char** argv);
+int RunTraversalCheck(int argc, char** argv);
+int RunExitTrace(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "mannequin") == 0) return RunMannequin(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "balance") == 0) return RunBalanceAudit(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "loops") == 0) return RunLoopCheck(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "traverse") == 0) return RunTraversalCheck(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "exits") == 0) return RunExitTrace(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "probe") == 0) return RunProbe(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "car") == 0) return VehicleProbe(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "audit") == 0) return RunAudit(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "clips") == 0) return RunClipAudit(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "seat") == 0) return RunSeatFit(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "body") == 0) return RunBodyProbe(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "run") == 0) return RunScenarios(argc > 2 ? argv[2] : "");
+    if (argc > 2 && std::strcmp(argv[1], "inspect") == 0) {
+        bool loop = !(argc > 4 && std::strcmp(argv[4], "noloop") == 0);
+        return Inspect(argv[2], argc > 3 ? argv[3] : "", loop);
+    }
+    std::puts("usage: loco_tests run [filter] | audit [filter] [-top N] [-ascii N] [-at s] [-npc] | clips [filter] [-v] [-pose slot s] | seat [model] [-seat N] | body [-joint name] [-stand s] | inspect <model> [animation file or folder] [noloop]");
+    return 0;
+}

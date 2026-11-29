@@ -1,0 +1,456 @@
+#include "app/DebugUI.h"
+
+#include <filesystem>
+
+#include <imgui.h>
+
+#include "engine/Application.h"
+#include "engine/Renderer.h"
+#include "engine/renderer/SceneRenderer.h"
+
+namespace loco {
+
+namespace {
+
+const char* WeaponName(WeaponKind k) { return k == WeaponKind::Pistol ? "Pistol" : k == WeaponKind::Rifle ? "Rifle" : "None"; }
+
+void Bar(const char* label, float value, float maxValue, const ImVec4& color) {
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
+    char overlay[48];
+    std::snprintf(overlay, sizeof(overlay), "%.2f", value);
+    ImGui::ProgressBar(maxValue > 0.0f ? Saturate(value / maxValue) : 0.0f, ImVec2(160.0f, 0.0f), overlay);
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+}
+
+std::string ShortPath(const std::string& p) {
+    std::filesystem::path path(p);
+    return path.filename().string();
+}
+
+}  // namespace
+
+float DebugUI::Plot::Max() const {
+    float m = 0.0f;
+    for (float x : v) m = std::max(m, x);
+    return m;
+}
+
+void DebugUI::PlotLine(const char* label, const Plot& plot, float scaleMax, const char* unit) {
+    if (plot.v.empty()) return;
+    char overlay[64];
+    std::snprintf(overlay, sizeof(overlay), "max %.3f %s", plot.Max(), unit);
+    ImGui::PlotLines(label, plot.v.data(), static_cast<int>(plot.v.size()), plot.head, overlay, 0.0f, scaleMax, ImVec2(230.0f, 44.0f));
+}
+
+void DebugUI::PushFrame(Simulation& sim, const GameState& state) {
+    const auto& m = sim.Player().Metrics();
+    slide_.Push(std::max(m.footSlide[0], m.footSlide[1]));
+    accel_.Push(m.poseAccel);
+    aimError_.Push(m.aimErrorDeg);
+    stretch_.Push(std::max(m.legStretch[0], m.legStretch[1]));
+    footError_.Push(std::max(std::abs(m.footError[0]), std::abs(m.footError[1])));
+    pelvis_.Push(-m.pelvisOffset);
+    energy_.Push(m.inertialEnergy);
+    speed_.Push(glm::length(Flatten(sim.Player().Velocity())));
+    frameMs_.Push(state.frameMs);
+    simMs_.Push(state.simMs);
+}
+
+void DebugUI::Draw(Simulation& sim, RenderWorld& render, GameState& state) {
+    ImGui::SetNextWindowPos(ImVec2(16.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(250.0f, 0.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Locomotion Lab (F1)")) {
+        ImGui::Text("%.0f FPS  (%.2f ms, sim %.2f ms)", ImGui::GetIO().Framerate, state.frameMs, state.simMs);
+        ImGui::Checkbox("Character", &showCharacter_);
+        ImGui::Checkbox("Animation", &showAnimation_);
+        ImGui::Checkbox("Animation Set", &showAnimSet_);
+        ImGui::Checkbox("Physics", &showPhysics_);
+        ImGui::Checkbox("Camera / Render", &showCamera_);
+        ImGui::Checkbox("Performance", &showPerf_);
+        ImGui::Separator();
+        ImGui::SliderFloat("Time scale", &state.timeScale, 0.05f, 2.0f, "%.2f");
+        if (ImGui::Button(state.paused ? "Resume (P)" : "Pause (P)")) state.paused = !state.paused;
+        ImGui::SameLine();
+        if (ImGui::Button("Step")) {
+            state.paused   = true;
+            state.stepOnce = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset (F5)")) state.resetRequested = true;
+        ImGui::TextDisabled("Tab frees the mouse for the panels");
+    }
+    ImGui::End();
+    if (showCharacter_) Character(sim, state);
+    if (showAnimation_) Animation(sim);
+    if (showAnimSet_) AnimSetPanel(sim, state);
+    if (showPhysics_) Physics(sim, state);
+    if (showCamera_) CameraRender(sim, render, state);
+    if (showPerf_) Performance(sim, render, state);
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::Character(Simulation& sim, GameState& state) {
+    (void)state;
+    loco::Character& p = sim.Player();
+    ImGui::SetNextWindowPos(ImVec2(16.0f, 330.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(330.0f, 420.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Character", &showCharacter_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::Text("State: %s   action: %s", ToString(p.State()), ToString(p.Action()));
+    ImGui::Text("Speed %.2f m/s   vertical %.2f   grounded %s", glm::length(Flatten(p.Velocity())), p.Mover().VerticalSpeed(), p.Mover().Grounded() ? "yes" : "no");
+    ImGui::Text("Yaw %.0f deg   crouched %s   health %.0f", Degrees(p.Yaw()), p.Crouched() ? "yes" : "no", p.Health());
+    ImGui::Text("Weapon %s (ammo %d)   L item %d   R item %d   carry %d", WeaponName(p.Equipped()), p.Ammo(), p.ItemInHand(kLeft), p.ItemInHand(kRight), p.TwoHandItem());
+    CharacterTuning& t = p.tuning;
+    if (ImGui::CollapsingHeader("Speeds", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SliderFloat("Walk", &t.walkSpeed, 0.6f, 2.5f, "%.2f m/s");
+        ImGui::SliderFloat("Jog", &t.jogSpeed, 1.5f, 4.5f, "%.2f m/s");
+        ImGui::SliderFloat("Sprint", &t.sprintSpeed, 3.5f, 8.0f, "%.2f m/s");
+        ImGui::SliderFloat("Crouch", &t.crouchSpeed, 0.5f, 2.0f, "%.2f m/s");
+        ImGui::SliderFloat("Aim walk", &t.aimSpeed, 0.8f, 2.5f, "%.2f m/s");
+        ImGui::SliderFloat("Aim jog", &t.aimJogSpeed, 1.5f, 4.0f, "%.2f m/s");
+        ImGui::SliderFloat("Carry", &t.carrySpeed, 0.8f, 2.5f, "%.2f m/s");
+    }
+    if (ImGui::CollapsingHeader("Response")) {
+        ImGui::SliderFloat("Accel halflife", &t.accelHalflife, 0.03f, 0.5f, "%.3f s");
+        ImGui::SliderFloat("Decel halflife", &t.decelHalflife, 0.03f, 0.5f, "%.3f s");
+        ImGui::SliderFloat("Turn halflife", &t.turnHalflife, 0.02f, 0.4f, "%.3f s");
+        ImGui::SliderFloat("Aim turn halflife", &t.aimTurnHalflife, 0.02f, 0.3f, "%.3f s");
+        ImGui::SliderFloat("Transition halflife", &t.transitionHalflife, 0.02f, 0.3f, "%.3f s");
+        ImGui::SliderFloat("Jump height", &t.jumpHeight, 0.4f, 2.0f, "%.2f m");
+        ImGui::SliderFloat("Jump delay", &t.jumpDelay, 0.0f, 0.3f, "%.2f s");
+        ImGui::SliderFloat("Air control", &t.airControl, 0.0f, 1.0f);
+    }
+    if (ImGui::CollapsingHeader("Procedural layers", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox("Foot IK", &t.footIK);
+        ImGui::SameLine();
+        ImGui::Checkbox("Foot lock", &t.footLock);
+        ImGui::SameLine();
+        ImGui::Checkbox("Lean", &t.lean);
+        ImGui::Checkbox("Look-at", &t.lookAt);
+        ImGui::SameLine();
+        ImGui::Checkbox("Aim IK", &t.aimIK);
+        ImGui::SameLine();
+        ImGui::Checkbox("Hand IK", &t.handIK);
+        ImGui::Checkbox("Orientation warp", &t.orientationWarp);
+        ImGui::SameLine();
+        ImGui::Checkbox("Hit springs", &t.hitSprings);
+        ImGui::SliderFloat("Lean amount", &t.leanAmount, 0.0f, 2.5f);
+        ImGui::SliderFloat("Pelvis halflife", &t.pelvisHalflife, 0.02f, 0.3f, "%.3f s");
+        ImGui::SliderFloat("Foot lock max dist", &t.footLockMaxDist, 0.05f, 0.5f, "%.2f m");
+    }
+    if (ImGui::Button("Copy tuning to NPCs")) {
+        for (size_t i = 1; i < sim.Characters().size(); ++i) sim.Characters()[i]->tuning = t;
+    }
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::Animation(Simulation& sim) {
+    loco::Character& p = sim.Player();
+    const auto&      d = p.Debug();
+    const auto&      m = p.Metrics();
+    ImGui::SetNextWindowPos(ImVec2(360.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(340.0f, 620.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Animation", &showAnimation_)) {
+        ImGui::End();
+        return;
+    }
+    if (!d.clipName.empty()) ImGui::Text("Clip: %s", d.clipName.c_str());
+    if (!d.blend.empty()) {
+        ImGui::TextDisabled("Locomotion blend");
+        for (const auto& b : d.blend) Bar(b.first.c_str(), b.second, 1.0f, ImVec4(0.25f, 0.6f, 0.95f, 1.0f));
+    }
+    Bar("gait phase", d.phase, 1.0f, ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
+    ImGui::Text("Play rate %.2f   stride %.2f s   warp %.0f deg", d.playRate, d.strideTime, d.warpDeg);
+    ImGui::Separator();
+    ImGui::TextDisabled("Feet (green = planted and locked)");
+    for (int s = 0; s < 2; ++s) {
+        ImVec4 col = d.locked[s] ? ImVec4(0.2f, 0.9f, 0.3f, 1.0f) : d.contact[s] > 0.5f ? ImVec4(0.95f, 0.85f, 0.2f, 1.0f) : ImVec4(0.45f, 0.45f, 0.45f, 1.0f);
+        Bar(s == kLeft ? "left contact" : "right contact", d.contact[s], 1.0f, col);
+    }
+    ImGui::Text("Slide L %.3f R %.3f m/s   stretch L %.2f R %.2f", m.footSlide[0], m.footSlide[1], m.legStretch[0], m.legStretch[1]);
+    ImGui::Text("Ground gap L %+.3f R %+.3f m   pelvis %+.3f m", m.footError[0], m.footError[1], m.pelvisOffset);
+    ImGui::Separator();
+    ImGui::TextDisabled("Layers");
+    Bar("weapon", d.weaponAlpha, 1.0f, ImVec4(0.9f, 0.5f, 0.2f, 1.0f));
+    Bar("aim", d.aimAlpha, 1.0f, ImVec4(0.9f, 0.3f, 0.3f, 1.0f));
+    Bar("carry", d.carryAlpha, 1.0f, ImVec4(0.6f, 0.45f, 0.25f, 1.0f));
+    Bar("crouch", d.crouchAlpha, 1.0f, ImVec4(0.5f, 0.7f, 0.4f, 1.0f));
+    if (p.State() == BodyState::Ragdoll || p.State() == BodyState::Dead) Bar("muscle", d.muscle, 1.0f, ImVec4(0.8f, 0.3f, 0.8f, 1.0f));
+    ImGui::Text("Aim error %.2f deg   hand error L %.3f R %.3f m", m.aimErrorDeg, m.handError[0], m.handError[1]);
+    ImGui::Separator();
+    ImGui::TextDisabled("Quality metrics (last 4 s)");
+    PlotLine("foot slide", slide_, 0.6f, "m/s");
+    PlotLine("ground gap", footError_, 0.1f, "m");
+    PlotLine("leg stretch", stretch_, 1.2f, "");
+    PlotLine("pose accel", accel_, 1500.0f, "rad/s2");
+    PlotLine("transition", energy_, 2.0f, "rad");
+    PlotLine("pelvis drop", pelvis_, 0.4f, "m");
+    PlotLine("aim error", aimError_, 5.0f, "deg");
+    PlotLine("speed", speed_, 8.0f, "m/s");
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::AnimSetPanel(Simulation& sim, GameState& state) {
+    AnimSet& set = sim.Anims();
+    ImGui::SetNextWindowPos(ImVec2(710.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 560.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Animation Set", &showAnimSet_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextWrapped("%s", set.Path().c_str());
+    if (ImGui::Button("Reload from disk")) {
+        std::string err;
+        status_ = set.Load(set.Path(), sim.Skel(), &err) ? "reloaded" : "reload failed: " + err;
+        state.previewClip = nullptr;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save")) status_ = set.Save() ? "saved" : "save failed";
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d slots, %d failed  %s", static_cast<int>(set.Slots().size()), set.FailedCount(), status_.c_str());
+    // The file is also watched: editing the JSON while the game runs swaps the clips live.
+    reloadTimer_ += ImGui::GetIO().DeltaTime;
+    if (reloadTimer_ > 1.0f) {
+        reloadTimer_ = 0.0f;
+        if (set.ReloadIfChanged(sim.Skel())) {
+            status_           = "file changed: reloaded";
+            state.previewClip = nullptr;
+        }
+    }
+
+    if (ImGui::BeginTable("slots", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable, ImVec2(0.0f, 280.0f))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("slot");
+        ImGui::TableSetupColumn("file");
+        ImGui::TableSetupColumn("take");
+        ImGui::TableSetupColumn("dur");
+        ImGui::TableSetupColumn("m/s");
+        ImGui::TableSetupColumn("status");
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < static_cast<int>(set.Slots().size()); ++i) {
+            const AnimSlot& s = set.Slots()[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (ImGui::Selectable(s.name.c_str(), selectedSlot_ == i, ImGuiSelectableFlags_SpanAllColumns)) {
+                selectedSlot_ = i;
+                std::snprintf(fileBuffer_, sizeof(fileBuffer_), "%s", s.file.c_str());
+            }
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(ShortPath(s.file).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(s.take.c_str());
+            ImGui::TableNextColumn();
+            if (s.clip) ImGui::Text("%.2f", s.clip->duration);
+            ImGui::TableNextColumn();
+            if (s.clip) ImGui::Text("%.2f", s.clip->speed);
+            ImGui::TableNextColumn();
+            if (s.clip) ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), s.clip->inPlace ? "ok (in place)" : "ok");
+            else ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "%s", s.error.c_str());
+        }
+        ImGui::EndTable();
+    }
+
+    if (selectedSlot_ >= 0 && selectedSlot_ < static_cast<int>(set.Slots().size())) {
+        AnimSlot slot = set.Slots()[selectedSlot_];  // copy: Assign() may reallocate
+        ImGui::SeparatorText(slot.name.c_str());
+        ImGui::InputText("File (relative to assets/)", fileBuffer_, sizeof(fileBuffer_));
+        ClipImportSettings settings = slot.settings;
+        std::string        take     = slot.take;
+        bool               apply    = false;
+        if (auto file = AnimFile::Open(AssetPath(fileBuffer_))) {
+            if (file->Takes().size() > 1 && ImGui::BeginCombo("Take", take.c_str())) {
+                for (const auto& t : file->Takes()) {
+                    char label[160];
+                    std::snprintf(label, sizeof(label), "%s  (%.2f s)", t.name.c_str(), t.duration);
+                    if (ImGui::Selectable(label, t.name == take)) {
+                        take  = t.name;
+                        apply = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "file not found or not readable");
+        }
+        if (ImGui::Checkbox("Loop", &settings.loop)) apply = true;
+        ImGui::SameLine();
+        int root = static_cast<int>(settings.rootMotion);
+        ImGui::SetNextItemWidth(120.0f);
+        if (ImGui::Combo("Root motion", &root, "auto\0linear\0smooth\0none\0")) {
+            settings.rootMotion = static_cast<RootMotionMode>(root);
+            apply               = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Apply file")) apply = true;
+        if (apply) {
+            bool ok = set.Assign(slot.name, fileBuffer_, take, settings, sim.Skel());
+            status_ = ok ? "slot '" + slot.name + "' swapped" : "import failed: " + set.Slots()[selectedSlot_].error;
+            if (state.previewSlot == slot.name) state.previewClip = set.Get(slot.name);
+        }
+        const Clip* clip = set.Get(slot.name);
+        if (clip) {
+            ImGui::Text("%.2f s, %d frames, speed %.2f m/s, stride %.2f s, turn %.0f deg/s, clip foot slide %.3f m/s", clip->duration, clip->frames, clip->speed,
+                        clip->strideTime, Degrees(clip->turnRate), clip->maxFootSlide);
+            bool previewing = state.previewClip == clip;
+            if (ImGui::Button(previewing ? "Stop preview" : "Preview on player")) {
+                state.previewClip = previewing ? nullptr : clip;
+                state.previewSlot = slot.name;
+                state.previewTime = 0.0f;
+            }
+            if (previewing) {
+                ImGui::SameLine();
+                ImGui::Checkbox("Playing", &state.previewPlaying);
+                ImGui::SliderFloat("Time", &state.previewTime, 0.0f, clip->duration, "%.2f s");
+            }
+        }
+    }
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::Physics(Simulation& sim, GameState& state) {
+    (void)state;
+    loco::Character& p = sim.Player();
+    ImGui::SetNextWindowPos(ImVec2(710.0f, 420.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 400.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Physics", &showPhysics_)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::Button("Knock the player down (K)")) p.ForceRagdoll(-p.Forward() * 150.0f + kUp * 40.0f);
+    ImGui::SameLine();
+    if (ImGui::Button("Shove from the side")) p.ForceRagdoll(glm::cross(kUp, p.Forward()) * 140.0f);
+    CharacterTuning& t = p.tuning;
+    ImGui::SliderFloat("Knock-down impulse", &t.ragdollImpulse, 10.0f, 200.0f, "%.0f N s");
+    ImGui::SliderFloat("Flinch scale", &t.flinchScale, 0.0f, 3.0f);
+    ImGui::SliderFloat("Muscle strength", &t.muscleStrength, 0.0f, 1.0f);
+    ImGui::SliderFloat("Get-up delay", &t.getUpDelay, 0.2f, 4.0f, "%.1f s");
+    if (ImGui::Button("Apply to everyone")) {
+        for (size_t i = 1; i < sim.Characters().size(); ++i) {
+            auto& n          = sim.Characters()[i]->tuning;
+            n.ragdollImpulse = t.ragdollImpulse;
+            n.flinchScale    = t.flinchScale;
+            n.muscleStrength = t.muscleStrength;
+            n.getUpDelay     = t.getUpDelay;
+        }
+    }
+    ImGui::SeparatorText("People");
+    for (size_t i = 1; i < sim.Characters().size(); ++i) {
+        loco::Character& c = *sim.Characters()[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Text("#%zu  %-10s hp %3.0f", i, ToString(c.State()), c.Health());
+        ImGui::SameLine(210.0f);
+        if (ImGui::SmallButton("push")) c.ForceRagdoll(SafeNormalize(c.Position() - p.Position(), p.Forward()) * 120.0f + kUp * 30.0f);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("go to")) sim.TeleportPlayer(c.Position() - c.Forward() * 2.5f, c.Yaw());
+        ImGui::PopID();
+    }
+    ImGui::SeparatorText("Spawn a prop in front of the player");
+    ImGui::Combo("Type", &spawnType_, "ball\0can\0bottle\0brick\0small box\0crate\0big crate\0barrel\0pistol\0rifle\0");
+    if (ImGui::Button("Spawn")) {
+        PropDef def;
+        switch (spawnType_) {
+            case 0: def = PropLibrary::Ball(); break;
+            case 1: def = PropLibrary::Can(); break;
+            case 2: def = PropLibrary::Bottle(); break;
+            case 3: def = PropLibrary::Brick(); break;
+            case 4: def = PropLibrary::SmallBox(); break;
+            case 5: def = PropLibrary::Crate(); break;
+            case 6: def = PropLibrary::BigCrate(); break;
+            case 7: def = PropLibrary::Barrel(); break;
+            case 8: def = PropLibrary::Pistol(); break;
+            default: def = PropLibrary::Rifle(); break;
+        }
+        sim.AddProp(def, {p.Position() + p.Forward() * 1.0f + kUp * 1.0f, kQuatIdentity});
+    }
+    ImGui::Text("Bodies %d   props %zu", sim.Physics().BodyCount(), sim.Props().size());
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::CameraRender(Simulation& sim, RenderWorld& render, GameState& state) {
+    ImGui::SetNextWindowPos(ImVec2(1140.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(330.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Camera / Render", &showCamera_)) {
+        ImGui::End();
+        return;
+    }
+    CameraTuning& c = sim.Camera().tuning;
+    if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SliderFloat("Distance", &c.distance, 1.5f, 7.0f);
+        ImGui::SliderFloat("Aim distance", &c.aimDistance, 0.8f, 4.0f);
+        ImGui::SliderFloat("Shoulder", &c.shoulder, 0.0f, 1.0f);
+        ImGui::SliderFloat("Pivot height", &c.pivotHeight, 1.0f, 2.0f);
+        ImGui::SliderFloat("FOV", &c.fov, 40.0f, 90.0f);
+        ImGui::SliderFloat("Aim FOV", &c.aimFov, 25.0f, 70.0f);
+        ImGui::SliderFloat("Follow halflife", &c.followHalflife, 0.0f, 0.3f, "%.3f s");
+        ImGui::SliderFloat("Mouse sensitivity", &state.mouseSensitivity, 0.0005f, 0.006f, "%.4f");
+    }
+    if (ImGui::CollapsingHeader("Lighting", ImGuiTreeNodeFlags_DefaultOpen)) {
+        RenderSettings& r       = render.settings;
+        bool            changed = false;
+        changed |= ImGui::SliderFloat("Exposure", &r.exposure, 0.2f, 2.5f);
+        changed |= ImGui::SliderFloat("Sun intensity", &r.sunIntensity, 0.0f, 8.0f);
+        changed |= ImGui::SliderFloat("Sun pitch", &r.sunAngles.x, 5.0f, 89.0f);
+        changed |= ImGui::SliderFloat("Sun yaw", &r.sunAngles.y, -180.0f, 180.0f);
+        changed |= ImGui::ColorEdit3("Sun colour", &r.sunColor.x);
+        changed |= ImGui::Checkbox("Shadows", &r.shadows);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Post-process", &r.postProcess);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("SSGI", &r.ssgi);
+        changed |= ImGui::Checkbox("Show stair walkways", &r.showWalkways);
+        if (changed) render.ApplySettings();
+    }
+    if (ImGui::CollapsingHeader("Debug drawing", ImGuiTreeNodeFlags_DefaultOpen)) {
+        DebugDrawFlags& d = state.draw;
+        ImGui::Checkbox("Skeleton (F2)", &d.skeleton);
+        ImGui::SameLine();
+        ImGui::Checkbox("Feet", &d.feet);
+        ImGui::SameLine();
+        ImGui::Checkbox("Capsule", &d.capsule);
+        ImGui::Checkbox("Velocity", &d.velocity);
+        ImGui::SameLine();
+        ImGui::Checkbox("Aim", &d.aim);
+        ImGui::SameLine();
+        ImGui::Checkbox("Ragdoll bodies", &d.ragdoll);
+        ImGui::Checkbox("Labels", &d.labels);
+        ImGui::SameLine();
+        ImGui::Checkbox("Also for NPCs", &d.npcs);
+        ImGui::SameLine();
+        ImGui::Checkbox("Camera pivot", &d.camera);
+    }
+    if (ImGui::CollapsingHeader("Teleport")) {
+        for (const auto& m : sim.GetLevel().markers) {
+            if (ImGui::SmallButton(m.name.c_str())) sim.TeleportPlayer(m.pos, m.yaw);
+            ImGui::SameLine();
+        }
+        ImGui::NewLine();
+    }
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::Performance(Simulation& sim, RenderWorld& render, const GameState& state) {
+    (void)render;
+    ImGui::SetNextWindowPos(ImVec2(16.0f, 770.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(330.0f, 0.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Performance", &showPerf_)) {
+        ImGui::End();
+        return;
+    }
+    PlotLine("frame", frameMs_, 20.0f, "ms");
+    PlotLine("simulation", simMs_, 2.0f, "ms");
+    auto stats = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
+    ImGui::Text("Draw calls %u   triangles %u   objects %u", stats.DrawCalls, stats.TriangleCount, stats.VisibleObjects);
+    ImGui::Text("Characters %zu   bodies %d   sim %.2f ms", sim.Characters().size(), sim.Physics().BodyCount(), state.simMs);
+    ImGui::End();
+}
+
+}  // namespace loco

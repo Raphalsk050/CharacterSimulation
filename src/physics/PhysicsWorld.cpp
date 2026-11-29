@@ -1,0 +1,596 @@
+#include "physics/PhysicsWorld.h"
+
+#include <btBulletDynamicsCommon.h>
+#include <cstdlib>
+
+#include "physics/MuscleJoint.h"
+
+namespace loco {
+
+namespace {
+
+btVector3    B(const glm::vec3& v) { return btVector3(v.x, v.y, v.z); }
+glm::vec3    G(const btVector3& v) { return glm::vec3(v.x(), v.y(), v.z()); }
+btQuaternion B(const glm::quat& q) { return btQuaternion(q.x, q.y, q.z, q.w); }
+glm::quat    G(const btQuaternion& q) { return glm::quat(q.w(), q.x(), q.y(), q.z()); }
+btTransform  B(const Xform& x) { return btTransform(B(x.rot), B(x.pos)); }
+Xform        G(const btTransform& t) { return {G(t.getOrigin()), glm::normalize(G(t.getRotation()))}; }
+
+struct BodyRec {
+    btRigidBody*          body   = nullptr;
+    btCollisionShape*     shape  = nullptr;
+    btDefaultMotionState* motion = nullptr;
+    ShapeDesc             desc;
+    BodyTag               tag;
+    int                   layer = 0, mask = 0;
+    float                 mass = 0.0f;
+    bool                  kinematic = false;
+};
+
+struct RayCb : btCollisionWorld::ClosestRayResultCallback {
+    const btCollisionObject* ignore = nullptr;
+    RayCb(const btVector3& a, const btVector3& b) : ClosestRayResultCallback(a, b) {}
+    bool needsCollision(btBroadphaseProxy* proxy) const override {
+        if (proxy->m_clientObject == ignore) return false;
+        return (proxy->m_collisionFilterGroup & m_collisionFilterMask) != 0;
+    }
+};
+
+struct SweepCb : btCollisionWorld::ClosestConvexResultCallback {
+    const btCollisionObject* ignore = nullptr;
+    SweepCb(const btVector3& a, const btVector3& b) : ClosestConvexResultCallback(a, b) {}
+    bool needsCollision(btBroadphaseProxy* proxy) const override {
+        if (proxy->m_clientObject == ignore) return false;
+        return (proxy->m_collisionFilterGroup & m_collisionFilterMask) != 0;
+    }
+};
+
+}  // namespace
+
+struct PhysicsWorld::Impl {
+    btDefaultCollisionConfiguration     config;
+    btCollisionDispatcher               dispatcher{&config};
+    btDbvtBroadphase                    broadphase;
+    WarmJointSolver                     solver;
+    btDiscreteDynamicsWorld             world{&dispatcher, &broadphase, &solver, &config};
+    std::vector<BodyRec>                bodies;
+    std::vector<int>                    freeIds;
+    std::vector<btTypedConstraint*>     constraints;
+
+    BodyRec*       Rec(int id) { return id >= 0 && id < static_cast<int>(bodies.size()) && bodies[id].body ? &bodies[id] : nullptr; }
+    const BodyRec* Rec(int id) const { return id >= 0 && id < static_cast<int>(bodies.size()) && bodies[id].body ? &bodies[id] : nullptr; }
+};
+
+static void PreTick(btDynamicsWorld* world, btScalar dt) { static_cast<PhysicsWorld*>(world->getWorldUserInfo())->RunPreTick(static_cast<float>(dt)); }
+static void PostTick(btDynamicsWorld* world, btScalar) { static_cast<PhysicsWorld*>(world->getWorldUserInfo())->CollectImpacts(); }
+
+PhysicsWorld::PhysicsWorld() : impl_(std::make_unique<Impl>()) {
+    impl_->world.setGravity(btVector3(0, gravity_, 0));
+    // 24 iterations: a standing body passes its weight down a chain of seven joints to the feet,
+    // and with 12 the chain gave a little every substep (the soft muscle rows need the extra).
+    impl_->world.getSolverInfo().m_numIterations = 24;
+    // Friction in both directions across every contact (Bullet's default is one, along the way the
+    // point slides: a foot or a crate under a sideways load then creeps across the other one).
+    // The two directions are fixed axes across the normal, not the way the point slides this
+    // substep: the impulses carried from one substep to the next then push the way they did (new
+    // directions every substep make a resting contact jitter).
+    impl_->world.getSolverInfo().m_solverMode |= SOLVER_USE_2_FRICTION_DIRECTIONS | SOLVER_DISABLE_VELOCITY_DEPENDENT_FRICTION_DIRECTION;
+    impl_->world.setInternalTickCallback(PreTick, this, true);
+    impl_->world.setInternalTickCallback(PostTick, this, false);
+}
+
+void PhysicsWorld::SetPreTick(std::function<void(float)> fn) { preTick_ = std::move(fn); }
+
+void PhysicsWorld::CollectImpacts() {
+    int n = impl_->dispatcher.getNumManifolds();
+    for (int i = 0; i < n; ++i) {
+        const btPersistentManifold* m = impl_->dispatcher.getManifoldByIndexInternal(i);
+        float                       impulse = 0.0f;
+        const btManifoldPoint*      strongest = nullptr;
+        for (int k = 0; k < m->getNumContacts(); ++k) {
+            const btManifoldPoint& p = m->getContactPoint(k);
+            impulse += p.getAppliedImpulse();
+            if (!strongest || p.getAppliedImpulse() > strongest->getAppliedImpulse()) strongest = &p;
+        }
+        if (!strongest || impulse <= 0.0f) continue;
+        int          a = m->getBody0()->getUserIndex(), b = m->getBody1()->getUserIndex();
+        ImpactEvent* e = nullptr;
+        for (auto& it : impacts_) {
+            if (it.bodyA == a && it.bodyB == b) e = &it;
+        }
+        if (!e) {
+            impacts_.push_back({});
+            e         = &impacts_.back();
+            e->bodyA  = a;
+            e->bodyB  = b;
+            e->point  = G(strongest->getPositionWorldOnB());
+            e->normal = G(strongest->m_normalWorldOnB);
+        } else if (impulse > e->impulse * 0.5f) {
+            e->point  = G(strongest->getPositionWorldOnB());
+            e->normal = G(strongest->m_normalWorldOnB);
+        }
+        // Keep up to four distinct places, merging the ones that are close together.
+        for (int k = 0; k < m->getNumContacts(); ++k) {
+            const btManifoldPoint& p = m->getContactPoint(k);
+            if (p.getAppliedImpulse() <= 0.0f) continue;
+            glm::vec3 at   = G(p.getPositionWorldOnB());
+            int       slot = -1;
+            for (int j = 0; j < e->count; ++j) {
+                if (glm::distance(e->points[j], at) < 0.25f) slot = j;
+            }
+            if (slot < 0 && e->count < 4) {
+                slot            = e->count++;
+                e->points[slot] = at;
+                e->share[slot]  = 0.0f;
+            }
+            if (slot < 0) {
+                // Full: give it to the nearest one.
+                slot = 0;
+                for (int j = 1; j < 4; ++j) {
+                    if (glm::distance(e->points[j], at) < glm::distance(e->points[slot], at)) slot = j;
+                }
+            }
+            e->share[slot] += p.getAppliedImpulse();
+        }
+        e->impulse += impulse;
+        // The solver has already taken the closing speed out; the impulse over the reduced mass
+        // gives it back.
+        const btRigidBody* ra  = btRigidBody::upcast(m->getBody0());
+        const btRigidBody* rb  = btRigidBody::upcast(m->getBody1());
+        float              inv = (ra ? ra->getInvMass() : 0.0f) + (rb ? rb->getInvMass() : 0.0f);
+        e->velocity            = e->impulse * inv;
+    }
+}
+
+PhysicsWorld::~PhysicsWorld() {
+    for (auto* c : impl_->constraints) {
+        if (c) {
+            impl_->world.removeConstraint(c);
+            delete c;
+        }
+    }
+    for (auto& r : impl_->bodies) {
+        if (!r.body) continue;
+        impl_->world.removeRigidBody(r.body);
+        delete r.body;
+        delete r.motion;
+        delete r.shape;
+    }
+}
+
+void PhysicsWorld::Step(float dt) {
+    contacts_.clear();
+    impacts_.clear();
+    impl_->world.stepSimulation(dt, 8, 1.0f / 240.0f);  // 240 Hz substeps, up to 8 per call
+    int n = impl_->dispatcher.getNumManifolds();
+    for (int i = 0; i < n; ++i) {
+        const btPersistentManifold* m = impl_->dispatcher.getManifoldByIndexInternal(i);
+        float                       impulse = 0.0f;
+        const btManifoldPoint*      deepest = nullptr;
+        for (int k = 0; k < m->getNumContacts(); ++k) {
+            const btManifoldPoint& p = m->getContactPoint(k);
+            impulse += p.getAppliedImpulse();
+            if (!deepest || p.getDistance() < deepest->getDistance()) deepest = &p;
+        }
+        if (!deepest || impulse <= 0.0f) continue;
+        ContactEvent e;
+        e.bodyA   = m->getBody0()->getUserIndex();
+        e.bodyB   = m->getBody1()->getUserIndex();
+        e.point   = G(deepest->getPositionWorldOnB());
+        e.normal  = G(deepest->m_normalWorldOnB);
+        e.impulse = impulse;
+        contacts_.push_back(e);
+    }
+}
+
+int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass, int layer, int mask, const BodyTag& tag, float friction,
+                          float restitution) {
+    BodyRec r;
+    r.desc = shape;
+    switch (shape.type) {
+        case ShapeDesc::Box: r.shape = new btBoxShape(B(shape.half)); break;
+        case ShapeDesc::Sphere: r.shape = new btSphereShape(shape.radius); break;
+        case ShapeDesc::Capsule: r.shape = new btCapsuleShape(shape.radius, shape.height); break;
+        case ShapeDesc::Cylinder: r.shape = new btCylinderShape(B(shape.half)); break;
+        case ShapeDesc::Hull: {
+            auto* hull = new btConvexHullShape();
+            for (const auto& p : shape.points) hull->addPoint(B(p), false);
+            hull->recalcLocalAabb();
+            hull->setMargin(0.02f);
+            r.shape = hull;
+            break;
+        }
+    }
+    btVector3 inertia(0, 0, 0);
+    if (mass > 0.0f) r.shape->calculateLocalInertia(mass, inertia);
+    r.motion = new btDefaultMotionState(B(pose));
+    btRigidBody::btRigidBodyConstructionInfo info(mass, r.motion, r.shape, inertia);
+    info.m_friction    = friction;
+    info.m_restitution = restitution;
+    r.body             = new btRigidBody(info);
+    r.tag              = tag;
+    r.layer            = layer;
+    r.mask             = mask;
+    r.mass             = mass;
+    if (mass > 0.0f) {
+        r.body->setCcdMotionThreshold(0.05f);
+        r.body->setCcdSweptSphereRadius(0.04f);
+        r.body->setDamping(0.03f, 0.25f);
+    }
+    int id;
+    if (!impl_->freeIds.empty()) {
+        id = impl_->freeIds.back();
+        impl_->freeIds.pop_back();
+        impl_->bodies[id] = r;
+    } else {
+        id = static_cast<int>(impl_->bodies.size());
+        impl_->bodies.push_back(r);
+    }
+    r.body->setUserIndex(id);
+    impl_->world.addRigidBody(r.body, layer, mask);
+    return id;
+}
+
+void PhysicsWorld::RemoveBody(int id) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r) return;
+    // Constraints on this body go first.
+    for (auto*& c : impl_->constraints) {
+        if (c && (&c->getRigidBodyA() == r->body || &c->getRigidBodyB() == r->body)) {
+            impl_->world.removeConstraint(c);
+            delete c;
+            c = nullptr;
+        }
+    }
+    impl_->world.removeRigidBody(r->body);
+    delete r->body;
+    delete r->motion;
+    delete r->shape;
+    *r = BodyRec{};
+    impl_->freeIds.push_back(id);
+}
+
+bool PhysicsWorld::Valid(int id) const { return impl_->Rec(id) != nullptr; }
+
+Xform PhysicsWorld::GetPose(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    if (!r) return {};
+    btTransform t;
+    if (r->kinematic) r->motion->getWorldTransform(t);
+    else t = r->body->getWorldTransform();
+    return G(t);
+}
+
+void PhysicsWorld::SetPose(int id, const Xform& pose) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r) return;
+    btTransform t = B(pose);
+    r->body->setWorldTransform(t);
+    r->body->setInterpolationWorldTransform(t);
+    r->motion->setWorldTransform(t);
+    r->body->activate(true);
+}
+
+void PhysicsWorld::MoveKinematic(int id, const Xform& pose) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r) return;
+    r->motion->setWorldTransform(B(pose));
+}
+
+glm::vec3 PhysicsWorld::LinearVelocity(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r ? G(r->body->getLinearVelocity()) : glm::vec3(0.0f);
+}
+glm::vec3 PhysicsWorld::AngularVelocity(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r ? G(r->body->getAngularVelocity()) : glm::vec3(0.0f);
+}
+void PhysicsWorld::SetVelocity(int id, const glm::vec3& linear, const glm::vec3& angular) {
+    if (BodyRec* r = impl_->Rec(id)) {
+        r->body->setLinearVelocity(B(linear));
+        r->body->setAngularVelocity(B(angular));
+        r->body->activate(true);
+    }
+}
+void PhysicsWorld::ApplyImpulse(int id, const glm::vec3& impulse, const glm::vec3& worldPoint) {
+    if (BodyRec* r = impl_->Rec(id)) {
+        r->body->activate(true);
+        r->body->applyImpulse(B(impulse), B(worldPoint) - r->body->getCenterOfMassPosition());
+    }
+}
+void PhysicsWorld::ApplyTorque(int id, const glm::vec3& torque) {
+    if (BodyRec* r = impl_->Rec(id)) {
+        r->body->activate(true);
+        r->body->applyTorque(B(torque));  // btDiscreteDynamicsWorld clears forces once after all substeps
+    }
+}
+void PhysicsWorld::ApplyCentralImpulse(int id, const glm::vec3& impulse) {
+    if (BodyRec* r = impl_->Rec(id)) {
+        r->body->activate(true);
+        r->body->applyCentralImpulse(B(impulse));
+    }
+}
+
+void PhysicsWorld::SetKinematic(int id, bool kinematic, float massWhenDynamic) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || r->kinematic == kinematic) return;
+    impl_->world.removeRigidBody(r->body);
+    if (kinematic) {
+        r->body->setMassProps(0.0f, btVector3(0, 0, 0));
+        r->body->setCollisionFlags(r->body->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
+        r->body->setActivationState(DISABLE_DEACTIVATION);
+        r->body->setLinearVelocity(btVector3(0, 0, 0));
+        r->body->setAngularVelocity(btVector3(0, 0, 0));
+        r->motion->setWorldTransform(r->body->getWorldTransform());
+    } else {
+        btVector3 inertia(0, 0, 0);
+        r->mass = massWhenDynamic;
+        r->shape->calculateLocalInertia(r->mass, inertia);
+        r->body->setMassProps(r->mass, inertia);
+        r->body->updateInertiaTensor();
+        r->body->setCollisionFlags(r->body->getCollisionFlags() & ~btCollisionObject::CF_KINEMATIC_OBJECT);
+        btTransform t;
+        r->motion->getWorldTransform(t);
+        r->body->setWorldTransform(t);
+        r->body->forceActivationState(ACTIVE_TAG);
+        r->body->setDeactivationTime(0.0f);
+        r->body->setCcdMotionThreshold(0.05f);
+        r->body->setCcdSweptSphereRadius(0.04f);
+    }
+    r->kinematic = kinematic;
+    impl_->world.addRigidBody(r->body, r->layer, r->mask);
+}
+
+void PhysicsWorld::SetLayer(int id, int layer, int mask) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || (r->layer == layer && r->mask == mask)) return;
+    r->layer = layer;
+    r->mask  = mask;
+    impl_->world.removeRigidBody(r->body);
+    impl_->world.addRigidBody(r->body, layer, mask);
+}
+
+void PhysicsWorld::IgnorePair(int a, int b, bool ignore) {
+    BodyRec *ra = impl_->Rec(a), *rb = impl_->Rec(b);
+    if (!ra || !rb) return;
+    ra->body->setIgnoreCollisionCheck(rb->body, ignore);
+}
+
+void PhysicsWorld::SetDamping(int id, float linear, float angular) {
+    if (BodyRec* r = impl_->Rec(id)) r->body->setDamping(linear, angular);
+}
+void PhysicsWorld::SetGravityScale(int id, float scale) {
+    if (BodyRec* r = impl_->Rec(id)) r->body->setGravity(btVector3(0, gravity_ * scale, 0));
+}
+float PhysicsWorld::Mass(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r ? r->mass : 0.0f;
+}
+BodyTag PhysicsWorld::Tag(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r ? r->tag : BodyTag{};
+}
+void PhysicsWorld::SetTag(int id, const BodyTag& tag) {
+    if (BodyRec* r = impl_->Rec(id)) r->tag = tag;
+}
+void PhysicsWorld::Activate(int id) {
+    if (BodyRec* r = impl_->Rec(id)) r->body->activate(true);
+}
+bool PhysicsWorld::IsKinematic(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r && r->kinematic;
+}
+const ShapeDesc& PhysicsWorld::Shape(int id) const {
+    static const ShapeDesc none;
+    const BodyRec*         r = impl_->Rec(id);
+    return r ? r->desc : none;
+}
+
+void PhysicsWorld::SetHullPoints(int id, const std::vector<glm::vec3>& points) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || r->desc.type != ShapeDesc::Hull) return;
+    auto* hull = new btConvexHullShape();
+    for (const auto& p : points) hull->addPoint(B(p), false);
+    hull->recalcLocalAabb();
+    hull->setMargin(0.02f);
+    btCollisionShape* old = r->shape;
+    r->body->setCollisionShape(hull);
+    r->shape       = hull;
+    r->desc.points = points;
+    // Cached contacts and the broadphase box belong to the old shape.
+    impl_->world.getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(r->body->getBroadphaseHandle(), impl_->world.getDispatcher());
+    impl_->world.updateSingleAabb(r->body);
+    delete old;
+    r->body->activate(true);
+}
+
+void PhysicsWorld::SetInertia(int id, const glm::vec3& diagonal) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || r->mass <= 0.0f) return;
+    r->body->setMassProps(r->mass, B(diagonal));
+    r->body->updateInertiaTensor();
+}
+
+glm::vec3 PhysicsWorld::LocalInertia(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r && r->mass > 0.0f && !r->kinematic ? G(r->body->getLocalInertia()) : glm::vec3(0.0f);
+}
+
+glm::vec3 PhysicsWorld::PointVelocity(int id, const glm::vec3& worldPoint) const {
+    const BodyRec* r = impl_->Rec(id);
+    if (!r) return glm::vec3(0.0f);
+    return G(r->body->getVelocityInLocalPoint(B(worldPoint) - r->body->getCenterOfMassPosition()));
+}
+
+float PhysicsWorld::Friction(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r ? static_cast<float>(r->body->getFriction()) : 1.0f;
+}
+void PhysicsWorld::SetFriction(int id, float friction) {
+    if (BodyRec* r = impl_->Rec(id)) r->body->setFriction(friction);
+}
+void PhysicsWorld::SetTorsionFriction(int id, float radius) {
+    if (BodyRec* r = impl_->Rec(id)) {
+        // Bullet only adds the torsion row where there is rolling friction too: a trace of it
+        // (its torque is capped at 1e-4 m times the push, nothing a rolling foot would feel).
+        r->body->setRollingFriction(radius > 0.0f ? 1e-4f : 0.0f);
+        r->body->setSpinningFriction(radius);
+    }
+}
+void PhysicsWorld::SetRestitution(int id, float restitution) {
+    if (BodyRec* r = impl_->Rec(id)) r->body->setRestitution(restitution);
+}
+void PhysicsWorld::KeepAwake(int id, bool awake) {
+    if (BodyRec* r = impl_->Rec(id)) r->body->setActivationState(awake ? DISABLE_DEACTIVATION : ACTIVE_TAG);
+}
+
+int PhysicsWorld::AddConeTwist(int a, int b, const Xform& frameA, const Xform& frameB, float swing1, float swing2, float twist) {
+    BodyRec *ra = impl_->Rec(a), *rb = impl_->Rec(b);
+    if (!ra || !rb) return -1;
+    auto* c = new btConeTwistConstraint(*ra->body, *rb->body, B(frameA), B(frameB));
+    c->setLimit(swing1, swing2, twist, 0.9f, 0.3f, 1.0f);
+    impl_->world.addConstraint(c, true);
+    impl_->constraints.push_back(c);
+    return static_cast<int>(impl_->constraints.size()) - 1;
+}
+
+int PhysicsWorld::AddHinge(int a, int b, const Xform& frameA, const Xform& frameB, float low, float high) {
+    BodyRec *ra = impl_->Rec(a), *rb = impl_->Rec(b);
+    if (!ra || !rb) return -1;
+    auto* c = new btHingeConstraint(*ra->body, *rb->body, B(frameA), B(frameB));
+    c->setLimit(low, high, 0.9f, 0.3f, 1.0f);
+    impl_->world.addConstraint(c, true);
+    impl_->constraints.push_back(c);
+    return static_cast<int>(impl_->constraints.size()) - 1;
+}
+
+namespace {
+MuscleConstraint* AsMuscle(btTypedConstraint* c) {
+    return c && c->getConstraintType() == MuscleConstraint::kType ? static_cast<MuscleConstraint*>(c) : nullptr;
+}
+}  // namespace
+
+int PhysicsWorld::AddJoint(int a, int b, const Xform& frameA, const Xform& frameB, const JointDesc& desc) {
+    BodyRec *ra = a >= 0 ? impl_->Rec(a) : nullptr, *rb = impl_->Rec(b);
+    if ((a >= 0 && !ra) || !rb) return -1;
+    btRigidBody& bodyA = ra ? *ra->body : btTypedConstraint::getFixedBody();
+    auto*        c     = new MuscleConstraint(bodyA, *rb->body, B(frameA), B(frameB), desc);
+    impl_->world.addConstraint(c, true);
+    impl_->constraints.push_back(c);
+    return static_cast<int>(impl_->constraints.size()) - 1;
+}
+
+void PhysicsWorld::SetJointDrive(int joint, const JointDrive& drive) {
+    if (joint < 0 || joint >= static_cast<int>(impl_->constraints.size())) return;
+    if (MuscleConstraint* m = AsMuscle(impl_->constraints[joint])) m->drive = drive;
+}
+
+void PhysicsWorld::SetJointEnabled(int joint, bool enabled) {
+    if (joint < 0 || joint >= static_cast<int>(impl_->constraints.size())) return;
+    if (MuscleConstraint* m = AsMuscle(impl_->constraints[joint])) m->enabled = enabled;
+}
+
+JointState PhysicsWorld::GetJointState(int joint) const {
+    if (joint < 0 || joint >= static_cast<int>(impl_->constraints.size())) return {};
+    const MuscleConstraint* m = AsMuscle(impl_->constraints[joint]);
+    return m ? m->State() : JointState{};
+}
+
+float PhysicsWorld::Overlap(int a, int b, float margin) const {
+    const BodyRec *ra = impl_->Rec(a), *rb = impl_->Rec(b);
+    if (!ra || !rb) return -margin;
+    struct Cb : btCollisionWorld::ContactResultCallback {
+        float    deepest = 1e9f;
+        btScalar addSingleResult(btManifoldPoint& cp, const btCollisionObjectWrapper*, int, int, const btCollisionObjectWrapper*, int, int) override {
+            deepest = std::min(deepest, static_cast<float>(cp.getDistance()));
+            return 0;
+        }
+    } cb;
+    cb.m_closestDistanceThreshold = margin;
+    impl_->world.contactPairTest(ra->body, rb->body, cb);
+    return cb.deepest > 1e8f ? -margin : -cb.deepest;
+}
+
+void PhysicsWorld::RemoveConstraint(int id) {
+    if (id < 0 || id >= static_cast<int>(impl_->constraints.size()) || !impl_->constraints[id]) return;
+    impl_->world.removeConstraint(impl_->constraints[id]);
+    delete impl_->constraints[id];
+    impl_->constraints[id] = nullptr;
+}
+
+bool PhysicsWorld::Raycast(const glm::vec3& from, const glm::vec3& to, RayHit& out, int mask, int ignoreBody) const {
+    out = RayHit{};
+    RayCb cb(B(from), B(to));
+    cb.m_collisionFilterGroup = Layer::All;
+    cb.m_collisionFilterMask  = mask;
+    if (const BodyRec* r = impl_->Rec(ignoreBody)) cb.ignore = r->body;
+    impl_->world.rayTest(B(from), B(to), cb);
+    if (!cb.hasHit()) return false;
+    out.hit      = true;
+    out.point    = G(cb.m_hitPointWorld);
+    out.normal   = glm::normalize(G(cb.m_hitNormalWorld));
+    out.fraction = cb.m_closestHitFraction;
+    out.body     = cb.m_collisionObject->getUserIndex();
+    out.tag      = Tag(out.body);
+    return true;
+}
+
+static bool Sweep(btDiscreteDynamicsWorld& world, const btConvexShape& shape, const glm::vec3& from, const glm::vec3& to, RayHit& out, int mask,
+                  const btCollisionObject* ignore, const btQuaternion& rot = btQuaternion::getIdentity()) {
+    out = RayHit{};
+    if (glm::distance(from, to) < 1e-6f) return false;
+    btTransform a(rot, B(from)), b(rot, B(to));
+    SweepCb     cb(B(from), B(to));
+    cb.m_collisionFilterGroup = Layer::All;
+    cb.m_collisionFilterMask  = mask;
+    cb.ignore                 = ignore;
+    world.convexSweepTest(&shape, a, b, cb, 0.0f);
+    if (!cb.hasHit()) return false;
+    out.hit      = true;
+    out.point    = G(cb.m_hitPointWorld);
+    out.normal   = glm::normalize(G(cb.m_hitNormalWorld));
+    out.fraction = cb.m_closestHitFraction;
+    out.body     = cb.m_hitCollisionObject->getUserIndex();
+    return true;
+}
+
+bool PhysicsWorld::SweepSphere(const glm::vec3& from, const glm::vec3& to, float radius, RayHit& out, int mask, int ignoreBody) const {
+    btSphereShape  shape(radius);
+    const BodyRec* r  = impl_->Rec(ignoreBody);
+    bool           ok = Sweep(impl_->world, shape, from, to, out, mask, r ? r->body : nullptr);
+    if (ok) out.tag = Tag(out.body);
+    return ok;
+}
+
+bool PhysicsWorld::SweepCylinder(const glm::vec3& from, const glm::vec3& to, const glm::quat& rot, float radius, float halfWidth, RayHit& out, int mask,
+                                 int ignoreBody) const {
+    btCylinderShapeX shape(btVector3(halfWidth, radius, radius));
+    shape.setMargin(0.005f);
+    const BodyRec* r  = impl_->Rec(ignoreBody);
+    bool           ok = Sweep(impl_->world, shape, from, to, out, mask, r ? r->body : nullptr, B(rot));
+    if (ok) out.tag = Tag(out.body);
+    return ok;
+}
+
+bool PhysicsWorld::SweepCapsule(const glm::vec3& from, const glm::vec3& to, float radius, float height, RayHit& out, int mask,
+                                int ignoreBody) const {
+    btCapsuleShape shape(radius, height);
+    const BodyRec* r  = impl_->Rec(ignoreBody);
+    bool           ok = Sweep(impl_->world, shape, from, to, out, mask, r ? r->body : nullptr);
+    if (ok) out.tag = Tag(out.body);
+    return ok;
+}
+
+int PhysicsWorld::BodyCount() const {
+    int n = 0;
+    for (const auto& r : impl_->bodies) n += r.body ? 1 : 0;
+    return n;
+}
+
+void PhysicsWorld::ForEachBody(const std::function<void(int id)>& fn) const {
+    for (int i = 0; i < static_cast<int>(impl_->bodies.size()); ++i) {
+        if (impl_->bodies[i].body) fn(i);
+    }
+}
+
+}  // namespace loco

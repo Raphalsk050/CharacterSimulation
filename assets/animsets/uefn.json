@@ -1,0 +1,130 @@
+// Epic's UEFN mannequin motion on the UEFN mannequin itself: Epic's own model and skeleton
+// (packs/uefn/SKM_UEFN_Mannequin.glb, made from SKM_UEFN_Mannequin.FBX by
+// `loco_tests mannequin convert <model.fbx> <out.glb> <a clip.fbx>`, which keeps all 88 bones and
+// stands the model in the clips' rest pose), so every Epic clip plays exactly as authored, with no
+// retargeting. The slots Epic has no clip for come from the other packs and are retargeted onto
+// this skeleton. (packs/uefn/Mannequin_Dummy.glb is the segmented test dummy on the same skeleton.)
+// This is the default set. The former default (Quaternius UAL + Mixamo, on the UAL model) is
+// animsets/ual.json: LOCO_ANIMSET=animsets/ual.json, or scripts\run.ps1 -AnimSet animsets/ual.json
+{
+  "model": "packs/uefn/SKM_UEFN_Mannequin.glb",
+  "hinges": "clean",
+  "clips": {
+    "idle":        { "file": "packs/uefn/M_Relaxed_Stand_Idle_Loop.FBX" },
+
+    "walk_f":      { "file": "packs/uefn/M_Neutral_Walk_Loop_F.FBX" },
+    "walk_b":      { "file": "packs/uefn/M_Neutral_Walk_Loop_B.FBX", "convert": "position" },
+    "walk_l":      { "file": "packs/uefn/M_Neutral_Walk_Loop_LL.FBX" },
+    "walk_r":      { "file": "packs/uefn/M_Neutral_Walk_Loop_RR.FBX" },
+    "jog_f":       { "file": "packs/uefn/M_Relaxed_Run_Loop_F.FBX" },
+    "run_b":       { "file": "packs/uefn/M_Neutral_Run_Loop_B.FBX", "convert": "position" },
+    "run_l":       { "file": "packs/uefn/M_Neutral_Run_Loop_LL.FBX" },
+    "run_r":       { "file": "packs/uefn/M_Neutral_Run_Loop_RR.FBX" },
+    "sprint_f":    { "file": "packs/uefn/M_Neutral_Sprint_Loop_F.FBX" },
+
+    "crouch_idle": { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Idle_Loop" },
+    "crouch_f":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Fwd_Loop" },
+
+    "jump_start":  { "file": "packs/uefn/M_Neutral_Jump_F_Start_Stand_Lfoot.FBX", "loop": false, "root": "none" },
+    "jump_loop":   { "file": "packs/uefn/M_Neutral_Jump_Loop_Fall.FBX", "root": "none" },
+    "jump_land":   { "file": "packs/uefn/M_Neutral_Jump_F_Land_Stand_Light_Lfoot.FBX", "loop": false, "root": "none", "trimStart": 0.5 },
+    "roll":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Roll", "loop": false },
+    "climb_1m":    { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "ClimbUp_1m", "loop": false },
+    // Climbing and vaulting (CharacterTraverse.cpp): trav_<move>_<gait>_<lead foot>. Mantle and hurdle
+    // clips are made against a 1.0 m obstacle, the climb against 2.5 m; the character reads the rest
+    // off the motion (src/anim/Traversal.h, `loco_tests traverse <clip>`).
+    "trav_mantle_stand_l":   { "file": "packs/uefn/traversal/M_Neutral_Traversal_Mantle_1_0_stand_F_Lfoot.FBX", "loop": false },
+    "trav_mantle_stand_r":   { "file": "packs/uefn/traversal/M_Neutral_Traversal_Mantle_1_0_stand_F_Rfoot.FBX", "loop": false },
+    "trav_mantle_walk_l":    { "file": "packs/uefn/traversal/M_Neutral_Traversal_Mantle_1_0_walk_F_Lfoot.FBX", "loop": false },
+    "trav_mantle_walk_r":    { "file": "packs/uefn/traversal/M_Neutral_Traversal_Mantle_1_0_walk_F_Rfoot.FBX", "loop": false },
+    "trav_mantle_run_l":     { "file": "packs/uefn/traversal/M_Neutral_Traversal_Mantle_1_0_run_F_Lfoot.FBX", "loop": false },
+    "trav_mantle_run_r":     { "file": "packs/uefn/traversal/M_Neutral_Traversal_Mantle_1_0_run_F_Rfoot.FBX", "loop": false },
+    "trav_hurdle_stand_l":   { "file": "packs/uefn/traversal/M_Neutral_Traversal_Hurdle_1_0_stand_F_V2_Lfoot.FBX", "loop": false },
+    "trav_hurdle_stand_r":   { "file": "packs/uefn/traversal/M_Neutral_Traversal_Hurdle_1_0_stand_F_V2_Rfoot.FBX", "loop": false },
+    "trav_hurdle_walk_l":    { "file": "packs/uefn/traversal/M_Neutral_Traversal_Hurdle_1_0_walk_F_Lfoot.FBX", "loop": false },
+    "trav_hurdle_walk_r":    { "file": "packs/uefn/traversal/M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot.FBX", "loop": false },
+    "trav_hurdle_run_l":     { "file": "packs/uefn/traversal/M_Neutral_Traversal_Hurdle_1_0_run_F_Lfoot.FBX", "loop": false },
+    "trav_hurdle_run_r":     { "file": "packs/uefn/traversal/M_Neutral_Traversal_Hurdle_1_0_run_F_Rfoot.FBX", "loop": false },
+    "trav_climb_stand_l":    { "file": "packs/uefn/traversal/M_Neutral_Traversal_Climb_Start_2_5_stand_F_Lfoot.FBX", "loop": false },
+    "trav_climb_stand_r":    { "file": "packs/uefn/traversal/M_Neutral_Traversal_Climb_Start_2_5_stand_F_Rfoot.FBX", "loop": false },
+    "trav_climb_walk_l":     { "file": "packs/uefn/traversal/M_Neutral_Traversal_Climb_Start_2_5_walk_F_Lfoot.FBX", "loop": false },
+    "trav_climb_walk_r":     { "file": "packs/uefn/traversal/M_Neutral_Traversal_Climb_Start_2_5_walk_F_Rfoot.FBX", "loop": false },
+    "trav_climb_run_l":      { "file": "packs/uefn/traversal/M_Neutral_Traversal_Climb_Start_2_5_run_F_Lfoot.FBX", "loop": false },
+    "trav_climb_run_r":      { "file": "packs/uefn/traversal/M_Neutral_Traversal_Climb_Start_2_5_run_F_Rfoot.FBX", "loop": false },
+
+    // Holding weapons: Epic's Lyra poses (UE5 mannequin; the clavicles are matched to this one).
+    // The up and down aim poses are read for how far they point.
+    "pistol_idle":     { "file": "packs/lyra/MM_Pistol_Idle_Hipfire.FBX", "root": "none" },
+    "pistol_aim":      { "file": "packs/lyra/MM_Pistol_Idle_ADS.FBX", "root": "none" },
+    "pistol_aim_up":   { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_CU.FBX", "root": "none", "loop": false },
+    "pistol_aim_down": { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_CD.FBX", "root": "none", "loop": false },
+    "pistol_shoot":    { "file": "packs/lyra/MM_Pistol_Fire.FBX", "root": "none", "loop": false },
+    "rifle_shoot":     { "file": "packs/lyra/MM_Rifle_Fire.FBX", "root": "none", "loop": false },
+    "pistol_reload":   { "file": "packs/lyra/MM_Pistol_Reload.FBX", "root": "none", "loop": false },
+
+    "rifle_lower":     { "file": "packs/lyra/MM_Rifle_Idle_Hipfire.FBX", "root": "none" },
+    "rifle_aim":       { "file": "packs/lyra/MM_Rifle_Idle_ADS.FBX", "root": "none" },
+    "rifle_aim_up":    { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_CU.FBX", "root": "none", "loop": false },
+    "rifle_aim_down":  { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_CD.FBX", "root": "none", "loop": false },
+    "rifle_reload":    { "file": "packs/lyra/MM_Rifle_Reload.FBX", "root": "none", "loop": false },
+    "rifle_crouch_idle":  { "file": "packs/lyra/MM_Rifle_Crouch_Idle.FBX", "root": "none" },
+    "pistol_crouch_idle": { "file": "packs/lyra/MM_Pistol_Crouch_Idle.FBX", "root": "none" },
+    "rifle_walk_f":          { "file": "packs/lyra/MM_Rifle_Walk_Fwd.FBX" },
+    "rifle_crouch_walk_f":   { "file": "packs/lyra/MM_Rifle_Crouch_Walk_Fwd.FBX" },
+    "rifle_walk_b":          { "file": "packs/lyra/MM_Rifle_Walk_Bwd.FBX" },
+    "rifle_crouch_walk_b":   { "file": "packs/lyra/MM_Rifle_Crouch_Walk_Bwd.FBX" },
+    "rifle_walk_l":          { "file": "packs/lyra/MM_Rifle_Walk_Left.FBX" },
+    "rifle_crouch_walk_l":   { "file": "packs/lyra/MM_Rifle_Crouch_Walk_Left.FBX" },
+    "rifle_walk_r":          { "file": "packs/lyra/MM_Rifle_Walk_Right.FBX" },
+    "rifle_crouch_walk_r":   { "file": "packs/lyra/MM_Rifle_Crouch_Walk_Right.FBX" },
+    "rifle_ao_lu":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_LU.FBX", "root": "none", "loop": false },
+    "rifle_ao_lc":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_LC.FBX", "root": "none", "loop": false },
+    "rifle_ao_ld":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_LD.FBX", "root": "none", "loop": false },
+    "rifle_ao_ru":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_RU.FBX", "root": "none", "loop": false },
+    "rifle_ao_rc":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_RC.FBX", "root": "none", "loop": false },
+    "rifle_ao_rd":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_RD.FBX", "root": "none", "loop": false },
+    "rifle_ao_cc":           { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_CC.FBX", "root": "none", "loop": false },
+    "pistol_walk_f":         { "file": "packs/lyra/MM_Pistol_Walk_Fwd.FBX" },
+    "pistol_crouch_walk_f":  { "file": "packs/lyra/MM_Pistol_Crouch_Walk_Fwd.FBX" },
+    "pistol_walk_b":         { "file": "packs/lyra/MM_Pistol_Walk_Bwd.FBX" },
+    "pistol_crouch_walk_b":  { "file": "packs/lyra/MM_Pistol_Crouch_Walk_Bwd.FBX" },
+    "pistol_walk_l":         { "file": "packs/lyra/MM_Pistol_Walk_Left.FBX" },
+    "pistol_crouch_walk_l":  { "file": "packs/lyra/MM_Pistol_Crouch_Walk_Left.FBX" },
+    "pistol_walk_r":         { "file": "packs/lyra/MM_Pistol_Walk_Right.FBX" },
+    "pistol_crouch_walk_r":  { "file": "packs/lyra/MM_Pistol_Crouch_Walk_Right.FBX" },
+    "pistol_ao_lu":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_LU.FBX", "root": "none", "loop": false },
+    "pistol_ao_lc":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_LC.FBX", "root": "none", "loop": false },
+    "pistol_ao_ld":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_LD.FBX", "root": "none", "loop": false },
+    "pistol_ao_ru":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_RU.FBX", "root": "none", "loop": false },
+    "pistol_ao_rc":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_RC.FBX", "root": "none", "loop": false },
+    "pistol_ao_rd":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_RD.FBX", "root": "none", "loop": false },
+    "pistol_ao_cc":          { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_CC.FBX", "root": "none", "loop": false },
+    "rifle_carry_run_b":     { "file": "packs/lyra/MM_Rifle_Jog_Bwd.FBX" },
+    "rifle_carry_run_l":     { "file": "packs/lyra/MM_Rifle_Jog_Left.FBX" },
+    "rifle_carry_run_r":     { "file": "packs/lyra/MM_Rifle_Jog_Right.FBX" },
+    "pistol_carry_run_b":    { "file": "packs/lyra/MM_Pistol_Jog_Bwd.FBX" },
+    "pistol_carry_run_l":    { "file": "packs/lyra/MM_Pistol_Jog_Left.FBX" },
+    "pistol_carry_run_r":    { "file": "packs/lyra/MM_Pistol_Jog_Right.FBX" },
+    "rifle_carry_run":  { "file": "packs/lyra/MM_Rifle_Jog_Fwd.FBX" },
+    "pistol_carry_run": { "file": "packs/lyra/MM_Pistol_Jog_Fwd.FBX" },
+    "rifle_run":       { "file": "characters/ybot/animations/YBot_Rifle_Run.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "root": "none" },
+
+    "carry":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Walk_Carry_Loop" },
+    "throw":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "OverhandThrow", "loop": false, "root": "none" },
+    "pickup_table":{ "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "PickUp_Table", "loop": false, "root": "none" },
+    "interact":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Interact", "loop": false, "root": "none" },
+    "drive":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Driving_Loop", "root": "none" },
+    "sit_idle":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Idle_Loop", "root": "none" },
+    "sit_enter":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Enter", "loop": false, "root": "none" },
+    "sit_exit":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Exit", "loop": false, "root": "none" },
+
+    "hit_chest":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Chest", "loop": false, "root": "none" },
+    "hit_head":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Head", "loop": false, "root": "none" },
+    "knockback":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Hit_Knockback", "loop": false },
+    "getup":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "LayToIdle", "loop": false },
+    "death":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Death01", "loop": false },
+    "talk":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Idle_Talking_Loop" },
+    "phone":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_TalkingPhone_Loop" },
+    "fold_arms":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_FoldArms_Loop" }
+  }
+}

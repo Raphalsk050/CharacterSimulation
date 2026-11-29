@@ -1,0 +1,126 @@
+{
+  "name": "hatchback",
+  "source": "C:/dev/_assets/vehicles/varietypack/SK_Hatchback.FBX",
+  "credit": "Hatchback from the 'Vehicle Variety Pack' by Epic Games (Unreal Engine content licence). Split into parts, re-tessellated and given plain materials for this project.",
+  "forward": "+x",
+  "up": "+y",
+  "scale": 0.01,
+  "simplify": { "ratio": 1.0, "error": 0.004 },
+  "maxEdge": 0.1,
+  "hullPoints": 56,
+  "hullHalfWidth": 0.82,
+  "hullFloor": 0.0,
+  "parts": [
+    { "part": "hood", "box": [ 79, 57, -75, 191, 93, 75.5 ], "open": 50, "mass": 18 },
+    { "part": "steering", "box": [ 42, 61, -56, 52.3, 99, -17 ] },
+    { "part": "body", "box": [ 64, 21, -81, 182, 94, -62 ] },
+    { "part": "body", "box": [ 64, 21, 62.7, 182, 94, 81.7 ] },
+    { "part": "door_fl", "box": [ 47, 82, -91, 73, 103, -62 ], "hull": false, "open": 66, "mass": 26, "pivotAt": [ 0.75, 0.7, 0.66 ] },
+    { "part": "door_fl", "material": "*_Interior", "box": [ -52, 20, -70, 80, 120, -59.5 ], "open": 66, "mass": 26, "pivotAt": [ 0.75, 0.7, 0.66 ] },
+    {
+      "part": "door_fl",
+      "material": "*_Body",
+      "prism": {
+        "axes": "xy",
+        "points": [
+          [65.5, 27],
+          [71, 84],
+          [14, 115],
+          [-50, 115],
+          [-50, 27]
+        ],
+        "range": [-92, -50]
+      },
+      "open": 66,
+      "mass": 26,
+      "pivotAt": [0.75, 0.7, 0.66]
+    },
+    {
+      "part": "door_fl",
+      "material": "*Glass",
+      "prism": {
+        "axes": "xy",
+        "points": [
+          [65.5, 27],
+          [71, 84],
+          [14, 115],
+          [-50, 115],
+          [-50, 27]
+        ],
+        "range": [-92, -50]
+      },
+      "open": 66,
+      "mass": 26,
+      "pivotAt": [0.75, 0.7, 0.66]
+    },
+    { "part": "door_fr", "box": [ 47, 82, 62.7, 73, 103, 91.7 ], "hull": false, "open": 66, "mass": 26, "pivotAt": [ -0.75, 0.7, 0.66 ] },
+    { "part": "door_fr", "material": "*_Interior", "box": [ -52, 20, 60.2, 80, 120, 70.7 ], "open": 66, "mass": 26, "pivotAt": [ -0.75, 0.7, 0.66 ] },
+    {
+      "part": "door_fr",
+      "material": "*_Body",
+      "prism": {
+        "axes": "xy",
+        "points": [
+          [65.5, 27],
+          [71, 84],
+          [14, 115],
+          [-50, 115],
+          [-50, 27]
+        ],
+        "range": [50.7, 92.7]
+      },
+      "open": 66,
+      "mass": 26,
+      "pivotAt": [-0.75, 0.7, 0.66]
+    },
+    {
+      "part": "door_fr",
+      "material": "*Glass",
+      "prism": {
+        "axes": "xy",
+        "points": [
+          [65.5, 27],
+          [71, 84],
+          [14, 115],
+          [-50, 115],
+          [-50, 27]
+        ],
+        "range": [50.7, 92.7]
+      },
+      "open": 66,
+      "mass": 26,
+      "pivotAt": [-0.75, 0.7, 0.66]
+    },
+    { "part": "wheel_fl", "bone": "Wheel_Front_Left", "minSize": 50, "as": "tyre" },
+    { "part": "hub_fl", "bone": "Wheel_Front_Left", "offAxis": 4, "minSize": 12, "as": "caliper" },
+    { "part": "wheel_fl", "bone": "Wheel_Front_Left", "as": "rim" },
+    { "part": "wheel_fr", "bone": "Wheel_Front_Right", "minSize": 50, "as": "tyre" },
+    { "part": "hub_fr", "bone": "Wheel_Front_Right", "offAxis": 4, "minSize": 12, "as": "caliper" },
+    { "part": "wheel_fr", "bone": "Wheel_Front_Right", "as": "rim" },
+    { "part": "wheel_rl", "bone": "Wheel_Rear_Left", "minSize": 50, "as": "tyre" },
+    { "part": "hub_rl", "bone": "Wheel_Rear_Left", "offAxis": 4, "minSize": 12, "as": "caliper" },
+    { "part": "wheel_rl", "bone": "Wheel_Rear_Left", "as": "rim" },
+    { "part": "wheel_rr", "bone": "Wheel_Rear_Right", "minSize": 50, "as": "tyre" },
+    { "part": "hub_rr", "bone": "Wheel_Rear_Right", "offAxis": 4, "minSize": 12, "as": "caliper" },
+    { "part": "wheel_rr", "bone": "Wheel_Rear_Right", "as": "rim" }
+  ],
+  "materials": [
+    { "match": "*_Body", "paint": true, "color": [ 0.55, 0.57, 0.6 ], "metallic": 0.5, "roughness": 0.34 },
+    { "match": "*_Interior", "color": [ 0.1, 0.1, 0.11 ], "roughness": 0.85 },
+    { "match": "*_Under", "color": [ 0.05, 0.05, 0.055 ], "roughness": 0.7 },
+    { "match": "*_Chassis", "color": [ 0.05, 0.05, 0.055 ], "roughness": 0.7 },
+    { "match": "*_Box", "color": [ 0.86, 0.86, 0.84 ], "roughness": 0.6 },
+    { "match": "*Glass*", "glass": true, "color": [ 0.05, 0.07, 0.08 ], "roughness": 0.05, "metallic": 0.0 },
+    { "match": "tyre", "color": [ 0.025, 0.025, 0.028 ], "roughness": 0.9 },
+    { "match": "rim", "color": [ 0.62, 0.63, 0.65 ], "metallic": 1.0, "roughness": 0.28 },
+    { "match": "caliper", "color": [ 0.45, 0.04, 0.04 ], "roughness": 0.5 }
+  ],
+  "doors": [
+    { "handleOut": [ 0.77, 0.79, -0.34 ] },
+    { "handleOut": [ -0.77, 0.79, -0.34 ] }
+  ],
+  "seats": [
+    { "hip": [ 0.34, 0.51, 0.12 ], "door": 0, "driver": true, "recline": 0.25, "feet": [ 0.34, 0.36, 0.74 ] },
+    { "hip": [ -0.34, 0.51, 0.12 ], "door": 1, "recline": 0.25, "feet": [ -0.34, 0.36, 0.74 ] }
+  ]
+}

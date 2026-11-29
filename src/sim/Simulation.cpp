@@ -1,0 +1,589 @@
+#include "sim/Simulation.h"
+
+#include "sim/MotionAudit.h"
+
+#include <cstdlib>
+
+#include "engine/animation/SkinnedModelLoader.h"
+
+namespace loco {
+
+namespace {
+constexpr int kPropMask      = Layer::Static | Layer::Prop | Layer::Character | Layer::Ragdoll | Layer::Vehicle;
+constexpr int kBulletMask    = Layer::Static | Layer::Prop | Layer::Ragdoll | Layer::Vehicle;
+}  // namespace
+
+Simulation::~Simulation() { Shutdown(); }
+
+bool Simulation::Init(const SimOptions& options, std::string* error) {
+    Shutdown();
+    options_ = options;
+    // LOCO_ANIMSET=animsets/ual.json runs everything (game, tour, tests) on another animation set.
+    if (const char* set = std::getenv("LOCO_ANIMSET"); set && *set) options_.animset = set;
+    std::string json = AssetPath(options_.animset), modelRel;
+    float       height = 0.0f;
+    if (!AnimSet::ReadCharacter(json, modelRel, height, error)) return false;
+    modelPath_ = AssetPath(modelRel);
+    auto data  = se::SkinnedModelLoader::Load(modelPath_);
+    if (!data) {
+        if (error) *error = "could not load character model " + modelPath_;
+        return false;
+    }
+    model_ = std::shared_ptr<se::SkinnedModelData>(std::move(data));
+    if (!skeleton_.Build(*model_, height)) {
+        if (error) *error = "character model is not a humanoid: " + modelPath_;
+        return false;
+    }
+    if (!anims_.Load(json, skeleton_, error)) return false;
+
+    level_ = options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    Reset();
+    return true;
+}
+
+void Simulation::Shutdown() {
+    for (auto& c : characters_) c->Shutdown();
+    characters_.clear();
+    brains_.clear();
+    props_.clear();
+    for (auto& c : cars_) c->Shutdown();
+    cars_.clear();
+    physics_.reset();
+    model_.reset();
+}
+
+void Simulation::Reset() {
+    for (auto& c : characters_) c->Shutdown();
+    characters_.clear();
+    brains_.clear();
+    props_.clear();
+    propPrevVel_.clear();
+    propHitCooldown_.clear();
+    events_.clear();
+    time_ = 0.0;
+    for (auto& c : cars_) c->Shutdown();
+    cars_.clear();
+    carCrashSeen_.clear();
+
+    // A new physics world: the old one keeps its contact caches and solving order, and the same
+    // test gave another result after other tests than on its own.
+    physics_.reset();
+    physics_ = std::make_unique<PhysicsWorld>();
+    physics_->SetPreTick([this](float dt) {
+        for (auto& c : cars_) c->PreTick(dt);
+    });
+    for (auto& box : level_.boxes) {
+        if (!box.collide) continue;
+        ShapeDesc s;
+        s.type   = ShapeDesc::Box;
+        s.half   = box.half;
+        box.body = physics_->AddBody(s, {box.center, box.rot}, 0.0f, box.walkway ? Layer::Walkway : Layer::Static, Layer::All, {BodyKind::World, -1, -1, !box.climbable},
+                                     box.friction, 0.05f);
+    }
+
+    if (options_.spawnProps) {
+        for (const auto& s : level_.props) AddProp(s.def, s.pose);
+    }
+    auto player = std::make_unique<Character>();
+    player->Init(0, this, &skeleton_, &anims_, level_.playerSpawn, level_.playerYaw);
+    characters_.push_back(std::move(player));
+    if (options_.spawnNpcs) {
+        for (const auto& n : level_.npcs) SpawnNpc(n);
+    }
+    if (options_.spawnCars) {
+        for (const auto& cs : level_.cars) {
+            CarDef def = CarLibrary::Hatchback();
+            for (const auto& d : CarLibrary::All()) {
+                if (d.model == cs.car) def = d;
+            }
+            if (cs.paint.x >= 0.0f) def.paint = cs.paint;
+            int car = AddCar(def, {cs.pos, YawQuat(cs.yaw)});
+            if (car >= 0 && cs.driver && options_.spawnNpcs) {
+                NpcSpawn who;
+                who.pos = cs.pos + glm::vec3(0.0f, 0.0f, 3.0f);
+                who.yaw = cs.yaw;
+                int id  = SpawnNpc(who);
+                characters_[static_cast<size_t>(id)]->EnterCarNow(car, 0);
+                cars_[static_cast<size_t>(car)]->vehicle.SetEngine(false);
+                cars_[static_cast<size_t>(car)]->vehicle.SetParked(true);
+            }
+        }
+    }
+    camera_.Reset(level_.playerSpawn, level_.playerYaw);
+}
+
+int Simulation::AddCar(const CarDef& def, const Xform& origin) {
+    auto model = LoadVehicleModel(def.model);
+    if (!model) return -1;
+    auto car   = std::make_unique<Car>();
+    int  index = static_cast<int>(cars_.size());
+    if (!car->Init(*physics_, def, model, {origin.pos + kUp * 0.02f, origin.rot}, index)) return -1;
+    cars_.push_back(std::move(car));
+    carCrashSeen_.push_back(0);
+    return index;
+}
+
+Car* Simulation::PutPlayerInCar(const std::string& name, const glm::vec3& pos, float yaw) {
+    Car* car = nullptr;
+    for (auto& c : cars_) {
+        if (c->def.model == name && c->occupant[0] < 0) {
+            car = c.get();
+            break;
+        }
+    }
+    if (!car) {
+        for (const auto& d : CarLibrary::All()) {
+            if (d.model == name) {
+                int i = AddCar(d, {pos, YawQuat(yaw)});
+                car   = GetCar(i);
+            }
+        }
+    }
+    if (!car) return nullptr;
+    if (Player().InVehicle()) Player().Teleport(pos, yaw);
+    car->Reset({pos + kUp * 0.02f, YawQuat(yaw)});
+    Player().EnterCarNow(car->index, 0);
+    camera_.Reset(pos, yaw);
+    return car;
+}
+
+int Simulation::AddProp(const PropDef& def, const Xform& pose) {
+    Prop p;
+    p.def   = def;
+    p.spawn = pose;
+    p.ammo  = def.weapon.magazine;
+    int index = static_cast<int>(props_.size());
+    p.body    = physics_->AddBody(def.shape, pose, def.mass, Layer::Prop, kPropMask, {BodyKind::Prop, index, -1}, def.friction, def.restitution);
+    props_.push_back(p);
+    propPrevVel_.push_back(glm::vec3(0.0f));
+    propHitCooldown_.push_back(0.0f);
+    return index;
+}
+
+int Simulation::Launch(const PropDef& def, const glm::vec3& from, const glm::vec3& target, float speed) {
+    glm::vec3 d    = target - from;
+    float     dist = glm::length(d);
+    glm::vec3 dir  = dist > 1e-4f ? d / dist : kFwd;
+    // Long axis along the flight.
+    int       idx  = AddProp(def, {from, FromTo(kFwd, dir)});
+    float     T    = dist / std::max(speed, 0.1f);
+    physics_->SetVelocity(props_[static_cast<size_t>(idx)].body, dir * speed + kUp * (0.5f * 9.81f * T), glm::vec3(0.0f));
+    return idx;
+}
+
+int Simulation::SpawnNpc(const NpcSpawn& spawn) {
+    int  id  = static_cast<int>(characters_.size());
+    auto npc = std::make_unique<Character>();
+    npc->Init(id, this, &skeleton_, &anims_, spawn.pos, spawn.yaw);
+    // Bystanders do not all stand the same way.
+    const char* idles[] = {"fold_arms", "phone", "idle", "talk"};
+    npc->SetIdleSlot(spawn.behaviour == NpcBehaviour::Talk ? "talk" : idles[id % 4]);
+    characters_.push_back(std::move(npc));
+    NpcBrain b;
+    b.behaviour = spawn.behaviour;
+    b.waypoints = spawn.waypoints;
+    b.home      = spawn.pos;
+    b.homeYaw   = spawn.yaw;
+    b.tint      = spawn.tint;
+    brains_.push_back(b);
+    return id;
+}
+
+void Simulation::TeleportPlayer(const glm::vec3& feet, float yaw) {
+    Player().Teleport(feet, yaw);
+    camera_.Reset(feet, yaw);
+}
+
+bool Simulation::TeleportPlayerTo(const std::string& marker) {
+    const auto* m = level_.FindMarker(marker);
+    if (!m) return false;
+    TeleportPlayer(m->pos, m->yaw);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------
+void Simulation::Fire(const BulletShot& shot) {
+    glm::vec3 start = shot.from;
+    float     range = shot.weapon.range;
+    RayHit    hit;
+    bool      found = false;
+    for (int i = 0; i < 6; ++i) {
+        if (!physics_->Raycast(start, start + shot.dir * range, hit, kBulletMask)) break;
+        // The shooter's own body is never in the way of their own muzzle.
+        if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner == shot.shooter) {
+            float travelled = glm::distance(start, hit.point) + 0.06f;
+            start += shot.dir * travelled;
+            range -= travelled;
+            continue;
+        }
+        found = true;
+        break;
+    }
+    glm::vec3 end = found ? hit.point : shot.from + shot.dir * shot.weapon.range;
+    // Tyres are not physics bodies (wheels are rays): test them by hand, in front of whatever
+    // else the bullet would reach.
+    for (auto& c : cars_) {
+        float t = 1.0f;
+        int   w = c->RayWheel(start, end, &t);
+        if (w < 0) continue;
+        end = start + (end - start) * t;
+        WheelState& ws = c->vehicle.Wheel(w);
+        ws.burst       = true;
+        ws.radiusScale = 0.86f;
+        events_.push_back({SimEvent::Shot, shot.from, end, shot.dir, shot.shooter, 0.0f});
+        events_.push_back({SimEvent::Impact, end, end + kUp, kUp, -1, static_cast<float>(BodyKind::Vehicle)});
+        return;
+    }
+    events_.push_back({SimEvent::Shot, shot.from, end, shot.dir, shot.shooter, 0.0f});
+    if (!found) return;
+    events_.push_back({SimEvent::Impact, hit.point, hit.point + hit.normal, hit.normal, -1, static_cast<float>(hit.tag.kind)});
+    if (hit.tag.kind == BodyKind::Prop || hit.tag.kind == BodyKind::VehiclePart) {
+        physics_->ApplyImpulse(hit.body, shot.dir * shot.weapon.impulse, hit.point);
+    } else if (hit.tag.kind == BodyKind::Vehicle && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(cars_.size())) {
+        cars_[static_cast<size_t>(hit.tag.owner)]->OnBullet(hit.point, shot.dir);
+        physics_->ApplyImpulse(hit.body, shot.dir * shot.weapon.impulse, hit.point);
+    } else if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(characters_.size())) {
+        HitInfo h;
+        h.part    = hit.tag.part;
+        h.point   = hit.point;
+        h.dir     = shot.dir;
+        h.impulse = shot.weapon.impulse;
+        // A bullet in the head kills; in a limb it hurts less than in the trunk.
+        h.damage  = shot.weapon.damage * (hit.tag.part == Ragdoll::Head ? 5.0f : (Ragdoll::IsArm(hit.tag.part) || Ragdoll::IsLeg(hit.tag.part)) ? 0.7f : 1.0f);
+        h.bullet  = true;
+        characters_[hit.tag.owner]->OnHit(h);
+        events_.push_back({SimEvent::Hit, hit.point, hit.point, shot.dir, hit.tag.owner, h.damage});
+        if (hit.tag.owner > 0) brains_[hit.tag.owner - 1].alarm = 5.0f;
+    }
+}
+
+void Simulation::ProcessContacts() {
+    for (const auto& e : physics_->Contacts()) {
+        BodyTag ta = physics_->Tag(e.bodyA), tb = physics_->Tag(e.bodyB);
+        int     propBody = -1, charId = -1, propIndex = -1;
+        // A character is hit on its capsule or on one of its body volumes, whichever the object
+        // reaches first (arms held away from the body are outside the capsule).
+        auto person = [](const BodyTag& t) { return t.kind == BodyKind::Character || t.kind == BodyKind::RagdollBone; };
+        if (ta.kind == BodyKind::Prop && person(tb)) {
+            propBody  = e.bodyA;
+            propIndex = ta.owner;
+            charId    = tb.owner;
+        } else if (tb.kind == BodyKind::Prop && person(ta)) {
+            propBody  = e.bodyB;
+            propIndex = tb.owner;
+            charId    = ta.owner;
+        } else {
+            continue;
+        }
+        if (propIndex < 0 || propIndex >= static_cast<int>(props_.size()) || charId < 0 || charId >= static_cast<int>(characters_.size())) continue;
+        const Prop& prop = props_[propIndex];
+        if (prop.heldBy >= 0 || propHitCooldown_[propIndex] > 0.0f) continue;
+        // Only something that was flying at the character counts as a hit; a crate the
+        // character walked into does not.
+        glm::vec3  v     = propPrevVel_[propIndex];
+        Character& c     = *characters_[charId];
+        glm::vec3  toChr = c.ChestWorld() - physics_->GetPose(propBody).pos;
+        float      speed = glm::length(v);
+        if (speed < 2.5f || glm::dot(v, toChr) <= 0.0f) continue;
+        HitInfo h;
+        h.point   = e.point;
+        h.dir     = v / speed;
+        h.impulse = prop.def.mass * speed;
+        h.damage  = h.impulse * 0.45f * prop.def.harm;
+        h.bullet  = false;
+        h.physical = c.GetRagdoll().Simulated();  // a physical body has already taken the blow
+        // Which part of the body is closest to the contact?
+        float best = 1e9f;
+        const auto& parts = c.GetRagdoll().Parts();
+        for (int i = 0; i < static_cast<int>(parts.size()); ++i) {
+            float d = glm::distance(c.GetRagdoll().PartPose(i).pos, e.point);
+            if (d < best) {
+                best   = d;
+                h.part = i;
+            }
+        }
+        c.OnHit(h);
+        propHitCooldown_[propIndex] = 0.4f;
+        events_.push_back({SimEvent::Thump, e.point, e.point, h.dir, charId, h.impulse});
+        if (charId > 0) brains_[charId - 1].alarm = 5.0f;
+    }
+}
+
+// Objects in flight are also swept along the stretch they covered this step. A light, fast thing
+// can be stopped at a character's capsule, or cross a thin limb, without the solver ever
+// reporting the contact that matters: who was hit, where, and how hard.
+void Simulation::ProcessFlying(float dt) {
+    for (size_t i = 0; i < props_.size(); ++i) {
+        const Prop& prop = props_[i];
+        glm::vec3   v    = propPrevVel_[i];
+        float       speed = glm::length(v);
+        if (prop.heldBy >= 0 || prop.body < 0 || propHitCooldown_[i] > 0.0f || speed < 2.0f) continue;
+        glm::vec3 at     = physics_->GetPose(prop.body).pos;
+        float     radius = std::clamp(prop.def.shape.type == ShapeDesc::Sphere ? prop.def.shape.radius : std::min({prop.def.shape.half.x, prop.def.shape.half.y, prop.def.shape.half.z}), 0.03f, 0.2f);
+        RayHit    hit;
+        // Two steps ahead: a body that is to take the blow physically has to be physical when it lands.
+        // A standing character is wrapped in its capsule, which a thing aimed at the body meets first.
+        // The sweep starts from the middle of the thing: a long one (a plank, the test ram) reaches
+        // the body with its end, so the sweep goes that much further.
+        float reach = 0.0f;
+        if (prop.def.shape.type == ShapeDesc::Box) {
+            glm::vec3 local = glm::abs(glm::conjugate(physics_->GetPose(prop.body).rot) * (v / speed));
+            reach           = std::max(glm::dot(local, prop.def.shape.half) - radius, 0.0f);
+        }
+        if (!physics_->SweepSphere(at - v * dt, at + v * (2.0f * dt + reach / speed), radius, hit, Layer::Ragdoll | Layer::Character, prop.body)) continue;
+        if ((hit.tag.kind != BodyKind::RagdollBone && hit.tag.kind != BodyKind::Character) || hit.tag.owner < 0 ||
+            hit.tag.owner >= static_cast<int>(characters_.size()))
+            continue;
+        if (hit.tag.kind == BodyKind::Character) {
+            // The part of the body nearest to where it lands.
+            const Ragdoll& rd   = characters_[static_cast<size_t>(hit.tag.owner)]->GetRagdoll();
+            float          best = 1e9f;
+            for (int j = 0; j < Ragdoll::PartCount; ++j) {
+                float d = glm::distance(rd.PartPose(j).pos, hit.point);
+                if (d < best) best = d, hit.tag.part = j;
+            }
+        }
+        // Its own thrower's arm, while it is still clearing the body.
+        if (prop.noCollideTimer > 0.0f && prop.ignoreBody == characters_[static_cast<size_t>(hit.tag.owner)]->Mover().BodyId()) continue;
+        Character& c = *characters_[static_cast<size_t>(hit.tag.owner)];
+        HitInfo    h;
+        h.point   = hit.point;
+        h.dir     = v / speed;
+        h.impulse = prop.def.mass * speed;
+        h.damage  = h.impulse * 0.45f * prop.def.harm;
+        h.bullet  = false;
+        h.part    = hit.tag.part;
+        h.physical = true;  // it lands on the body itself in a moment
+        c.OnHit(h);
+        propHitCooldown_[i] = 0.4f;
+        events_.push_back({SimEvent::Thump, hit.point, hit.point, h.dir, hit.tag.owner, h.impulse});
+        if (hit.tag.owner > 0) brains_[static_cast<size_t>(hit.tag.owner - 1)].alarm = 5.0f;
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+CharacterInput Simulation::NpcInput(int index, float dt) {
+    Character&     c = *characters_[index + 1];
+    NpcBrain&      b = brains_[index];
+    CharacterInput in;
+    in.aimDir   = c.Forward();
+    in.aimPoint = c.HeadWorld() + c.Forward() * 10.0f;
+    b.alarm     = std::max(0.0f, b.alarm - dt);
+
+    Character& player   = Player();
+    glm::vec3  toPlayer = player.HeadWorld() - c.HeadWorld();
+    if (glm::length(toPlayer) < (b.alarm > 0.0f ? 30.0f : 6.5f)) {
+        in.hasLookPoint = true;
+        in.lookPoint    = player.HeadWorld();
+    }
+    if (!c.Alive() || c.State() != BodyState::Locomotion || b.alarm > 0.0f) return in;
+
+    auto walkTo = [&](const glm::vec3& target, float stopAt) {
+        glm::vec3 d = Flatten(target - c.Position());
+        if (glm::length(d) <= stopAt) return true;
+        in.move = glm::normalize(d);
+        in.walk = true;
+        return false;
+    };
+    if (b.behaviour == NpcBehaviour::Patrol && !b.waypoints.empty()) {
+        if (b.wait > 0.0f) {
+            b.wait -= dt;
+        } else if (walkTo(b.waypoints[b.next], 0.35f)) {
+            b.wait = 1.6f;
+            b.next = (b.next + 1) % static_cast<int>(b.waypoints.size());
+        }
+    } else {
+        // Stand at the post; walk back to it after being shoved or knocked down.
+        walkTo(b.home, 0.5f);
+    }
+    return in;
+}
+
+// ------------------------------------------------------------------------------------------
+void Simulation::Step(const PlayerControls& controls, float dt) {
+    events_.clear();
+    time_ += dt;
+    Character& player = Player();
+
+    CameraTarget ct;
+    ct.feet        = player.Position();
+    ct.aiming      = controls.aim && player.Equipped() != WeaponKind::None && player.TwoHandItem() < 0;
+    ct.crouched    = player.Crouched();
+    ct.sprinting   = controls.sprint && glm::length(Flatten(player.Velocity())) > 4.2f;
+    ct.recoilPitch = player.RecoilPitch();
+    ct.ignoreBody  = player.Mover().BodyId();
+    if (player.State() == BodyState::Ragdoll || player.State() == BodyState::Dead) {
+        ct.feet = player.GetRagdoll().BoneWorld(Ragdoll::Pelvis).pos - kUp * 0.9f;
+    }
+    if (Car* car = PlayerCar()) {
+        // In a car the camera follows the car, not the person getting comfortable in it.
+        Xform o          = car->vehicle.Origin();
+        float in         = player.VehiclePhase() == CarPhase::Seated || player.VehiclePhase() == CarPhase::ShutIn ? 1.0f : 0.0f;
+        ct.vehicle       = in > 0.0f;
+        ct.vehicleYaw    = YawOfQuat(o.rot);
+        ct.vehicleSpeed  = car->vehicle.Telemetry().speed;
+        ct.vehicleLength = car->model->boundsMax.z - car->model->boundsMin.z;
+        if (ct.vehicle) {
+            ct.feet       = o.pos;
+            ct.aiming     = false;
+            ct.ignoreBody = car->vehicle.Body();
+        }
+    }
+    camera_.Update(ct, controls.lookYaw, controls.lookPitch, *physics_, dt);
+
+    // What the crosshair is on: a ray from the camera, starting past the player.
+    glm::vec3 dir  = camera_.Forward();
+    glm::vec3 from = camera_.Position() + dir * (camera_.Distance() * 0.9f);
+    aimPoint_      = camera_.Position() + dir * 90.0f;
+    {
+        glm::vec3 start = from;
+        RayHit    hit;
+        for (int i = 0; i < 5; ++i) {
+            if (!physics_->Raycast(start, aimPoint_, hit, kBulletMask)) break;
+            if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner == 0) {
+                start = hit.point + dir * 0.06f;
+                continue;
+            }
+            aimPoint_ = hit.point;
+            break;
+        }
+    }
+
+    CharacterInput in;
+    glm::vec3      move = camera_.FlatForward() * controls.move.y + camera_.FlatRight() * controls.move.x;
+    if (glm::length(move) > 1.0f) move = glm::normalize(move);
+    in.move      = move;
+    in.sprint    = controls.sprint;
+    in.walk      = controls.walk;
+    in.crouch    = controls.crouch;
+    in.aim       = controls.aim;
+    in.fire      = controls.fire;
+    in.jump      = controls.jump;
+    in.interact  = controls.interact;
+    in.drop      = controls.drop;
+    in.throwItem = controls.throwItem;
+    in.roll      = controls.roll;
+    in.reload    = controls.reload;
+    in.equip     = controls.equip;
+    in.vehicle   = controls.vehicle;
+    in.aimDir    = dir;
+    in.aimPoint  = aimPoint_;
+    pickCandidate_ = player.PickupCandidate();
+    if (pickCandidate_ >= 0) {
+        in.hasLookPoint = true;
+        in.lookPoint    = physics_->GetPose(props_[pickCandidate_].body).pos;
+    } else {
+        // Glance at people nearby.
+        float best = 5.0f;
+        for (size_t i = 1; i < characters_.size(); ++i) {
+            glm::vec3 d = characters_[i]->HeadWorld() - player.HeadWorld();
+            if (glm::length(d) < best && glm::dot(Flatten(d), player.Forward()) > 0.0f) {
+                best            = glm::length(d);
+                in.hasLookPoint = true;
+                in.lookPoint    = characters_[i]->HeadWorld();
+            }
+        }
+    }
+    if (controls.ragdoll) player.ForceRagdoll(-player.Forward() * 150.0f + kUp * 40.0f);
+    player.Update(in, dt);
+    for (size_t i = 0; i + 1 < characters_.size(); ++i) characters_[i + 1]->Update(NpcInput(static_cast<int>(i), dt), dt);
+
+    // Whoever is at a wheel drives. The stick is in camera space on foot; in a car it is the
+    // pedals and the wheel.
+    if (player.Driving()) {
+        DriveInput d;
+        d.forward   = controls.throttle > 0.0f ? controls.throttle : std::max(controls.move.y, 0.0f);
+        d.backward  = controls.brake > 0.0f ? controls.brake : std::max(-controls.move.y, 0.0f);
+        d.steer     = controls.steer != 0.0f ? controls.steer : -controls.move.x;
+        d.handbrake = controls.handbrake ? 1.0f : 0.0f;
+        cars_[static_cast<size_t>(player.CarIndex())]->vehicle.SetInput(d);
+    }
+    for (auto& c : cars_) c->Update(dt, time_);
+
+    for (size_t i = 0; i < props_.size(); ++i) {
+        propPrevVel_[i]     = physics_->LinearVelocity(props_[i].body);
+        propHitCooldown_[i] = std::max(0.0f, propHitCooldown_[i] - dt);
+    }
+    physics_->Step(dt);
+    // The cars have moved: whoever rides in one moves with it, not a tick behind.
+    for (auto& c : characters_) c->FollowCar();
+    if (!cars_.empty()) {
+        std::vector<Car*> list;
+        for (auto& c : cars_) list.push_back(c.get());
+        DispatchCarImpacts(*physics_, list.data(), static_cast<int>(list.size()), time_);
+        for (size_t i = 0; i < cars_.size(); ++i) {
+            const auto& crashes = cars_[i]->crashes;
+            if (!crashes.empty() && crashes.back().time >= time_ - 1e-6) {
+                const CrashRecord& cr = crashes.back();
+                events_.push_back({SimEvent::Crash, cars_[i]->vehicle.ToWorld(cr.point), glm::vec3(0.0f), kUp, static_cast<int>(i), cr.speed});
+                // The people inside feel it too.
+                float hurt = std::max(0.0f, cr.speed - 9.0f) * 0.5f;
+                for (int seat = 0; seat < cars_[i]->SeatCount() && hurt > 0.0f; ++seat) {
+                    int who = cars_[i]->occupant[seat];
+                    if (who < 0) continue;
+                    HitInfo h;
+                    h.damage = hurt;
+                    h.dir    = -(cars_[i]->vehicle.Origin().rot * kFwd);
+                    characters_[static_cast<size_t>(who)]->OnHit(h);
+                }
+            }
+        }
+        ProcessRunOver(dt);
+    }
+    // An object landing on a limb can launch it; keep ragdolls within what a body can do.
+    for (auto& c : characters_) c->GetRagdoll().ClampSpeeds(14.0f, 22.0f);
+    ProcessContacts();
+    ProcessFlying(dt);
+
+    // A thrown or dropped prop collides with characters again once it has left the hand.
+    for (auto& p : props_) {
+        if (p.noCollideTimer > 0.0f) {
+            p.noCollideTimer -= dt;
+            if (p.noCollideTimer <= 0.0f && p.ignoreBody >= 0) {
+                physics_->IgnorePair(p.body, p.ignoreBody, false);
+                p.ignoreBody = -1;
+                for (int b : p.ignoreMore) physics_->IgnorePair(p.body, b, false);
+                p.ignoreMore.clear();
+            }
+        }
+    }
+    if (audit) audit->Sample(*this, dt);
+}
+
+// A moving car and a person on foot: the capsule is kinematic and would stop a car dead, so cars
+// do not collide with it. Being hit is decided here, and then the rag doll, which the car does
+// collide with, takes over.
+void Simulation::ProcessRunOver(float dt) {
+    (void)dt;
+    for (auto& carPtr : cars_) {
+        Car&      car = *carPtr;
+        glm::vec3 v   = car.vehicle.Velocity();
+        if (glm::length(v) < 1.3f) continue;
+        const glm::vec3 lo = car.model->boundsMin, hi = car.model->boundsMax;
+        for (auto& chPtr : characters_) {
+            Character& ch = *chPtr;
+            if (ch.InVehicle() || ch.State() == BodyState::Ragdoll || ch.State() == BodyState::Dead) continue;
+            const float r = 0.30f;
+            glm::vec3   p = car.vehicle.ToCar(ch.Position() + kUp * 0.9f);
+            // Mirrors do not knock people over: use the body's width.
+            float halfW = std::min(hi.x, std::abs(car.model->wheelCentre[0].x) + 0.18f);
+            if (std::abs(p.x) > halfW + r || p.z < lo.z - r || p.z > hi.z + r || p.y < -0.3f || p.y > hi.y + 0.9f) continue;
+            glm::vec3 at      = ch.Position() + kUp * 0.9f;
+            glm::vec3 pointV  = car.vehicle.PointVelocity(at);
+            glm::vec3 rel     = pointV - ch.Velocity();
+            glm::vec3 away    = SafeNormalize(Flatten(at - car.vehicle.BodyPose().pos), kFwd);
+            float     closing = glm::dot(rel, away);
+            if (closing < 1.0f) continue;
+            const float mass = 75.0f;
+            ch.SetHealth(ch.Health() - std::max(0.0f, closing - 3.0f) * 9.0f);
+            // Low cars scoop people onto the bonnet, tall ones knock them down the road.
+            float lift = Saturate(1.3f - (hi.y - 0.4f)) * 0.5f + 0.25f;
+            ch.ForceRagdoll((Flatten(pointV) * 0.75f + kUp * (std::min(closing, 9.0f) * lift)) * mass);
+            physics_->ApplyImpulse(car.vehicle.Body(), -SafeNormalize(v, kFwd) * (mass * closing * 0.45f), at);
+            events_.push_back({SimEvent::Hit, at, at, SafeNormalize(v, kFwd), ch.Id(), closing});
+            if (ch.Id() > 0 && ch.Id() - 1 < static_cast<int>(brains_.size())) brains_[static_cast<size_t>(ch.Id() - 1)].alarm = 6.0f;
+        }
+    }
+}
+
+}  // namespace loco

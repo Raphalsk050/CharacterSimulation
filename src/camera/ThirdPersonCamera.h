@@ -1,0 +1,66 @@
+#pragma once
+/**
+ * ThirdPersonCamera - Over-the-shoulder orbit camera.
+ *
+ * Follows a pivot above the character with a little lag, keeps the character off-centre so the
+ * crosshair is clear, pulls in when something is between it and the pivot, tightens up while
+ * aiming and kicks with recoil. Pure math + physics queries: usable headless.
+ */
+
+#include "physics/PhysicsWorld.h"
+
+namespace loco {
+
+struct CameraTuning {
+    float distance = 3.4f, aimDistance = 1.75f, crouchDistance = 3.0f;
+    float shoulder = 0.48f, aimShoulder = 0.55f;  // sideways offset to the character's right
+    float pivotHeight = 1.50f, crouchPivotHeight = 1.05f, aimPivotHeight = 1.56f;
+    float fov = 62.0f, aimFov = 46.0f, sprintFov = 68.0f;
+    float followHalflife = 0.07f, zoomHalflife = 0.10f;
+    float minPitch = -1.25f, maxPitch = 1.30f;
+    float probeRadius = 0.16f;
+    // Driving: further back, no shoulder offset, wider the faster the car goes, and the view
+    // swings round behind the car when the mouse is left alone.
+    float carDistance = 5.4f, carPivotHeight = 1.35f, carFov = 64.0f, carSpeedFov = 12.0f, carAlignDelay = 1.1f, carAlignRate = 2.2f;
+};
+
+struct CameraTarget {
+    glm::vec3 feet{0.0f};
+    bool      aiming = false, crouched = false, sprinting = false;
+    float     recoilPitch = 0.0f;
+    int       ignoreBody  = -1;
+    // In a car
+    bool  vehicle = false;
+    float vehicleYaw = 0.0f, vehicleSpeed = 0.0f, vehicleLength = 4.4f;  // heading, signed forward speed, size
+};
+
+class ThirdPersonCamera {
+   public:
+    CameraTuning tuning;
+
+    void Reset(const glm::vec3& feet, float yaw);
+    // yawDelta > 0 turns left, pitchDelta > 0 looks up (radians).
+    void Update(const CameraTarget& target, float yawDelta, float pitchDelta, const PhysicsWorld& world, float dt);
+
+    const glm::vec3& Position() const { return position_; }
+    glm::vec3        Forward() const;      // view direction including recoil
+    glm::vec3        FlatForward() const { return DirFromYaw(yaw_); }
+    glm::vec3        FlatRight() const { return glm::cross(DirFromYaw(yaw_), kUp); }
+    float            Yaw() const { return yaw_; }
+    float            Pitch() const { return pitch_; }
+    float            Fov() const { return fov_; }
+    float            Distance() const { return currentDistance_; }
+    const glm::vec3& Pivot() const { return pivot_; }
+    void             SetAngles(float yaw, float pitch) {
+        yaw_   = yaw;
+        pitch_ = pitch;
+    }
+
+   private:
+    float     yaw_ = 0.0f, pitch_ = -0.12f, recoil_ = 0.0f, idleLook_ = 0.0f;
+    float     currentDistance_ = 3.4f, distanceVel_ = 0.0f, fov_ = 62.0f, fovVel_ = 0.0f;
+    float     shoulder_ = 0.48f, shoulderVel_ = 0.0f, height_ = 1.5f, heightVel_ = 0.0f;
+    glm::vec3 pivot_{0.0f}, pivotVel_{0.0f}, position_{0.0f, 2.0f, -3.0f};
+};
+
+}  // namespace loco

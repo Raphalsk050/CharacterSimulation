@@ -1,0 +1,193 @@
+#include "physics/CharacterMover.h"
+
+namespace loco {
+
+namespace {
+constexpr float kSkin      = 0.015f;
+constexpr int   kWorldMask = Layer::Static | Layer::Walkway | Layer::Prop | Layer::Vehicle;
+constexpr int   kSolidMask = Layer::Static | Layer::Walkway | Layer::Vehicle;
+}  // namespace
+
+float CharacterMover::CapsuleSegment() const {
+    float h = CurrentHeight() - cfg_.stepHeight;
+    return std::max(h - 2.0f * cfg_.radius, 0.02f);
+}
+
+glm::vec3 CharacterMover::CapsuleCentre(const glm::vec3& feet) const {
+    float h = CurrentHeight() - cfg_.stepHeight;
+    return feet + kUp * (cfg_.stepHeight + std::max(h, 2.0f * cfg_.radius + 0.02f) * 0.5f);
+}
+
+void CharacterMover::Init(PhysicsWorld* world, const MoverConfig& config, const glm::vec3& feet, int ownerId) {
+    world_ = world;
+    cfg_   = config;
+    feet_  = feet;
+    owner_ = ownerId;
+    ShapeDesc shape;
+    shape.type   = ShapeDesc::Capsule;
+    shape.radius = cfg_.radius;
+    shape.height = CapsuleSegment();
+    BodyTag tag{BodyKind::Character, ownerId, -1};
+    // Kinematic body so that props collide with the character; the mover itself uses sweeps.
+    body_ = world_->AddBody(shape, {CapsuleCentre(feet_), kQuatIdentity}, 1.0f, Layer::Character, Layer::Prop, tag, 0.3f, 0.0f);
+    world_->SetKinematic(body_, true);
+}
+
+void CharacterMover::Shutdown() {
+    if (world_ && body_ >= 0) world_->RemoveBody(body_);
+    body_ = -1;
+}
+
+void CharacterMover::SyncBody() {
+    if (body_ >= 0) world_->MoveKinematic(body_, {CapsuleCentre(feet_), kQuatIdentity});
+}
+
+void CharacterMover::SetEnabled(bool enabled) {
+    if (enabled_ == enabled) return;
+    enabled_ = enabled;
+    if (body_ >= 0) world_->SetLayer(body_, enabled ? Layer::Character : Layer::Held, enabled ? Layer::Prop : 0);
+}
+
+void CharacterMover::Teleport(const glm::vec3& feet) {
+    feet_     = feet;
+    velocity_ = glm::vec3(0.0f);
+    vy_       = 0.0f;
+    grounded_ = true;
+    airTime_  = 0.0f;
+    if (body_ >= 0) world_->SetPose(body_, {CapsuleCentre(feet_), kQuatIdentity});
+}
+
+void CharacterMover::Jump(float height) {
+    if (!grounded_) return;
+    vy_        = std::sqrt(2.0f * -cfg_.gravity * height);
+    grounded_  = false;
+    jumpGrace_ = 0.15f;
+}
+
+void CharacterMover::SetCrouched(bool crouched) {
+    if (crouched == crouched_) return;
+    if (!crouched && !CanStand()) return;
+    crouched_ = crouched;
+}
+
+bool CharacterMover::CanStand() const {
+    if (!crouched_) return true;
+    RayHit    hit;
+    glm::vec3 from = feet_ + kUp * (cfg_.crouchHeight - cfg_.radius);
+    glm::vec3 to   = feet_ + kUp * (cfg_.height - cfg_.radius);
+    return !world_->SweepSphere(from, to, cfg_.radius * 0.9f, hit, kSolidMask, body_);
+}
+
+void CharacterMover::Move(const glm::vec3& horizontalVelocity, float dt) {
+    justLanded_ = false;
+    if (!enabled_ || dt <= 0.0f) return;
+    const glm::vec3 start = feet_;
+    const float     seg   = CapsuleSegment();
+    const float     minNy = std::cos(Radians(cfg_.maxSlopeDeg));
+
+    // --- Horizontal: collide and slide -----------------------------------------------------
+    glm::vec3 remaining = Flatten(horizontalVelocity) * dt;
+    float     wanted    = glm::length(remaining);
+    glm::vec3 pos       = feet_;
+    for (int iter = 0; iter < 4 && glm::length(remaining) > 1e-5f; ++iter) {
+        RayHit    hit;
+        glm::vec3 from = CapsuleCentre(pos);
+        glm::vec3 dir  = glm::normalize(remaining);
+        float     len  = glm::length(remaining);
+        if (!world_->SweepCapsule(from, from + dir * (len + kSkin), cfg_.radius, seg, hit, kWorldMask, body_)) {
+            pos += remaining;
+            break;
+        }
+        float travel = std::max(hit.fraction * (len + kSkin) - kSkin, 0.0f);
+        pos += dir * travel;
+        // Shove dynamic props out of the way; they are not walls.
+        if (hit.tag.kind == BodyKind::Prop && world_->Mass(hit.body) > 0.0f) {
+            float m = world_->Mass(hit.body);
+            float k = std::min(1.0f, cfg_.mass / (m * 4.0f)) * cfg_.pushStrength;
+            world_->ApplyImpulse(hit.body, dir * (glm::length(Flatten(horizontalVelocity)) * m * 0.35f * k), hit.point);
+        }
+        glm::vec3 n = Flatten(hit.normal);
+        if (glm::length(n) < 1e-4f) break;
+        n         = glm::normalize(n);
+        remaining = dir * (len - travel);
+        remaining -= n * glm::dot(remaining, n);  // slide along the wall
+        if (glm::dot(remaining, Flatten(horizontalVelocity)) <= 0.0f) break;  // never slide backwards
+    }
+    blocked_ = wanted > 1e-5f ? 1.0f - Saturate(glm::length(Flatten(pos - feet_)) / wanted) : 0.0f;
+
+    // --- Vertical ----------------------------------------------------------------------------
+    jumpGrace_ = std::max(0.0f, jumpGrace_ - dt);
+    if (!grounded_) vy_ += cfg_.gravity * dt;
+    float probeR = cfg_.radius * 0.75f;
+    float rise   = std::max(vy_ * dt, 0.0f);
+    if (rise > 0.0f) {
+        // Head bump.
+        RayHit    hit;
+        glm::vec3 from = CapsuleCentre(pos);
+        if (world_->SweepCapsule(from, from + kUp * (rise + kSkin), cfg_.radius, seg, hit, kSolidMask, body_)) {
+            rise = std::max(hit.fraction * (rise + kSkin) - kSkin, 0.0f);
+            vy_  = 0.0f;
+        }
+        pos.y += rise;
+    }
+
+    // Ground probe: a sphere dropped from above the step height.
+    bool      wasGrounded = grounded_;
+    // In the air only the ground just under the feet counts (no snapping up onto ledges).
+    float     probeTop    = wasGrounded ? cfg_.stepHeight + probeR + 0.02f : probeR + 0.10f;
+    float     drop        = wasGrounded ? cfg_.stepHeight : std::max(-vy_ * dt, 0.0f) + 0.02f;
+    glm::vec3 from        = pos + kUp * probeTop;
+    glm::vec3 to          = pos - kUp * (drop - probeR);
+    RayHit    ground;
+    bool      found = false;
+    float     groundY = pos.y;
+    // A thing lying at the feet (a crate's edge, a bar that was thrown) can be the first hit and too
+    // steep to stand on: the floor under it still holds the character. Without the second look the
+    // capsule lost the ground, sank through the floor and "landed" again, several times a second.
+    for (int mask : {kWorldMask, kSolidMask}) {
+        if (found || jumpGrace_ > 0.0f || vy_ > 0.01f) break;
+        if (!world_->SweepSphere(from, to, probeR, ground, mask, body_)) continue;
+        glm::vec3 centre = glm::mix(from, to, ground.fraction);
+        glm::vec3 n      = ground.normal;
+        if (n.y >= minNy) {
+            // Height of the contact plane straight below the capsule axis.
+            float planeY = ground.point.y - (n.x * (centre.x - ground.point.x) + n.z * (centre.z - ground.point.z)) / std::max(n.y, 0.3f);
+            groundY      = planeY;
+            found        = true;
+            groundNormal_ = n;
+        } else if (mask == kSolidMask && ground.point.y <= pos.y + 0.05f) {
+            // Too steep to stand on: slide down along the slope.
+            glm::vec3 downhill = Flatten(n);
+            if (glm::length(downhill) > 1e-4f) pos += glm::normalize(downhill) * (3.0f * dt);
+        }
+    }
+
+    if (found) {
+        if (!wasGrounded) {
+            landingSpeed_ = -vy_;
+            justLanded_   = true;
+            pos.y         = groundY;
+        } else {
+            // Follow the ground at a limited rate so steps turn into short ramps.
+            float hs      = glm::length(Flatten(pos - start)) / dt;
+            float maxRate = 1.6f + hs * 0.9f;
+            float delta   = groundY - pos.y;
+            pos.y += std::clamp(delta, -maxRate * dt * 1.5f, maxRate * dt);
+        }
+        grounded_ = true;
+        vy_       = 0.0f;
+        airTime_  = 0.0f;
+    } else {
+        if (wasGrounded && vy_ <= 0.0f) vy_ = 0.0f;  // walked off a ledge
+        grounded_ = false;
+        if (rise <= 0.0f) pos.y += vy_ * dt;
+        airTime_ += dt;
+        groundNormal_ = kUp;
+    }
+
+    feet_     = pos;
+    velocity_ = (feet_ - start) / dt;
+    SyncBody();
+}
+
+}  // namespace loco

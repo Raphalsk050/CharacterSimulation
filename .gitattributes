@@ -1,0 +1,14 @@
+# Text is stored with LF and checked out with the platform's line ending
+* text=auto
+*.ps1 text eol=crlf
+*.sh  text eol=lf
+
+# Binary
+*.fbx binary
+*.FBX binary
+*.glb binary
+*.bin binary
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.hdr binary

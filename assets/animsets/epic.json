@@ -1,0 +1,59 @@
+// Animation set built on Epic's UEFN mannequin motion (assets/packs/uefn, licence in
+// EULA_Animation_Assets.txt there) for standing, moving and jumping. The slots that set has no
+// clip for (weapons, sitting, hits, getting up...) keep the default set's.
+// Try it without switching: LOCO_ANIMSET=animsets/epic.json, or scripts\run.ps1 -AnimSet animsets/epic.json
+{
+  "model": "packs/ual1/UAL1_Standard_RM.glb",
+  "height": 1.80,
+  "clips": {
+    "idle":        { "file": "packs/uefn/M_Relaxed_Stand_Idle_Loop.FBX" },
+
+    "walk_f":      { "file": "packs/uefn/M_Neutral_Walk_Loop_F.FBX" },
+    "walk_b":      { "file": "packs/uefn/M_Neutral_Walk_Loop_B.FBX", "convert": "position" },
+    "walk_l":      { "file": "packs/uefn/M_Neutral_Walk_Loop_LL.FBX" },
+    "walk_r":      { "file": "packs/uefn/M_Neutral_Walk_Loop_RR.FBX" },
+    "jog_f":       { "file": "packs/uefn/M_Relaxed_Run_Loop_F.FBX" },
+    "run_b":       { "file": "packs/uefn/M_Neutral_Run_Loop_B.FBX", "convert": "position" },
+    "run_l":       { "file": "packs/uefn/M_Neutral_Run_Loop_LL.FBX" },
+    "run_r":       { "file": "packs/uefn/M_Neutral_Run_Loop_RR.FBX" },
+    "sprint_f":    { "file": "packs/uefn/M_Neutral_Sprint_Loop_F.FBX" },
+
+    "crouch_idle": { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Idle_Loop" },
+    "crouch_f":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Fwd_Loop" },
+
+    "jump_start":  { "file": "packs/uefn/M_Neutral_Jump_F_Start_Stand_Lfoot.FBX", "loop": false, "root": "none" },
+    "jump_loop":   { "file": "packs/uefn/M_Neutral_Jump_Loop_Fall.FBX", "root": "none" },
+    "jump_land":   { "file": "packs/uefn/M_Neutral_Jump_F_Land_Stand_Light_Lfoot.FBX", "loop": false, "root": "none", "trimStart": 0.5 },
+    "roll":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Roll", "loop": false },
+    "climb_1m":    { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "ClimbUp_1m", "loop": false },
+
+    "pistol_idle":     { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Idle_Loop", "root": "none" },
+    "pistol_aim":      { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Aim_Neutral", "root": "none" },
+    "pistol_aim_up":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Aim_Up", "root": "none" },
+    "pistol_aim_down": { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Aim_Down", "root": "none" },
+    "pistol_shoot":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Shoot", "loop": false, "root": "none" },
+    "pistol_reload":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Pistol_Reload", "loop": false, "root": "none" },
+
+    "rifle_aim":   { "file": "characters/ybot/animations/YBot_Rifle_Aiming_Idle.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "root": "none" },
+    "rifle_lower": { "file": "characters/ybot/animations/YBot_Rifle_Aim_To_Down.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "loop": false, "root": "none" },
+    "rifle_run":   { "file": "characters/ybot/animations/YBot_Rifle_Run.fbx", "sourceRig": "characters/ybot/Y_Bot.fbx", "root": "none" },
+
+    "carry":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Walk_Carry_Loop" },
+    "throw":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "OverhandThrow", "loop": false, "root": "none" },
+    "pickup_table":{ "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "PickUp_Table", "loop": false, "root": "none" },
+    "interact":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Interact", "loop": false, "root": "none" },
+    "drive":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Driving_Loop", "root": "none" },
+    "sit_idle":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Idle_Loop", "root": "none" },
+    "sit_enter":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Enter", "loop": false, "root": "none" },
+    "sit_exit":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Sitting_Exit", "loop": false, "root": "none" },
+
+    "hit_chest":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Chest", "loop": false, "root": "none" },
+    "hit_head":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Head", "loop": false, "root": "none" },
+    "knockback":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Hit_Knockback", "loop": false },
+    "getup":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "LayToIdle", "loop": false },
+    "death":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Death01", "loop": false },
+    "talk":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Idle_Talking_Loop" },
+    "phone":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_TalkingPhone_Loop" },
+    "fold_arms":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_FoldArms_Loop" }
+  }
+}

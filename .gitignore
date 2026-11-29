@@ -1,0 +1,22 @@
+# Build output goes to C:\dev\_build\gta-loco (scripts/build.ps1); in-tree builds, just in case
+/build/
+/out/
+CMakeUserPresets.json
+
+# Editors and tools
+.vs/
+.vscode/
+.idea/
+*.user
+__pycache__/
+*.pyc
+
+# Videos: large, and remade by the tour (scripts\run.ps1 -Tour -Record)
+/videos/
+/docs/video/
+
+# Third-party assets whose licences do not allow putting the files in a repository
+# (see "Repositório" in the README for what each one is and where it comes from)
+/assets/packs/
+/assets/characters/
+/assets/vehicles/*/car.bin

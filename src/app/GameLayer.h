@@ -1,0 +1,151 @@
+#pragma once
+/**
+ * GameLayer - The playable app: reads input, steps the Simulation, syncs the renderer, draws the
+ * HUD and the debug tools.
+ *
+ * Environment variables (all optional), for running without a person at the keyboard:
+ *   LOCO_QUIT_AT=<s>        close after <s> seconds
+ *   LOCO_DEMO=1             the player runs a scripted tour of the level
+ *   LOCO_DEMO=2             pose showcase: pistol, rifle, carrying, crouch, ragdoll, one after the other
+ *   LOCO_DEMO=3             gallery: one pose per stage, each saved to LOCO_CAPTURE, then quit
+ *   LOCO_CAMERA=front|side|front34   fixed inspection camera around the player
+ *   LOCO_STATS=1            print frame time and image statistics to stdout before closing
+ *   LOCO_CAPTURE=<dir>      save PNG screenshots into <dir> at LOCO_CAPTURE_TIMES=a,b,c (seconds)
+ *   LOCO_TELEPORT=<marker>  start at a level marker (track, slope10, stairs, pickup, range, pile ...)
+ *   LOCO_UI=0|1             debug panels closed/open at start
+ *   LOCO_TIMESCALE=<k>      global time multiplier
+ *   LOCO_TRACE=<file.csv>   one row per frame of play (timings, mouse, camera), for stutters
+ */
+
+#include "app/VideoRecorder.h"
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "app/RenderWorld.h"
+#include "engine/Camera.h"
+#include "engine/Layer.h"
+#include "engine/ecs/Scene.h"
+#include "sim/Simulation.h"
+
+namespace se {
+class ImGuiLayer;
+}
+
+namespace loco {
+
+class DebugUI;
+
+struct DevOptions {
+    float              quitAt = -1.0f, timeScale = 1.0f;
+    bool               demo = false, stats = false;
+    int                demoKind = 1;
+    std::string        camera;
+    int                ui = -1;
+    std::string        captureDir, teleport;
+    std::string        record;                 // LOCO_RECORD: .mp4 to write
+    int                recordFps = 30, recordHeight = 720, recordKbps = 2600;
+    int                tourFrom = 0, tourTo = 99;  // LOCO_TOUR=a-b: segments of the tour to play
+    std::vector<float> captureTimes;
+    static DevOptions  FromEnvironment();
+};
+
+struct DebugDrawFlags {
+    bool skeleton = false, feet = true, capsule = false, velocity = true, aim = true, ragdoll = false, labels = true, npcs = false, camera = false;
+};
+
+// Shared between the layer and the debug panels.
+struct GameState {
+    float          timeScale = 1.0f;
+    bool           paused = false, stepOnce = false, showUI = true, showHelp = true, mouseCaptured = true;
+    DebugDrawFlags draw;
+    float          frameMs = 0.0f, simMs = 0.0f, mouseSensitivity = 0.0022f;
+    bool           resetRequested = false;
+    // Clip preview (Animation Set panel)
+    const Clip*    previewClip = nullptr;
+    float          previewTime = 0.0f;
+    bool           previewPlaying = true;
+    std::string    previewSlot;
+};
+
+class GameLayer : public se::Layer {
+   public:
+    GameLayer();
+    ~GameLayer() override;
+
+    void OnAttach() override;
+    void OnDetach() override;
+    void OnUpdate(float ts) override;
+    void OnRender() override;
+    void OnImGuiRender() override;
+
+   private:
+    PlayerControls ReadControls(float dt);
+    PlayerControls DemoControls(float t);
+    PlayerControls ShowcaseControls(float t);
+    PlayerControls GalleryControls(float dt);
+    PlayerControls TourControls(float t);
+    bool           Pressed(int key) const { return keyDown_[key] && !keyPrev_[key]; }
+    bool           MousePressed(int b) const { return mouseDown_[b] && !mousePrev_[b]; }
+    void           DrawDebug();
+    void           DrawHud();
+    void           DrawUi();
+    void           HandleEvents();
+    void           RunDevHooks(float ts);
+    void           PrintStats();
+    void           SampleImage();
+
+    se::Scope<se::Scene>            scene_;
+    Simulation                      sim_;
+    RenderWorld                     render_;
+    Camera                          camera_;
+    std::unique_ptr<se::ImGuiLayer> ownImGui_;
+    std::unique_ptr<DebugUI>        ui_;
+    GameState                       state_;
+    DevOptions                      dev_;
+    bool                            ready_ = false, crouchToggle_ = false, walkToggle_ = false;
+    std::string                     error_;
+
+    bool keyDown_[512] = {}, keyPrev_[512] = {}, mouseDown_[3] = {}, mousePrev_[3] = {};
+    bool padPrev_[16] = {};
+
+    double             realTime_ = 0.0;
+    int                frames_ = 0;
+    size_t             nextCapture_ = 0;
+    int                screenshot_ = 0;
+    std::FILE*                            trace_ = nullptr;  // LOCO_TRACE
+    std::chrono::steady_clock::time_point traceFrame_{};
+    float                                 traceUpdateMs_ = 0.0f, traceSubmitMs_ = 0.0f;
+    glm::vec2                             traceMouse_{0.0f};
+    void                                  TraceFrame();
+    std::vector<float> frameTimes_;
+    std::vector<float> simTimes_;
+    std::vector<float> phaseTimes_[2];  // LOCO_SPIN: frame times with the camera still and swinging
+    bool               spinning_ = false;
+    struct ImageSample {
+        float time, mean, stddev, dark, bright, characterContrast;
+    };
+    std::vector<ImageSample> imageSamples_;
+    float                    nextImageSample_ = 2.0f;
+    float                    hitMarker_ = 0.0f;
+    int                      galleryStage_ = 0;
+    float                    galleryTime_  = 0.0f;
+    std::string              galleryShot_;
+    // Tour and recording.
+    VideoRecorder            recorder_;
+    std::vector<uint8_t>     recordPixels_;
+    bool                     recordFailed_ = false;
+    int                      recordTick_ = 0, tourSegment_ = -1;
+    float                    tourPrev_ = 0.0f;
+    int                      tourStarts_ = 0;      // climbs started before the current shot of the course
+    bool                     tourPressed_ = false; // its jump has been pressed
+    std::string              caption_;
+    // Tour: the shove being shown (an arrow in the world and a line under the caption).
+    glm::vec3                shoveFrom_{0.0f}, shoveTo_{0.0f};
+    float                    shoveUntil_ = -1.0f, arrowUntil_ = -1.0f;
+    std::string              shoveText_;
+};
+
+}  // namespace loco

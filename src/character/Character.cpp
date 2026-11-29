@@ -1,0 +1,936 @@
+// Character.cpp - lifecycle, intent, motion model, items/weapons and ragdoll state.
+#include "character/Character.h"
+
+namespace loco {
+
+const char* ToString(BodyState s) {
+    switch (s) {
+        case BodyState::Locomotion: return "Locomotion";
+        case BodyState::JumpStart: return "JumpStart";
+        case BodyState::Air: return "Air";
+        case BodyState::Land: return "Land";
+        case BodyState::Action: return "Action";
+        case BodyState::Ragdoll: return "Ragdoll";
+        case BodyState::GetUp: return "GetUp";
+        case BodyState::Dead: return "Dead";
+        case BodyState::Vehicle: return "Vehicle";
+    }
+    return "?";
+}
+
+const char* ToString(ActionKind a) {
+    switch (a) {
+        case ActionKind::None: return "None";
+        case ActionKind::Roll: return "Roll";
+        case ActionKind::Pickup: return "Pickup";
+        case ActionKind::Climb: return "Climb";
+        case ActionKind::Knockback: return "Knockback";
+        case ActionKind::Interact: return "Interact";
+        case ActionKind::Vault: return "Vault";
+    }
+    return "?";
+}
+
+bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const AnimSet* anims, const glm::vec3& feet, float yaw) {
+    MarkCut();
+    id_    = id;
+    host_  = host;
+    sk_    = sk;
+    anims_ = anims;
+    yaw_   = yaw;
+    health_ = tuning.maxHealth;
+    MoverConfig cfg;
+    cfg.height = sk->Height();
+    mover_.Init(&host->Physics(), cfg, feet, id);
+    {
+        // The elbows and knees of the body fold about the axes the clips fold them about.
+        std::vector<std::vector<Xform>> samples;
+        Pose                            p;
+        for (const auto& slot : anims->Slots()) {
+            if (!slot.clip) continue;
+            for (int f = 0; f <= 20; ++f) {
+                slot.clip->Sample(slot.clip->duration * static_cast<float>(f) / 20.0f, p, *sk);
+                samples.emplace_back();
+                ComputeGlobals(*sk, p, samples.back());
+            }
+        }
+        RagdollCalibration cal = Ragdoll::Calibrate(*sk, samples);
+        cal.hinges             = anims->HingesClean();
+        ragdoll_.Build(&host->Physics(), *sk, id, 78.0f, &cal);
+    }
+
+    pose_.SetBind(*sk);
+    prevPose_     = pose_;
+    prevPrevPose_ = pose_;
+    ComputeGlobals(*sk, pose_, globals_);
+    prevGlobals_ = globals_;
+    inertial_.Reset(sk->Count());
+    prevBoneVel_.assign(static_cast<size_t>(sk->Count()), glm::vec3(0.0f));
+
+    const auto& m = sk->Map();
+    maskUpper_    = MaskUpperBody(*sk);
+    maskFull_.assign(static_cast<size_t>(sk->Count()), 1.0f);
+    for (int s = 0; s < 2; ++s) {
+        maskArm_[s] = MaskArm(*sk, static_cast<Side>(s));
+        // Palm frame from the bind pose: Z along the fingers, Y towards the thumb side.
+        const Xform& hand = (*sk)[m.hand[s]].bindGlobal;
+        int          mid  = m.finger[s][2][0] >= 0 ? m.finger[s][2][0] : m.finger[s][1][0];
+        glm::vec3    F    = SafeNormalize(mid >= 0 ? (*sk)[mid].bindGlobal.pos - hand.pos : hand.pos - (*sk)[m.lowerArm[s]].bindGlobal.pos, kFwd);
+        int          th   = m.finger[s][0][0];
+        glm::vec3    Tt   = th >= 0 ? (*sk)[th].bindGlobal.pos - hand.pos : kFwd;
+        glm::vec3    T    = SafeNormalize(Tt - F * glm::dot(Tt, F), kFwd);
+        glm::vec3    N    = s == kLeft ? glm::cross(F, T) : glm::cross(T, F);  // out of the palm
+        glm::vec3    X    = glm::cross(T, F);
+        float        sc   = sk->Height() / 1.8f;
+        Xform        palm{hand.pos + F * (0.085f * sc) + N * (0.028f * sc), glm::normalize(glm::quat_cast(glm::mat3(X, T, F)))};
+        gripInHand_[s]      = hand.Inverse() * palm;
+        palmNormalLocal_[s] = glm::conjugate(palm.rot) * N;
+        fingerAxis_[s]      = glm::cross(F, N);
+    }
+    for (auto& q : weaponRotInHand_) q = gripInHand_[kRight].rot;
+    Rebind();
+    Teleport(feet, yaw);
+    return true;
+}
+
+void Character::Shutdown() {
+    ragdoll_.Destroy();
+    mover_.Shutdown();
+}
+
+void Character::MarkCut() {
+    static int counter = 0;
+    cut_ = ++counter;
+}
+
+void Character::Teleport(const glm::vec3& feet, float yaw) {
+    MarkCut();
+    followT_   = 0.0f;
+    matchGait_ = false;
+    if (travMove_ >= 0) {
+        CancelTraverse();
+        mover_.SetEnabled(true);
+        action_ = ActionKind::None;
+        SetState(BodyState::Locomotion);
+    }
+    if (state_ == BodyState::Vehicle) LeaveCar(false);
+    carPhase_ = CarPhase::None;
+    car_      = -1;
+    mover_.Teleport(feet);
+    yaw_    = yaw;
+    yawVel_ = 0.0f;
+    simVel_ = simAcc_ = glm::vec3(0.0f);
+    for (auto& f : foot_) f = FootState{};
+    pelvisOffset_ = pelvisVel_ = 0.0f;
+}
+
+int Character::Ammo() const {
+    int p = WeaponProp(equipped_);
+    return p >= 0 ? host_->Props()[p].ammo : 0;
+}
+
+bool Character::Holds(int prop) const {
+    return prop >= 0 && (prop == pistolProp_ || prop == rifleProp_ || prop == item_[0] || prop == item_[1] || prop == twoHand_);
+}
+
+void Character::SetState(BodyState s) {
+    if (state_ == s) return;
+    state_     = s;
+    stateTime_ = 0.0f;
+}
+
+void Character::StartAction(ActionKind kind, const Clip* clip, float halflife) {
+    if (!clip) return;
+    action_     = kind;
+    actionClip_ = clip;
+    actionTime_ = 0.0f;
+    actionRate_ = 1.0f;
+    SetState(BodyState::Action);
+    TransitionNow(halflife);
+}
+
+// --------------------------------------------------------------------------------------------
+// Items and weapons
+// --------------------------------------------------------------------------------------------
+int Character::FindPickup() const {
+    const auto& props = host_->Props();
+    glm::vec3   feet  = mover_.Feet();
+    glm::vec3   fwd   = Forward();
+    int         best  = -1;
+    float       bestScore = 1e9f;
+    for (int i = 0; i < static_cast<int>(props.size()); ++i) {
+        const Prop& p = props[i];
+        if (p.body < 0 || p.heldBy >= 0 || p.def.carry == CarryKind::None) continue;
+        if (p.def.carry == CarryKind::Weapon && WeaponProp(p.def.weapon.kind) >= 0) continue;
+        glm::vec3 pos = host_->Physics().GetPose(p.body).pos;
+        glm::vec3 d   = pos - feet;
+        float     h   = d.y;
+        float     dist = glm::length(Flatten(d));
+        if (dist > 1.35f || h < -0.3f || h > sk_->Height() * 0.95f) continue;
+        float facing = dist > 0.15f ? glm::dot(Flatten(d) / dist, fwd) : 1.0f;
+        if (facing < 0.2f) continue;
+        float score = dist + (1.0f - facing) * 0.8f;
+        if (score < bestScore) {
+            bestScore = score;
+            best      = i;
+        }
+    }
+    return best;
+}
+
+void Character::StartReach(int prop) {
+    const Prop& p = host_->Props()[prop];
+    reachProp_    = prop;
+    reachT_       = 0.0f;
+    reachGrabbed_ = false;
+    if (p.def.carry == CarryKind::OneHand) {
+        if (equipped_ != WeaponKind::None) reachHand_ = kLeft;
+        else reachHand_ = item_[kRight] < 0 ? kRight : kLeft;
+    } else {
+        reachHand_ = kRight;
+    }
+    glm::vec3 pos = host_->Physics().GetPose(p.body).Apply(p.def.grip);
+    float     h   = pos.y - mover_.Feet().y;
+    reachLow_     = Saturate((0.80f - h) / 0.65f);
+    reachPoint_   = pos;
+    reachDuration_ = 0.62f + 0.38f * reachLow_;
+    reachApproach_  = true;
+    reachApproachT_ = 0.0f;
+    reachHold_      = 0.0f;
+}
+
+void Character::GrabProp(int prop) {
+    Prop& p = host_->Props()[prop];
+    if (p.heldBy >= 0 || p.body < 0) return;
+    auto& phys = host_->Physics();
+    switch (p.def.carry) {
+        case CarryKind::Weapon:
+            if (p.def.weapon.kind == WeaponKind::Pistol) pistolProp_ = prop;
+            else rifleProp_ = prop;
+            if (p.ammo <= 0) p.ammo = p.def.weapon.magazine;
+            if (equipped_ == WeaponKind::None && twoHand_ < 0 && drawT_ < 0.0f) EquipNow(p.def.weapon.kind);
+            break;
+        case CarryKind::OneHand:
+            if (item_[reachHand_] >= 0) ReleaseProp(item_[reachHand_], Forward() * 0.4f, glm::vec3(0.0f));
+            item_[reachHand_] = prop;
+            break;
+        case CarryKind::TwoHand:
+            for (int s = 0; s < 2; ++s) {
+                if (item_[s] >= 0) ReleaseProp(item_[s], Forward() * 0.4f, glm::vec3(0.0f));
+            }
+            if (equipped_ != WeaponKind::None || drawT_ >= 0.0f) {
+                // Both hands are needed right now: the weapon goes straight to its holster.
+                int w = WeaponProp(equipped_);
+                if (w >= 0) {
+                    host_->Props()[w].attachFrom = phys.GetPose(host_->Props()[w].body);
+                    host_->Props()[w].attachT    = 0.0f;
+                }
+                EquipNow(WeaponKind::None);
+            }
+            twoHand_ = prop;
+            TransitionNow(0.14f);
+            break;
+        default: return;
+    }
+    p.heldBy     = id_;
+    p.attachFrom = phys.GetPose(p.body);
+    p.attachT    = 0.0f;
+    phys.SetKinematic(p.body, true);
+    phys.SetLayer(p.body, Layer::Held, 0);
+}
+
+void Character::ReleaseProp(int prop, const glm::vec3& velocity, const glm::vec3& spin) {
+    if (prop < 0) return;
+    Prop& p    = host_->Props()[prop];
+    auto& phys = host_->Physics();
+    if (p.heldBy != id_) return;
+    p.heldBy         = -1;
+    p.noCollideTimer = 0.4f;   // the thrower's own capsule is ignored while the object clears the body
+    p.ignoreBody     = mover_.BodyId();
+    Xform pose       = phys.GetPose(p.body);
+    phys.SetKinematic(p.body, false, p.def.mass);
+    phys.SetLayer(p.body, Layer::Prop, kPropCollisionMask);
+    phys.IgnorePair(p.body, mover_.BodyId(), true);
+    for (const auto& part : ragdoll_.Parts()) {
+        if (part.body < 0) continue;
+        phys.IgnorePair(p.body, part.body, true);
+        p.ignoreMore.push_back(part.body);
+    }
+    phys.SetPose(p.body, pose);
+    phys.SetVelocity(p.body, velocity + mover_.Velocity(), spin);
+    if (prop == pistolProp_) pistolProp_ = -1;
+    if (prop == rifleProp_) rifleProp_ = -1;
+    if (prop == twoHand_) twoHand_ = -1;
+    for (int s = 0; s < 2; ++s) {
+        if (item_[s] == prop) item_[s] = -1;
+    }
+    if (WeaponProp(equipped_) < 0) equipped_ = WeaponKind::None;
+    if (WeaponProp(equipGoal_) < 0) equipGoal_ = equipped_;
+    if (drawT_ >= 0.0f && WeaponProp(drawKind_) < 0) drawT_ = -1.0f;
+}
+
+// The weapon hand must be free: pass what it holds to the other hand, or let it go.
+void Character::FreeWeaponHand() {
+    if (item_[kRight] < 0) return;
+    if (item_[kLeft] < 0) {
+        item_[kLeft]  = item_[kRight];
+        item_[kRight] = -1;
+        Prop& p       = host_->Props()[item_[kLeft]];
+        p.attachFrom  = host_->Physics().GetPose(p.body);
+        p.attachT     = 0.0f;
+    } else {
+        ReleaseProp(item_[kRight], Forward() * 0.4f, glm::vec3(0.0f));
+    }
+}
+
+void Character::EquipNow(WeaponKind kind) {
+    if (kind != WeaponKind::None) FreeWeaponHand();
+    equipped_   = kind;
+    equipGoal_  = kind;
+    drawT_      = -1.0f;
+    aimHold_    = 0.0f;
+    shotQueued_ = false;
+    TransitionNow(0.13f);
+}
+
+// Asks for a weapon (or none). The change itself is a short motion: holster what is in the hand,
+// then reach for the new weapon and bring it up.
+void Character::Equip(WeaponKind kind) {
+    if (kind != WeaponKind::None && (WeaponProp(kind) < 0 || twoHand_ >= 0)) return;
+    if (kind == equipGoal_ && (drawT_ >= 0.0f || kind == equipped_)) return;
+    if (kind != WeaponKind::None) FreeWeaponHand();
+    equipGoal_  = kind;
+    aimHold_    = 0.0f;
+    shotQueued_ = false;
+    if (drawT_ < 0.0f) StartDraw();
+}
+
+void Character::StartDraw() {
+    if (equipped_ == equipGoal_) {
+        drawT_ = -1.0f;
+        return;
+    }
+    drawSwapped_ = false;
+    drawT_       = 0.0f;
+    if (equipped_ != WeaponKind::None) {
+        drawOut_      = false;  // put away what is in the hand first
+        drawKind_     = equipped_;
+        drawDuration_ = equipped_ == WeaponKind::Rifle ? 0.66f : 0.60f;
+    } else {
+        drawOut_      = true;
+        drawKind_     = equipGoal_;
+        drawDuration_ = equipGoal_ == WeaponKind::Rifle ? 0.95f : 0.84f;
+    }
+}
+
+void Character::DropSomething(bool throwIt, const CharacterInput& in) {
+    glm::vec3 aim = SafeNormalize(in.aimDir, Forward());
+    if (twoHand_ >= 0) {
+        glm::vec3 v = throwIt ? Forward() * 5.0f + kUp * 2.2f : Forward() * 0.6f;
+        ReleaseProp(twoHand_, v, glm::cross(kUp, Forward()) * (throwIt ? 2.0f : 0.0f));
+        TransitionNow(0.16f);
+        return;
+    }
+    if (equipped_ == WeaponKind::None) {
+        Side hand = item_[kRight] >= 0 ? kRight : kLeft;
+        if (item_[hand] < 0) return;
+        if (throwIt && hand == kRight && anims_->Get("throw") && throwTime_ < 0.0f) {
+            throwTime_ = 0.0f;  // the item leaves the hand at the release frame
+            aimHold_   = 1.2f;  // face where the camera looks while throwing
+            return;
+        }
+        glm::vec3 v = throwIt ? BallisticVelocity(HandGripWorld(hand).pos, in.aimPoint, 10.0f) : Forward() * 0.5f;
+        ReleaseProp(item_[hand], v, glm::vec3(0.0f));
+        return;
+    }
+    if (item_[kLeft] >= 0) {
+        glm::vec3 v = throwIt ? BallisticVelocity(HandGripWorld(kLeft).pos, in.aimPoint, 10.0f) : Forward() * 0.5f;
+        ReleaseProp(item_[kLeft], v, glm::vec3(0.0f));
+        return;
+    }
+    if (!throwIt) ReleaseProp(WeaponProp(equipped_), Forward() * 0.8f, glm::vec3(0.0f));  // drop the weapon itself
+}
+
+void Character::TryFire(const CharacterInput& in, float dt) {
+    fireCooldown_   = std::max(0.0f, fireCooldown_ - dt);
+    bool pressed    = in.fire && !triggerHeld_;
+    triggerHeld_    = in.fire;
+    {  // the finger squeezes with the button (once the weapon is up), and at least for each shot
+        const bool squeeze = WeaponProp(equipped_) >= 0 && ((in.fire && aimAlpha_ > 0.8f) || (fireAnim_ >= 0.0f && fireAnim_ < 0.09f));
+        const float step   = (squeeze ? 30.0f : 12.0f) * dt;
+        triggerPull_ += std::clamp((squeeze ? 1.0f : 0.0f) - triggerPull_, -step, step);
+    }
+    int  weaponProp = WeaponProp(equipped_);
+    if (weaponProp < 0) {
+        // Unarmed: the fire button throws what is in the hand.
+        if (pressed && twoHand_ < 0 && (item_[kRight] >= 0 || item_[kLeft] >= 0)) DropSomething(true, in);
+        return;
+    }
+    if (twoHand_ >= 0 || state_ == BodyState::Action || state_ == BodyState::GetUp || reloadTime_ >= 0.0f || drawT_ >= 0.0f) return;
+    Prop&            prop = host_->Props()[weaponProp];
+    const WeaponDef& w    = prop.def.weapon;
+    if (pressed) shotQueued_ = true;
+    bool want = w.automatic ? in.fire : shotQueued_;
+    if (!want) return;
+    aimHold_ = 1.1f;  // raises the weapon and keeps it up for a moment after the last shot
+    // With the muzzle against a wall the weapon is pulled in: no shot until it can point again.
+    if (aimAlpha_ < 0.82f || weaponAlpha_ < 0.9f || CarriedLow() > 0.03f || fireCooldown_ > 0.0f || wallBlock_ > 0.35f) return;
+    shotQueued_ = false;
+    if (prop.ammo <= 0) {
+        if (ReloadClip()) reloadTime_ = 0.0f;
+        prop.ammo = w.magazine;
+        return;
+    }
+    // Deterministic spread (tests replay exactly).
+    auto rnd = [&]() {
+        rng_ = rng_ * 1664525u + 1013904223u;
+        return static_cast<float>((rng_ >> 8) & 0xFFFF) / 65535.0f * 2.0f - 1.0f;
+    };
+    glm::vec3 from   = debug_.muzzleWorld;
+    glm::vec3 toAim  = in.aimPoint - from;
+    glm::vec3 dir    = glm::length(toAim) > 1.0f ? glm::normalize(toAim) : SafeNormalize(in.aimDir, Forward());
+    bool      braced = equipped_ != WeaponKind::Rifle || item_[kLeft] < 0;
+    float     spread = Radians(w.spreadDeg) * (braced ? 1.0f : 2.2f) * (1.0f + glm::length(Flatten(mover_.Velocity())) * 0.12f);
+    glm::vec3 side   = SafeNormalize(glm::cross(kUp, dir), glm::vec3(1, 0, 0));
+    glm::vec3 up     = glm::cross(dir, side);
+    dir              = glm::normalize(dir + side * (rnd() * spread) + up * (rnd() * spread));
+    host_->Fire({id_, from, dir, w});
+    --prop.ammo;
+    ++shots_;
+    fireCooldown_ = w.fireInterval;
+    fireAnim_     = 0.0f;
+    triggerPull_  = 1.0f;
+    float kick    = braced ? 1.0f : 2.0f;
+    recoilVel_ += w.recoilKick * 30.0f * kick;
+    recoilBackVel_ += w.recoilBack * 30.0f * kick;
+    // The shoulders take the push: a small rock backwards that the spine spring absorbs.
+    hitSpineVel_ += glm::vec3(-1.0f, 0.0f, 0.0f) * (w.recoilKick * 9.0f * kick);
+}
+
+// --------------------------------------------------------------------------------------------
+// Intent
+// --------------------------------------------------------------------------------------------
+void Character::UpdateIntent(const CharacterInput& in, float dt) {
+    bool canAct = state_ == BodyState::Locomotion || state_ == BodyState::Land;
+    // Stance
+    if (canAct && in.crouch != crouched_) {
+        if (in.crouch || mover_.CanStand()) crouched_ = in.crouch;
+    }
+    mover_.SetCrouched(crouched_);
+    crouched_ = mover_.Crouched();
+
+    if (in.equip >= 0 && canAct) Equip(in.equip == 1 ? WeaponKind::Pistol : in.equip == 2 ? WeaponKind::Rifle : WeaponKind::None);
+    if (in.reload && equipped_ != WeaponKind::None && reloadTime_ < 0.0f && WeaponProp(equipped_) >= 0) {
+        host_->Props()[WeaponProp(equipped_)].ammo = host_->Props()[WeaponProp(equipped_)].def.weapon.magazine;
+        if (ReloadClip()) reloadTime_ = 0.0f;
+    }
+    aimHold_ = std::max(0.0f, aimHold_ - dt);
+    wantAim_ = (in.aim || aimHold_ > 0.0f) && twoHand_ < 0 && (equipped_ != WeaponKind::None || throwTime_ >= 0.0f) && state_ != BodyState::Action &&
+               state_ != BodyState::GetUp && !(in.sprint && !in.aim && aimHold_ <= 0.0f);
+
+    if (canAct && mover_.Grounded() && reachProp_ < 0) {
+        if (in.interact) {
+            int prop = FindPickup();
+            if (prop >= 0) StartReach(prop);
+        }
+        if (in.drop) DropSomething(false, in);
+        if (in.throwItem) DropSomething(true, in);
+        if (in.jump && throwTime_ < 0.0f) {
+            if (crouched_) {
+                if (mover_.CanStand()) crouched_ = false;
+            } else if (twoHand_ < 0 && !TryTraverse(true)) {
+                SetState(BodyState::JumpStart);
+                TransitionNow(0.06f);
+            }
+        }
+        if (in.roll && state_ == BodyState::Locomotion && twoHand_ < 0 && glm::length(in.move) > 0.3f) {
+            yaw_ = YawOf(in.move);
+            StartAction(ActionKind::Roll, anims_->Get("roll"), 0.07f);
+            if (state_ == BodyState::Action) actionRate_ = 1.25f;
+        }
+    }
+    // A jump pressed on the way to something to climb waits a moment for the right distance.
+    if (travWant_ > 0.0f) {
+        travWant_ -= dt;
+        if (canAct && mover_.Grounded() && twoHand_ < 0 && !crouched_ && reachProp_ < 0) TryTraverse(false);
+        else travWant_ = 0.0f;
+    }
+    TryFire(in, dt);
+}
+
+// --------------------------------------------------------------------------------------------
+// Motion model
+// --------------------------------------------------------------------------------------------
+void Character::UpdateMotion(const CharacterInput& in, float dt) {
+    glm::vec3 moveIn = Flatten(in.move);
+    float     mag    = std::min(glm::length(moveIn), 1.0f);
+    glm::vec3 dir    = mag > 1e-3f ? moveIn / glm::length(moveIn) : glm::vec3(0.0f);
+
+    bool  strafe = wantAim_;
+    float speed  = in.walk ? tuning.walkSpeed : tuning.jogSpeed;
+    if (in.sprint && !crouched_ && !strafe && twoHand_ < 0) speed = tuning.sprintSpeed;
+    if (strafe) speed = in.sprint ? tuning.aimJogSpeed : tuning.aimSpeed;
+    if (twoHand_ >= 0) speed = std::min(speed, tuning.carrySpeed);
+    if (crouched_) speed = std::min(speed, tuning.crouchSpeed);
+    if (reachProp_ >= 0 || previewClip_) speed = 0.0f;
+    if (reachProp_ >= 0 && reachApproach_) {
+        // Out of arm's reach: take the step or two that closes the gap before reaching.
+        glm::vec3 to = Flatten(reachPoint_ - mover_.Feet());
+        dir   = SafeNormalize(to, Forward());
+        mag   = 1.0f;
+        speed = std::min(tuning.walkSpeed, 0.6f + glm::length(to) * 1.6f);
+    }
+    if (state_ == BodyState::Land) speed *= Remap(mover_.LandingSpeed(), 5.0f, 11.0f, 0.85f, 0.25f);
+    if (state_ == BodyState::JumpStart) speed *= 0.9f;
+    glm::vec3 desired = dir * (mag * speed);
+    // Just over an obstacle and the stick let go: the body goes on to where the swinging foot is
+    // about to land, then stops over it. (Braked at once, the foot was drawn back in the air.)
+    if (mag > 0.1f) followT_ = 0.0f;
+    if (followT_ > 0.0f) {
+        followT_ -= dt;
+        desired = followVel_;
+    }
+    // Jump pressed running at a face met at an angle: turn square to it on the way in.
+    if (travWant_ > 0.0f && travSteer_ && glm::length(desired) > 0.1f) desired = DirFromYaw(travSteerYaw_) * glm::length(desired);
+    debug_.desiredVelocity = desired;
+
+    auto turnTo = [&](float target, float halflife) {
+        float offset = AngleDiff(yaw_, target);
+        SpringDamper(offset, yawVel_, 0.0f, halflife, dt);
+        yaw_ = WrapAngle(target + offset);
+    };
+
+    switch (state_) {
+        case BodyState::Locomotion:
+        case BodyState::Land:
+        case BodyState::JumpStart: {
+            float hl = glm::length(desired) >= glm::length(simVel_) ? tuning.accelHalflife : tuning.decelHalflife;
+            SpringDamper(simVel_, simAcc_, desired, hl, dt);
+            if (reachProp_ >= 0 && !reachGrabbed_) {
+                glm::vec3 to = Flatten(reachPoint_ - mover_.Feet());
+                if (glm::length(to) > 0.2f) turnTo(YawOf(to), 0.09f);
+            } else if (strafe) {
+                turnTo(YawOf(Flatten(in.aimDir)), tuning.aimTurnHalflife);
+            } else if (glm::length(simVel_) > 0.25f && mag > 0.05f) {
+                // Face where we are heading; faster movement turns a little slower (momentum).
+                float hlTurn = tuning.turnHalflife * (1.0f + 0.35f * Saturate(glm::length(simVel_) / tuning.sprintSpeed));
+                turnTo(YawOf(desired), hlTurn);
+            } else {
+                yawVel_ *= std::exp(-dt * 12.0f);
+            }
+            mover_.Move(simVel_, dt);
+            if (state_ == BodyState::JumpStart && stateTime_ >= tuning.jumpDelay) {
+                mover_.Jump(tuning.jumpHeight);
+                airVel_   = simVel_;
+                fromJump_ = true;
+                airPeakY_ = mover_.Feet().y;
+                SetState(BodyState::Air);
+            } else if (state_ != BodyState::JumpStart && !mover_.Grounded() && mover_.AirTime() > 0.14f) {
+                airVel_   = Flatten(mover_.Velocity());
+                fromJump_ = false;
+                // Stepped off an edge some ticks ago: the drop counts from where the feet were then.
+                airPeakY_ = mover_.Feet().y - mover_.VerticalSpeed() * mover_.AirTime() * 0.5f;
+                SetState(BodyState::Air);
+                TransitionNow(0.12f);
+            }
+            if (state_ == BodyState::Land) {
+                float hold = Remap(mover_.LandingSpeed(), 4.0f, 11.0f, 0.16f, 0.5f);
+                if (stateTime_ > hold) {
+                    SetState(BodyState::Locomotion);
+                    TransitionNow(0.14f);
+                }
+            }
+            break;
+        }
+        case BodyState::Air: {
+            airVel_ += (desired - airVel_) * Damp(tuning.airControl * 3.0f, dt) * (mag > 0.05f ? 1.0f : 0.15f);
+            simVel_ = airVel_;
+            simAcc_ = glm::vec3(0.0f);
+            if (strafe) turnTo(YawOf(Flatten(in.aimDir)), tuning.aimTurnHalflife);
+            else if (glm::length(airVel_) > 0.5f && mag > 0.05f) turnTo(YawOf(desired), tuning.turnHalflife * 2.0f);
+            mover_.Move(airVel_, dt);
+            airPeakY_ = std::max(airPeakY_, mover_.Feet().y);
+            if (mover_.Grounded()) {
+                SetState(BodyState::Land);
+                TransitionNow(0.07f);
+                HurtByLanding(std::sqrt(2.0f * 9.81f * std::max(airPeakY_ - mover_.Feet().y, 0.0f)));
+                if (!Alive()) EnterRagdoll(nullptr);
+            } else if (airPeakY_ - mover_.Feet().y > tuning.bodyFallHeight && mover_.VerticalSpeed() < 0.0f) {
+                // A long drop: the body takes over (flails, braces, lands as it can), falling as
+                // fast as real gravity has it after this height.
+                float real = -std::sqrt(2.0f * 9.81f * (airPeakY_ - mover_.Feet().y));
+                EnterRagdoll(nullptr);
+                ragdoll_.AddVelocity(kUp * (real - mover_.VerticalSpeed()));
+                body_.ResyncVelocity();
+            }
+            break;
+        }
+        case BodyState::Action:
+        case BodyState::GetUp: {
+            if (travMove_ >= 0) {
+                UpdateTraverse(dt);
+                break;
+            }
+            float t0 = actionTime_;
+            actionTime_ += dt * actionRate_;
+            float end = actionClip_ ? actionClip_->duration : 0.0f;
+            if (actionClip_) {
+                Xform delta = actionClip_->RootDelta(std::min(t0, end), std::min(actionTime_, end));
+                glm::quat q = YawQuat(yaw_);
+                mover_.Move(q * delta.pos / dt, dt);
+                yaw_ = WrapAngle(yaw_ + YawOfQuat(delta.rot));
+                simVel_ = Flatten(mover_.Velocity());
+            }
+            simAcc_ = glm::vec3(0.0f);
+            // Leave a little before the end so the last pose blends into locomotion while moving.
+            float out = state_ == BodyState::GetUp ? 0.12f : 0.18f;
+            if (!actionClip_ || actionTime_ >= end - out) {
+                action_ = ActionKind::None;
+                SetState(BodyState::Locomotion);
+                TransitionNow(0.16f);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// Physical reactions
+// --------------------------------------------------------------------------------------------
+void Character::OnHit(const HitInfo& hit) {
+    if (state_ == BodyState::Vehicle) {
+        // Belted in: hurt, but only death takes someone out of the seat.
+        health_ -= hit.damage;
+        if (health_ <= 0.0f) EjectFromCar(hit.dir * std::max(hit.impulse, 60.0f));
+        return;
+    }
+    if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) {
+        if (ragdoll_.Simulated() && !hit.physical) ragdoll_.ApplyHit(hit.part, hit.dir * hit.impulse, hit.point);
+        body_.OnHit(hit.part, hit.point, hit.dir * hit.impulse, hit.bullet ? 0.15f : Saturate(hit.impulse / (tuning.ragdollImpulse * 3.0f)),
+                    hit.bullet || hit.damage > 0.0f);
+        health_ -= hit.damage;
+        if (health_ <= 0.0f) {
+            SetState(BodyState::Dead);
+            body_.Kill();
+        }
+        return;
+    }
+    health_ -= hit.damage;
+    if (tuning.hitSprings) {
+        // Torque that tips the body along the hit direction, as seen in character space.
+        glm::vec3 d    = glm::conjugate(YawQuat(yaw_)) * hit.dir;
+        glm::vec3 axis = glm::cross(kUp, SafeNormalize(Flatten(d), kFwd));
+        float     k    = hit.impulse * 0.11f * tuning.flinchScale;
+        bool      head = hit.part == Ragdoll::Head;
+        bool      arm  = Ragdoll::IsArm(hit.part);
+        bool      leg  = Ragdoll::IsLeg(hit.part);
+        // A hit off the body's axis also twists it.
+        glm::vec3 r     = glm::conjugate(YawQuat(yaw_)) * (hit.point - ChestWorld());
+        float     twist = glm::cross(Flatten(r), Flatten(d)).y * hit.impulse * 0.35f * tuning.flinchScale;
+        hitSpineVel_ += axis * (k * (head ? 0.5f : leg ? 0.35f : 1.0f)) + kUp * twist;
+        hitHeadVel_ += axis * (k * (head ? 2.2f : 0.8f));
+        if (arm) {
+            int s = Ragdoll::SideOf(hit.part);
+            hitArmVel_[s] += axis * (k * 2.5f);
+        }
+        hitHipsVel_ += Flatten(d) * (hit.impulse * 0.012f * tuning.flinchScale * (leg ? 1.8f : 1.0f));
+    }
+    if (hit.bullet) {
+        flinchClip_ = anims_->Get(hit.part == Ragdoll::Head ? "hit_head" : "hit_chest");
+        flinchTime_ = flinchClip_ ? 0.0f : -1.0f;
+    }
+    // A bullet is a small, fast push: it takes a lot to topple someone. A heavy object carries
+    // its momentum into the whole body and knocks people over much sooner.
+    float threshold = hit.bullet ? tuning.ragdollImpulse : tuning.ragdollImpulse * 0.42f;
+    // How much the hit stuns (0..1): a shove or a crate leaves the legs their strength, it is the
+    // push itself that has to be stepped out of.
+    float severity = hit.bullet ? 0.15f : Saturate(hit.impulse / (tuning.ragdollImpulse * 3.0f));
+    if (hit.physical && !hit.bullet) {
+        // Seen coming: the body is handed to the physics before the object lands, and the
+        // collision does the rest. A light thing is left to bounce off (the flinch above).
+        if (hit.impulse >= tuning.physicalImpulse || health_ <= 0.0f) EnterRagdoll(&hit, severity);
+        return;
+    }
+    if (hit.impulse >= threshold || health_ <= 0.0f) EnterRagdoll(&hit, severity);
+    else if (!hit.bullet && hit.impulse >= tuning.staggerImpulse) EnterRagdoll(&hit, severity);
+    // A bullet does not push anyone over, it wounds: a leg that is shot stops carrying the body, a
+    // shot in the trunk staggers it. The body goes physical and deals with that (the wounded
+    // part's muscles give, see ActiveBody::OnHit). So does an arm: it is thrown back and then held.
+    else if (hit.bullet && hit.part != Ragdoll::Head) EnterRagdoll(&hit, severity);
+}
+
+void Character::Push(int part, const glm::vec3& impulse, const glm::vec3& point) {
+    HitInfo hit;
+    hit.part    = part;
+    hit.point   = point;
+    hit.dir     = SafeNormalize(impulse, Forward());
+    hit.impulse = glm::length(impulse);
+    hit.bullet  = false;
+    hit.damage  = 0.0f;
+    if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) {
+        OnHit(hit);
+        return;
+    }
+    EnterRagdoll(&hit, Saturate(hit.impulse / (tuning.ragdollImpulse * 3.0f)));
+}
+
+void Character::ForceRagdoll(const glm::vec3& impulse) {
+    HitInfo hit;
+    hit.part    = Ragdoll::Torso;
+    hit.point   = ChestWorld();
+    hit.dir     = SafeNormalize(impulse, Forward());
+    hit.impulse = glm::length(impulse);
+    hit.bullet  = false;
+    EnterRagdoll(&hit);
+}
+
+void Character::EnterRagdoll(const HitInfo* hit, float severity) {
+    if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) return;
+    if (state_ == BodyState::Vehicle) LeaveCar(true);
+    carPhase_ = CarPhase::None;
+    // Hands let go of everything that is not a weapon; the dead let go of that too.
+    if (twoHand_ >= 0) ReleaseProp(twoHand_, glm::vec3(0.0f), glm::vec3(0.0f));
+    for (int s = 0; s < 2; ++s) {
+        if (item_[s] >= 0) ReleaseProp(item_[s], glm::vec3(0.0f), glm::vec3(0.0f));
+    }
+    if (health_ <= 0.0f) {
+        if (pistolProp_ >= 0) ReleaseProp(pistolProp_, glm::vec3(0.0f), glm::vec3(0.0f));
+        if (rifleProp_ >= 0) ReleaseProp(rifleProp_, glm::vec3(0.0f), glm::vec3(0.0f));
+    }
+    reachProp_  = -1;
+    drawT_      = -1.0f;
+    equipGoal_  = equipped_;
+    throwTime_  = -1.0f;
+    reloadTime_ = -1.0f;
+    action_     = ActionKind::None;
+    const bool pullingUp = Traversal().active && Traversal().kind != TraverseKind::Hurdle;
+    CancelTraverse();
+    // The muscles pull towards the pose the animation had at the moment of impact.
+    ragdollTarget_ = prevPose_;
+    ComputeGlobals(*sk_, ragdollTarget_, ragdollTargetGlobals_);
+    mover_.SetEnabled(false);
+    ragdoll_.Activate();
+    if (pullingUp) {
+        // Hit part of the way up, the arms stop pulling and push off the edge: the body drops back
+        // the way it came. (Carried on at the clip's speed it went on up and over the top; dropped
+        // straight down it raked its head and chest down the face.)
+        const glm::vec3 v    = ragdoll_.ComVelocity();
+        const glm::vec3 fwd  = Forward();
+        const glm::vec3 side = Flatten(v) - fwd * glm::dot(v, fwd);
+        glm::vec3       want = side * 0.3f - fwd * 0.75f;
+        want.y               = std::min(v.y, 0.2f);
+        // (And no turn: the clip's swinging limbs would roll it over in the air, where nothing
+        // can stop a turn.)
+        ragdoll_.SetVelocity(want);
+    }
+    if (hit && !hit->physical) ragdoll_.ApplyHit(hit->part, hit->dir * hit->impulse, hit->point);
+    // The nervous system takes the body: it tries to keep its feet, or to fall well.
+    body_.Start(yaw_, health_ > 0.0f);
+    lastBodyMode_ = body_.Mode();
+    if (hit) body_.OnHit(hit->part, hit->point, hit->dir * hit->impulse, severity, hit->bullet || hit->damage > 0.0f);
+    muscle_      = health_ > 0.0f ? tuning.muscleStrength : tuning.muscleStrength * 0.35f;
+    ragdollTime_ = 0.0f;
+    settleTime_  = 0.0f;
+    riseTime_    = -1.0f;
+    SetState(health_ > 0.0f ? BodyState::Ragdoll : BodyState::Dead);
+}
+
+void Character::UpdateRagdoll(float dt) {
+    ragdollTime_ += dt;
+    if (!body_.Active()) body_.Start(yaw_, health_ > 0.0f);
+    body_.Update(dt);
+    // Touch-down after a long fall: the landing hurts by how fast it was.
+    if (lastBodyMode_ == BodyMode::Airborne && body_.Mode() != BodyMode::Airborne && Alive()) {
+        HurtByLanding(body_.State().impactSpeed);
+        if (!Alive()) {
+            SetState(BodyState::Dead);
+            body_.Kill();
+        }
+    }
+    lastBodyMode_ = body_.Mode();
+    ragdoll_.ClampSpeeds(14.0f, 22.0f);
+    ragdoll_.ReadPose(*sk_, World(), pose_);
+    ComputeGlobals(*sk_, pose_, globals_);
+    debug_.muscle = body_.State().strength;
+    settleTime_   = ragdoll_.MaxSpeed() < 0.4f ? settleTime_ + dt : 0.0f;
+    if (state_ != BodyState::Ragdoll) return;
+    if (body_.WantsAnimation() || (body_.Mode() == BodyMode::Balance && ragdollTime_ > 9.0f)) {
+        RecoverFromPhysics();
+        return;
+    }
+    if (riseTime_ < 0.0f && ((ragdollTime_ > 1.0f && body_.Resting(tuning.getUpDelay)) || ragdollTime_ > 9.0f)) {
+        // Lying still: get ready. The body first takes, physically, the pose the get-up clip starts in.
+        const Clip* clip = anims_->Get("getup");
+        if (!clip || body_.Mode() != BodyMode::Ground) {
+            StartGetUp();
+            return;
+        }
+        Pose first;
+        clip->Sample(0.0f, first, *sk_);
+        ComputeGlobals(*sk_, first, riseGlobals_);
+        glm::vec3 lay     = Flatten(ragdoll_.BoneWorld(Ragdoll::Head).pos - ragdoll_.BoneWorld(Ragdoll::Pelvis).pos);
+        glm::vec3 clipLay = Flatten(riseGlobals_[sk_->Map().head].pos - riseGlobals_[sk_->Map().hips].pos);
+        riseYaw_  = glm::length(lay) > 0.1f && glm::length(clipLay) > 0.1f ? WrapAngle(YawOf(lay) - YawOf(clipLay)) : yaw_;
+        riseTime_ = 0.0f;
+    }
+    if (riseTime_ >= 0.0f) {
+        if (body_.Mode() != BodyMode::Ground) {
+            riseTime_ = -1.0f;  // knocked about again
+            return;
+        }
+        riseTime_ += dt;
+        float off = body_.MatchPose(YawQuat(riseYaw_), riseGlobals_);
+        if ((riseTime_ > 0.4f && off < 0.30f && ragdoll_.MaxSpeed() < 1.0f) || riseTime_ > 1.8f) StartGetUp();
+    }
+}
+
+void Character::HurtByLanding(float speed) {
+    float k = Saturate((speed - tuning.fallHurtSpeed) / std::max(tuning.fallDeathSpeed - tuning.fallHurtSpeed, 0.1f));
+    if (k <= 0.0f) return;
+    health_ -= tuning.maxHealth * k * std::sqrt(k);
+    if (k >= 1.0f) health_ = std::min(health_, 0.0f);
+}
+
+void Character::RecoverFromPhysics() {
+    auto&     phys = host_->Physics();
+    glm::vec3 feet = 0.5f * (ragdoll_.PartPose(Ragdoll::FootL).pos + ragdoll_.PartPose(Ragdoll::FootR).pos);
+    RayHit    ground;
+    if (phys.Raycast(feet + kUp * 0.5f, feet - kUp * 1.5f, ground, Layer::Static | Layer::Prop | Layer::Vehicle)) feet = ground.point;
+    mover_.SetEnabled(true);
+    mover_.Teleport(feet);
+    yaw_    = body_.FacingYaw();
+    yawVel_ = 0.0f;
+    simVel_ = simAcc_ = glm::vec3(0.0f);
+    // The pose the body is in, seen from where the character now stands: the animation blends from it.
+    ragdoll_.ReadPose(*sk_, World(), pose_);
+    prevPose_     = pose_;
+    prevPrevPose_ = pose_;
+    ragdoll_.Deactivate();
+    body_.Stop();
+    for (auto& f : foot_) f = FootState{};
+    pelvisOffset_ = pelvisVel_ = 0.0f;
+    hitSpine_ = hitSpineVel_ = hitHead_ = hitHeadVel_ = hitHips_ = hitHipsVel_ = glm::vec3(0.0f);
+    SetState(BodyState::Locomotion);
+    TransitionNow(0.5f);
+}
+
+void Character::StartGetUp() {
+    auto& phys = host_->Physics();
+    Xform pelvis = ragdoll_.BoneWorld(Ragdoll::Pelvis);
+    Xform head   = ragdoll_.BoneWorld(Ragdoll::Head);
+    RayHit ground;
+    riseTime_ = -1.0f;
+
+    const Clip* clip = anims_->Get("getup");
+    float       yaw  = yaw_;
+    glm::vec3   lay  = Flatten(head.pos - pelvis.pos);
+    glm::vec3   feet = pelvis.pos;
+    if (clip && glm::length(lay) > 0.1f) {
+        // Turn the character so the clip's lying direction matches how the body actually lies, and
+        // stand it where the clip's hips come over the real ones (the blend then does not drag the
+        // body across the floor).
+        Pose               first;
+        std::vector<Xform> g;
+        clip->Sample(0.0f, first, *sk_);
+        ComputeGlobals(*sk_, first, g);
+        glm::vec3 clipLay = Flatten(g[sk_->Map().head].pos - g[sk_->Map().hips].pos);
+        if (glm::length(clipLay) > 0.1f) yaw = WrapAngle(YawOf(lay) - YawOf(clipLay));
+        feet -= YawQuat(yaw) * Flatten(g[sk_->Map().hips].pos);
+    }
+    if (phys.Raycast(feet + kUp * 0.3f, feet - kUp * 2.0f, ground, Layer::Static)) feet = ground.point;
+    mover_.SetEnabled(true);
+    mover_.Teleport(feet);
+    yaw_    = yaw;
+    yawVel_ = 0.0f;
+    // Re-express the ragdoll pose in the new character frame so the blend starts from it.
+    ragdoll_.ReadPose(*sk_, World(), pose_);
+    prevPose_     = pose_;
+    prevPrevPose_ = pose_;
+    ragdoll_.Deactivate();
+    body_.Stop();
+    for (auto& f : foot_) f = FootState{};
+    pelvisOffset_ = pelvisVel_ = 0.0f;
+    footIKWeight_ = 0.0f;
+    hitSpine_ = hitSpineVel_ = hitHead_ = hitHeadVel_ = hitHips_ = hitHipsVel_ = glm::vec3(0.0f);
+    if (clip) {
+        actionClip_ = clip;
+        actionTime_ = 0.0f;
+        actionRate_ = 1.0f;
+        action_     = ActionKind::None;
+        SetState(BodyState::GetUp);
+        TransitionNow(0.26f);
+    } else {
+        SetState(BodyState::Locomotion);
+        TransitionNow(0.3f);
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// Update
+// --------------------------------------------------------------------------------------------
+void Character::Update(const CharacterInput& inRaw, float dt) {
+    if (dt <= 0.0f) return;
+    if (anims_->Version() != animVersion_) Rebind();
+    stateTime_ += dt;
+    prevGlobals_ = globals_;
+
+    if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) {
+        UpdateRagdoll(dt);
+        if (state_ != BodyState::GetUp) {
+            UpdateAttachments(dt);
+            UpdateMetrics(dt);
+            return;
+        }
+    }
+
+    if (state_ == BodyState::Vehicle) {
+        UpdateVehicle(inRaw, dt);
+        if (state_ == BodyState::Vehicle) {
+            ragdoll_.DriveKinematic(World(), globals_, dt);
+            UpdateAttachments(dt);
+        }
+        return;
+    }
+    // Getting into a car starts as a walk to its door, with the stick taken over.
+    if (inRaw.vehicle && carPhase_ == CarPhase::None && (state_ == BodyState::Locomotion || state_ == BodyState::Land)) StartEnterCar();
+    const CharacterInput steered = carPhase_ == CarPhase::Approach ? ApproachCar(inRaw, dt) : inRaw;
+    if (state_ == BodyState::Vehicle) return;  // arrived this tick: the sequence starts on the next one
+    const CharacterInput& in = steered;
+
+    UpdateIntent(in, dt);
+    if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) return;  // a hit can arrive through input-driven events
+    UpdateMotion(in, dt);
+
+    Pose& anim = scratch_;
+    EvaluateBase(dt, anim);
+    // The upper-body layers are masked from the spine up: whatever they do, the legs must come
+    // out exactly as the locomotion left them (measured, so a wrong mask shows up in the tests).
+    const auto& hm          = sk_->Map();
+    const int   legBones[7] = {hm.hips, hm.thigh[kLeft], hm.calf[kLeft], hm.foot[kLeft], hm.thigh[kRight], hm.calf[kRight], hm.foot[kRight]};
+    glm::quat   legsBefore[7];
+    for (int i = 0; i < 7; ++i) legsBefore[i] = anim.local[static_cast<size_t>(legBones[i])].rot;
+    EvaluateUpper(in, dt, anim);
+    metrics_.upperLeak = 0.0f;
+    if (reachWeight_ <= 0.01f) {  // reaching down folds the whole body on purpose
+        for (int i = 0; i < 7; ++i) {
+            float d            = std::min(1.0f, std::abs(glm::dot(legsBefore[i], anim.local[static_cast<size_t>(legBones[i])].rot)));
+            metrics_.upperLeak = std::max(metrics_.upperLeak, Degrees(2.0f * std::acos(d)));
+        }
+    }
+    if (pendingTransition_ > 0.0f) {
+        inertial_.Transition(prevPose_, prevPrevPose_, anim, dt, pendingTransition_);
+        pendingTransition_ = 0.0f;
+    }
+    inertial_.Apply(anim, dt);
+    prevPrevPose_ = prevPose_;
+    prevPose_     = anim;
+
+    pose_ = anim;
+    ApplyProcedural(in, dt);
+    ragdoll_.DriveKinematic(World(), globals_, dt);
+    UpdateAttachments(dt);
+    UpdateMetrics(dt);
+}
+
+}  // namespace loco

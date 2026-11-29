@@ -1,0 +1,1602 @@
+#include "app/GameLayer.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include <GLFW/glfw3.h>
+#include <glad/glad.h>
+#include <imgui.h>
+
+#include "app/DebugUI.h"
+#include "engine/Application.h"
+#include "engine/ImGuiLayer.h"
+#include "engine/Log.h"
+#include "engine/debug/DebugRenderer.h"
+#include "engine/input/GamepadManager.h"
+#include "engine/input/InputManager.h"
+#include "engine/input/MouseCodes.h"
+#include "engine/perf/PerfOverlay.h"
+#include "engine/ui/native/font/UIFontManager.h"
+
+namespace loco {
+
+namespace {
+
+const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D,  se::Key::Space, se::Key::LeftShift, se::Key::LeftControl, se::Key::LeftAlt,
+                            se::Key::C,    se::Key::E,   se::Key::G,  se::Key::Q,  se::Key::R,     se::Key::X,         se::Key::K,           se::Key::H,
+                            se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
+                            se::Key::D3,   se::Key::CapsLock, se::Key::F};
+
+std::string Env(const char* name) {
+    char*  value = nullptr;
+    size_t len   = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || !value) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+}
+
+float ParseFloat(const std::string& text, float fallback) {
+    if (text.empty()) return fallback;
+    char* end   = nullptr;
+    float value = std::strtof(text.c_str(), &end);
+    return end != text.c_str() ? value : fallback;
+}
+
+// --- Minimal PNG writer (stored deflate blocks), enough for screenshots ----------------------
+uint32_t Crc32(const uint8_t* data, size_t len) {
+    static uint32_t table[256];
+    static bool     ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+void PutU32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(uint8_t(v >> 24));
+    out.push_back(uint8_t(v >> 16));
+    out.push_back(uint8_t(v >> 8));
+    out.push_back(uint8_t(v));
+}
+void Chunk(std::ofstream& file, const char* type, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> buf;
+    PutU32(buf, static_cast<uint32_t>(data.size()));
+    buf.insert(buf.end(), type, type + 4);
+    buf.insert(buf.end(), data.begin(), data.end());
+    PutU32(buf, Crc32(buf.data() + 4, buf.size() - 4));
+    file.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+}
+bool ReadFrontBuffer(std::vector<uint8_t>& pixels, int& width, int& height) {
+    GLint viewport[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    width  = viewport[2];
+    height = viewport[3];
+    if (width <= 0 || height <= 0) return false;
+    pixels.resize(static_cast<size_t>(width) * height * 3);
+    glReadBuffer(GL_FRONT);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    glReadBuffer(GL_BACK);
+    return true;
+}
+// `scale` > 1 box-filters the image down (thumbnails for quick checks).
+bool SavePng(const std::string& path, int scale = 1) {
+    std::vector<uint8_t> pixels;
+    int                  width = 0, height = 0;
+    if (!ReadFrontBuffer(pixels, width, height)) return false;
+    if (scale > 1) {
+        int                  w = width / scale, h = height / scale;
+        std::vector<uint8_t> small(static_cast<size_t>(w) * h * 3);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int acc[3] = {0, 0, 0};
+                for (int dy = 0; dy < scale; ++dy) {
+                    for (int dx = 0; dx < scale; ++dx) {
+                        const uint8_t* p = &pixels[(static_cast<size_t>(y * scale + dy) * width + (x * scale + dx)) * 3];
+                        acc[0] += p[0], acc[1] += p[1], acc[2] += p[2];
+                    }
+                }
+                uint8_t* o = &small[(static_cast<size_t>(y) * w + x) * 3];
+                for (int k = 0; k < 3; ++k) o[k] = static_cast<uint8_t>(acc[k] / (scale * scale));
+            }
+        }
+        pixels.swap(small);
+        width  = w;
+        height = h;
+    }
+    std::vector<uint8_t> raw;
+    raw.reserve((static_cast<size_t>(width) * 3 + 1) * height);
+    for (int y = height - 1; y >= 0; --y) {
+        raw.push_back(0);
+        const uint8_t* row = pixels.data() + static_cast<size_t>(y) * width * 3;
+        raw.insert(raw.end(), row, row + static_cast<size_t>(width) * 3);
+    }
+    std::vector<uint8_t> z = {0x78, 0x01};
+    uint32_t             a = 1, b = 0;
+    for (uint8_t v : raw) {
+        a = (a + v) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    for (size_t pos = 0; pos < raw.size();) {
+        size_t len  = std::min<size_t>(65535, raw.size() - pos);
+        bool   last = pos + len == raw.size();
+        z.push_back(last ? 1 : 0);
+        z.push_back(uint8_t(len & 0xFF));
+        z.push_back(uint8_t(len >> 8));
+        z.push_back(uint8_t(~len & 0xFF));
+        z.push_back(uint8_t((~len >> 8) & 0xFF));
+        z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + len);
+        pos += len;
+    }
+    PutU32(z, (b << 16) | a);
+    std::ofstream file(path, std::ios::binary);
+    if (!file) return false;
+    const uint8_t signature[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    file.write(reinterpret_cast<const char*>(signature), 8);
+    std::vector<uint8_t> ihdr;
+    PutU32(ihdr, static_cast<uint32_t>(width));
+    PutU32(ihdr, static_cast<uint32_t>(height));
+    ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});
+    Chunk(file, "IHDR", ihdr);
+    Chunk(file, "IDAT", z);
+    Chunk(file, "IEND", {});
+    return true;
+}
+
+void DrawBoxLines(const Xform& x, const glm::vec3& h, const glm::vec3& color) {
+    auto&     dbg = se::DebugRenderer::Get();
+    glm::vec3 p[8];
+    for (int i = 0; i < 8; ++i) p[i] = x.Apply({(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z});
+    const int e[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (auto& k : e) dbg.DrawLine(p[k[0]], p[k[1]], color);
+}
+
+void DrawCapsuleLines(const Xform& x, float radius, float segment, const glm::vec3& color) {
+    auto&     dbg = se::DebugRenderer::Get();
+    glm::vec3 a = x.Apply({0.0f, -segment * 0.5f, 0.0f}), b = x.Apply({0.0f, segment * 0.5f, 0.0f});
+    glm::vec3 axis = SafeNormalize(b - a, kUp);
+    dbg.DrawCircle(a, radius, color, axis, 12);
+    dbg.DrawCircle(b, radius, color, axis, 12);
+    glm::vec3 side = SafeNormalize(glm::cross(axis, std::abs(axis.y) < 0.9f ? kUp : glm::vec3(1, 0, 0)), glm::vec3(1, 0, 0));
+    glm::vec3 fwd  = glm::cross(axis, side);
+    for (const glm::vec3& d : {side, -side, fwd, -fwd}) dbg.DrawLine(a + d * radius, b + d * radius, color);
+}
+
+}  // namespace
+
+DevOptions DevOptions::FromEnvironment() {
+    DevOptions o;
+    o.quitAt     = ParseFloat(Env("LOCO_QUIT_AT"), -1.0f);
+    o.timeScale  = ParseFloat(Env("LOCO_TIMESCALE"), 1.0f);
+    o.demo       = Env("LOCO_DEMO") == "1" || Env("LOCO_DEMO") == "2" || Env("LOCO_DEMO") == "3" || Env("LOCO_DEMO") == "4";
+    o.demoKind   = Env("LOCO_DEMO") == "4" ? 4 : Env("LOCO_DEMO") == "3" ? 3 : Env("LOCO_DEMO") == "2" ? 2 : 1;
+    o.record       = Env("LOCO_RECORD");
+    o.recordFps    = std::clamp(static_cast<int>(ParseFloat(Env("LOCO_RECORD_FPS"), 30.0f)), 10, 60);
+    o.recordHeight = static_cast<int>(ParseFloat(Env("LOCO_RECORD_HEIGHT"), 720.0f));
+    o.recordKbps   = static_cast<int>(ParseFloat(Env("LOCO_RECORD_KBPS"), 2600.0f));
+    {
+        std::string tour = Env("LOCO_TOUR");  // "a-b", segments counted from 0
+        size_t      dash = tour.find('-');
+        if (!tour.empty()) {
+            o.tourFrom = static_cast<int>(ParseFloat(tour.substr(0, dash), 0.0f));
+            o.tourTo   = dash == std::string::npos ? o.tourFrom : static_cast<int>(ParseFloat(tour.substr(dash + 1), 99.0f));
+        }
+    }
+    o.camera     = Env("LOCO_CAMERA");
+    o.stats      = Env("LOCO_STATS") == "1";
+    o.captureDir = Env("LOCO_CAPTURE");
+    o.teleport   = Env("LOCO_TELEPORT");
+    std::string ui = Env("LOCO_UI");
+    o.ui         = ui.empty() ? -1 : (ui == "1" ? 1 : 0);
+    std::stringstream times(Env("LOCO_CAPTURE_TIMES"));
+    std::string       item;
+    while (std::getline(times, item, ',')) {
+        float t = ParseFloat(item, -1.0f);
+        if (t >= 0.0f) o.captureTimes.push_back(t);
+    }
+    return o;
+}
+
+GameLayer::GameLayer() : se::Layer("GameLayer") {}
+GameLayer::~GameLayer() = default;
+
+void GameLayer::OnAttach() {
+    se::Layer::OnAttach();
+    dev_ = DevOptions::FromEnvironment();
+    if (const std::string path = Env("LOCO_TRACE"); !path.empty()) {
+        if (fopen_s(&trace_, path.c_str(), "w") != 0) trace_ = nullptr;
+        if (trace_)
+            std::fprintf(trace_, "clock,frame,interval_ms,update_ms,sim_ms,submit_ms,rest_ms,mouse_dx,mouse_dy,yaw_deg,pitch_deg,cam_dist,aim,speed,state,focused,captured,ui\n");
+    }
+    scene_ = se::CreateScope<se::Scene>("Locomotion Lab", se::SceneSettings{.EnablePhysics = false});
+    se::Application::Get().SetActiveScene(scene_.get());
+    scene_->SetActiveCamera(&camera_);
+    se::perf::PerfOverlay::SetVisible(false);
+    se::ui::UIFontManager::Get().Initialize();  // the debug renderer's 3D labels need it
+
+    SimOptions options;
+    if (!sim_.Init(options, &error_)) {
+        SE_LOG_ERROR("[loco] simulation failed to start: {}", error_);
+        return;
+    }
+    render_.Init(*scene_, sim_);
+    if (!ImGui::GetCurrentContext()) {
+        ownImGui_ = std::make_unique<se::ImGuiLayer>("loco_lab");
+        ownImGui_->SetWindow(static_cast<GLFWwindow*>(se::Application::Get().GetWindow().GetNativeWindow()));
+        ownImGui_->OnAttach();
+    }
+    ui_               = std::make_unique<DebugUI>();
+    state_.timeScale  = dev_.timeScale;
+    state_.showUI     = dev_.ui < 0 ? true : dev_.ui == 1;
+    bool automated    = dev_.demo;
+    state_.mouseCaptured = !automated;
+    state_.showHelp   = !automated;
+    // Raw mouse: a mouse reporting thousands of times a second otherwise stalls frames while the
+    // camera turns. LOCO_RAW_MOUSE=0 for the old way.
+    se::InputManager::Get().SetRawMouseMotion(Env("LOCO_RAW_MOUSE") != "0");
+    se::InputManager::Get().SetCursorMode(automated ? se::CursorMode::Normal : se::CursorMode::Locked);
+    if (!dev_.teleport.empty()) sim_.TeleportPlayerTo(dev_.teleport);
+    ready_ = true;
+}
+
+void GameLayer::OnDetach() {
+    if (recorder_.IsOpen()) {
+        int frames = recorder_.Frames();
+        recorder_.Close();
+        std::printf("## video: %d frames, %.1f s -> %s\n", frames, static_cast<float>(frames) / static_cast<float>(dev_.recordFps), dev_.record.c_str());
+    }
+    if (dev_.stats) PrintStats();
+    if (ownImGui_) ownImGui_->OnDetach();
+    ownImGui_.reset();
+    ui_.reset();
+    render_.Shutdown();
+    if (trace_) std::fclose(trace_), trace_ = nullptr;
+    sim_.Shutdown();
+    se::Application::Get().SetActiveScene(nullptr);
+    scene_.reset();
+    se::Layer::OnDetach();
+}
+
+// ------------------------------------------------------------------------------------------
+PlayerControls GameLayer::ReadControls(float dt) {
+    PlayerControls c;
+    auto&          input = se::InputManager::Get();
+    auto&          pad   = se::GamepadManager::Get();
+    bool           ui    = ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard && !state_.mouseCaptured;
+
+    if (Pressed(se::Key::C)) crouchToggle_ = !crouchToggle_;
+    if (Pressed(se::Key::CapsLock)) walkToggle_ = !walkToggle_;
+    if (!ui) {
+        c.move.y = (keyDown_[se::Key::W] ? 1.0f : 0.0f) - (keyDown_[se::Key::S] ? 1.0f : 0.0f);
+        c.move.x = (keyDown_[se::Key::D] ? 1.0f : 0.0f) - (keyDown_[se::Key::A] ? 1.0f : 0.0f);
+        c.sprint    = keyDown_[se::Key::LeftShift];
+        c.walk      = keyDown_[se::Key::LeftAlt] || walkToggle_;
+        c.jump      = Pressed(se::Key::Space);
+        c.interact  = Pressed(se::Key::E);
+        c.drop      = Pressed(se::Key::G);
+        c.throwItem = Pressed(se::Key::Q);
+        c.roll      = Pressed(se::Key::LeftControl);
+        c.reload    = Pressed(se::Key::R);
+        c.ragdoll   = Pressed(se::Key::K);
+        if (Pressed(se::Key::D1)) c.equip = 1;
+        if (Pressed(se::Key::D2)) c.equip = 2;
+        if (Pressed(se::Key::D3) || Pressed(se::Key::X)) c.equip = 0;
+        // Cars: F gets in and out; at the wheel W/S are the pedals, A/D steer, Space is the handbrake.
+        c.vehicle = Pressed(se::Key::F);
+        if (sim_.Player().InVehicle()) {
+            c.handbrake = keyDown_[se::Key::Space];
+            c.jump      = false;
+        }
+    }
+    if (state_.mouseCaptured) {
+        glm::vec2 delta = glm::vec2(input.GetMouseDelta());
+        c.lookYaw   = -delta.x * state_.mouseSensitivity;
+        c.lookPitch = -delta.y * state_.mouseSensitivity;
+        c.aim       = mouseDown_[se::Mouse::ButtonRight];
+        c.fire      = mouseDown_[se::Mouse::ButtonLeft];
+    }
+    if (pad.IsConnected(0)) {
+        // GTA-style pad layout.
+        c.move.x += pad.GetAxis(se::Gamepad::LeftX);
+        c.move.y += -pad.GetAxis(se::Gamepad::LeftY);
+        c.lookYaw += -pad.GetAxis(se::Gamepad::RightX) * 2.8f * dt;
+        c.lookPitch += -pad.GetAxis(se::Gamepad::RightY) * 2.0f * dt;
+        c.aim |= pad.GetAxis(se::Gamepad::LeftTrigger) > 0.3f;
+        c.fire |= pad.GetAxis(se::Gamepad::RightTrigger) > 0.3f;
+        c.sprint |= pad.IsButtonDown(se::Gamepad::A) && glm::length(c.move) > 0.5f && false;
+        c.sprint |= pad.IsButtonDown(se::Gamepad::LeftThumb);
+        c.jump |= pad.IsButtonPressed(se::Gamepad::A);
+        c.interact |= pad.IsButtonPressed(se::Gamepad::X);
+        c.roll |= pad.IsButtonPressed(se::Gamepad::RightBumper);
+        c.throwItem |= pad.IsButtonPressed(se::Gamepad::LeftBumper);
+        c.drop |= pad.IsButtonPressed(se::Gamepad::DPadDown);
+        c.reload |= pad.IsButtonPressed(se::Gamepad::DPadUp);
+        if (pad.IsButtonPressed(se::Gamepad::B)) crouchToggle_ = !crouchToggle_;
+        if (sim_.Player().InVehicle()) {
+            c.throttle  = std::max(0.0f, pad.GetAxis(se::Gamepad::RightTrigger));
+            c.brake     = std::max(0.0f, pad.GetAxis(se::Gamepad::LeftTrigger));
+            c.steer     = -pad.GetAxis(se::Gamepad::LeftX);
+            c.handbrake = c.handbrake || pad.IsButtonDown(se::Gamepad::A);
+            c.aim = c.fire = false;
+            if (pad.IsButtonPressed(se::Gamepad::Y)) c.vehicle = true;
+        } else if (pad.IsButtonPressed(se::Gamepad::DPadLeft)) {
+            c.vehicle = true;
+        } else if (pad.IsButtonPressed(se::Gamepad::Y)) {
+            // Cycle: holster -> pistol -> rifle.
+            WeaponKind k = sim_.Player().Equipped();
+            c.equip      = k == WeaponKind::None ? 1 : k == WeaponKind::Pistol ? 2 : 0;
+        }
+    }
+    if (glm::length(c.move) > 1.0f) c.move = glm::normalize(c.move);
+    c.crouch = crouchToggle_;
+    return c;
+}
+
+// A scripted tour for unattended runs: every phase exercises one feature in front of the camera.
+PlayerControls GameLayer::DemoControls(float t) {
+    PlayerControls c;
+    static int     phase = -1;
+    struct Step {
+        float       until;
+        const char* marker;
+    };
+    const Step steps[] = {{6.0f, "track"}, {11.0f, "slope20"}, {16.0f, "stairs"}, {21.0f, "rough"}, {30.0f, "pickup"}, {44.0f, "range"}, {1e9f, "pile"}};
+    int        now     = 0;
+    while (t >= steps[now].until) ++now;
+    float t0 = now == 0 ? 0.0f : steps[now - 1].until;
+    float lt = t - t0;
+    if (now != phase) {
+        phase = now;
+        sim_.TeleportPlayerTo(steps[now].marker);
+        crouchToggle_ = false;
+    }
+    auto edge = [&](float at) { return lt >= at && lt < at + 1.0f / 30.0f; };
+    switch (now) {
+        case 0:  // gaits
+            c.move.y = 1.0f;
+            c.walk   = lt < 1.5f;
+            c.sprint = lt > 3.5f;
+            break;
+        case 1:
+        case 2:
+        case 3: c.move.y = 1.0f; break;
+        case 4:  // pick things up: pistol from the table, then an item from the floor
+            if (lt < 0.8f) c.move.y = 1.0f;
+            c.interact = edge(1.2f) || edge(3.0f) || edge(5.0f) || edge(7.0f);
+            if (lt > 2.0f && lt < 2.6f) c.move.x = -1.0f;
+            if (lt > 4.0f && lt < 4.7f) c.move.x = 1.0f;
+            break;
+        case 5:  // shoot: standing, strafing, crouched
+            c.aim  = lt > 0.8f;
+            c.fire = lt > 1.6f && std::fmod(lt, 0.5f) < 0.1f;
+            if (lt > 5.0f && lt < 8.0f) c.move.x = std::sin(lt * 2.0f);
+            crouchToggle_ = lt > 9.0f;
+            break;
+        default:
+            c.move.y = lt < 1.2f ? 1.0f : 0.0f;
+            c.lookYaw = Radians(25.0f) / 60.0f;
+            break;
+    }
+    c.crouch = crouchToggle_;
+    return c;
+}
+
+// One pose after another at the spawn point, for inspection captures.
+PlayerControls GameLayer::ShowcaseControls(float t) {
+    PlayerControls c;
+    static int     stage = 0;
+    Character&     p     = sim_.Player();
+    auto spawn = [&](const PropDef& def, float height) {
+        int idx = sim_.AddProp(def, {p.Position() + p.Forward() * 0.55f + kUp * height, kQuatIdentity});
+        sim_.Physics().SetKinematic(sim_.Props()[idx].body, true);
+    };
+    auto at = [&](int index, float time) {
+        if (stage == index && t >= time) {
+            ++stage;
+            return true;
+        }
+        return false;
+    };
+    if (at(0, 0.6f)) spawn(PropLibrary::Pistol(), 0.9f);
+    if (at(1, 0.8f)) c.interact = true;
+    if (t > 2.6f && t < 5.2f) c.aim = true;                       // pistol aim: capture at 4.0
+    if (at(2, 5.4f)) spawn(PropLibrary::Rifle(), 0.9f);
+    if (at(3, 5.6f)) c.interact = true;
+    if (at(4, 7.2f)) c.equip = 2;
+    if (t > 7.8f && t < 10.2f) c.aim = true;                      // rifle aim: capture at 9.2
+    if (at(5, 10.4f)) c.equip = 0;
+    if (at(6, 11.0f)) spawn(PropLibrary::Crate(), 0.2f);
+    if (at(7, 11.2f)) c.interact = true;
+    if (t > 13.0f && t < 15.0f) c.move.y = 1.0f;                  // carrying: capture at 14.2
+    if (at(8, 15.2f)) c.drop = true;
+    crouchToggle_ = t > 16.0f && t < 18.6f;                        // crouch walk: capture at 17.6
+    if (t > 16.6f && t < 18.6f) c.move.y = 1.0f;
+    if (at(9, 19.2f)) c.ragdoll = true;                           // ragdoll: capture at 20.4, up again by ~25
+    c.crouch = crouchToggle_;
+    return c;
+}
+
+// ------------------------------------------------------------------------------------------
+// Tour (LOCO_DEMO=4): every variant in front of the camera, one captioned segment after another,
+// each from a fresh level. Made to be recorded (LOCO_RECORD), so that the motion can be judged
+// by eye without anybody at the keyboard.
+// ------------------------------------------------------------------------------------------
+PlayerControls GameLayer::TourControls(float t) {
+    struct Segment {
+        float       length;
+        const char* camera;  // "" = the game's own third-person camera
+        const char* caption;
+    };
+    static const Segment kSegments[] = {
+        {12.0f, "front34", "Andar, trote, corrida e parar"},
+        {11.5f, "side", "Agachar, pulo e rolamento"},
+        {22.0f, "front34", "Pistola: pegar, guardar, sacar, mirar andando em todas as direções, atirar"},
+        {9.5f, "side", "Parede: a arma recolhe e não atira"},
+        {21.0f, "front34", "Rifle: mirar andando em todas as direções, atirar, correr, agachar"},
+        {12.5f, "front34", "Lata numa mão, pistola na outra: mirar, atirar, agachar"},
+        {10.0f, "front34", "Caixote com as duas mãos e arremesso"},
+        {13.0f, "", "Tiros em NPCs: reação física e ragdoll"},
+        {8.0f, "front34", "Ragdoll do jogador e levantar"},
+        // Cars (segments 9 and on)
+        {19.0f, "", "Carro: ir até a porta, abrir, entrar, fechar, dirigir, parar, sair e fechar"},
+        {15.0f, "", "Esportivo: arrancada, curvas e freio de mão"},
+        {13.0f, "", "Picape: pesada e alta, inclina nas curvas"},
+        {9.5f, "look:146.5,2.0,173.5,140.5,0.8,178.2", "Batida de frente na parede: lataria, capô, vidros"},
+        {9.5f, "", "Batida na lateral de outro carro"},
+        {9.0f, "look:212,2.2,70,200,1.6,60", "Rampa: voo e pouso na suspensão"},
+        {13.0f, "", "Tirar o motorista de dentro do carro"},
+        {8.0f, "look:86,2.0,22,80,1.0,30", "Atropelamento"},
+        {9.0f, "", "Pular do carro em movimento"},
+        // The active body (segments 18 and on)
+        {13.0f, "front34", "Empurrões: o corpo ativo se equilibra e dá passos"},
+        {14.0f, "front34", "Empurrões fortes: cai com os braços à frente e levanta"},
+        {7.0f, "side", "Queda de 1 m: a animação aterrissa"},
+        {9.0f, "side", "Queda de 2,5 m: o corpo assume no ar e aterrissa"},
+        {10.0f, "side", "Queda de 5 m: braços girando, impacto, machucado"},
+        {9.0f, "side", "Queda de 10 m: fatal"},
+        {8.0f, "side", "Morto correndo: o embalo leva o corpo"},
+        {30.0f, "front34", "Objetos lançados"},
+        {19.0f, "front34", "Tiros"},
+        // Getting over things (segment 27)
+        {41.0f, "", "Subir nas coisas: 1 m correndo, 1,5 e 2,5 m, muro, ângulo, dois degraus, tiro no meio"},
+        // Weapons on the move (segment 28)
+        {28.5f, "front34", "Armas andando: ombros e braços acompanham o passo"},
+        // The same unaimed (segment 29)
+        {31.5f, "front34", "Arma sem mirar: parado, andando, parando, correndo"},
+        // Hands close up, the trigger and the shot (segment 30)
+        {27.0f, "front34", "Mãos na arma, gatilho e tiro"},
+    };
+    const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
+    PlayerControls c;
+    int            index = std::max(dev_.tourFrom, 0);
+    float          start = 0.0f;
+    while (index <= last && t >= start + kSegments[index].length) start += kSegments[index++].length;
+    if (index > last) {
+        se::Application::Get().Close();
+        return c;
+    }
+    const float lt = t - start;
+    Character*  p  = &sim_.Player();
+    if (index != tourSegment_) {
+        tourSegment_ = index;
+        tourPrev_    = -1.0f;
+        sim_.Reset();
+        render_.Rebuild(sim_);
+        p                    = &sim_.Player();
+        crouchToggle_        = false;
+        dev_.camera          = kSegments[index].camera;
+        caption_             = kSegments[index].caption;
+        shoveUntil_          = -1.0f;
+        arrowUntil_          = -1.0f;
+        state_.draw.feet     = false;  // a clean picture: only the aim line stays
+        state_.draw.velocity = false;
+        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30) sim_.TeleportPlayerTo("track");
+        auto seat = [&](const char* car, const char* marker) {
+            if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
+        };
+        if (index == 9) sim_.TeleportPlayer({kProvingGroundX + 6.5f, 0.0f, -10.5f}, Radians(60.0f));
+        if (index == 10) seat("sports", "strip");
+        if (index == 11) seat("pickup", "skidpad");
+        if (index == 12) seat("hatchback", "crashwall");
+        if (index == 13) seat("pickup", "tbone");
+        if (index == 14) seat("sports", "jump");
+        if (index == 15) {
+            if (const auto* m = sim_.GetLevel().FindMarker("carjack")) sim_.TeleportPlayer(m->pos + glm::vec3(-3.0f, 0.0f, -8.0f), 0.0f);
+        }
+        if (index == 16) seat("pickup", "crossing");
+        if (index == 17) seat("hatchback", "strip");
+        if (index == 18 || index == 19 || index == 25 || index == 26) sim_.TeleportPlayerTo("shove");
+        static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
+        if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
+        if (index == 24) sim_.TeleportPlayerTo("track");
+        p = &sim_.Player();
+    }
+    Car* car = sim_.PlayerCar();
+    auto pedals = [&](float forward, float steer = 0.0f, bool handbrake = false) {
+        c.throttle  = std::max(forward, 0.0f);
+        c.brake     = std::max(-forward, 0.0f);
+        c.steer     = steer;
+        c.handbrake = handbrake;
+    };
+    float carSpeed = car ? car->vehicle.Telemetry().speed : 0.0f;
+    auto at = [&](float mark) { return tourPrev_ < mark && lt >= mark; };
+    // A shove is shown for a moment: a thick arrow from where it comes to the chest it lands on
+    // (longer for a harder one), and a line added to the caption.
+    // What is flying at the player is named under the caption for a moment. A shot cannot be seen:
+    // an arrow shows its line for as long.
+    render_.ShowArrow(shoveFrom_, shoveTo_, t < arrowUntil_);
+    caption_ = std::string(kSegments[index].caption) + (t < shoveUntil_ ? "   |   " + shoveText_ : std::string());
+    auto whence = [](float deg) { return (deg < 45.0f || deg > 315.0f) ? "de trás" : deg < 135.0f ? "da direita" : deg < 225.0f ? "da frente" : "da esquerda"; };
+    // Things thrown at the player: real bodies that fly in from 1.8 m away and land on the part
+    // aimed at (deg: 0 = from behind, 90 = from the right). The collision is what moves him.
+    auto throwAt = [&](const PropDef& def, int part, float deg, float speed, const char* what) {
+        const glm::vec3 dir    = YawQuat(p->Yaw()) * DirFromYaw(Radians(deg));
+        const glm::vec3 target = p->GetRagdoll().PartPose(part).pos;
+        sim_.Launch(def, target - dir * 1.8f, target, speed);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "%s: %.2g kg a %.0f m/s = %.0f N.s, %s", what, def.mass, speed, def.mass * speed, whence(deg));
+        shoveText_  = buf;
+        shoveUntil_ = t + 2.6f;
+    };
+    auto thing = [](const char* name, float mass, const glm::vec3& color, float radius, const glm::vec3& half = glm::vec3(0.0f)) {
+        PropDef d;
+        d.name  = name;
+        d.mass  = mass;
+        d.color = color;
+        if (radius > 0.0f) d.shape.type = ShapeDesc::Sphere, d.shape.radius = radius;
+        else d.shape.type = ShapeDesc::Box, d.shape.half = half;
+        d.restitution = 0.25f;
+        return d;
+    };
+    // The test ram: an arrow of 6 kg, padded (it hardly bounces). 5 m/s of it is a 30 N s shove.
+    auto ram = [&]() {
+        PropDef d     = thing("ram", 6.0f, {0.95f, 0.10f, 0.06f}, 0.0f, {0.07f, 0.07f, 0.30f});
+        d.restitution = 0.02f;
+        d.harm        = 0.0f;
+        return d;
+    };
+    auto shootAt = [&](const WeaponDef& weapon, int part, float deg, const char* what) {
+        const glm::vec3 dir    = YawQuat(p->Yaw()) * DirFromYaw(Radians(deg));
+        const glm::vec3 target = p->GetRagdoll().PartPose(part).pos;
+        BulletShot shot;
+        shot.shooter = -1;
+        shot.from    = target - dir * 8.0f;
+        shot.dir     = dir;
+        shot.weapon  = weapon;
+        sim_.Fire(shot);
+        shoveTo_    = target - dir * 0.25f;
+        shoveFrom_  = shoveTo_ - dir * 0.8f;
+        arrowUntil_ = t + 0.9f;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "%s, %s (%.0f N.s)", what, whence(deg), weapon.impulse);
+        shoveText_  = buf;
+        shoveUntil_ = t + 2.8f;
+    };
+    auto spawn = [&](const PropDef& def, float height, float forward = 0.55f) {
+        int idx = sim_.AddProp(def, {p->Position() + p->Forward() * forward + kUp * height, kQuatIdentity});
+        if (height > 0.3f) sim_.Physics().SetKinematic(sim_.Props()[idx].body, true);
+    };
+    auto circle = [&](float from, float seconds) {  // one full turn of the stick, starting forwards
+        float a = kTwoPi * (lt - from) / seconds;
+        c.move  = {std::sin(a), std::cos(a)};
+    };
+    auto taps = [&](float period) { return std::fmod(lt, period) < 0.1f; };
+    switch (index) {
+        case 9:  // the whole routine with the hatchback
+            c.vehicle = at(0.6f) || at(13.2f);
+            if (p->Driving()) {
+                if (lt < 9.8f) pedals(0.8f, lt > 8.4f ? 0.5f : 0.0f);
+                else if (carSpeed > 0.4f) pedals(-1.0f);
+            }
+            break;
+        case 10:  // sports car
+            if (lt < 5.0f) pedals(1.0f);
+            else if (lt < 7.0f) pedals(0.4f, 0.8f);
+            else if (lt < 9.0f) pedals(0.6f, -0.8f);
+            else if (lt < 10.4f) pedals(0.0f, 0.9f, true);
+            else if (lt < 12.5f) pedals(1.0f, -0.4f);
+            else if (carSpeed > 0.4f) pedals(-1.0f);
+            break;
+        case 11:  // pickup on the skid pad
+            if (lt < 9.5f) pedals(lt < 3.0f ? 0.8f : 0.55f, 0.62f);
+            else if (lt < 11.0f) pedals(0.5f, -0.9f);
+            else if (carSpeed > 0.4f) pedals(-1.0f);
+            break;
+        case 12:  // wall
+        case 13:  // another car
+            if (lt > 0.5f && lt < 7.0f) pedals(1.0f);
+            break;
+        case 14:  // jump
+            if (lt > 0.4f && lt < 6.2f) pedals(1.0f);
+            else if (carSpeed > 0.4f) pedals(-0.8f);
+            break;
+        case 15:  // pull the driver out
+            c.vehicle = at(0.6f);
+            if (p->Driving() && lt > 9.5f) pedals(0.7f);
+            break;
+        case 16:  // people in the road
+            if (lt > 0.4f && lt < 4.0f) pedals(0.75f);
+            else if (carSpeed > 0.4f) pedals(-1.0f);
+            break;
+        case 17:  // out of a moving car
+            if (lt < 3.6f) pedals(1.0f);
+            c.vehicle = at(3.6f);
+            break;
+        case 0:  // gaits on the track
+            if (lt >= 1.0f && lt < 10.0f) c.move = {0.0f, 1.0f};
+            c.walk   = lt < 4.0f;
+            c.sprint = lt >= 7.0f && lt < 10.0f;
+            break;
+        case 1:  // crouch, jump, roll
+            crouchToggle_ = lt >= 0.5f && lt < 6.0f;
+            if ((lt >= 2.0f && lt < 5.0f) || (lt >= 7.0f && lt < 10.6f)) c.move = {0.0f, 1.0f};
+            c.jump = at(8.0f);
+            c.roll = at(9.8f);
+            break;
+        case 2:  // pistol
+            if (at(0.3f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f);
+            if (at(2.4f)) c.equip = 0;
+            if (at(3.6f)) c.equip = 1;
+            c.aim = lt >= 5.0f;
+            if (lt >= 6.0f && lt < 14.0f) circle(6.0f, 8.0f);
+            if (lt >= 14.0f && lt < 17.5f) {
+                circle(14.0f, 3.5f);
+                c.sprint = true;
+            }
+            if (lt >= 18.0f && lt < 19.6f) c.fire = taps(0.35f);
+            crouchToggle_ = lt >= 19.8f;
+            if (lt >= 20.2f && lt < 21.8f) c.move = {std::sin((lt - 20.2f) * 3.9f), 0.0f};
+            if (lt >= 20.8f) c.fire = taps(0.4f);
+            break;
+        case 3:  // the cover wall
+            if (at(0.3f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f);
+            if (at(2.4f)) sim_.TeleportPlayer({4.8f, 0.0f, -9.75f + 2.3f}, kPi);
+            c.aim = lt >= 2.6f;
+            if (lt >= 3.2f && lt < 5.6f) c.move = {0.0f, 1.0f};
+            if (lt >= 5.6f && lt < 6.6f) c.fire = taps(0.3f);  // blocked: nothing may come out
+            if (lt >= 6.6f && lt < 8.2f) c.move = {0.0f, -1.0f};
+            break;
+        case 4:  // rifle
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            c.interact = at(0.6f);
+            c.aim      = (lt >= 2.6f && lt < 12.0f) || lt >= 18.0f;
+            if (lt >= 3.5f && lt < 9.5f) {
+                circle(3.5f, 6.0f);
+                c.sprint = lt >= 6.5f;
+            }
+            if (lt >= 10.2f && lt < 11.6f) c.fire = true;
+            if (lt >= 12.6f && lt < 14.6f) {
+                c.move   = {0.0f, 1.0f};
+                c.sprint = true;
+            }
+            crouchToggle_ = lt >= 15.4f;  // crouched with it lowered, then aiming
+            if (lt >= 19.4f) c.fire = taps(0.4f);
+            break;
+        case 28: {  // walking and crouch-walking with each weapon, low and up
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            if (at(1.9f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f) || at(2.1f);
+            if (at(3.0f)) c.equip = 2;
+            if (at(15.8f)) c.equip = 1;
+            struct Beat {
+                float       from, to, x, y;
+                bool        aim, crouch;
+                const char* what;
+            };
+            static const Beat beats[] = {{4.2f, 6.7f, 0, 1, false, false, "rifle baixo, andando"},          {6.9f, 9.4f, 0, -1, true, false, "rifle mirando, andando de costas"},
+                                         {9.6f, 12.7f, 0, 1, false, true, "rifle baixo, agachado andando"}, {12.9f, 15.4f, 0, -1, true, true, "rifle mirando, agachado"},
+                                         {17.0f, 19.5f, 0, 1, false, false, "pistola baixa, andando"},      {19.7f, 22.2f, 0, -1, true, false, "pistola mirando, andando"},
+                                         {22.4f, 25.5f, 0, 1, true, true, "pistola mirando, agachado"},     {25.7f, 28.5f, 1, 0, true, false, "pistola mirando, de lado"}};
+            c.walk = true;
+            for (const Beat& b : beats) {
+                if (lt < b.from || lt >= b.to) continue;
+                c.move        = {b.x * (lt < (b.from + b.to) * 0.5f ? 1.0f : -1.0f), b.y};
+                c.aim         = b.aim;
+                crouchToggle_ = b.crouch;
+                caption_      = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
+            if (lt >= 15.4f && lt < 17.0f) crouchToggle_ = false;
+            break;
+        }
+        case 29: {  // unaimed: how each weapon is held and how it moves with the body
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            if (at(1.4f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f) || at(1.6f);
+            if (at(2.4f)) c.equip = 2;
+            if (at(19.0f)) c.equip = 1;
+            struct Beat {
+                float       from, to, x, y;
+                bool        walk;
+                const char* what;
+            };
+            static const Beat beats[] = {{2.4f, 6.0f, 0, 0, true, "rifle parado, sem mirar"},  {6.0f, 8.5f, 0, 1, true, "rifle andando"},
+                                         {8.5f, 9.5f, 0, 0, true, "parando: a arma segue o embalo"}, {9.5f, 11.5f, 0, -1, true, "andando de costas"},
+                                         {11.5f, 13.5f, 0, 1, false, "rifle correndo"},           {13.5f, 14.5f, 0, 0, false, "freando"},
+                                         {14.5f, 16.0f, 1, 0, false, "correndo de lado"},         {16.0f, 17.5f, -1, 0, false, "correndo para o outro lado"},
+                                         {19.0f, 21.5f, 0, 0, true, "pistola parada"},            {21.5f, 23.5f, 0, -1, true, "pistola andando"},
+                                         {23.5f, 26.0f, 0, 1, false, "pistola correndo"},     {26.5f, 29.0f, 0, 0, true, "atirando sem mirar: sobe e atira"},
+                                         {29.0f, 31.5f, 0, 1, true, "volta para o lado e anda"}};
+            for (const Beat& b : beats) {
+                if (lt < b.from || lt >= b.to) continue;
+                c.move   = {b.x, b.y};
+                c.walk   = b.walk;
+                caption_ = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
+            if (lt >= 26.8f && lt < 28.4f) c.fire = taps(0.5f);
+            // Close on the hand while each weapon is held still.
+            dev_.camera = (lt >= 3.4f && lt < 6.0f) || (lt >= 19.6f && lt < 21.5f) ? "near" : "front34";
+            break;
+        }
+        case 30: {  // close on the hands while each weapon is held, aimed and fired
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            if (at(1.4f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f) || at(1.6f);
+            if (at(2.4f)) c.equip = 2;
+            if (at(16.0f)) c.equip = 1;
+            struct Shot {
+                float       from, to;
+                const char* camera;
+                bool        aim, fire;
+                const char* what;
+            };
+            static const Shot shots[] = {{2.4f, 4.8f, "handr", false, false, "rifle: mão direita no grip, dedo fora do gatilho"},
+                                         {4.8f, 7.0f, "handl", false, false, "rifle: mão esquerda por baixo do guarda-mão"},
+                                         {7.0f, 8.6f, "profile", false, false, "rifle: ponta sem mirar"},
+                                         {8.6f, 11.0f, "handr", true, false, "rifle mirando: dedo no gatilho"},
+                                         {11.0f, 13.0f, "handr", true, true, "rifle atirando: o dedo puxa"},
+                                         {13.0f, 16.0f, "front34", true, true, "rifle atirando: ombros e tronco"},
+                                         {17.0f, 19.0f, "handr", true, false, "pistola mirando: dedo no gatilho"},
+                                         {19.0f, 21.0f, "handr", true, true, "pistola atirando: o dedo puxa"},
+                                         {21.0f, 23.5f, "front34", true, true, "pistola atirando: ombros e tronco"},
+                                         {23.5f, 25.0f, "front34", false, false, "abaixa"},
+                                         {25.0f, 27.0f, "front34", false, true, "atirando sem mirar: sobe e atira"}};
+            dev_.camera = "front34";
+            for (const Shot& s : shots) {
+                if (lt < s.from || lt >= s.to) continue;
+                dev_.camera = s.camera;
+                c.aim       = s.aim;
+                c.fire      = s.fire && std::fmod(lt - s.from, 0.6f) < 0.1f;
+                caption_    = std::string(kSegments[index].caption) + "   |   " + s.what;
+            }
+            break;
+        }
+        case 5:  // a can in the left hand, the pistol in the right
+            if (at(0.3f)) spawn(PropLibrary::Can(), 0.9f);
+            if (at(1.9f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.5f) || at(2.1f);
+            c.aim      = lt >= 4.0f;
+            if (lt >= 5.0f && lt < 8.0f) c.move = {std::sin((lt - 5.0f) * 2.1f), 0.0f};
+            if (lt >= 8.0f && lt < 9.4f) c.fire = taps(0.35f);
+            crouchToggle_ = lt >= 9.6f;
+            if (lt >= 10.0f && lt < 11.4f) c.move = {0.0f, -1.0f};
+            if (lt >= 11.4f) c.fire = taps(0.4f);
+            break;
+        case 6:  // crate
+            if (at(0.3f)) spawn(PropLibrary::Crate(), 0.19f, 0.7f);
+            c.interact = at(0.8f);
+            if (lt >= 3.0f && lt < 6.2f) c.move = {0.0f, 1.0f};
+            c.throwItem = at(7.2f);
+            break;
+        case 7:  // the range, seen through the game's camera
+            if (at(0.3f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f);
+            if (at(2.3f)) {
+                // The crosshair is the camera's, and the camera sits over the right shoulder.
+                sim_.TeleportPlayer({-12.8f - sim_.Camera().tuning.aimShoulder, 0.0f, -7.0f}, kPi);
+                sim_.Camera().SetAngles(kPi, -0.03f);
+            }
+            c.aim = lt >= 2.8f;
+            if (lt >= 3.6f && lt < 6.6f) c.fire = taps(0.45f);
+            if (lt >= 7.0f && lt < 8.0f) c.lookYaw = -std::atan(1.7f / 15.0f) / 60.0f;  // on to the second one
+            if (lt >= 8.4f && lt < 12.0f) c.fire = taps(0.45f);
+            break;
+        case 18: {  // shoves on the chest from every side, growing
+            struct Shove {
+                float at, deg, impulse;  // deg: 0 = from behind, 90 = from the right
+            };
+            static const Shove kShoves[] = {{1.0f, 0.0f, 20.0f}, {3.5f, 90.0f, 30.0f}, {6.0f, 180.0f, 30.0f}, {8.5f, 270.0f, 30.0f}, {11.0f, 0.0f, 45.0f}};
+            // (The ram leaves 1.8 m away: launched a little before the time the shove is due.)
+            for (const Shove& s : kShoves) {
+                if (at(s.at)) throwAt(ram(), Ragdoll::Torso, s.deg, s.impulse / 6.0f, "aríete");
+            }
+            break;
+        }
+        case 19: {  // hard shoves: from the front, then from the right
+            if (at(1.0f) || at(7.5f)) throwAt(ram(), Ragdoll::Torso, lt < 5.0f ? 180.0f : 90.0f, 75.0f / 6.0f, "aríete");
+            break;
+        }
+        case 25: {  // things of every weight and speed, on several parts of the body
+            if (at(1.0f)) throwAt(thing("tennis", 0.058f, {0.80f, 0.90f, 0.20f}, 0.033f), Ragdoll::Torso, 180.0f, 25.0f, "bola de tênis no peito");
+            if (at(4.0f)) throwAt(thing("football", 0.43f, {0.95f, 0.95f, 0.95f}, 0.11f), Ragdoll::Torso, 180.0f, 20.0f, "bola de futebol no peito");
+            if (at(7.0f)) throwAt(thing("football", 0.43f, {0.95f, 0.95f, 0.95f}, 0.11f), Ragdoll::Head, 90.0f, 18.0f, "bola de futebol na cabeça");
+            if (at(10.0f)) throwAt(thing("medball", 3.0f, {0.90f, 0.50f, 0.10f}, 0.12f), Ragdoll::Torso, 180.0f, 8.0f, "bola medicinal no peito");
+            if (at(13.5f)) throwAt(thing("medball", 6.0f, {0.75f, 0.30f, 0.10f}, 0.15f), Ragdoll::Torso, 0.0f, 8.0f, "bola medicinal nas costas");
+            if (at(17.5f)) throwAt(thing("sandbag", 12.0f, {0.55f, 0.48f, 0.35f}, 0.0f, {0.16f, 0.11f, 0.24f}), Ragdoll::ThighL, 270.0f, 6.0f, "saco de areia na coxa");
+            if (at(22.0f)) throwAt(PropLibrary::Barrel(), Ragdoll::Torso, 180.0f, 5.0f, "barril no peito");
+            break;
+        }
+        case 26: {  // bullets
+            if (at(1.0f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::ForeArmL, 180.0f, "tiro de pistola no antebraço esquerdo");
+            if (at(4.5f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::ThighR, 180.0f, "tiro de pistola na coxa direita");
+            if (at(9.0f)) shootAt(PropLibrary::Rifle().weapon, Ragdoll::Torso, 135.0f, "tiro de rifle no peito");
+            if (at(13.0f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::Head, 180.0f, "tiro de pistola na cabeça");
+            break;
+        }
+        case 20:  // walk off the edge of a tower
+        case 21:
+        case 22:
+        case 23:
+            if (lt >= 0.6f && lt < 2.4f && p->State() != BodyState::Ragdoll) c.move = {0.0f, 1.0f};
+            break;
+        case 24:  // sprinting, then shot dead
+            if (lt >= 0.4f && lt < 3.0f) {
+                c.move   = {0.0f, 1.0f};
+                c.sprint = true;
+            }
+            if (at(3.0f)) {
+                HitInfo h;
+                h.part    = Ragdoll::Torso;
+                h.point   = p->ChestWorld();
+                h.dir     = -p->Forward();
+                h.impulse = 8.0f;
+                h.damage  = 500.0f;
+                p->OnHit(h);
+            }
+            break;
+        case 27: {  // the climb and vault course, one lane after another
+            struct Shot {
+                float       at, length;
+                const char* lane;
+                int         gait;   // 0 from the standing mark, 1 walking up, 2 jogging up
+                float       press;  // m from the face where jump is pressed
+            };
+            static const Shot kShots[] = {{0.0f, 4.5f, "mantle1", 2, 2.4f},  {4.5f, 4.5f, "mantle1_5", 0, 0.0f}, {9.0f, 5.5f, "climb2_5", 0, 0.0f},
+                                          {14.5f, 5.0f, "hurdle1", 2, 2.4f}, {19.5f, 4.5f, "angled", 2, 2.4f},   {24.0f, 8.0f, "steps", 1, 1.6f},
+                                          {32.0f, 9.0f, "climb2", 0, 0.0f}};
+            const Shot* s = &kShots[0];
+            for (const Shot& k : kShots) {
+                if (lt >= k.at) s = &k;
+            }
+            const std::string marker = std::string("trav_") + s->lane;
+            if (at(s->at)) {
+                sim_.TeleportPlayerTo(s->gait == 0 ? marker + "_near" : marker);
+                tourStarts_  = p->Traversal().started;
+                tourPressed_ = false;
+            }
+            const float st    = lt - s->at;
+            const float zFace = 34.0f;  // every lane's face (Level.cpp, section 12)
+            const int   done  = p->Traversal().started - tourStarts_;
+            const bool  busy  = p->Traversal().active;
+            const bool  twice = std::string(s->lane) == "steps";
+            const float toFace = (twice && done >= 1 ? zFace + 1.6f : zFace) - p->Position().z;
+            if (st > 0.5f && s->gait != 0 && done < (twice ? 2 : 1)) {
+                c.move = {0.0f, 1.0f};
+                c.walk = s->gait == 1;
+            }
+            // Jump once for each thing to get over.
+            const bool first  = !tourPressed_ && (s->gait == 0 ? st > 0.8f : st > 0.5f && toFace <= s->press);
+            const bool second = twice && done == 1 && !busy && toFace <= 0.9f;
+            if (first || second) c.jump = tourPressed_ = true;
+            // The last one is shot from above, halfway up: the body takes over, falls and gets up.
+            if (std::string(s->lane) == "climb2" && at(s->at + 1.5f)) {
+                HitInfo h;
+                h.part    = Ragdoll::Torso;
+                h.point   = p->ChestWorld();
+                h.dir     = -p->Forward();
+                h.impulse = 8.0f;
+                h.damage  = 20.0f;
+                p->OnHit(h);
+                shoveTo_    = h.point - h.dir * 0.25f;
+                shoveFrom_  = shoveTo_ - h.dir * 0.8f;
+                arrowUntil_ = t + 0.9f;
+                shoveText_  = "tiro no peito no meio da escalada";
+                shoveUntil_ = t + 3.0f;
+            }
+            // What each lane ended in, in text: the tour is checked without watching it.
+            if (at(s->at + s->length - 0.1f)) {
+                std::printf("## course %s: %d move(s), %s, feet %.2f m, %s\n", s->lane, done, p->Traversal().slot.c_str(), p->Position().y, ToString(p->State()));
+                std::fflush(stdout);
+            }
+            // A fixed camera for each lane: before the face and to one side, clear of the neighbours.
+            if (const auto* m = sim_.GetLevel().FindMarker(marker)) {
+                char cam[160];
+                std::snprintf(cam, sizeof cam, "look:%.2f,2.9,%.2f,%.2f,1.1,%.2f", m->pos.x - 5.0f, zFace - 8.0f, m->pos.x, twice ? zFace - 0.8f : zFace - 1.8f);
+                dev_.camera = cam;
+            }
+            break;
+        }
+        default:  // knocked down, and up again
+            c.ragdoll = at(1.0f);
+            break;
+    }
+    c.crouch  = crouchToggle_;
+    tourPrev_ = lt;
+    return c;
+}
+
+// ------------------------------------------------------------------------------------------
+// Gallery: one pose per stage, each captured to <LOCO_CAPTURE>/<nn>_<name>.png, then the app
+// closes. Every stage starts from a fresh level so the stages cannot influence each other.
+// ------------------------------------------------------------------------------------------
+namespace {
+struct GalleryStage {
+    const char* name;
+    int         weapon   = 0;      // 0 none, 1 pistol, 2 rifle
+    bool        can      = false;  // a can in the other hand
+    bool        crate    = false;  // carrying a crate with both hands
+    bool        crouch = false, aim = false, fire = false, sprint = false, walk = false;
+    glm::vec2   move{0.0f};
+    const char* camera  = "front34";
+    const char* special = "";     // "wall", "draw", "holster", "pickup", "ragdoll", "getup", "turn", "stop"
+    float       hold    = 1.8f;    // seconds in the pose before the capture
+};
+
+const GalleryStage kGallery[] = {
+    {.name = "idle"},
+    {.name = "andar", .walk = true, .move = {0.0f, 1.0f}},
+    {.name = "trote", .move = {0.0f, 1.0f}},
+    {.name = "corrida", .sprint = true, .move = {0.0f, 1.0f}},
+    {.name = "parando_da_corrida", .sprint = true, .move = {0.0f, 1.0f}, .special = "stop", .hold = 1.6f},
+    {.name = "agachado_parado", .crouch = true},
+    {.name = "agachado_andando", .crouch = true, .move = {0.0f, 1.0f}},
+    {.name = "pistola_guardada_sacando", .weapon = 1, .special = "draw", .hold = 0.2f},
+    {.name = "pistola_baixa", .weapon = 1},
+    {.name = "pistola_mirando", .weapon = 1, .aim = true},
+    {.name = "pistola_mirando_lado", .weapon = 1, .aim = true, .camera = "side"},
+    {.name = "pistola_atirando", .weapon = 1, .aim = true, .fire = true, .camera = "side"},
+    {.name = "pistola_mirando_agachado", .weapon = 1, .crouch = true, .aim = true},
+    {.name = "pistola_mirando_andando_lado", .weapon = 1, .aim = true, .move = {1.0f, 0.0f}},
+    {.name = "pistola_mirando_recuando", .weapon = 1, .aim = true, .move = {0.0f, -1.0f}},
+    {.name = "pistola_mirando_diagonal_frente", .weapon = 1, .aim = true, .move = {0.7f, 0.7f}},
+    {.name = "pistola_mirando_diagonal_tras", .weapon = 1, .aim = true, .move = {-0.7f, -0.7f}},
+    {.name = "pistola_agachado_andando_lado", .weapon = 1, .crouch = true, .aim = true, .move = {1.0f, 0.0f}},
+    {.name = "pistola_trote_sem_mirar", .weapon = 1, .move = {0.0f, 1.0f}},
+    {.name = "pistola_com_lata_mirando", .weapon = 1, .can = true, .aim = true},
+    {.name = "pistola_com_lata_agachado", .weapon = 1, .can = true, .crouch = true, .aim = true},
+    {.name = "pistola_na_parede", .weapon = 1, .aim = true, .camera = "side", .special = "wall"},
+    {.name = "rifle_baixo", .weapon = 2},
+    {.name = "rifle_mirando", .weapon = 2, .aim = true},
+    {.name = "rifle_mirando_lado", .weapon = 2, .aim = true, .camera = "side"},
+    {.name = "rifle_atirando", .weapon = 2, .aim = true, .fire = true, .camera = "side"},
+    {.name = "rifle_mirando_agachado", .weapon = 2, .crouch = true, .aim = true},
+    {.name = "rifle_mirando_andando_lado", .weapon = 2, .aim = true, .move = {-1.0f, 0.0f}},
+    {.name = "rifle_mirando_correndo_diagonal", .weapon = 2, .aim = true, .sprint = true, .move = {-0.7f, 0.7f}},
+    {.name = "rifle_agachado_recuando", .weapon = 2, .crouch = true, .aim = true, .move = {0.0f, -1.0f}},
+    {.name = "rifle_trote_sem_mirar", .weapon = 2, .move = {0.0f, 1.0f}},
+    {.name = "rifle_corrida", .weapon = 2, .sprint = true, .move = {0.0f, 1.0f}},
+    {.name = "rifle_com_lata_mirando", .weapon = 2, .can = true, .aim = true},
+    {.name = "rifle_na_parede", .weapon = 2, .aim = true, .camera = "side", .special = "wall"},
+    {.name = "carregando_caixote", .crate = true, .walk = true, .move = {0.0f, 1.0f}},
+    {.name = "carregando_caixote_parado", .crate = true, .camera = "side"},
+    {.name = "pegando_do_chao", .camera = "side", .special = "pickup", .hold = 0.75f},
+    {.name = "ragdoll", .special = "ragdoll", .hold = 1.6f},
+};
+constexpr int kGalleryCount = static_cast<int>(sizeof(kGallery) / sizeof(kGallery[0]));
+constexpr float kPrepTime = 3.9f;  // items and weapon are picked up in this window
+}  // namespace
+
+PlayerControls GameLayer::GalleryControls(float dt) {
+    PlayerControls c;
+    // LOCO_GALLERY_ONLY=a,b: only the stages whose name contains one of the given pieces.
+    if (galleryTime_ == 0.0f) {
+        const std::string only = Env("LOCO_GALLERY_ONLY");
+        auto wanted = [&](const char* name) {
+            if (only.empty()) return true;
+            std::stringstream parts(only);
+            std::string       part;
+            while (std::getline(parts, part, ',')) {
+                if (!part.empty() && std::string(name).find(part) != std::string::npos) return true;
+            }
+            return false;
+        };
+        while (galleryStage_ < kGalleryCount && !wanted(kGallery[galleryStage_].name)) ++galleryStage_;
+    }
+    if (galleryStage_ >= kGalleryCount) {
+        se::Application::Get().Close();
+        return c;
+    }
+    const GalleryStage& g = kGallery[galleryStage_];
+    Character*          p = &sim_.Player();
+    auto spawn = [&](const PropDef& def, float height, float forward = 0.55f) {
+        int idx = sim_.AddProp(def, {p->Position() + p->Forward() * forward + kUp * height, kQuatIdentity});
+        if (height > 0.3f) sim_.Physics().SetKinematic(sim_.Props()[idx].body, true);
+    };
+    float prev = galleryTime_;
+    galleryTime_ += dt;
+    float t  = galleryTime_;
+    auto  at = [&](float mark) { return prev < mark && t >= mark; };
+
+    if (prev == 0.0f) {
+        sim_.Reset();
+        render_.Rebuild(sim_);
+        p             = &sim_.Player();
+        crouchToggle_ = false;
+        const std::string forced = Env("LOCO_GALLERY_CAMERA");
+        dev_.camera   = forced.empty() ? std::string(g.camera) : forced;
+        galleryShot_.clear();
+        return c;
+    }
+    // --- Preparation: pick things up through the real pick-up path ------------------------
+    if (g.can && at(0.3f)) spawn(PropLibrary::Can(), 0.9f);
+    if (g.can && at(0.5f)) c.interact = true;
+    if (g.weapon != 0 && at(1.9f)) spawn(g.weapon == 1 ? PropLibrary::Pistol() : PropLibrary::Rifle(), 0.9f);
+    if (g.weapon != 0 && at(2.1f)) c.interact = true;
+    if (g.crate && at(1.9f)) spawn(PropLibrary::Crate(), 0.19f, 0.7f);
+    if (g.crate && at(2.4f)) c.interact = true;
+    std::string special = g.special;
+    if (special == "draw" && at(3.4f)) c.equip = 0;  // holster first, the pose phase draws again
+    if (special == "wall" && at(kPrepTime - 0.1f)) sim_.TeleportPlayer({4.8f, 0.0f, -9.75f + 0.72f}, kPi);
+    if (t < kPrepTime) return c;
+
+    // --- The pose --------------------------------------------------------------------------
+    float lt = t - kPrepTime;
+    c.crouch = crouchToggle_ = g.crouch;
+    c.aim    = g.aim;
+    c.sprint = g.sprint;
+    c.walk   = g.walk;
+    c.move   = g.move;
+    if (g.fire) c.fire = lt > g.hold - 0.28f;  // a burst that is still kicking at the capture
+    if (special == "stop" && lt > 1.25f) c.move = glm::vec2(0.0f);
+    if (special == "draw" && prev - kPrepTime < 0.05f && lt >= 0.05f) c.equip = 1;
+    if (special == "pickup" && prev - kPrepTime < 0.05f && lt >= 0.05f) {
+        spawn(PropLibrary::Ball(), 0.12f, 0.75f);
+        c.interact = false;
+    }
+    if (special == "pickup" && prev - kPrepTime < 0.15f && lt >= 0.15f) c.interact = true;
+    if (special == "ragdoll" && prev - kPrepTime < 0.3f && lt >= 0.3f) c.ragdoll = true;
+    if (lt >= g.hold && galleryShot_.empty()) {
+        char name[160];
+        std::snprintf(name, sizeof(name), "/%02d_%s.png", galleryStage_ + 1, g.name);
+        galleryShot_ = dev_.captureDir + name;  // saved by RunDevHooks once this frame is on screen
+    }
+    return c;
+}
+
+// ------------------------------------------------------------------------------------------
+void GameLayer::HandleEvents() {
+    auto& dbg = se::DebugRenderer::Get();
+    for (const auto& e : sim_.Events()) {
+        switch (e.type) {
+            case SimEvent::Shot:
+                dbg.DrawPersistentLine(e.a, e.b, {1.0f, 0.86f, 0.45f}, 0.07f);
+                dbg.DrawPersistentSphere(e.a, 0.05f, {1.0f, 0.75f, 0.25f}, 0.05f, 6);
+                break;
+            case SimEvent::Impact: dbg.DrawPersistentPoint(e.a, 0.05f, {1.0f, 1.0f, 1.0f}, 1.2f); break;
+            case SimEvent::Hit:
+                dbg.DrawPersistentSphere(e.a, 0.06f, {1.0f, 0.15f, 0.1f}, 0.5f, 8);
+                hitMarker_ = 0.18f;
+                break;
+            case SimEvent::Thump: dbg.DrawPersistentSphere(e.a, 0.12f, {1.0f, 0.5f, 0.1f}, 0.5f, 8); break;
+        }
+    }
+}
+
+// One row about the frame before this one: everything it measured is still in place now.
+void GameLayer::TraceFrame() {
+    const auto  now      = std::chrono::steady_clock::now();
+    const float interval = traceFrame_.time_since_epoch().count() ? std::chrono::duration<float, std::milli>(now - traceFrame_).count() : 0.0f;
+    traceFrame_          = now;
+    const glm::vec2 mouse = traceMouse_;
+    traceMouse_           = glm::vec2(se::InputManager::Get().GetMouseDelta());
+    if (interval <= 0.0f) return;
+    const auto      wall = std::chrono::system_clock::now();
+    const std::time_t s  = std::chrono::system_clock::to_time_t(wall);
+    std::tm         tm{};
+    localtime_s(&tm, &s);
+    const int        ms     = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(wall.time_since_epoch()).count() % 1000);
+    const auto&      cam    = sim_.Camera();
+    const glm::vec3  f      = cam.Forward();
+    Character&       p      = sim_.Player();
+    GLFWwindow*      window = static_cast<GLFWwindow*>(se::Application::Get().GetWindow().GetNativeWindow());
+    std::fprintf(trace_, "%02d:%02d:%02d.%03d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%.2f,%d,%.2f,%d,%d,%d,%d\n", tm.tm_hour, tm.tm_min, tm.tm_sec, ms, frames_,
+                 interval, traceUpdateMs_, state_.simMs, traceSubmitMs_, interval - traceUpdateMs_ - traceSubmitMs_, mouse.x, mouse.y, glm::degrees(std::atan2(f.x, f.z)),
+                 glm::degrees(std::asin(glm::clamp(f.y, -1.0f, 1.0f))), glm::distance(cam.Position(), p.HeadWorld()), mouseDown_[se::Mouse::ButtonRight] ? 1 : 0,
+                 glm::length(glm::vec2(p.Velocity().x, p.Velocity().z)), static_cast<int>(p.State()), glfwGetWindowAttrib(window, GLFW_FOCUSED), state_.mouseCaptured ? 1 : 0,
+                 state_.showUI ? 1 : 0);
+    if (frames_ % 120 == 0) std::fflush(trace_);
+}
+
+void GameLayer::OnUpdate(float ts) {
+    se::Layer::OnUpdate(ts);
+    if (!ready_) return;
+    if (trace_) TraceFrame();
+    struct Took {
+        std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+        float&                                into;
+        ~Took() { into = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count(); }
+    } took{.into = traceUpdateMs_};
+    // Recording: every rendered frame is one simulation step, whatever it took to render and
+    // encode, so the video plays at the right speed.
+    if (!dev_.record.empty()) ts = 1.0f / 60.0f;
+    auto& input  = se::InputManager::Get();
+    float realDt = std::min(ts, 1.0f / 20.0f);
+    for (int key : kTrackedKeys) keyDown_[key] = input.IsKeyDown(static_cast<se::KeyCode>(key));
+    for (int b = 0; b < 3; ++b) mouseDown_[b] = input.IsMouseButtonDown(static_cast<se::MouseButton>(b));
+    RunDevHooks(ts);
+
+    // --- System keys ------------------------------------------------------------------------
+    if (Pressed(se::Key::Tab)) {
+        state_.mouseCaptured = !state_.mouseCaptured;
+        input.SetCursorMode(state_.mouseCaptured ? se::CursorMode::Locked : se::CursorMode::Normal);
+    } else if (!state_.mouseCaptured && MousePressed(se::Mouse::ButtonLeft) && !ImGui::GetIO().WantCaptureMouse && !dev_.demo) {
+        state_.mouseCaptured = true;
+        input.SetCursorMode(se::CursorMode::Locked);
+        mousePrev_[se::Mouse::ButtonLeft] = true;
+    }
+    if (Pressed(se::Key::F1)) state_.showUI = !state_.showUI;
+    if (Pressed(se::Key::F2)) state_.draw.skeleton = !state_.draw.skeleton;
+    if (Pressed(se::Key::H)) state_.showHelp = !state_.showHelp;
+    if (Pressed(se::Key::P)) state_.paused = !state_.paused;
+    if (Pressed(se::Key::F5)) state_.resetRequested = true;
+    if (state_.resetRequested) {
+        state_.resetRequested = false;
+        state_.previewClip    = nullptr;
+        sim_.Reset();
+        render_.Rebuild(sim_);
+    }
+
+    float dt = state_.paused ? 0.0f : realDt * state_.timeScale;
+    if (state_.stepOnce) {
+        dt              = 1.0f / 60.0f;
+        state_.stepOnce = false;
+    }
+    PlayerControls controls = !dev_.demo ? ReadControls(realDt) : dev_.demoKind == 4 ? TourControls(static_cast<float>(realTime_)) : dev_.demoKind == 3 ? GalleryControls(realDt) : dev_.demoKind == 2 ? ShowcaseControls(static_cast<float>(realTime_)) : DemoControls(static_cast<float>(realTime_));
+
+    // LOCO_SPIN=<deg/s>: two seconds still, two swinging the camera fast, and so on, so that both
+    // are measured under the same load from the rest of the machine. LOCO_SPIN_AIM=1: while
+    // aiming and walking.
+    {
+        static const float spin = ParseFloat(Env("LOCO_SPIN"), 0.0f);
+        static const bool  aim  = Env("LOCO_SPIN_AIM") == "1";
+        if (spin != 0.0f) {
+            const float t = static_cast<float>(realTime_);
+            if (frames_ > 60) phaseTimes_[spinning_ ? 1 : 0].push_back(ts * 1000.0f);  // the frame just shown
+            spinning_ = std::fmod(t, 4.0f) >= 2.0f;
+            if (spinning_) {
+                controls.lookYaw += Radians(spin) * realDt * (std::fmod(t, 1.0f) < 0.5f ? 1.0f : -1.0f);
+                controls.lookPitch += Radians(spin * 0.15f) * realDt * std::sin(t * 5.0f);
+            }
+            if (aim) controls.aim = true, controls.move = {0.0f, std::fmod(t, 2.0f) < 1.0f ? 1.0f : -1.0f};
+        }
+    }
+
+    // LOCO_PREVIEW=<slot>: play that clip alone on the player (what the converted clip itself
+    // looks like, before the blend and the procedural layers), for unattended captures.
+    {
+        static const std::string previewSlot = Env("LOCO_PREVIEW");
+        if (!previewSlot.empty() && !state_.previewClip) {
+            state_.previewClip    = sim_.Anims().Get(previewSlot);
+            state_.previewPlaying = true;
+            state_.previewTime    = 0.0f;
+            if (dev_.camera.empty()) dev_.camera = "front34";
+        }
+    }
+    // Clip preview: the Animation Set panel plays any slot on the player.
+    if (state_.previewClip) {
+        if (state_.previewPlaying) state_.previewTime += dt;
+        if (state_.previewClip->duration > 0.0f && state_.previewTime > state_.previewClip->duration) {
+            state_.previewTime = state_.previewClip->loop ? std::fmod(state_.previewTime, state_.previewClip->duration) : state_.previewClip->duration;
+        }
+        sim_.Player().SetPreview(state_.previewClip, state_.previewTime);
+    } else {
+        sim_.Player().SetPreview(nullptr, 0.0f);
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    if (dt > 0.0f) {
+        sim_.Step(controls, dt);
+        HandleEvents();
+    }
+    state_.simMs   = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    state_.frameMs = ts * 1000.0f;
+    if (frames_ > 30) simTimes_.push_back(state_.simMs);
+    hitMarker_     = std::max(0.0f, hitMarker_ - realDt);
+
+    // --- Camera -----------------------------------------------------------------------------
+    const auto& cam = sim_.Camera();
+    glm::vec3   f   = cam.Forward();
+    glm::vec3   eye = cam.Position();
+    float       fov = cam.Fov();
+    if (!dev_.camera.empty()) {
+        // Inspection camera pinned around the player.
+        Character& pl    = sim_.Player();
+        glm::vec3  chest = pl.Position() + kUp * 1.05f;
+        if (pl.State() == BodyState::Ragdoll || pl.State() == BodyState::Dead) chest = pl.GetRagdoll().PartPose(Ragdoll::Torso).pos;
+        glm::vec3 fwd = pl.Forward(), right = glm::cross(fwd, kUp);
+        eye = chest + right * 3.0f + kUp * 0.2f;
+        if (dev_.camera == "front") eye = chest + fwd * 3.2f + kUp * 0.2f;
+        if (dev_.camera == "front34") eye = chest + fwd * 2.4f + right * 1.8f + kUp * 0.3f;
+        if (dev_.camera == "near") eye = chest + fwd * 0.75f + right * 1.15f + kUp * 0.1f;
+        glm::vec3 target = dev_.camera == "near" ? chest + fwd * 0.15f - kUp * 0.12f : chest;
+        // "grip": close on the weapon hand from its own side; "gripl" from the other side.
+        if (dev_.camera == "grip" || dev_.camera == "gripl") {
+            target = pl.PalmWorld(kRight) + fwd * 0.08f;
+            eye    = target + right * (dev_.camera == "grip" ? 0.75f : -0.75f) + fwd * 0.12f + kUp * 0.06f;
+        }
+        // closer on each hand: "handr" from the right and below, "handf" from ahead of it, "handl"
+        // the support hand from its own side and below
+        if (dev_.camera == "handr" || dev_.camera == "handf" || dev_.camera == "handl") {
+            target = pl.PalmWorld(dev_.camera == "handl" ? kLeft : kRight);
+            eye    = target + (dev_.camera == "handr"   ? right * 0.42f - kUp * 0.08f
+                               : dev_.camera == "handf" ? right * 0.22f + fwd * 0.36f - kUp * 0.05f
+                                                        : right * -0.40f + fwd * 0.10f - kUp * 0.12f);
+        }
+        if (dev_.camera == "profile") eye = chest + right * 1.6f + fwd * 0.2f, target = chest + fwd * 0.2f;
+        // "look:ex,ey,ez,tx,ty,tz": a fixed camera anywhere in the level, looking at a point.
+        // "car:side,up,back": around the car the player is in, in the car's own axes.
+        float v[6];
+        if (std::sscanf(dev_.camera.c_str(), "look:%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+            eye    = {v[0], v[1], v[2]};
+            target = {v[3], v[4], v[5]};
+        } else if (std::sscanf(dev_.camera.c_str(), "car:%f,%f,%f", &v[0], &v[1], &v[2]) == 3) {
+            if (Car* car = sim_.PlayerCar()) {
+                target = car->vehicle.ToWorld({0.0f, 0.7f, 0.0f});
+                eye    = car->vehicle.ToWorld({v[0], v[1], -v[2]});
+            }
+        }
+        f   = glm::normalize(target - eye);
+        fov = 50.0f;
+    }
+    camera_.SetPosition(eye);
+    camera_.SetYaw(Degrees(std::atan2(f.z, f.x)));
+    camera_.SetPitch(Degrees(std::asin(std::clamp(f.y, -1.0f, 1.0f))));
+    camera_.SetZoom(fov);
+
+    se::DebugRenderer::Get().Update(realDt);
+    scene_->OnUpdate(dt);
+    render_.Sync(sim_);
+    ui_->PushFrame(sim_, state_);
+
+    for (int key : kTrackedKeys) keyPrev_[key] = keyDown_[key];
+    for (int b = 0; b < 3; ++b) mousePrev_[b] = mouseDown_[b];
+}
+
+// ------------------------------------------------------------------------------------------
+void GameLayer::DrawDebug() {
+    auto&       dbg = se::DebugRenderer::Get();
+    const auto& d   = state_.draw;
+    if (d.labels) {
+        glm::vec3 eye = sim_.Camera().Position();
+        for (const auto& l : sim_.GetLevel().labels) {
+            if (glm::distance(l.pos, eye) < 45.0f) dbg.DrawText3D(l.pos, l.text, {1.0f, 0.92f, 0.6f}, 1.0f);
+        }
+    }
+    size_t count = d.npcs ? sim_.Characters().size() : 1;
+    for (size_t ci = 0; ci < count; ++ci) {
+        Character&  c  = *sim_.Characters()[ci];
+        const auto& sk = c.Skel();
+        const auto& db = c.Debug();
+        Xform       W  = c.World();
+        if (d.skeleton) {
+            for (int b = 0; b < sk.Count(); ++b) {
+                int p = sk[b].parent;
+                if (p >= 0) dbg.DrawLine(W.Apply(c.Globals()[p].pos), W.Apply(c.Globals()[b].pos), {0.2f, 1.0f, 0.9f});
+            }
+        }
+        if (d.feet && c.State() != BodyState::Ragdoll && c.State() != BodyState::Dead) {
+            for (int s = 0; s < 2; ++s) {
+                // Green: planted and locked. Yellow: in contact. Grey: swinging.
+                glm::vec3 col = db.locked[s] ? glm::vec3(0.2f, 1.0f, 0.3f) : db.contact[s] > 0.5f ? glm::vec3(1.0f, 0.9f, 0.2f) : glm::vec3(0.55f);
+                dbg.DrawCircle(db.footTarget[s] - kUp * sk.AnkleHeight(static_cast<Side>(s)) + kUp * 0.01f, 0.09f, col);
+                if (db.locked[s]) dbg.DrawPoint(db.footLockPos[s], 0.03f, {0.2f, 1.0f, 0.3f});
+            }
+        }
+        if (d.capsule) {
+            const auto& m   = c.Mover();
+            float       h   = m.CurrentHeight() - m.Config().stepHeight;
+            float       seg = std::max(h - 2.0f * m.Config().radius, 0.02f);
+            DrawCapsuleLines({m.Feet() + kUp * (m.Config().stepHeight + h * 0.5f), kQuatIdentity}, m.Config().radius, seg, {0.9f, 0.9f, 0.2f});
+            dbg.DrawCircle(m.Feet() + kUp * 0.01f, m.Config().radius * 0.75f, {0.9f, 0.6f, 0.2f});
+        }
+        if (d.velocity) {
+            glm::vec3 base = c.Position() + kUp * 0.05f;
+            dbg.DrawArrow(base, base + Flatten(c.Velocity()) * 0.4f, {0.2f, 0.6f, 1.0f}, 0.12f);
+            dbg.DrawArrow(base, base + db.desiredVelocity * 0.4f, {1.0f, 0.4f, 0.8f}, 0.10f);
+            dbg.DrawArrow(base + kUp * 0.02f, base + kUp * 0.02f + c.Forward() * 0.6f, {1.0f, 1.0f, 1.0f}, 0.08f);
+        }
+        if (d.aim && c.Equipped() != WeaponKind::None && c.Aiming()) {
+            dbg.DrawLine(db.muzzleWorld, db.muzzleWorld + db.muzzleDirWorld * 4.0f, {1.0f, 0.2f, 0.2f});
+            if (ci == 0) dbg.DrawSphere(sim_.AimPoint(), 0.04f, {1.0f, 0.2f, 0.2f}, 6);
+        }
+        if (d.ragdoll) {
+            auto& phys = sim_.Physics();
+            for (const auto& part : c.GetRagdoll().Parts()) {
+                Xform     x   = phys.GetPose(part.body);
+                glm::vec3 col = c.GetRagdoll().Simulated() ? glm::vec3(1.0f, 0.5f, 0.1f) : glm::vec3(0.4f, 0.8f, 1.0f);
+                if (part.shape.type == ShapeDesc::Box) DrawBoxLines(x, part.shape.half, col);
+                else if (part.shape.type == ShapeDesc::Capsule) DrawCapsuleLines(x, part.shape.radius, part.shape.height, col);
+                else dbg.DrawSphere(x.pos, part.shape.radius, col, 10);
+            }
+        }
+    }
+    if (d.camera) dbg.DrawSphere(sim_.Camera().Pivot(), 0.05f, {1.0f, 1.0f, 0.2f}, 6);
+}
+
+void GameLayer::DrawHud() {
+    if (!ready_) {
+        ImGui::Begin("Locomotion Lab");
+        ImGui::TextWrapped("Could not start: %s", error_.c_str());
+        ImGui::End();
+        return;
+    }
+    ImGuiIO&    io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    // With ImGui viewports on, draw-list coordinates are desktop coordinates: everything here is
+    // placed from the window's own corner, or the crosshair is off centre by the window's position.
+    const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+    ImVec2       c(origin.x + io.DisplaySize.x * 0.5f, origin.y + io.DisplaySize.y * 0.5f);
+    Character&  p = sim_.Player();
+
+    // Crosshair: a dot normally, opening into four ticks when a weapon is up.
+    bool  armed = p.Equipped() != WeaponKind::None;
+    float gap   = armed ? 5.0f + p.Debug().aimAlpha * 3.0f + p.RecoilPitch() * 260.0f : 0.0f;
+    ImU32 col   = hitMarker_ > 0.0f ? IM_COL32(255, 70, 50, 255) : IM_COL32(255, 255, 255, 215);
+    dl->AddCircleFilled(c, 1.6f, col);
+    if (armed) {
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 d(i == 0 ? 1.0f : i == 1 ? -1.0f : 0.0f, i == 2 ? 1.0f : i == 3 ? -1.0f : 0.0f);
+            dl->AddLine(ImVec2(c.x + d.x * gap, c.y + d.y * gap), ImVec2(c.x + d.x * (gap + 7.0f), c.y + d.y * (gap + 7.0f)), col, 1.6f);
+        }
+    }
+    if (hitMarker_ > 0.0f) {
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 d(i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f);
+            dl->AddLine(ImVec2(c.x + d.x * 8.0f, c.y + d.y * 8.0f), ImVec2(c.x + d.x * 15.0f, c.y + d.y * 15.0f), IM_COL32(255, 70, 50, 255), 2.0f);
+        }
+    }
+    auto text = [&](float x, float y, ImU32 color, const std::string& s) {
+        dl->AddText(ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 200), s.c_str());
+        dl->AddText(ImVec2(x, y), color, s.c_str());
+    };
+    // Pick-up prompt.
+    int cand = sim_.PickedProp();
+    if (cand >= 0 && p.State() == BodyState::Locomotion) text(c.x + 22.0f, c.y + 18.0f, IM_COL32(255, 235, 150, 255), "[E] pick up " + sim_.Props()[cand].def.name);
+
+    // Status line, bottom left.
+    char        buf[256];
+    const char* weapon = p.Equipped() == WeaponKind::Pistol ? "Pistol" : p.Equipped() == WeaponKind::Rifle ? "Rifle" : "Unarmed";
+    std::string held;
+    if (p.TwoHandItem() >= 0) held = " | carrying " + sim_.Props()[p.TwoHandItem()].def.name;
+    for (int s = 0; s < 2; ++s) {
+        if (p.ItemInHand(static_cast<Side>(s)) >= 0) held += std::string(s == kLeft ? " | L: " : " | R: ") + sim_.Props()[p.ItemInHand(static_cast<Side>(s))].def.name;
+    }
+    std::snprintf(buf, sizeof(buf), "%s  %.1f m/s  |  %s %s%s", ToString(p.State()), glm::length(Flatten(p.Velocity())), weapon,
+                  armed ? ("(" + std::to_string(p.Ammo()) + ")").c_str() : "", held.c_str());
+    text(origin.x + 18.0f, origin.y + io.DisplaySize.y - 34.0f, IM_COL32(255, 255, 255, 235), buf);
+    if (Car* car = sim_.PlayerCar()) {
+        // Dashboard, bottom right.
+        const VehicleTelemetry& t = car->vehicle.Telemetry();
+        char gear[8];
+        if (t.gear < 0) std::snprintf(gear, sizeof(gear), "R");
+        else if (t.gear == 0) std::snprintf(gear, sizeof(gear), "N");
+        else std::snprintf(gear, sizeof(gear), "%d", t.gear);
+        std::snprintf(buf, sizeof(buf), "%3.0f km/h   %s   %4.0f rpm", t.speedKmh, gear, t.rpm);
+        float x = origin.x + io.DisplaySize.x - 330.0f, y = origin.y + io.DisplaySize.y - 74.0f;
+        dl->AddRectFilled(ImVec2(x - 12.0f, y - 8.0f), ImVec2(x + 312.0f, y + 58.0f), IM_COL32(0, 0, 0, 150), 6.0f);
+        dl->AddText(ImGui::GetFont(), 24.0f, ImVec2(x, y), IM_COL32(255, 255, 255, 240), buf);
+        std::snprintf(buf, sizeof(buf), "%s  motor %3.0f%%  lataria %.2f m  %s", car->def.model.c_str(), car->vehicle.EngineHealth() * 100.0f, car->body.MaxDent(),
+                      t.wheelsOnGround == 0 ? "no ar" : "");
+        dl->AddText(ImVec2(x, y + 32.0f), IM_COL32(255, 235, 150, 235), buf);
+    } else if (p.State() == BodyState::Locomotion && p.VehiclePhase() == CarPhase::None) {
+        // Near a car door: say so.
+        for (auto& carPtr : sim_.Cars()) {
+            if (carPtr->NearestDoor(p.Position(), 2.6f) >= 0) {
+                text(c.x + 22.0f, c.y + 36.0f, IM_COL32(255, 235, 150, 255), "[F] entrar no carro");
+                break;
+            }
+        }
+    }
+    if (!caption_.empty()) {
+        ImFont*     font = ImGui::GetFont();
+        const float size = 26.0f;
+        ImVec2      ext  = font->CalcTextSizeA(size, 1e6f, 0.0f, caption_.c_str());
+        ImVec2      pos(origin.x + (io.DisplaySize.x - ext.x) * 0.5f, origin.y + 22.0f);
+        dl->AddRectFilled(ImVec2(pos.x - 14.0f, pos.y - 8.0f), ImVec2(pos.x + ext.x + 14.0f, pos.y + ext.y + 8.0f), IM_COL32(0, 0, 0, 165), 6.0f);
+        dl->AddText(font, size, pos, IM_COL32(255, 235, 150, 255), caption_.c_str());
+    }
+    if (state_.paused) text(c.x - 28.0f, origin.y + 40.0f, IM_COL32(255, 220, 90, 255), "PAUSED");
+    if (state_.timeScale != 1.0f) {
+        std::snprintf(buf, sizeof(buf), "time x%.2f", state_.timeScale);
+        text(c.x - 28.0f, origin.y + 58.0f, IM_COL32(255, 220, 90, 255), buf);
+    }
+    if (state_.showHelp) {
+        const char* lines[] = {
+            "WASD move   Mouse look   Shift sprint   Alt walk   C crouch   Space jump   Ctrl roll",
+            "E pick up   G drop   Q throw   1 pistol   2 rifle   3 holster   R reload",
+            "RMB aim   LMB fire / throw   K ragdoll test   F5 reset level",
+            "F1 debug panels   F2 skeleton   Tab free the mouse   P pause   H hide this",
+        };
+        float y = 14.0f;
+        for (const char* l : lines) {
+            text(origin.x + 18.0f, origin.y + y, IM_COL32(235, 235, 235, 230), l);
+            y += 17.0f;
+        }
+    }
+}
+
+void GameLayer::DrawUi() {
+    DrawHud();
+    if (ready_ && state_.showUI) ui_->Draw(sim_, render_, state_);
+}
+
+void GameLayer::OnRender() {
+    se::Layer::OnRender();
+    if (!scene_) return;
+    struct Took {
+        std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+        float&                                into;
+        ~Took() { into = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count(); }
+    } took{.into = traceSubmitMs_};
+    if (ready_) {
+        scene_->OnRender();
+        DrawDebug();
+        se::DebugRenderer::Get().Flush(camera_);
+    }
+    if (ownImGui_) {
+        ownImGui_->Begin();
+        DrawUi();
+        ownImGui_->End();
+    }
+}
+
+void GameLayer::OnImGuiRender() {
+    se::Layer::OnImGuiRender();
+    if (ownImGui_) return;
+    DrawUi();
+}
+
+// ------------------------------------------------------------------------------------------
+void GameLayer::SampleImage() {
+    std::vector<uint8_t> px;
+    int                  w = 0, h = 0;
+    if (!ReadFrontBuffer(px, w, h)) return;
+    auto luma = [&](int x, int y) {
+        const uint8_t* p = &px[(static_cast<size_t>(y) * w + x) * 3];
+        return (0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]) / 255.0f;
+    };
+    double sum = 0.0, sum2 = 0.0;
+    int    n = 0, dark = 0, bright = 0;
+    for (int y = 0; y < h; y += 4) {
+        for (int x = 0; x < w; x += 4) {
+            float l = luma(x, y);
+            sum += l;
+            sum2 += l * l;
+            dark += l < 0.03f;
+            bright += l > 0.97f;
+            ++n;
+        }
+    }
+    ImageSample s{};
+    s.time   = static_cast<float>(realTime_);
+    s.mean   = n ? static_cast<float>(sum / n) : 0.0f;
+    s.stddev = n ? static_cast<float>(std::sqrt(std::max(0.0, sum2 / n - (sum / n) * (sum / n)))) : 0.0f;
+    s.dark   = n ? static_cast<float>(dark) / n : 0.0f;
+    s.bright = n ? static_cast<float>(bright) / n : 0.0f;
+    // Is the character on screen and distinguishable? Compare the box around the player with a
+    // band beside it.
+    if (ready_) {
+        Character& p      = sim_.Player();
+        float      aspect = static_cast<float>(w) / static_cast<float>(std::max(h, 1));
+        glm::mat4  vp     = camera_.getProjectionMatrix(aspect) * camera_.getViewMatrix();
+        auto project = [&](const glm::vec3& world, glm::vec2& out) {
+            glm::vec4 clip = vp * glm::vec4(world, 1.0f);
+            if (clip.w <= 0.01f) return false;
+            out = glm::vec2((clip.x / clip.w * 0.5f + 0.5f) * w, (clip.y / clip.w * 0.5f + 0.5f) * h);
+            return true;
+        };
+        glm::vec2 feet, head;
+        if (project(p.Position(), feet) && project(p.HeadWorld() + kUp * 0.15f, head)) {
+            float half = std::abs(head.y - feet.y) * 0.16f;
+            auto  mean = [&](float x0, float x1) {
+                double acc = 0.0;
+                int    cnt = 0;
+                for (int y = static_cast<int>(std::min(feet.y, head.y)); y < static_cast<int>(std::max(feet.y, head.y)); y += 2) {
+                    for (int x = static_cast<int>(x0); x < static_cast<int>(x1); x += 2) {
+                        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                        acc += luma(x, y);
+                        ++cnt;
+                    }
+                }
+                return cnt ? static_cast<float>(acc / cnt) : -1.0f;
+            };
+            float cx     = (feet.x + head.x) * 0.5f;
+            float inside = mean(cx - half, cx + half), left = mean(cx - half * 5.0f, cx - half * 3.0f), right = mean(cx + half * 3.0f, cx + half * 5.0f);
+            if (inside >= 0.0f && left >= 0.0f && right >= 0.0f) s.characterContrast = std::abs(inside - (left + right) * 0.5f);
+        }
+    }
+    imageSamples_.push_back(s);
+}
+
+void GameLayer::RunDevHooks(float ts) {
+    realTime_ += ts;
+    ++frames_;
+    if (frames_ > 30) frameTimes_.push_back(ts * 1000.0f);  // skip the loading hitch
+    if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");
+    if (!dev_.record.empty() && !recordFailed_ && frames_ > 3) {
+        int w = 0, h = 0;
+        if (ReadFrontBuffer(recordPixels_, w, h)) {
+            if (!recorder_.IsOpen()) {
+                recordFailed_ = !recorder_.Open(dev_.record, w, h, dev_.recordFps, dev_.recordKbps * 1000, dev_.recordHeight);
+                if (recordFailed_) std::printf("## video: could not open '%s'\n", dev_.record.c_str());
+            }
+            // The simulation runs at 60 Hz; the video keeps every n-th frame.
+            if (recorder_.IsOpen() && recordTick_++ % std::max(1, 60 / dev_.recordFps) == 0) recorder_.AddFrame(recordPixels_.data());
+        }
+    }
+    if (!galleryShot_.empty() && galleryShot_ != "saved") {
+        // The pose was reached last frame and is on screen now.
+        SavePng(galleryShot_, std::max(1, static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_SCALE"), 2.0f))));
+        galleryShot_ = "saved";
+        ++galleryStage_;
+        galleryTime_ = 0.0f;
+    }
+    if (!dev_.captureDir.empty() && nextCapture_ < dev_.captureTimes.size() && realTime_ >= dev_.captureTimes[nextCapture_]) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "/shot_%02d.png", static_cast<int>(nextCapture_));
+        SavePng(dev_.captureDir + name, std::max(1, static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_SCALE"), 1.0f))));
+        ++nextCapture_;
+    }
+    if (dev_.stats && realTime_ >= nextImageSample_) {
+        SampleImage();
+        nextImageSample_ += 2.0f;
+    }
+    if (dev_.quitAt > 0.0f && realTime_ >= dev_.quitAt) {
+        dev_.quitAt = -1.0f;
+        se::Application::Get().Close();
+    }
+}
+
+void GameLayer::PrintStats() {
+    std::vector<float> ft = frameTimes_;
+    if (ft.empty()) return;
+    std::sort(ft.begin(), ft.end());
+    double sum = 0.0;
+    for (float f : ft) sum += f;
+    std::printf("## frames=%zu avg_ms=%.3f p50_ms=%.3f p99_ms=%.3f max_ms=%.3f avg_fps=%.1f\n", ft.size(), sum / ft.size(), ft[ft.size() / 2],
+                ft[static_cast<size_t>(0.99 * (ft.size() - 1))], ft.back(), 1000.0 * ft.size() / sum);
+    std::vector<float> st = simTimes_;
+    if (!st.empty()) {
+        std::sort(st.begin(), st.end());
+        // A hitch: a frame half as long again as the usual one, and over 20 ms.
+        const float usual   = ft[ft.size() / 2];
+        const auto  hitches = std::count_if(ft.begin(), ft.end(), [&](float f) { return f > 20.0f && f > usual * 1.5f; });
+        std::printf("## sim p50_ms=%.3f p99_ms=%.3f max_ms=%.3f | hitches=%d\n", st[st.size() / 2], st[static_cast<size_t>(0.99 * (st.size() - 1))], st.back(),
+                    static_cast<int>(hitches));
+    }
+    for (int i = 0; i < 2; ++i) {
+        std::vector<float> v = phaseTimes_[i];
+        if (v.empty()) continue;
+        std::sort(v.begin(), v.end());
+        double total = 0.0;
+        for (float f : v) total += f;
+        const auto over = [&](float ms) { return static_cast<int>(std::count_if(v.begin(), v.end(), [&](float f) { return f > ms; })); };
+        std::printf("## %s frames=%zu avg_ms=%.2f p50=%.2f p95=%.2f p99=%.2f over20=%d over34=%d over50=%d\n", i ? "SPIN " : "STILL", v.size(), total / v.size(),
+                    v[v.size() / 2], v[static_cast<size_t>(0.95 * (v.size() - 1))], v[static_cast<size_t>(0.99 * (v.size() - 1))], over(20.0f), over(34.0f), over(50.0f));
+    }
+    for (const auto& s : imageSamples_) {
+        std::printf("## image t=%5.1f luma_mean=%.3f luma_std=%.3f dark=%.3f bright=%.3f character_contrast=%.3f\n", s.time, s.mean, s.stddev, s.dark,
+                    s.bright, s.characterContrast);
+    }
+    if (ready_) {
+        const auto& m = sim_.Player().Metrics();
+        std::printf("## player state=%s pos=(%.2f %.2f %.2f) characters=%zu props=%zu bodies=%d sim_ms=%.3f\n", ToString(sim_.Player().State()),
+                    sim_.Player().Position().x, sim_.Player().Position().y, sim_.Player().Position().z, sim_.Characters().size(), sim_.Props().size(),
+                    sim_.Physics().BodyCount(), state_.simMs);
+        (void)m;
+    }
+    std::fflush(stdout);
+}
+
+}  // namespace loco

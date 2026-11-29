@@ -1,0 +1,835 @@
+{
+ "name": "truck",
+ "credit": "Box truck from the 'Vehicle Variety Pack' by Epic Games (Unreal Engine content licence). Split into parts, re-tessellated and given plain materials for this project.",
+ "triangles": 143979,
+ "sourceTriangles": 49691,
+ "boundsMin": [
+  -1.52826,
+  0,
+  -4.01671
+ ],
+ "boundsMax": [
+  1.53509,
+  3.19079,
+  3.30467
+ ],
+ "wheels": [
+  [
+   0.886073,
+   0.433593,
+   1.98137
+  ],
+  [
+   -0.885151,
+   0.433591,
+   1.98222
+  ],
+  [
+   0.829999,
+   0.433299,
+   -1.98223
+  ],
+  [
+   -0.830921,
+   0.432877,
+   -1.98137
+  ]
+ ],
+ "wheelRadiusFront": 0.43225,
+ "wheelRadiusRear": 0.432877,
+ "wheelWidthFront": 0.24682,
+ "wheelWidthRear": 0.476435,
+ "steeringCentre": [
+  0.576153,
+  1.49712,
+  2.65048
+ ],
+ "steeringRadius": 0.267133,
+ "materials": [
+  {
+   "name": "M_BoxTruck_Body",
+   "color": [
+    0.55,
+    0.57,
+    0.6
+   ],
+   "metallic": 0.5,
+   "roughness": 0.34,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": true,
+   "paint2": false
+  },
+  {
+   "name": "M_BoxTruck_Interior",
+   "color": [
+    0.1,
+    0.1,
+    0.11
+   ],
+   "metallic": 0,
+   "roughness": 0.85,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "tyre",
+   "color": [
+    0.025,
+    0.025,
+    0.028
+   ],
+   "metallic": 0,
+   "roughness": 0.9,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "rim",
+   "color": [
+    0.62,
+    0.63,
+    0.65
+   ],
+   "metallic": 1,
+   "roughness": 0.28,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "M_BoxTruck_Chassis",
+   "color": [
+    0.05,
+    0.05,
+    0.055
+   ],
+   "metallic": 0,
+   "roughness": 0.7,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "M_BoxTruck_Box",
+   "color": [
+    0.86,
+    0.86,
+    0.84
+   ],
+   "metallic": 0,
+   "roughness": 0.6,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "Mi_BoxTruck_Glass",
+   "color": [
+    0.05,
+    0.07,
+    0.08
+   ],
+   "metallic": 0,
+   "roughness": 0.05,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": true,
+   "paint": false,
+   "paint2": false
+  }
+ ],
+ "seats": [
+  {
+   "hip": [
+    0.62,
+    1.29,
+    2.08
+   ],
+   "door": 0,
+   "driver": true,
+   "recline": 0,
+   "feet": [
+    0.62,
+    0.99,
+    2.56
+   ]
+  },
+  {
+   "hip": [
+    -0.55,
+    1.29,
+    2.08
+   ],
+   "door": 1,
+   "driver": false,
+   "recline": 0,
+   "feet": [
+    -0.55,
+    0.99,
+    2.56
+   ]
+  }
+ ],
+ "doors": [
+  {
+   "part": 1,
+   "handleOut": [
+    1.05,
+    1.15,
+    1.8
+   ],
+   "handleIn": [
+    0.908157,
+    1.51028,
+    2.35288
+   ],
+   "stand": [
+    1.6,
+    0,
+    1.7
+   ]
+  },
+  {
+   "part": 2,
+   "handleOut": [
+    -1.05,
+    1.15,
+    1.8
+   ],
+   "handleIn": [
+    -0.915661,
+    1.51028,
+    2.35288
+   ],
+   "stand": [
+    -1.6,
+    0,
+    1.7
+   ]
+  }
+ ],
+ "hull": [
+  [
+   1.16033,
+   3.19079,
+   -3.77167
+  ],
+  [
+   -1.16092,
+   3.19079,
+   1.01166
+  ],
+  [
+   1.15155,
+   3.18293,
+   -3.84534
+  ],
+  [
+   1.15598,
+   3.19079,
+   1.01166
+  ],
+  [
+   -1.15721,
+   3.19079,
+   -3.79585
+  ],
+  [
+   -1.15278,
+   3.18293,
+   1.06115
+  ],
+  [
+   -1.1507,
+   3.18293,
+   -3.84534
+  ],
+  [
+   1.14947,
+   3.18293,
+   1.06115
+  ],
+  [
+   -1.13115,
+   3.16063,
+   -3.88886
+  ],
+  [
+   -1.17662,
+   1.94243,
+   3.03216
+  ],
+  [
+   1.13069,
+   3.16063,
+   -3.88886
+  ],
+  [
+   1.18345,
+   1.94243,
+   3.03216
+  ],
+  [
+   -1.17914,
+   1.55971,
+   3.05443
+  ],
+  [
+   -1.13115,
+   0.789671,
+   -3.88886
+  ],
+  [
+   1.18232,
+   1.29871,
+   3.06469
+  ],
+  [
+   -1.18485,
+   1.32501,
+   3.04492
+  ],
+  [
+   1.13069,
+   0.789671,
+   -3.88886
+  ],
+  [
+   0.98748,
+   0.442374,
+   3.22725
+  ],
+  [
+   -1.1507,
+   0.789671,
+   -3.84534
+  ],
+  [
+   1.1597,
+   0.789671,
+   -3.79585
+  ],
+  [
+   -1.02457,
+   0.449129,
+   3.17384
+  ],
+  [
+   0.091754,
+   0.738964,
+   -3.98757
+  ],
+  [
+   1.03005,
+   0.449129,
+   3.17384
+  ],
+  [
+   -1.11048,
+   0.333921,
+   -2.58474
+  ],
+  [
+   1.15155,
+   0.789671,
+   -3.84534
+  ],
+  [
+   -0.918594,
+   0.427826,
+   3.25358
+  ],
+  [
+   1.06117,
+   0.434484,
+   3.01242
+  ],
+  [
+   -1.057,
+   0.430063,
+   3.01252
+  ],
+  [
+   0.955222,
+   0.408387,
+   3.19793
+  ],
+  [
+   -1.12166,
+   0.464065,
+   -3.26454
+  ],
+  [
+   1.09466,
+   0.333921,
+   -2.58474
+  ],
+  [
+   -0.990233,
+   0.416486,
+   3.16259
+  ],
+  [
+   1.02209,
+   0.421196,
+   3.11354
+  ],
+  [
+   -1.04704,
+   0.332557,
+   1.48854
+  ],
+  [
+   0.657035,
+   0.356438,
+   3.25638
+  ],
+  [
+   1.04807,
+   0.332557,
+   1.48854
+  ],
+  [
+   1.17914,
+   1.55971,
+   3.05443
+  ],
+  [
+   -0.98748,
+   0.442374,
+   3.22725
+  ],
+  [
+   -1.1597,
+   0.789671,
+   -3.79585
+  ],
+  [
+   -0.091754,
+   0.738964,
+   -3.98757
+  ],
+  [
+   0.918594,
+   0.427826,
+   3.25358
+  ],
+  [
+   -0.955222,
+   0.408387,
+   3.19793
+  ],
+  [
+   1.12166,
+   0.464065,
+   -3.26454
+  ],
+  [
+   0.990233,
+   0.416486,
+   3.16259
+  ],
+  [
+   -1.02209,
+   0.421196,
+   3.11354
+  ],
+  [
+   -0.657035,
+   0.356438,
+   3.25638
+  ]
+ ],
+ "parts": [
+  {
+   "name": "body",
+   "kind": "body",
+   "index": 0,
+   "pivot": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "openAngle": 0,
+   "deformable": true,
+   "centre": [
+    0.00341547,
+    1.62989,
+    -0.356023
+   ],
+   "half": [
+    1.53167,
+    1.56091,
+    3.66069
+   ],
+   "mass": 15,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 0,
+     "vertices": 15968,
+     "indices": 58677
+    },
+    {
+     "material": 1,
+     "vertices": 9209,
+     "indices": 35223
+    },
+    {
+     "material": 4,
+     "vertices": 31697,
+     "indices": 105936
+    },
+    {
+     "material": 5,
+     "vertices": 36063,
+     "indices": 186507
+    },
+    {
+     "material": 6,
+     "vertices": 310,
+     "indices": 1386
+    }
+   ]
+  },
+  {
+   "name": "door_fl",
+   "kind": "door",
+   "index": 0,
+   "pivot": [
+    1.02,
+    1.5,
+    3.02
+   ],
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "openAngle": 1.22173,
+   "deformable": true,
+   "centre": [
+    0.966475,
+    1.51028,
+    2.35288
+   ],
+   "half": [
+    0.0971968,
+    0.813164,
+    0.685234
+   ],
+   "mass": 45,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 0,
+     "vertices": 1986,
+     "indices": 7329
+    },
+    {
+     "material": 1,
+     "vertices": 1245,
+     "indices": 3372
+    },
+    {
+     "material": 6,
+     "vertices": 283,
+     "indices": 1230
+    }
+   ]
+  },
+  {
+   "name": "door_fr",
+   "kind": "door",
+   "index": 1,
+   "pivot": [
+    -1.02,
+    1.5,
+    3.02
+   ],
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "openAngle": 1.22173,
+   "deformable": true,
+   "centre": [
+    -0.968603,
+    1.51028,
+    2.35288
+   ],
+   "half": [
+    0.0882374,
+    0.813164,
+    0.685234
+   ],
+   "mass": 45,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 0,
+     "vertices": 1966,
+     "indices": 7209
+    },
+    {
+     "material": 1,
+     "vertices": 761,
+     "indices": 2322
+    },
+    {
+     "material": 6,
+     "vertices": 282,
+     "indices": 1224
+    }
+   ]
+  },
+  {
+   "name": "steering",
+   "kind": "steering",
+   "index": 0,
+   "pivot": [
+    0.576153,
+    1.49712,
+    2.65048
+   ],
+   "axis": [
+    0,
+    -0.814408,
+    0.580293
+   ],
+   "openAngle": 0,
+   "deformable": false,
+   "centre": [
+    0.576153,
+    1.49712,
+    2.65048
+   ],
+   "half": [
+    0.267133,
+    0.165146,
+    0.215141
+   ],
+   "mass": 15,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 1,
+     "vertices": 634,
+     "indices": 2511
+    }
+   ]
+  },
+  {
+   "name": "wheel_fl",
+   "kind": "wheel",
+   "index": 0,
+   "pivot": [
+    0.886073,
+    0.433593,
+    1.98137
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "openAngle": 0,
+   "deformable": false,
+   "centre": [
+    0.886073,
+    0.433593,
+    1.98137
+   ],
+   "half": [
+    0.123297,
+    0.430423,
+    0.431895
+   ],
+   "mass": 15,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 2,
+     "vertices": 287,
+     "indices": 1176
+    },
+    {
+     "material": 3,
+     "vertices": 711,
+     "indices": 2757
+    }
+   ]
+  },
+  {
+   "name": "wheel_fr",
+   "kind": "wheel",
+   "index": 1,
+   "pivot": [
+    -0.885151,
+    0.433591,
+    1.98222
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "openAngle": 0,
+   "deformable": false,
+   "centre": [
+    -0.885151,
+    0.433591,
+    1.98222
+   ],
+   "half": [
+    0.12341,
+    0.43225,
+    0.430873
+   ],
+   "mass": 15,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 2,
+     "vertices": 291,
+     "indices": 1188
+    },
+    {
+     "material": 3,
+     "vertices": 711,
+     "indices": 2757
+    }
+   ]
+  },
+  {
+   "name": "wheel_rl",
+   "kind": "wheel",
+   "index": 2,
+   "pivot": [
+    0.829999,
+    0.433299,
+    -1.98223
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "openAngle": 0,
+   "deformable": false,
+   "centre": [
+    0.829999,
+    0.433299,
+    -1.98223
+   ],
+   "half": [
+    0.248853,
+    0.432026,
+    0.431691
+   ],
+   "mass": 15,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 2,
+     "vertices": 574,
+     "indices": 2322
+    },
+    {
+     "material": 3,
+     "vertices": 1001,
+     "indices": 3246
+    }
+   ]
+  },
+  {
+   "name": "wheel_rr",
+   "kind": "wheel",
+   "index": 3,
+   "pivot": [
+    -0.830921,
+    0.432877,
+    -1.98137
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "openAngle": 0,
+   "deformable": false,
+   "centre": [
+    -0.830921,
+    0.432877,
+    -1.98137
+   ],
+   "half": [
+    0.238217,
+    0.432877,
+    0.430724
+   ],
+   "mass": 15,
+   "spins": true,
+   "meshes": [
+    {
+     "material": 2,
+     "vertices": 573,
+     "indices": 2319
+    },
+    {
+     "material": 3,
+     "vertices": 1001,
+     "indices": 3246
+    }
+   ]
+  }
+ ]
+}
