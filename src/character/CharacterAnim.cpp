@@ -209,6 +209,8 @@ void Character::Rebind() {
 }
 
 const Clip* Character::ReloadClip() const {
+    if (const WeaponModel model = EquippedModel(); model != WeaponModel::None)
+        if (const Clip* c = anims_->Get(Weapons::Reload(model).slot.c_str())) return c;
     if (equipped_ == WeaponKind::Rifle)
         if (const Clip* c = anims_->Get("rifle_reload")) return c;
     return anims_->Get("pistol_reload");
@@ -461,7 +463,33 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
             if (reachT_ >= 1.0f) reachProp_ = -1, rehomeFeet_ = true;
         }
     }
-    float reachW = reachProp_ >= 0 ? std::sin(kPi * Saturate(reachT_)) : 0.0f;
+    // The same reach to touch a point (a handle, a button): the hand arrives, and goes back.
+    if (reachTouch_) {
+        bool arriving = !reachGrabbed_ && reachT_ >= 0.5f && reachHold_ < 0.6f && glm::distance(PalmWorld(reachHand_), reachPoint_) > 0.06f;
+        if (arriving) reachHold_ += dt;
+        else reachT_ += dt / reachDuration_;
+        if (!reachGrabbed_ && reachT_ >= 0.5f && !arriving) {
+            reachGrabbed_ = true;
+            touched_      = true;
+        }
+        if (reachT_ >= 1.0f) reachTouch_ = false, rehomeFeet_ = true;
+    }
+    // A sip: at the top of it the drink is one sip shorter.
+    if (sipT_ >= 0.0f) {
+        sipT_ += dt / 1.7f;
+        const int drink = item_[sipHand_];
+        if (drink < 0 || host_->Props()[drink].def.sips <= 0) {
+            sipT_ = -1.0f;  // it left the hand on the way
+        } else {
+            if (!sipTaken_ && sipT_ >= 0.5f) {
+                sipTaken_ = true;
+                host_->Props()[drink].sips = std::max(0, host_->Props()[drink].sips - 1);
+                host_->Note(id_, "drank", drink);
+            }
+            if (sipT_ >= 1.0f) sipT_ = -1.0f;
+        }
+    }
+    float reachW = Reaching() ? std::sin(kPi * Saturate(reachT_)) : 0.0f;
     reachW       = reachW * reachW * (3.0f - 2.0f * reachW);
     reachWeight_ += (reachW - reachWeight_) * Damp(22.0f, dt);
     if (reachWeight_ > 0.01f && reachLow_ > 0.0f) {
@@ -517,14 +545,18 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     } else {
         holsterFrom_ = weaponAlpha_;
     }
-    aimAlpha_    = Approach(aimAlpha_, (armed && wantAim_) ? 1.0f : 0.0f, 7.5f, dt);
+    // Raised with something to get it over or round (a wall top under the way up, a face it would
+    // meet), the weapon comes up carefully: the corrections keep up with it.
+    aimAlpha_    = Approach(aimAlpha_, (armed && wantAim_) ? 1.0f : 0.0f, careful_ && wantAim_ ? 3.0f : 7.5f, dt);
     carryAlpha_  = Approach(carryAlpha_, (twoHand_ >= 0 && mobile) ? 1.0f : 0.0f, 5.0f, dt);
     const bool lowPistol = !wantAim_ && !crouched_ && reloadTime_ < 0.0f;
     if (equipped_ != WeaponKind::Pistol) pistolLow_ = lowPistol ? 1.0f : 0.0f;  // drawn, it comes out as it will be held
     // Up in a bit over a quarter of a second (a fast hand), down more gently; being put away or taken out,
     // the hand goes from where it is.
-    else if (drawT_ < 0.0f) pistolLow_ = Approach(pistolLow_, lowPistol ? 1.0f : 0.0f, lowPistol ? 3.0f : 3.6f, dt);
+    else if (drawT_ < 0.0f) pistolLow_ = Approach(pistolLow_, lowPistol ? 1.0f : 0.0f, lowPistol ? 3.0f : (careful_ ? 2.0f : 3.6f), dt);
     const float low = equipped_ == WeaponKind::Pistol ? SmoothStep01(pistolLow_) : 0.0f;
+    debug_.carriedLow = low;
+    debug_.careful    = careful_;
 
     glm::vec3 aimDir = glm::conjugate(YawQuat(yaw_)) * SafeNormalize(in.aimPoint - (mover_.Feet() + kUp * (sk_->Height() * 0.82f)), in.aimDir);
     debug_.aimDirChar = aimDir;
@@ -602,15 +634,31 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
             }
         }
     }
+    reloadBlend_ = 0.0f;
     if (reloadTime_ >= 0.0f) {
         const Clip* c = ReloadClip();
         if (c && equipped_ != WeaponKind::None && reloadTime_ < c->duration) {
             c->Sample(reloadTime_, scratch2_, *sk_);
             float w = Saturate(reloadTime_ / 0.12f) * Saturate((c->duration - reloadTime_) / 0.2f);
             BlendMasked(pose, scratch2_, maskUpper_, w * weaponAlpha_);
-            reloadTime_ += dt;
+            reloadBlend_   = w * weaponAlpha_;
+            reloadSampleT_ = reloadTime_;
+            const int prop = WeaponProp(equipped_);
+            reloadTime_ += dt * (prop >= 0 ? host_->Props()[prop].def.weapon.reloadRate : 1.0f);
         } else {
-            reloadTime_ = -1.0f;
+            reloadTime_ = -1.0f;  // over: UpdateWeaponAnim closes it
+        }
+    }
+    // A pull on an empty weapon: the hands look it over.
+    if (dryTime_ >= 0.0f) {
+        const Clip* c = equipped_ == WeaponKind::None ? nullptr : anims_->Get(equipped_ == WeaponKind::Rifle ? "rifle_dryfire" : "pistol_dryfire");
+        if (c && dryTime_ < c->duration && reloadTime_ < 0.0f) {
+            c->Sample(dryTime_, scratch2_, *sk_);
+            const float w = Saturate(dryTime_ / 0.1f) * Saturate((c->duration - dryTime_) / 0.2f);
+            BlendMasked(pose, scratch2_, maskUpper_, w * weaponAlpha_);
+            dryTime_ += dt;
+        } else {
+            dryTime_ = -1.0f;
         }
     }
 
@@ -645,7 +693,9 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
 
     // --- Firing: the clip's jolt of shoulders and trunk, on top of whatever holds the weapon ----
     if (fireAnim_ >= 0.0f) {
-        const Clip* c = equipped_ == WeaponKind::None ? nullptr : anims_->Get(equipped_ == WeaponKind::Rifle ? "rifle_shoot" : "pistol_shoot");
+        const char* slot = equipped_ == WeaponKind::Rifle ? (EquippedModel() == WeaponModel::Shotgun ? "shotgun_shoot" : "rifle_shoot") : "pistol_shoot";
+        const Clip* c    = equipped_ == WeaponKind::None ? nullptr : anims_->Get(slot);
+        if (!c && equipped_ == WeaponKind::Rifle) c = anims_->Get("rifle_shoot");
         if (c && fireAnim_ < c->duration) {
             Pose ref;
             c->Sample(0.0f, ref, *sk_);

@@ -67,6 +67,11 @@
     "rifle_aim_up":    { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_CU.FBX", "root": "none", "loop": false },
     "rifle_aim_down":  { "file": "packs/lyra/MM_Rifle_Idle_ADS_AO_CD.FBX", "root": "none", "loop": false },
     "rifle_reload":    { "file": "packs/lyra/MM_Rifle_Reload.FBX", "root": "none", "loop": false },
+    // Trigger pulled on an empty chamber, and the shotgun's own reload and pump.
+    "pistol_dryfire":  { "file": "packs/lyra/MM_Pistol_DryFire.FBX", "root": "none", "loop": false },
+    "rifle_dryfire":   { "file": "packs/lyra/MM_Rifle_DryFire.FBX", "root": "none", "loop": false },
+    "shotgun_reload":  { "file": "packs/lyra/MM_Shotgun_Reload.FBX", "root": "none", "loop": false },
+    "shotgun_shoot":   { "file": "packs/lyra/MM_Shotgun_Fire.FBX", "root": "none", "loop": false },
     "rifle_crouch_idle":  { "file": "packs/lyra/MM_Rifle_Crouch_Idle.FBX", "root": "none" },
     "pistol_crouch_idle": { "file": "packs/lyra/MM_Pistol_Crouch_Idle.FBX", "root": "none" },
     "rifle_walk_f":          { "file": "packs/lyra/MM_Rifle_Walk_Fwd.FBX" },

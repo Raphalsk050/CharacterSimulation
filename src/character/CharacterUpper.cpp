@@ -152,7 +152,7 @@ void Character::ReadSupport(const Pose& hold) {
     // to the far side and the thumb forward along the near one.
     if (equipped_ == WeaponKind::Rifle && WeaponProp(equipped_) >= 0) {
         const glm::vec3   grip  = host_->Props()[WeaponProp(equipped_)].def.grip;
-        const WeaponPart& guard = PropLibrary::Parts(WeaponKind::Rifle)[2];
+        const WeaponPart& guard = PropLibrary::Parts(EquippedModel())[2];
         // the palm's place in the weapon's frame (x+ is the weapon's left)
         supportNow_ = glm::vec3(-0.004f, guard.centre.y - guard.half.y + kPalmUnder, guard.centre.z - 0.02f) - grip;
         const glm::vec3 fingers = glm::normalize(glm::vec3(-0.80f, 0.06f, 0.60f));  // wrist to knuckles

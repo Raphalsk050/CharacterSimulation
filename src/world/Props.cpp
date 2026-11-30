@@ -42,6 +42,70 @@ PropDef Can() {
     return d;
 }
 
+PropDef Mug() {
+    PropDef d;
+    d.name      = "mug";
+    d.shape     = CylinderShape(0.040f, 0.048f);
+    d.mass      = 0.30f;
+    d.carry     = CarryKind::OneHand;
+    d.color     = {0.86f, 0.85f, 0.82f};
+    d.roughness = 0.25f;
+    d.sips      = 3;
+    return d;
+}
+
+PropDef LootBag() {
+    PropDef d;
+    d.name      = "loot_bag";
+    d.shape     = BoxShape(0.17f, 0.24f, 0.10f);
+    d.mass      = 1.4f;
+    d.carry     = CarryKind::OneHand;
+    d.color     = {0.10f, 0.13f, 0.10f};
+    d.roughness = 0.9f;
+    d.harm      = 0.0f;
+    d.bag       = 8;
+    return d;
+}
+
+PropDef GoldBar() {
+    PropDef d;
+    d.name      = "gold_bar";
+    d.shape     = BoxShape(0.085f, 0.022f, 0.04f);
+    d.mass      = 2.0f;
+    d.carry     = CarryKind::OneHand;
+    d.color     = {0.83f, 0.62f, 0.18f};
+    d.metallic  = 0.95f;
+    d.roughness = 0.28f;
+    d.value     = 5000;
+    return d;
+}
+
+PropDef CashStack() {
+    PropDef d;
+    d.name      = "cash";
+    d.shape     = BoxShape(0.078f, 0.02f, 0.035f);
+    d.mass      = 0.2f;
+    d.carry     = CarryKind::OneHand;
+    d.color     = {0.36f, 0.50f, 0.34f};
+    d.roughness = 0.8f;
+    d.harm      = 0.0f;
+    d.value     = 1000;
+    return d;
+}
+
+PropDef Watch() {
+    PropDef d;
+    d.name      = "watch";
+    d.shape     = CylinderShape(0.026f, 0.008f);
+    d.mass      = 0.15f;
+    d.carry     = CarryKind::OneHand;
+    d.color     = {0.78f, 0.78f, 0.80f};
+    d.metallic  = 0.9f;
+    d.roughness = 0.2f;
+    d.value     = 2500;
+    return d;
+}
+
 PropDef Bottle() {
     PropDef d;
     d.name      = "bottle";
@@ -119,72 +183,7 @@ PropDef Cone() {
     return d;
 }
 
-PropDef Pistol() {
-    PropDef d;
-    d.name                = "pistol";
-    d.shape               = BoxShape(0.016f, 0.07f, 0.095f);
-    d.mass                = 0.9f;
-    d.carry               = CarryKind::Weapon;
-    d.color               = {0.08f, 0.08f, 0.09f};
-    d.metallic            = 0.85f;
-    d.roughness           = 0.35f;
-    d.weapon.kind         = WeaponKind::Pistol;
-    d.weapon.automatic    = false;
-    d.weapon.fireInterval = 0.17f;
-    d.weapon.damage       = 24.0f;
-    d.weapon.impulse      = 16.0f;
-    d.weapon.spreadDeg    = 0.5f;
-    d.weapon.recoilKick   = 0.07f;
-    d.weapon.recoilBack   = 0.025f;
-    d.weapon.magazine     = 15;
-    d.grip                = {0.0f, -0.030f, -0.045f};  // where the closed hand is
-    d.weapon.trigger      = {0.0f, -0.004f, -0.0045f};
-    d.weapon.muzzle       = {0.0f, 0.045f, 0.095f};
-    return d;
-}
-
-PropDef Rifle() {
-    PropDef d;
-    d.name                = "rifle";
-    d.shape               = BoxShape(0.022f, 0.075f, 0.42f);
-    d.mass                = 3.4f;
-    d.carry               = CarryKind::Weapon;
-    d.color               = {0.10f, 0.10f, 0.11f};
-    d.metallic            = 0.8f;
-    d.roughness           = 0.4f;
-    d.weapon.kind         = WeaponKind::Rifle;
-    d.weapon.automatic    = true;
-    d.weapon.fireInterval = 0.095f;
-    d.weapon.damage       = 30.0f;
-    d.weapon.impulse      = 26.0f;
-    d.weapon.spreadDeg    = 0.8f;
-    d.weapon.recoilKick   = 0.03f;
-    d.weapon.recoilBack   = 0.018f;
-    d.weapon.magazine     = 30;
-    d.grip                = {0.0f, -0.068f, -0.14f};  // where the closed hand is
-    d.weapon.muzzle       = {0.0f, 0.02f, 0.42f};
-    d.weapon.foregrip     = {0.0f, -0.035f, 0.17f};
-    d.weapon.trigger      = {0.0f, -0.027f, -0.0845f};
-    d.weapon.sight        = 0.095f;
-    d.weapon.butt         = {0.0f, 0.0f, -0.41f};
-    return d;
-}
-
-const std::vector<WeaponPart>& Parts(WeaponKind kind) {
-    static const std::vector<WeaponPart> pistol = {
-        {{0.0f, -0.0427f, -0.0514f}, {0.015f, 0.0519f, 0.017f}, 15.0f},   // grip, its foot back (fitted to the hand)
-        {{0.0f, 0.045f, 0.0f}, {0.013f, 0.019f, 0.095f}},               // slide
-        {{0.0f, 0.015f, -0.01f}, {0.012f, 0.014f, 0.07f}},              // frame
-    };
-    static const std::vector<WeaponPart> rifle = {
-        {{0.002f, -0.0651f, -0.1412f}, {0.015f, 0.0654f, 0.020f}, 22.0f},    // grip, its foot back (fitted to the hand)
-        {{0.0f, 0.02f, -0.05f}, {0.020f, 0.034f, 0.16f}},               // receiver
-        {{0.0f, 0.016f, 0.19f}, {0.021f, 0.027f, 0.10f}},               // handguard
-        {{0.0f, -0.067f, -0.0205f}, {0.012f, 0.061f, 0.028f}, -10.0f},     // magazine, curving ahead
-        {{0.0f, -0.005f, -0.31f}, {0.017f, 0.042f, 0.10f}, 5.0f},       // stock
-    };
-    static const std::vector<WeaponPart> none;
-    return kind == WeaponKind::Rifle ? rifle : kind == WeaponKind::Pistol ? pistol : none;
-}
+PropDef Pistol() { return Weapon(WeaponModel::Pistol); }
+PropDef Rifle() { return Weapon(WeaponModel::Rifle); }
 
 }  // namespace loco::PropLibrary

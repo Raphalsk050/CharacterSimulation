@@ -1,5 +1,6 @@
 #include "anim/Skeleton.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <deque>
@@ -198,7 +199,80 @@ bool Skeleton::Build(const se::SkinnedModelData& data, float targetHeight) {
                       glm::length(bones_[map_.foot[sd]].bindGlobal.pos - bones_[map_.calf[sd]].bindGlobal.pos);
         ankleHeight_[sd] = bones_[map_.foot[sd]].bindGlobal.pos.y;
     }
+
+    // The skin a butt plate rests on: in front of each shoulder joint, on its own side of the
+    // body, not the forearm, the neck or the head.
+    bindInverse_.resize(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) bindInverse_[i] = bones_[i].bindGlobal.Inverse();
+    for (int sd = 0; sd < 2; ++sd) {
+        SkinPatch& patch = shoulderSkin_[sd];
+        patch        = {};
+        if (map_.upperArm[sd] < 0) continue;
+        const glm::vec3 joint = bones_[map_.upperArm[sd]].bindGlobal.pos;
+        for (const auto& sub : data.SubMeshes) {
+            std::vector<int> index(sub.Vertices.size(), -1);
+            for (size_t i = 0; i < sub.Vertices.size(); ++i) {
+                const auto&     v = sub.Vertices[i];
+                const glm::vec3 p = glm::vec3(toChar * glm::vec4(v.Position, 1.0f));
+                if (glm::distance(p, joint) > 0.19f || p.z < joint.z - 0.03f || p.x * joint.x <= 0.0f) continue;
+                SkinVertex sv;
+                sv.bind    = p;
+                int   main = -1;
+                float most = 0.0f;
+                for (int k = 0; k < 4; ++k) {
+                    const int b = v.BoneIds[k];
+                    if (b < 0 || b >= n || v.BoneWeights[k] <= 0.0f) continue;
+                    sv.bone[k]   = b;
+                    sv.weight[k] = v.BoneWeights[k];
+                    if (v.BoneWeights[k] > most) most = v.BoneWeights[k], main = b;
+                }
+                if (main < 0 || IsDescendant(main, map_.lowerArm[sd]) || (map_.neck >= 0 && IsDescendant(main, map_.neck)) || IsDescendant(main, map_.clavicle[1 - sd])) continue;
+                index[i] = static_cast<int>(patch.vertices.size());
+                patch.vertices.push_back(sv);
+            }
+            for (size_t t = 0; t + 2 < sub.Indices.size(); t += 3) {
+                const int a = index[sub.Indices[t]], b = index[sub.Indices[t + 1]], c = index[sub.Indices[t + 2]];
+                if (a < 0 || b < 0 || c < 0) continue;
+                patch.triangles.insert(patch.triangles.end(), {static_cast<uint32_t>(a), static_cast<uint32_t>(b), static_cast<uint32_t>(c)});
+            }
+        }
+    }
     return true;
+}
+
+void FrontAlongZ(const std::vector<glm::vec3>& p, const std::vector<uint32_t>& tris, const glm::vec2* at, int count, float zMin, float zMax, float* front) {
+    for (int i = 0; i < count; ++i) front[i] = -1e9f;
+    for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+        const glm::vec3& a = p[tris[t]];
+        const glm::vec3& b = p[tris[t + 1]];
+        const glm::vec3& c = p[tris[t + 2]];
+        const float      x0 = std::min({a.x, b.x, c.x}), x1 = std::max({a.x, b.x, c.x});
+        const float      y0 = std::min({a.y, b.y, c.y}), y1 = std::max({a.y, b.y, c.y});
+        const float      area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if (std::abs(area) < 1e-12f) continue;  // seen edge on
+        for (int i = 0; i < count; ++i) {
+            const glm::vec2 q = at[i];
+            if (q.x < x0 || q.x > x1 || q.y < y0 || q.y > y1) continue;
+            const float u = ((b.x - q.x) * (c.y - q.y) - (c.x - q.x) * (b.y - q.y)) / area;
+            const float v = ((c.x - q.x) * (a.y - q.y) - (a.x - q.x) * (c.y - q.y)) / area;
+            const float w = 1.0f - u - v;
+            if (u < 0.0f || v < 0.0f || w < 0.0f) continue;
+            const float z = u * a.z + v * b.z + w * c.z;
+            if (z >= zMin && z <= zMax && z > front[i]) front[i] = z;
+        }
+    }
+}
+
+glm::vec3 Skeleton::Skinned(const SkinVertex& v, const std::vector<Xform>& globals) const {
+    glm::vec3 at(0.0f);
+    float     total = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        const int b = v.bone[k];
+        if (b < 0 || b >= static_cast<int>(globals.size())) continue;
+        at += (globals[static_cast<size_t>(b)] * bindInverse_[static_cast<size_t>(b)]).Apply(v.bind) * v.weight[k];
+        total += v.weight[k];
+    }
+    return total > 0.0f ? at / total : v.bind;
 }
 
 void ComputeGlobals(const Skeleton& sk, const Pose& pose, std::vector<Xform>& out) {

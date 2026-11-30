@@ -13,6 +13,8 @@
 
 #include "camera/ThirdPersonCamera.h"
 #include "character/Character.h"
+#include "sim/ClimbSurvey.h"
+#include "sim/Mission.h"
 #include "vehicle/Car.h"
 #include "world/Level.h"
 
@@ -30,12 +32,34 @@ struct PlayerControls {
     bool      sprint = false, walk = false, crouch = false, aim = false, fire = false;
     bool      jump = false, interact = false, drop = false, throwItem = false, roll = false, reload = false;  // edges
     int       equip = -1;
+    int       pickWeapon = -1;  // the weapon menu: a WeaponModel to take out (0 = None: put it away), -1 none (edge)
     bool      ragdoll = false;  // debug: knock the player over
     // Cars. `vehicle` is the get in / get out key. At the wheel, `move` drives (forward = gas,
     // back = brake then reverse, sideways = steer) unless these are given.
     bool  vehicle  = false;  // edge
     float throttle = 0.0f, brake = 0.0f, steer = 0.0f;  // 0..1, 0..1, -1..1 (positive left)
     bool  handbrake = false;
+};
+
+// The player's gait from a run button: walking unless it is held. Held, the body sprints; let go
+// while still moving, it keeps a jog; only stopping (the stick or the keys let go for a moment)
+// brings it back to a walk. `Update` fills `walk` / `sprint` of the controls.
+struct GaitLatch {
+    enum class Gear { Walk, Jog, Sprint };
+    Gear  gear  = Gear::Walk;
+    float still = 0.0f;  // s with no move input
+    // Let go this long, the player has stopped: a key change from W to A leaves a frame or two
+    // with nothing pressed, which is not stopping.
+    static constexpr float kStopTime = 0.2f;
+    void Update(PlayerControls& c, bool runHeld, float dt) {
+        const bool moving = glm::length(c.move) > 0.15f;
+        still             = moving ? 0.0f : still + dt;
+        if (still >= kStopTime) gear = Gear::Walk;
+        if (runHeld && moving) gear = Gear::Sprint;
+        else if (gear == Gear::Sprint) gear = Gear::Jog;
+        c.sprint = gear == Gear::Sprint;
+        c.walk   = gear == Gear::Walk;
+    }
 };
 
 struct SimEvent {
@@ -53,6 +77,24 @@ struct NpcBrain {
     glm::vec3              home{0.0f};
     float                  homeYaw = 0.0f;
     glm::vec3              tint{0.6f};
+};
+
+// A case or a magazine lying about (a physics body on the level, for a while).
+struct Debris {
+    int         serial = 0;
+    int         body   = -1;
+    WeaponModel model  = WeaponModel::None;
+    bool        casing = false;
+    glm::vec3   half{0.01f};   // the body's box
+    Xform       meshInBody;    // a magazine's meshes are in its weapon's frame: that frame in the body's
+    float       age = 0.0f, life = 4.0f;
+};
+
+// Milliseconds the last Step spent in each part (for the perf sweep and the debug panel).
+struct SimTimes {
+    float camera = 0.0f, player = 0.0f, npcs = 0.0f, cars = 0.0f, physics = 0.0f, after = 0.0f, total = 0.0f;
+    float npcMax = 0.0f;  // the slowest single NPC
+    int   npcSlowest = -1;
 };
 
 struct SimOptions {
@@ -77,6 +119,17 @@ class Simulation : public ICharacterHost {
     PhysicsWorld&      Physics() override { return *physics_; }
     std::vector<Prop>& Props() override { return props_; }
     void               Fire(const BulletShot& shot) override;
+    void               Drop(const WeaponDrop& drop) override;
+    const std::vector<Debris>& DebrisList() const { return debris_; }
+    // Puts this weapon in the character's hand for its kind (the one of that kind it had goes),
+    // magazine full and its spare rounds with it. Returns the prop.
+    int                GiveWeapon(Character& c, WeaponModel model, bool equip = true);
+    // The weapon menu: takes this model out (None puts the weapon in hand away). Each model keeps
+    // its rounds while it is put away, so taking it out again finds it as it was left. Refused
+    // (false) while the body cannot act: in the air, down, at the wheel, carrying with two hands.
+    bool               SelectWeapon(Character& c, WeaponModel model);
+    // Rounds a model has for this character: in hand or as it was put away; -1 if never taken out.
+    int                RoundsOf(const Character& c, WeaponModel model, int* reserve = nullptr) const;
     int                CarCount() override { return static_cast<int>(cars_.size()); }
     Car*               GetCar(int i) override { return i >= 0 && i < static_cast<int>(cars_.size()) ? cars_[static_cast<size_t>(i)].get() : nullptr; }
     Character*         GetCharacter(int id) override { return id >= 0 && id < static_cast<int>(characters_.size()) ? characters_[static_cast<size_t>(id)].get() : nullptr; }
@@ -92,6 +145,9 @@ class Simulation : public ICharacterHost {
     const std::vector<NpcBrain>&                   Brains() const { return brains_; }  // index = character id - 1
     ThirdPersonCamera&                             Camera() { return camera_; }
     Level&                                         GetLevel() { return level_; }
+    // Every edge of the level that can be climbed, mantled or vaulted (sim/ClimbSurvey.h); each is
+    // marked on the level with a band.
+    const std::vector<ClimbEdge>&                  ClimbEdges() const { return climbEdges_; }
     const Skeleton&                                Skel() const { return skeleton_; }
     AnimSet&                                       Anims() { return anims_; }
     std::shared_ptr<se::SkinnedModelData>          ModelData() const { return model_; }
@@ -107,6 +163,41 @@ class Simulation : public ICharacterHost {
     void                                           TeleportPlayer(const glm::vec3& feet, float yaw);
     bool                                           TeleportPlayerTo(const std::string& marker);
     int                                            PickedProp() const { return pickCandidate_; }  // what "interact" would take
+    // Trips through the pads since the last Reset, and the name of the last pad used.
+    int                                            PortalTrips() const { return portalTrips_; }
+    const std::string&                             LastPortal() const { return lastPortal_; }
+
+    // --- Things to interact with ---------------------------------------------------------------
+    // Fixtures (Level.h): how far each is open (a door, 0..1) or how long it still works (a dispenser).
+    struct Fixture {
+        float            open = 0.0f, target = 0.0f;
+        bool             working = false;
+        float            timer   = 0.0f;
+        int              made    = 0;
+        std::vector<int> bodies;  // one for each part (-1: a part that is not solid)
+    };
+    const std::vector<Fixture>& Fixtures() const { return fixtures_; }
+    Xform                       FixturePartPose(int fixture, int part) const;  // in the world, as it is now
+    glm::vec3                   FixtureHandle(int fixture) const;
+    int                         FixtureCandidate() const { return fixtureCandidate_; }  // what "interact" would work, or -1
+    // Works a fixture as a touch of its handle does: a door opens or closes, a dispenser starts.
+    bool                        UseFixture(int fixture);
+    int                         FindFixture(const std::string& name) const;
+    // What the interact key would do now, in words ("Open fridge", "Pick up mug", "Drink"); empty: nothing.
+    std::string                 InteractPrompt() const;
+    // The journal: what happened since the last Reset that a mission may ask about. `what` is
+    // "opened", "closed", "started", "made", "took", "wore", "looted", "dropped_bag", "drank", "pad".
+    struct JournalEntry {
+        std::string what, name;
+        double      time  = 0.0;
+        int         value = 0;
+    };
+    const std::vector<JournalEntry>& Journal() const { return journal_; }
+    int                              Happened(const std::string& what, const std::string& name = "") const;  // how many times
+    void                             Note(int character, const char* what, int prop) override;
+    Mission&                         CurrentMission() { return mission_; }
+    const Mission&                   CurrentMission() const { return mission_; }
+    const SimTimes&                                Times() const { return times_; }
 
     // When set, every Step is handed to it (see sim/MotionAudit.h).
     MotionAudit* audit = nullptr;
@@ -116,6 +207,16 @@ class Simulation : public ICharacterHost {
     void           ProcessContacts();
     void ProcessFlying(float dt);
     void ProcessRunOver(float dt);
+    void UsePortals();
+    int         portalTrips_ = 0;
+    std::string lastPortal_;
+    void                      BuildFixtures();
+    void                      UpdateFixtures(float dt);
+    void                      Log(const std::string& what, const std::string& name, int value = 0);
+    std::vector<Fixture>      fixtures_;
+    std::vector<JournalEntry> journal_;
+    int                       fixtureCandidate_ = -1, touching_ = -1;
+    Mission                   mission_;
 
     SimOptions                              options_;
     std::unique_ptr<PhysicsWorld>           physics_;
@@ -133,10 +234,21 @@ class Simulation : public ICharacterHost {
     std::shared_ptr<se::SkinnedModelData>   model_;
     std::string                             modelPath_;
     std::vector<SimEvent>                   events_;
+    std::vector<Debris>                     debris_;
+    int                                     debrisSerial_ = 0;
+    void                                    UpdateDebris(float dt);
+    struct KeptRounds {
+        int character = -1;
+        WeaponModel model = WeaponModel::None;
+        int ammo = 0, reserve = 0;
+    };
+    std::vector<KeptRounds>                 keptRounds_;  // models put away through the menu
+    std::vector<ClimbEdge>                  climbEdges_;
     glm::vec3                               aimPoint_{0.0f, 1.5f, 30.0f};
     double                                  time_ = 0.0;
     int                                     pickCandidate_ = -1;
     bool                                    crouchState_ = false;
+    SimTimes                                times_;
 };
 
 }  // namespace loco

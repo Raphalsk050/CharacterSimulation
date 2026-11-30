@@ -41,6 +41,10 @@ struct SweepCb : btCollisionWorld::ClosestConvexResultCallback {
     SweepCb(const btVector3& a, const btVector3& b) : ClosestConvexResultCallback(a, b) {}
     bool needsCollision(btBroadphaseProxy* proxy) const override {
         if (proxy->m_clientObject == ignore) return false;
+        // Nor what that body was told not to collide with (IgnorePair): a character's sweep goes
+        // through the object it has just let go of, as its body does.
+        // The pair is kept on one of the two bodies, so both are asked (as the dispatcher does).
+        if (const auto* other = static_cast<const btCollisionObject*>(proxy->m_clientObject); ignore && other && (!ignore->checkCollideWith(other) || !other->checkCollideWith(ignore))) return false;
         return (proxy->m_collisionFilterGroup & m_collisionFilterMask) != 0;
     }
 };
@@ -442,6 +446,18 @@ void PhysicsWorld::SetRestitution(int id, float restitution) {
 }
 void PhysicsWorld::KeepAwake(int id, bool awake) {
     if (BodyRec* r = impl_->Rec(id)) r->body->setActivationState(awake ? DISABLE_DEACTIVATION : ACTIVE_TAG);
+}
+void PhysicsWorld::Sleep(int id) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || r->kinematic || r->mass <= 0.0f) return;
+    r->body->setLinearVelocity(btVector3(0, 0, 0));
+    r->body->setAngularVelocity(btVector3(0, 0, 0));
+    r->body->clearForces();
+    r->body->forceActivationState(ISLAND_SLEEPING);
+}
+bool PhysicsWorld::Asleep(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r && r->body->getActivationState() == ISLAND_SLEEPING;
 }
 
 int PhysicsWorld::AddConeTwist(int a, int b, const Xform& frameA, const Xform& frameB, float swing1, float swing2, float twist) {

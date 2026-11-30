@@ -301,6 +301,7 @@ class ActiveBody {
         Xform from, to;
     } swing_;
     float     steadyTime_ = 0.0f, crouch_ = 0.0f, noFootTime_ = 0.0f, restTime_ = 0.0f;
+    float     freeTime_ = 0.0f;  // s with no part of the body on anything (falling over or lying)
     float     react_ = 0.0f;         // 0..1: how hard the whole body is reacting to keep its balance
     glm::vec3 reactDir_{0.0f};       // character space: where the body is falling to, times react_
     float     lookYaw_ = 0.0f;       // rad the head is turned towards the fall

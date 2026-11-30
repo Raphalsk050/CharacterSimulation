@@ -2,6 +2,8 @@
 
 #include "sim/MotionAudit.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 
 #include "engine/animation/SkinnedModelLoader.h"
@@ -38,6 +40,12 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
 
     level_ = options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     Reset();
+    // Which edges can be climbed, judged as a character judges them, and a band on each to show it.
+    climbEdges_ = SurveyClimbEdges(level_, *physics_);
+    for (const ClimbEdge& e : climbEdges_) {
+        const LevelZone* zone = level_.ZoneAt(0.5f * (e.a + e.b));
+        if (!zone || zone->bands) level_.boxes.push_back(ClimbEdgeMark(e));  // the interiors have none: real places
+    }
     return true;
 }
 
@@ -46,6 +54,7 @@ void Simulation::Shutdown() {
     characters_.clear();
     brains_.clear();
     props_.clear();
+    debris_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
     physics_.reset();
@@ -59,8 +68,12 @@ void Simulation::Reset() {
     props_.clear();
     propPrevVel_.clear();
     propHitCooldown_.clear();
+    debris_.clear();  // their bodies go with the old physics world
+    keptRounds_.clear();
     events_.clear();
-    time_ = 0.0;
+    time_        = 0.0;
+    portalTrips_ = 0;
+    lastPortal_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
     carCrashSeen_.clear();
@@ -80,6 +93,11 @@ void Simulation::Reset() {
         box.body = physics_->AddBody(s, {box.center, box.rot}, 0.0f, box.walkway ? Layer::Walkway : Layer::Static, Layer::All, {BodyKind::World, -1, -1, !box.climbable},
                                      box.friction, 0.05f);
     }
+
+    BuildFixtures();
+    journal_.clear();
+    fixtureCandidate_ = touching_ = -1;
+    mission_ = ApartmentMorning();
 
     if (options_.spawnProps) {
         for (const auto& s : level_.props) AddProp(s.def, s.pose);
@@ -151,7 +169,9 @@ int Simulation::AddProp(const PropDef& def, const Xform& pose) {
     Prop p;
     p.def   = def;
     p.spawn = pose;
-    p.ammo  = def.weapon.magazine;
+    p.ammo    = def.weapon.magazine;
+    p.reserve = def.weapon.reserve;
+    p.sips    = def.sips;
     int index = static_cast<int>(props_.size());
     p.body    = physics_->AddBody(def.shape, pose, def.mass, Layer::Prop, kPropMask, {BodyKind::Prop, index, -1}, def.friction, def.restitution);
     props_.push_back(p);
@@ -174,6 +194,7 @@ int Simulation::Launch(const PropDef& def, const glm::vec3& from, const glm::vec
 int Simulation::SpawnNpc(const NpcSpawn& spawn) {
     int  id  = static_cast<int>(characters_.size());
     auto npc = std::make_unique<Character>();
+    npc->tuning.immortal = spawn.immortal;
     npc->Init(id, this, &skeleton_, &anims_, spawn.pos, spawn.yaw);
     // Bystanders do not all stand the same way.
     const char* idles[] = {"fold_arms", "phone", "idle", "talk"};
@@ -189,6 +210,24 @@ int Simulation::SpawnNpc(const NpcSpawn& spawn) {
     return id;
 }
 
+// The pads to the two places and back: standing on one on foot (not in the air, not down, not
+// at a wheel or in the middle of a climb) takes the player to its marker. The marker is off every
+// pad, so arriving does not send the player straight back.
+void Simulation::UsePortals() {
+    Character& p = Player();
+    if (p.State() != BodyState::Locomotion || p.InVehicle() || !p.Mover().Grounded()) return;
+    for (const LevelPortal& portal : level_.portals) {
+        const glm::vec3 d = p.Position() - portal.pos;
+        if (glm::length(Flatten(d)) > portal.radius || std::abs(d.y) > 0.4f) continue;
+        if (TeleportPlayerTo(portal.to)) {
+            ++portalTrips_;
+            lastPortal_ = portal.name;
+            Log("pad", portal.name);
+        }
+        return;
+    }
+}
+
 void Simulation::TeleportPlayer(const glm::vec3& feet, float yaw) {
     Player().Teleport(feet, yaw);
     camera_.Reset(feet, yaw);
@@ -199,6 +238,131 @@ bool Simulation::TeleportPlayerTo(const std::string& marker) {
     if (!m) return false;
     TeleportPlayer(m->pos, m->yaw);
     return true;
+}
+
+int Simulation::GiveWeapon(Character& c, WeaponModel model, bool equip) {
+    if (model == WeaponModel::None) return -1;
+    const PropDef def  = PropLibrary::Weapon(model);
+    const int     have = c.WeaponProp(def.weapon.kind);
+    if (have >= 0) {
+        // The one of this kind it carries becomes the new one: same prop, new body and numbers.
+        Prop&       p    = props_[static_cast<size_t>(have)];
+        const Xform pose = physics_->GetPose(p.body);
+        physics_->RemoveBody(p.body);
+        p.def     = def;
+        p.body    = physics_->AddBody(def.shape, pose, def.mass, Layer::Held, 0, {BodyKind::Prop, have, -1}, def.friction, def.restitution);
+        physics_->SetKinematic(p.body, true);
+        p.ammo    = def.weapon.magazine;
+        p.reserve = def.weapon.reserve;
+        p.anim    = WeaponAnim{};
+        c.WeaponChanged(have);
+        if (equip) c.EquipWeapon(def.weapon.kind);
+        return have;
+    }
+    const int idx = AddProp(def, {c.Position() + kUp * 1.0f, YawQuat(c.Yaw())});
+    c.TakeWeapon(idx, equip);
+    return idx;
+}
+
+bool Simulation::SelectWeapon(Character& c, WeaponModel model) {
+    const BodyState s = c.State();
+    if ((s != BodyState::Locomotion && s != BodyState::Land) || c.InVehicle() || c.TwoHandItem() >= 0) return false;
+    if (model == WeaponModel::None) {
+        c.EquipWeapon(WeaponKind::None);
+        return true;
+    }
+    const WeaponKind kind = PropLibrary::Weapon(model).weapon.kind;
+    const int        have = c.WeaponProp(kind);
+    if (have >= 0 && props_[static_cast<size_t>(have)].def.weapon.model == model) {
+        c.EquipWeapon(kind);
+        return true;
+    }
+    auto kept = [&](WeaponModel m) {
+        return std::find_if(keptRounds_.begin(), keptRounds_.end(), [&](const KeptRounds& k) { return k.character == c.Id() && k.model == m; });
+    };
+    if (have >= 0) {
+        // The one it carries of this kind is put away with what is left in it.
+        const Prop& old = props_[static_cast<size_t>(have)];
+        auto        it  = kept(old.def.weapon.model);
+        if (it == keptRounds_.end()) it = keptRounds_.insert(keptRounds_.end(), KeptRounds{c.Id(), old.def.weapon.model});
+        it->ammo    = old.ammo;
+        it->reserve = old.reserve;
+    }
+    const int idx = GiveWeapon(c, model, true);
+    if (auto it = kept(model); idx >= 0 && it != keptRounds_.end()) {
+        props_[static_cast<size_t>(idx)].ammo    = it->ammo;
+        props_[static_cast<size_t>(idx)].reserve = it->reserve;
+    }
+    return idx >= 0;
+}
+
+int Simulation::RoundsOf(const Character& c, WeaponModel model, int* reserve) const {
+    if (model == WeaponModel::None) return -1;
+    const int have = c.WeaponProp(PropLibrary::Weapon(model).weapon.kind);
+    if (have >= 0 && props_[static_cast<size_t>(have)].def.weapon.model == model) {
+        if (reserve) *reserve = props_[static_cast<size_t>(have)].reserve;
+        return props_[static_cast<size_t>(have)].ammo;
+    }
+    for (const KeptRounds& k : keptRounds_) {
+        if (k.character != c.Id() || k.model != model) continue;
+        if (reserve) *reserve = k.reserve;
+        return k.ammo;
+    }
+    return -1;
+}
+
+void Simulation::Drop(const WeaponDrop& drop) {
+    if (drop.model == WeaponModel::None) return;
+    const WeaponLook& look = Weapons::Look(drop.model);
+    Debris            d;
+    d.serial  = ++debrisSerial_;
+    d.model   = drop.model;
+    d.casing  = drop.casing;
+    float mass = 0.01f;
+    Xform pose;
+    if (drop.casing) {
+        const bool pistol = PropLibrary::Weapon(drop.model).weapon.kind == WeaponKind::Pistol;
+        d.half = look.shell ? glm::vec3(0.0105f, 0.0105f, 0.030f) : pistol ? glm::vec3(0.0046f, 0.0046f, 0.0095f) : glm::vec3(0.0048f, 0.0048f, 0.0225f);
+        mass   = look.shell ? 0.035f : pistol ? 0.006f : 0.012f;
+        pose   = {drop.weapon.Apply(look.ejectPort), drop.weapon.rot};
+        d.life = 6.0f;
+    } else {
+        const Xform frame{look.magCentre, glm::angleAxis(glm::radians(look.magTilt), glm::vec3(1, 0, 0))};
+        d.half       = look.magHalf;
+        d.meshInBody = frame.Inverse();
+        mass         = PropLibrary::Weapon(drop.model).weapon.kind == WeaponKind::Pistol ? 0.12f : 0.25f;
+        pose         = drop.weapon * frame;
+        d.life       = 40.0f;
+    }
+    ShapeDesc s;
+    s.type = ShapeDesc::Box;
+    s.half = d.half;
+    d.body = physics_->AddBody(s, pose, mass, Layer::Debris, Layer::Static, {BodyKind::Debris, -1, -1}, 0.6f, drop.casing ? 0.35f : 0.15f);
+    physics_->SetVelocity(d.body, drop.velocity, drop.spin);
+    // Only so many lie about: the oldest of the kind goes.
+    const size_t most = drop.casing ? 30 : 10;
+    size_t       have = 0;
+    for (const auto& o : debris_) have += o.casing == d.casing ? 1 : 0;
+    for (size_t i = 0; i < debris_.size() && have >= most; ++i) {
+        if (debris_[i].casing != d.casing) continue;
+        physics_->RemoveBody(debris_[i].body);
+        debris_.erase(debris_.begin() + static_cast<long>(i));
+        --have;
+        break;
+    }
+    debris_.push_back(d);
+}
+
+void Simulation::UpdateDebris(float dt) {
+    for (size_t i = 0; i < debris_.size();) {
+        debris_[i].age += dt;
+        if (debris_[i].age > debris_[i].life) {
+            physics_->RemoveBody(debris_[i].body);
+            debris_.erase(debris_.begin() + static_cast<long>(i));
+        } else {
+            ++i;
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -401,6 +565,9 @@ CharacterInput Simulation::NpcInput(int index, float dt) {
 
 // ------------------------------------------------------------------------------------------
 void Simulation::Step(const PlayerControls& controls, float dt) {
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    auto       ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
     events_.clear();
     time_ += dt;
     Character& player = Player();
@@ -460,11 +627,52 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     in.fire      = controls.fire;
     in.jump      = controls.jump;
     in.interact  = controls.interact;
+    // A handle or a button in reach takes the interact key before a prop does (unless the prop
+    // is nearer); with neither, a drink in the hand is sipped.
+    {
+        const glm::vec3 chest = player.Position() + kUp * 1.2f, facing = DirFromYaw(player.Yaw());
+        fixtureCandidate_     = -1;
+        float nearest         = 1e9f;
+        if (!player.InVehicle() && player.State() == BodyState::Locomotion) {
+            for (int f = 0; f < static_cast<int>(fixtures_.size()); ++f) {
+                const glm::vec3 handle = FixtureHandle(f);
+                const float     d      = glm::distance(chest, handle);
+                const glm::vec3 flat   = Flatten(handle - player.Position());
+                if (d > level_.fixtures[static_cast<size_t>(f)].reach || (glm::length(flat) > 0.3f && glm::dot(glm::normalize(flat), facing) < 0.1f)) continue;
+                // A dispenser with what it made still standing on it: that is taken first.
+                if (level_.fixtures[static_cast<size_t>(f)].kind == FixtureKind::Dispenser) {
+                    const glm::vec3 tray  = level_.fixtures[static_cast<size_t>(f)].pose.Apply(level_.fixtures[static_cast<size_t>(f)].givesAt);
+                    bool            taken = true;
+                    for (const Prop& p : props_) {
+                        if (p.heldBy < 0 && !p.inBag && p.body >= 0 && glm::distance(physics_->GetPose(p.body).pos, tray) < 0.12f) taken = false;
+                    }
+                    if (!taken) continue;
+                }
+                if (d < nearest) nearest = d, fixtureCandidate_ = f;
+            }
+        }
+        const int prop = player.PickupCandidate();
+        if (fixtureCandidate_ >= 0 && prop >= 0 && glm::distance(chest, physics_->GetPose(props_[static_cast<size_t>(prop)].body).pos) + 0.15f < nearest) fixtureCandidate_ = -1;
+        if (controls.interact && fixtureCandidate_ >= 0) {
+            if (player.StartTouch(FixtureHandle(fixtureCandidate_))) touching_ = fixtureCandidate_;
+            in.interact = false;
+        } else if (controls.interact && prop < 0 && player.DrinkInHand() >= 0) {
+            player.StartSip();
+            in.interact = false;
+        }
+        if (touching_ >= 0 && player.TookTouch()) {
+            UseFixture(touching_);
+            touching_ = -1;
+        } else if (touching_ >= 0 && !player.Touching()) {
+            touching_ = -1;  // the reach was cut short
+        }
+    }
     in.drop      = controls.drop;
     in.throwItem = controls.throwItem;
     in.roll      = controls.roll;
     in.reload    = controls.reload;
     in.equip     = controls.equip;
+    if (controls.pickWeapon >= 0 && controls.pickWeapon < static_cast<int>(WeaponModel::Count)) SelectWeapon(player, static_cast<WeaponModel>(controls.pickWeapon));
     in.vehicle   = controls.vehicle;
     in.aimDir    = dir;
     in.aimPoint  = aimPoint_;
@@ -485,8 +693,17 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
         }
     }
     if (controls.ragdoll) player.ForceRagdoll(-player.Forward() * 150.0f + kUp * 40.0f);
+    const auto t1 = Clock::now();
     player.Update(in, dt);
-    for (size_t i = 0; i + 1 < characters_.size(); ++i) characters_[i + 1]->Update(NpcInput(static_cast<int>(i), dt), dt);
+    const auto t2 = Clock::now();
+    times_.npcMax = 0.0f, times_.npcSlowest = -1;
+    for (size_t i = 0; i + 1 < characters_.size(); ++i) {
+        const auto a = Clock::now();
+        characters_[i + 1]->Update(NpcInput(static_cast<int>(i), dt), dt);
+        const float t = ms(a, Clock::now());
+        if (t > times_.npcMax) times_.npcMax = t, times_.npcSlowest = static_cast<int>(i + 1);
+    }
+    const auto t3 = Clock::now();
 
     // Whoever is at a wheel drives. The stick is in camera space on foot; in a car it is the
     // pedals and the wheel.
@@ -504,7 +721,10 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
         propPrevVel_[i]     = physics_->LinearVelocity(props_[i].body);
         propHitCooldown_[i] = std::max(0.0f, propHitCooldown_[i] - dt);
     }
+    const auto t4 = Clock::now();
     physics_->Step(dt);
+    UpdateDebris(dt);
+    const auto t5 = Clock::now();
     // The cars have moved: whoever rides in one moves with it, not a tick behind.
     for (auto& c : characters_) c->FollowCar();
     if (!cars_.empty()) {
@@ -547,7 +767,18 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
             }
         }
     }
+    UpdateFixtures(dt);
+    UsePortals();
+    mission_.Update(*this);
     if (audit) audit->Sample(*this, dt);
+    const auto t6  = Clock::now();
+    times_.camera  = ms(t0, t1);
+    times_.player  = ms(t1, t2);
+    times_.npcs    = ms(t2, t3);
+    times_.cars    = ms(t3, t4);
+    times_.physics = ms(t4, t5);
+    times_.after   = ms(t5, t6);
+    times_.total   = ms(t0, t6);
 }
 
 // A moving car and a person on foot: the capsule is kinematic and would stop a car dead, so cars

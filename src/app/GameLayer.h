@@ -30,6 +30,8 @@
 #include "engine/ecs/Scene.h"
 #include "sim/Simulation.h"
 
+struct ImDrawList;
+
 namespace se {
 class ImGuiLayer;
 }
@@ -86,6 +88,7 @@ class GameLayer : public se::Layer {
     PlayerControls DemoControls(float t);
     PlayerControls ShowcaseControls(float t);
     PlayerControls GalleryControls(float dt);
+    PlayerControls WeaponGalleryControls(float dt);
     PlayerControls TourControls(float t);
     bool           Pressed(int key) const { return keyDown_[key] && !keyPrev_[key]; }
     bool           MousePressed(int b) const { return mouseDown_[b] && !mousePrev_[b]; }
@@ -105,7 +108,8 @@ class GameLayer : public se::Layer {
     std::unique_ptr<DebugUI>        ui_;
     GameState                       state_;
     DevOptions                      dev_;
-    bool                            ready_ = false, crouchToggle_ = false, walkToggle_ = false;
+    bool                            ready_ = false, crouchToggle_ = false;
+    GaitLatch                       gait_;
     std::string                     error_;
 
     bool keyDown_[512] = {}, keyPrev_[512] = {}, mouseDown_[3] = {}, mousePrev_[3] = {};
@@ -118,6 +122,7 @@ class GameLayer : public se::Layer {
     std::FILE*                            trace_ = nullptr;  // LOCO_TRACE
     std::chrono::steady_clock::time_point traceFrame_{};
     float                                 traceUpdateMs_ = 0.0f, traceSubmitMs_ = 0.0f;
+    float                                 traceRenderMs_[4] = {};  // of the submit: scene, debug shapes, their flush, panels
     glm::vec2                             traceMouse_{0.0f};
     void                                  TraceFrame();
     std::vector<float> frameTimes_;
@@ -133,6 +138,19 @@ class GameLayer : public se::Layer {
     int                      galleryStage_ = 0;
     float                    galleryTime_  = 0.0f;
     std::string              galleryShot_;
+    std::vector<glm::vec3>   weaponGalleryAt_;  // LOCO_DEMO=5: where each model floats
+    // The weapon wheel: Tab held opens it, the mouse points at a slice, letting go takes that one
+    // out (1..8 pick straight away). A quick tap still frees the mouse.
+    struct WeaponWheel {
+        bool      open = false;
+        float     held = -1.0f;   // s Tab has been down, -1 while up
+        glm::vec2 pointer{0.0f};  // mouse travel since it opened (pixels)
+        int       hover = -1;     // slice under the pointer: 0 unarmed, 1.. Weapons::All()
+        int       pick  = -1;     // the WeaponModel to take out on the next step, -1 none
+    } wheel_;
+    static constexpr float kWheelOpenAfter = 0.18f;  // s held before it opens (a tap frees the mouse)
+    void                   UpdateWeaponWheel(float dt);
+    void                   DrawWeaponWheel(ImDrawList* dl, const glm::vec2& centre);
     // Tour and recording.
     VideoRecorder            recorder_;
     std::vector<uint8_t>     recordPixels_;

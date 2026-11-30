@@ -137,8 +137,11 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         // shoulder height (not from the animated shoulder: the answer must not depend on the pose
         // it changes), for the length the weapon reaches when it is up, plus where the body will
         // be in a moment.
-        float block = 0.0f;
+        float block = 0.0f, lift = 0.0f, top = -1.0f;
+        bool  rise  = false;
+        coverFace_.valid = false;
         if (weaponProp >= 0 && (aimAlpha_ > 0.02f || weaponAlpha_ > 0.5f)) {
+            const PropDef& def = host_->Props()[weaponProp].def;
             glm::vec3 origin = mover_.Feet() + kUp * (mover_.CurrentHeight() * 0.78f);
             glm::vec3 dir    = SafeNormalize(lastAimPoint_ - origin, Forward());
             float     closing = std::max(glm::dot(Flatten(mover_.Velocity()), dir), 0.0f);
@@ -147,12 +150,75 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             if (host_->Physics().SweepSphere(origin, origin + dir * reach, 0.05f, hit, Layer::Static | Layer::Prop, mover_.BodyId())) {
                 block = Saturate((reach - hit.fraction * reach) / (reach * 0.42f));
             }
+            // Aimed, what counts is the line the weapon is held on (the sights on the eye line, the
+            // bore under them): something lower than that is aimed over, whatever the shoulder meets.
+            if (wantAim_ && state_ != BodyState::Air && state_ != BodyState::JumpStart) {
+                const float      eyeNow = World().Apply(globals_[m.chest].Apply(eyeInChest_)).y - mover_.Feet().y;
+                const float      cover  = reach + 0.35f;
+                // Decided on the level lines (aim over it or not), lifted as far as the real line
+                // needs (a little more than the level one allows: aimed a little down). Both from
+                // where the eyes are once aimed in this stance (held off, the head is not yet down
+                // on the sights; standing up, they are on their way).
+                const float      toAimed = eyeNow - glm::mix(eyeH_[0], eyeH_[1], crouchAlpha_);
+                const CoverAhead c       = FindCover(def, cover, toAimed, true);
+                const CoverAhead onLine  = FindCover(def, cover, toAimed);
+                debug_.coverNeed        = onLine.need;
+                debug_.coverEyeOver     = onLine.eyeOver;
+                debug_.coverDist        = onLine.wall ? onLine.dist : -1.0f;
+                debug_.coverEye         = eyeNow;
+                float aimedBlock        = 0.0f;
+                if (c.wall || onLine.wall) {
+                    // Lifting already, it keeps on a little past where it would start.
+                    if (c.Clears(coverLift_ > 0.03f ? 0.03f : 0.0f)) {
+                        lift = onLine.wall ? std::clamp(onLine.need, 0.0f, kCoverLift + 0.04f) : 0.0f;
+                        const CoverAhead& face = c.wall && c.topKnown ? c : onLine;
+                        if (face.wall && face.topKnown) {
+                            top        = face.top;
+                            coverFace_ = {true, face.at, face.normal, face.top};
+                        }
+                        // The lines the weapon will be on, lifted: still something in the way of them?
+                        const CoverAhead lifted = FindCover(def, cover, toAimed - lift);
+                        if (lifted.wall && lifted.need > 0.01f) aimedBlock = Saturate((reach - lifted.dist) / (reach * 0.42f));
+                    } else {
+                        aimedBlock = Saturate((reach - c.dist) / (reach * 0.42f));
+                    }
+                }
+                // Crouched behind something only standing clears: stand while aiming over it. Judged
+                // from the eyes of each stance, not from where they are now (on the way up they are
+                // between the two, and the answer must not change on the way), and once up, it takes
+                // a clear margin to go down again.
+                if (crouched_ || coverRise_) {
+                    const CoverAhead asCrouched = FindCover(def, cover, eyeNow - eyeH_[1], true);
+                    const CoverAhead asStanding = FindCover(def, cover, eyeNow - eyeH_[0], true);
+                    debug_.coverLowNeed         = asCrouched.need;
+                    debug_.coverLowEyeOver      = asCrouched.eyeOver;
+                    debug_.coverLowDist         = asCrouched.wall ? (asCrouched.topKnown ? asCrouched.dist : -2.0f) : -1.0f;
+                    if (!coverRise_) rise = crouched_ && !asCrouched.Clears() && asStanding.Clears() && mover_.CanStand();
+                    else rise = !asCrouched.Clears(-0.03f) && asStanding.Clears(0.03f);
+                }
+                block = glm::mix(block, aimedBlock, SmoothStep01(aimAlpha_));
+            }
+            // The eyes' height in each stance, aimed and steady (the weapon up on the line, not held
+            // off something), for the next decision.
+            if (aimAlpha_ > 0.9f && wallBlock_ < 0.05f && state_ == BodyState::Locomotion && stateTime_ > 0.5f && (crouched_ ? crouchAlpha_ > 0.98f : crouchAlpha_ < 0.02f)) {
+                const glm::vec3 eye = World().Apply(globals_[m.chest].Apply(eyeInChest_));
+                float&          h   = eyeH_[crouched_ ? 1 : 0];
+                h += (std::clamp(eye.y - mover_.Feet().y, 0.8f, 1.9f) - h) * Damp(2.0f, dt);
+            }
         }
+        coverRise_ = rise;
+        SpringTo(coverLift_, coverLiftVel_, lift, lift > coverLift_ ? 22.0f : 12.0f, dt);
+        if (coverLift_ < 1e-4f && std::abs(coverLiftVel_) < 1e-3f) coverLift_ = coverLiftVel_ = 0.0f;
+        coverLift_ = std::max(coverLift_, 0.0f);
+        metrics_.coverLift = coverLift_;
+        metrics_.coverTop  = top;
+        metrics_.coverRise = coverRise_;
         wallBlock_ += (block - wallBlock_) * Damp(block > wallBlock_ ? 26.0f : 6.0f, dt);
         if (wallBlock_ < 1e-3f) wallBlock_ = 0.0f;
         metrics_.wallBlock = wallBlock_;
     }
-    float aimW = SmoothStep01(aimAlpha_) * weaponAlpha_ * (1.0f - wallBlock_);
+    // Reloading, the hands work on the weapon as the clip has them: it is not held on the target.
+    float aimW = SmoothStep01(aimAlpha_) * weaponAlpha_ * (1.0f - wallBlock_) * (1.0f - reloadBlend_);
     shouldered_ = 0.0f;
     if (weaponProp >= 0) {
         const PropDef& def = host_->Props()[weaponProp].def;
@@ -209,9 +275,10 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             const float w      = SmoothStep01(weaponAlpha_) * (1.0f - SmoothStep01(aimAlpha_)) * (1.0f - wallBlock_);
             if (excess * w > 1e-4f) RotateGlobal(*sk_, pose_, globals_, m.hand[kRight], glm::angleAxis(excess * w, SafeNormalize(glm::cross(kUp, dir), kAxisX)));
         }
-        // Something in the way: the forearm comes down with the weapon (low ready). The wrist
-        // alone, below, cannot turn a barrel far enough to clear a wall it was pointing at.
-        if (wallBlock_ > 0.0f) RotateGlobal(*sk_, pose_, globals_, m.lowerArm[kRight], glm::angleAxis(SmoothStep01(wallBlock_) * weaponAlpha_ * (1.0f - CarriedLow()) * Radians(35.0f), kAxisX));
+        // Something in the way that it cannot be aimed over: the forearm comes up with the weapon
+        // (high ready, muzzle up, as in front of a wall). The wrist alone, below, cannot turn a
+        // barrel far enough to clear a wall it was pointing at.
+        if (wallBlock_ > 0.0f) RotateGlobal(*sk_, pose_, globals_, m.lowerArm[kRight], glm::angleAxis(-SmoothStep01(wallBlock_) * weaponAlpha_ * (1.0f - CarriedLow()) * Radians(50.0f), kAxisX));
     }
     // --- Obstacle at the weapon: the hand comes back out of the wall, and the barrel swings away
     // from it. Both are measured against the real geometry (whatever way the weapon points: a
@@ -219,6 +286,8 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
     // its own correction.
     {
         glm::vec3 wantCorr(0.0f), wantRot(0.0f);  // character space: palm offset, barrel rotation (axis * angle)
+        float     raiseWant = 0.0f;               // m the whole weapon goes up by to pass over a top (1b)
+        bool      underTop  = false;              // a top ahead the weapon is still below: it will have to come up over it
         debug_.wallFree = -1.0f;
         if (weaponProp >= 0 && weaponAlpha_ > 0.05f) {
             const PropDef& def   = host_->Props()[weaponProp].def;
@@ -232,6 +301,24 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             glm::vec3      origin(mover_.Feet().x, palm.y, mover_.Feet().z);
             RayHit         hit;
             glm::vec3      corr(0.0f);
+            // The weapon's own motion (raised, lowered, swung) in the body's frame: where it will be
+            // in a moment. The body's own is in `ahead`.
+            glm::vec3 leadPalm(0.0f), leadTip(0.0f);
+            {
+                const glm::vec3 palmC = (hand * gripInHand_[kRight]).pos, tipC = palmC + rot * (def.weapon.muzzle - def.grip);
+                if (prevWeaponKnown_ && dt > 1e-4f) {
+                    constexpr float kLead = 0.08f;  // s: about what the correction's spring takes to get there
+                    auto            lead  = [&](const glm::vec3& now, const glm::vec3& before) {
+                        glm::vec3 v = W.rot * ((now - before) * (kLead / dt));
+                        return glm::length(v) > 0.25f ? v * (0.25f / glm::length(v)) : v;
+                    };
+                    leadPalm = lead(palmC, prevPalmW_);
+                    leadTip  = lead(tipC, prevTipW_);
+                }
+                prevPalmW_       = palmC;
+                prevTipW_        = tipC;
+                prevWeaponKnown_ = true;
+            }
             // 1. The hand itself: on the way from the body's axis to the palm, is there a wall?
             glm::vec3 toPalm = palm - origin;
             float     reach  = glm::length(toPalm);
@@ -239,19 +326,76 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                 float depth = glm::dot(hit.point - palm, hit.normal) + 0.08f;  // palm behind the surface, plus room for the fist
                 if (depth > 0.0f) corr = hit.normal * std::min(depth, 0.35f);
             }
-            // 2. The barrel, from the corrected hand.
-            glm::vec3 from   = palm + corr;
-            glm::vec3 barrel = tip - palm;
+            // 1b. Over a top it is aimed over (FindCover): the weapon goes up over it, all of it
+            // lifted, not swung (a barrel tipped up over a wall points at the sky).
+            const glm::vec3 p0 = palm + leadPalm - kUp * kFist;  // under the hand
+            const glm::vec3 p1 = tip + leadTip - kUp * 0.015f;   // under the muzzle
+            // Nothing on the lines aimed, but the weapon on its way up (or down) below them may pass
+            // a face: its top is cleared on the way. One too tall to see over: the weapon stays in
+            // front of it (it comes up to high ready, its muzzle never through the face).
+            CoverAhead tall;
+            if (!coverFace_.valid && aimAlpha_ > 0.02f) {
+                const CoverAhead under = FindFaceUnder(std::min(p0.y, p1.y));
+                if (under.wall && under.topKnown) coverFace_ = {true, under.at, under.normal, under.top};
+                else if (under.wall) tall = under;
+            }
+            constexpr float kZone = 0.12f, kRamp = 0.10f;  // m in front of the face it starts; m over which it grows
+            if (tall.wall) {
+                // The hand, where it will be in a moment and as already brought back (1.), kept
+                // room for the fist in front of it (the barrel is the swing's, 2.).
+                const float d = glm::dot(palm + leadPalm + corr - tall.at, -tall.normal);
+                corr += tall.normal * std::max(d + 0.08f, 0.0f);
+            }
+            if (glm::length(corr) > 0.35f) corr *= 0.35f / glm::length(corr);
+            debug_.coverFaceTop = coverFace_.valid ? coverFace_.top : -1.0f;
+            debug_.coverDeficit = 0.0f;
+            underTop = coverFace_.valid && std::min(p0.y, p1.y) + corr.y < coverFace_.top + kCoverClear;
+            // 1b, continued. The weapon comes up over the top as a person brings one up behind a wall:
+            // up close to the body first, then out over it. A pose on its way up swings the hand
+            // out long before it lifts it (an arm coming up from hanging), so the lift it needs at
+            // the face can grow far faster than a hand goes up: the lift (raise) follows on a spring
+            // of its own, and whatever of the weapon is still under the top once raised is held a
+            // fist's room in front of the face meanwhile (back).
+            if (coverFace_.valid && aimAlpha_ > 0.02f) {
+                const glm::vec3 into = SafeNormalize(Flatten(-coverFace_.normal), Forward());
+                const float     over = coverFace_.top + kCoverClear * 0.6f;  // what the weapon must be above to pass
+                const float     d0 = glm::dot(p0 + corr - coverFace_.point, into), d1 = glm::dot(p1 + corr - coverFace_.point, into);
+                float           sa = d1 > d0 ? 1.0f : 0.0f, sb = sa;  // far off, the end nearest the face
+                if (std::max(d0, d1) > -kZone) {
+                    sa = 0.0f, sb = 1.0f;  // the part of the segment in the zone
+                    if (d0 < -kZone) sa = (-kZone - d0) / (d1 - d0);
+                    else if (d1 < -kZone) sb = (-kZone - d0) / (d1 - d0);
+                }
+                const float lowest = std::min(glm::mix(p0.y, p1.y, sa), glm::mix(p0.y, p1.y, sb)) + corr.y;
+                // Grows as the weapon as animated comes to the face (where it is, not where it will
+                // be: that one jumps when it sets off), from 0.3 m out, all of it 5 cm out.
+                const float now = std::max(glm::dot(palm + corr - coverFace_.point, into), glm::dot(tip + corr - coverFace_.point, into));
+                raiseWant       = std::clamp(over - lowest, 0.0f, 0.6f) * SmoothStep01(Saturate((now + 0.30f) / 0.25f));
+                // Held back by as much as each end is still under the top (softly, over 6 cm, so it
+                // lets go as it comes over and takes hold again on the way down).
+                float back = 0.0f;
+                for (const auto& [y, d] : {std::pair{p0.y, d0}, std::pair{p1.y, d1}})
+                    back = std::max(back, (d + kFist) * Saturate((over - (y + corr.y + coverRaise_)) / 0.06f));
+                corr -= into * std::clamp(back, 0.0f, 0.35f);
+                debug_.coverDeficit = raiseWant;
+                debug_.coverNow     = now;
+                debug_.coverLowest  = lowest;
+                debug_.coverPalmY   = palm.y - mover_.Feet().y;
+                debug_.coverTipY    = tip.y - mover_.Feet().y;
+            }
+            // 2. The barrel, from the corrected hand (lifted as far as it is by now).
+            glm::vec3 from   = palm + leadPalm + corr + kUp * coverRaise_;  // where it will be in a moment
+            glm::vec3 barrel = (tip + leadTip) - (palm + leadPalm);
             float     length = glm::length(barrel);
             if (length > 0.02f) {
                 glm::vec3 dir = barrel / length;
                 glm::vec3 end = from + dir * (length + 0.06f);
                 if (phys.Raycast(from, end, hit, Layer::Static)) {
                     float depth = glm::dot(hit.point - end, hit.normal) + 0.02f;  // muzzle behind the surface
-                    // Swing the barrel away from the wall, muzzle going down, until it is clear. The
-                    // angle that takes depends on how the barrel meets the wall (head on, far more
-                    // than when it already runs along it), so it is solved for, not estimated.
-                    glm::vec3 to   = glm::normalize(hit.normal - kUp * 0.6f);
+                    // Swing the barrel away from the wall, muzzle going up (high ready), until it is
+                    // clear. The angle that takes depends on how the barrel meets the wall (head on,
+                    // far more than when it already runs along it), so it is solved for, not estimated.
+                    glm::vec3 to   = glm::normalize(hit.normal + kUp * 0.6f);
                     glm::vec3 side = to - dir * glm::dot(to, dir);
                     if (depth > 0.0f && glm::length(side) > 1e-3f) {
                         side         = glm::normalize(side);
@@ -259,7 +403,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                         float most   = std::sqrt(a * a + b * b);
                         float need   = a + depth / (length + 0.06f);
                         float best   = std::atan2(b, a);  // the swing that takes it furthest out
-                        if (best < 0.0f) best += 2.0f * kPi;  // a barrel tipped up head on goes the long way, down
+                        if (best < 0.0f) best += 2.0f * kPi;  // a barrel tipped down head on goes the long way, up
                         float angle  = most > 1e-4f ? best - std::acos(std::clamp(need / most, -1.0f, 1.0f)) : 0.0f;
                         wantRot      = yawInv * (glm::normalize(glm::cross(dir, side)) * std::clamp(angle * 1.1f, 0.0f, 1.45f));
                     }
@@ -267,11 +411,20 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                 }
             }
             wantCorr = yawInv * corr;
+        } else {
+            prevWeaponKnown_ = false;
         }
         // In quickly, out slowly, each on its own (pulling the hand back must not drop the swing).
-        wallCorr_ += (wantCorr - wallCorr_) * Damp(glm::length(wantCorr) > glm::length(wallCorr_) ? 32.0f : 5.0f, dt);
+        // The lift over a top at about the pace a hand comes up (some 3 m/s at most), down as gently.
+        SpringTo(wallPush_, wallCorrVel_, wantCorr, glm::length(wantCorr) > glm::length(wallPush_) ? 34.0f : 9.0f, dt);
+        SpringTo(coverRaise_, coverRaiseVel_, raiseWant, raiseWant > coverRaise_ ? 14.0f : 9.0f, dt);
+        if (glm::length(wallPush_) < 1e-4f && glm::length(wallCorrVel_) < 1e-3f) wallPush_ = wallCorrVel_ = glm::vec3(0.0f);
+        if (std::abs(coverRaise_) < 1e-4f && std::abs(coverRaiseVel_) < 1e-3f) coverRaise_ = coverRaiseVel_ = 0.0f;
+        wallCorr_ = wallPush_ + kUp * coverRaise_;
+        // Known before it starts: with a top to get over, the weapon comes up deliberately from the
+        // first moment, not only once the corrections are already chasing it.
+        careful_       = underTop || raiseWant > 0.02f || glm::length(wantCorr) > 0.02f || glm::length(wantRot) > 0.1f;
         wallRot_ += (wantRot - wallRot_) * Damp(glm::length(wantRot) > glm::length(wallRot_) ? 32.0f : 3.0f, dt);
-        if (glm::length(wallCorr_) < 1e-4f) wallCorr_ = glm::vec3(0.0f);
         if (glm::length(wallRot_) < 1e-4f) wallRot_ = glm::vec3(0.0f);
         debug_.wallPull = glm::length(wallCorr_);
         debug_.wallLift = glm::length(wallRot_);
@@ -420,7 +573,7 @@ void Character::TriggerFinger(const Xform& weapon, const glm::vec3& pad, float w
 
 void Character::WrapFingers(Side s, const Xform& weapon, float weight, float dt) {
     const auto& m     = sk_->Map();
-    const auto& parts = PropLibrary::Parts(equipped_);
+    const auto& parts = PropLibrary::Parts(EquippedModel());
     const Xform inv   = weapon.Inverse();
     // The support thumb does not fold like the others: its first two bones swing so that the joint
     // beyond each rests on the surface, towards it or out of it.
@@ -526,25 +679,31 @@ void Character::HoldOnTarget(const std::function<glm::vec3(const glm::vec3&)>& l
     const bool       rifle   = equipped_ == WeaponKind::Rifle;
     if (rifle && cl >= 0) {  // the shoulder comes up and forward to meet the stock
         const glm::vec3 arm = globals_[ua].pos - globals_[cl].pos;
-        const glm::vec3 to  = arm + chestQ * glm::vec3(0.0f, 0.03f, 0.02f);
+        const glm::vec3 to  = arm + chestQ * glm::vec3(0.0f, 0.045f, 0.025f);
         RotateGlobal(*sk_, pose_, globals_, cl, glm::slerp(kQuatIdentity, FromTo(glm::normalize(arm), glm::normalize(to)), weight));
     }
     // The muzzle's place decides the line to the target, and the line the muzzle's place.
-    glm::quat rot, handRot;
-    glm::vec3 centre, muzzle = muzzleNow;
+    const WeaponLook& look = Weapons::Look(def.weapon.model);
+    glm::quat         rot, handRot;
+    glm::vec3         centre, muzzle = muzzleNow, aimDir(0.0f, 0.0f, 1.0f), rest(0.0f);
     for (int refine = 0; refine < 2; ++refine) {
-    const glm::vec3 aimDir = lineFrom(muzzle);
-    const glm::vec3 x      = SafeNormalize(glm::cross(kUp, aimDir), glm::vec3(1.0f, 0.0f, 0.0f));
-    const glm::vec3 y      = glm::cross(aimDir, x);
-    rot                    = glm::normalize(glm::quat_cast(glm::mat3(x, y, aimDir)));  // level, sights up
-    handRot                = glm::normalize(rot * glm::conjugate(GunInHand()));
+    aimDir            = lineFrom(muzzle);
+    const glm::vec3 x = SafeNormalize(glm::cross(kUp, aimDir), glm::vec3(1.0f, 0.0f, 0.0f));
+    const glm::vec3 y = glm::cross(aimDir, x);
+    rot               = glm::normalize(glm::quat_cast(glm::mat3(x, y, aimDir)));  // level, sights up
+    handRot           = glm::normalize(rot * glm::conjugate(GunInHand()));
     if (rifle) {
-        // The pocket: inside the shoulder joint and in front of it, as high as brings the sights
-        // to the eye within what a shoulder offers.
-        glm::vec3   pocket = globals_[ua].pos + chestQ * glm::vec3(0.055f, 0.045f, 0.07f);
+        // The pocket: inside the shoulder joint and in front of it, the plate's middle a little
+        // above the joint so that its top is at the top of the shoulder. Raised or lowered towards
+        // the eye only as far as the plate still has the shoulder behind it; the head comes down
+        // the rest of the way (CheekToStock). Along the line of the gun the butt plate goes onto
+        // the skin there, a little into it.
+        glm::vec3   pocket = globals_[ua].pos + chestQ * glm::vec3(0.05f, 0.015f, 0.06f);
         const float under  = def.weapon.sight - def.weapon.butt.y;  // the sights above the butt
-        pocket += y * std::clamp(glm::dot(eye - pocket, y) - under, -0.03f, 0.05f);
-        centre      = pocket - rot * def.weapon.butt - aimDir * recoilBack_;
+        pocket += y * std::clamp(glm::dot(eye - pocket, y) - under, -0.03f, 0.015f);
+        rest = pocket - rot * def.weapon.butt;
+        if (const float onSkin = PlateToSkin(look, rot, rest); std::isfinite(onSkin)) rest += aimDir * onSkin;
+        centre      = rest - aimDir * recoilBack_;
         shouldered_ = weight;
     } else {
         // Arms out towards the target, no further than they comfortably reach.
@@ -559,21 +718,147 @@ void Character::HoldOnTarget(const std::function<glm::vec3(const glm::vec3&)>& l
             out -= over * 1.1f;
         }
     }
+    // Over the top of what is in front: the weapon goes up as far as its line needs (FindCover),
+    // a long gun's stock up off the shoulder with it.
+    centre += kUp * coverLift_;
     muzzle = centre + rot * def.weapon.muzzle;
     }
-    const glm::vec3 wrist = centre + rot * def.grip - handRot * gripInHand_[kRight].pos;
-    SolveTwoBone(*sk_, pose_, globals_, ua, la, hand, wrist, pole, weight, &handRot);
+    if (rifle) shouldered_ = weight * (1.0f - Saturate(coverLift_ / 0.04f));
+    SolveTwoBone(*sk_, pose_, globals_, ua, la, hand, centre + rot * def.grip - handRot * gripInHand_[kRight].pos, pole, weight, &handRot);
+    if (rifle && weight > 0.5f && coverLift_ < 0.01f) {
+        // The arm's solve moved the skin over the front of the shoulder (the deltoid goes with the
+        // upper arm): once more onto where it is now.
+        if (const float onSkin = PlateToSkin(look, rot, rest); std::isfinite(onSkin) && std::abs(onSkin) > 0.002f) {
+            centre += aimDir * onSkin;
+            SolveTwoBone(*sk_, pose_, globals_, ua, la, hand, centre + rot * def.grip - handRot * gripInHand_[kRight].pos, pole, 1.0f, &handRot);
+        }
+    }
+}
+
+// What is in front of the bore's line, aimed: the first face it meets within `reach` of the body's
+// axis, and the top of that, found straight down from above just behind the face. A top the ray
+// from above cannot reach (it starts inside: a wall higher than the head) is not known: too tall.
+Character::CoverAhead Character::FindCover(const PropDef& def, float reach, float drop, bool level) const {
+    CoverAhead      best;
+    const auto&     m    = sk_->Map();
+    auto&           phys = host_->Physics();
+    const glm::vec3 eye  = World().Apply(globals_[m.chest].Apply(eyeInChest_)) - kUp * drop;
+    const glm::vec3 dir  = level ? SafeNormalize(Flatten(lastAimPoint_ - eye), Forward()) : SafeNormalize(lastAimPoint_ - eye, Forward());
+    // The weapon's origin with the sights on the eye line, over the body's axis.
+    const glm::vec3 origin(mover_.Feet().x, eye.y - def.weapon.sight, mover_.Feet().z);
+    // Two lines: under the weapon (the closed hands round the grips, the lowest of it held up) as
+    // far as it reaches from the body, and the bore, the rounds' line, beyond.
+    float low = def.grip.y;
+    if (glm::length(def.weapon.foregrip) > 1e-4f) low = std::min(low, def.weapon.foregrip.y);
+    low -= kFist;
+    const float holds = aimReach_[static_cast<int>(equipped_)] + 0.1f;
+    const struct {
+        float y, length;
+    } lines[2] = {{low, std::min(holds, reach)}, {def.weapon.muzzle.y, reach}};
+    for (const auto& line : lines) {
+        const glm::vec3 from = origin + kUp * line.y;
+        RayHit          hit;
+        if (!phys.SweepSphere(from, from + dir * line.length, 0.03f, hit, Layer::Static | Layer::Prop, mover_.BodyId())) continue;
+        if (std::abs(hit.normal.y) > 0.6f) continue;  // a floor or a ceiling, not a face
+        CoverAhead c;
+        c.wall                 = true;
+        c.dist                 = hit.fraction * line.length;
+        c.at                   = from + dir * c.dist;
+        c.normal               = SafeNormalize(Flatten(hit.normal), -Flatten(dir));
+        const glm::vec3 above  = glm::vec3(c.at.x, eye.y + 0.5f, c.at.z) - c.normal * 0.06f;
+        RayHit          down;
+        if (phys.Raycast(above, glm::vec3(above.x, c.at.y - 0.05f, above.z), down, Layer::Static | Layer::Prop) && down.normal.y > 0.7f && down.fraction > 1e-3f) {
+            c.topKnown = true;
+            c.top      = down.point.y;
+        }
+        c.need    = c.top + kCoverClear - c.at.y;
+        c.eyeOver = eye.y + dir.y * c.dist - c.top;
+        // A top out of sight wins (too tall), then whichever needs the most.
+        const bool worse = !best.wall || (best.topKnown && (!c.topKnown || c.need > best.need));
+        if (worse) best = c;
+    }
+    return best;
+}
+
+Character::CoverAhead Character::FindFaceUnder(float y) const {
+    CoverAhead      c;
+    const auto&     m    = sk_->Map();
+    auto&           phys = host_->Physics();
+    const glm::vec3 eye  = World().Apply(globals_[m.chest].Apply(eyeInChest_));
+    const glm::vec3 from(mover_.Feet().x, y, mover_.Feet().z);
+    const glm::vec3 dir    = SafeNormalize(Flatten(lastAimPoint_ - from), Forward());
+    const float     length = aimReach_[static_cast<int>(equipped_)] + 0.1f;
+    RayHit          hit;
+    debug_.coverUnderY = from.y;
+    debug_.coverUnder  = 1;
+    if (!phys.SweepSphere(from, from + dir * length, 0.03f, hit, Layer::Static | Layer::Prop, mover_.BodyId())) return c;
+    debug_.coverUnder = 2;
+    if (std::abs(hit.normal.y) > 0.6f) return c;
+    c.wall                = true;  // a face; its top known only if the eyes see over it
+    c.dist                = hit.fraction * length;
+    c.at                  = from + dir * c.dist;
+    c.normal              = SafeNormalize(Flatten(hit.normal), -dir);
+    const glm::vec3 above = glm::vec3(c.at.x, eye.y + 0.5f, c.at.z) - c.normal * 0.06f;
+    RayHit          down;
+    debug_.coverUnder = 3;
+    if (!phys.Raycast(above, glm::vec3(above.x, c.at.y - 0.05f, above.z), down, Layer::Static | Layer::Prop) || down.normal.y < 0.7f || down.fraction < 1e-3f) return c;
+    debug_.coverUnder = 4;
+    if (down.point.y > eye.y - 0.02f) return c;  // out of the eyes' sight: not aimed over
+    debug_.coverUnder = 5;
+    c.topKnown = true;
+    c.top      = down.point.y;
+    c.eyeOver  = eye.y - c.top;
+    return c;
+}
+
+// How far the weapon (at `centre`, turned `rot`) has to go along its own axis for its butt plate
+// to lie on the skin of the right shoulder: > 0 forward (the plate is in the body), < 0 back onto
+// it. The shoulder is round and the plate flat, and flesh gives: half of the plate (nine points of
+// it) goes kPlateMedianIn into the skin, no point of it more than kPlateMostIn. NaN when there is
+// no skin behind the plate.
+float Character::PlateToSkin(const WeaponLook& look, const glm::quat& rot, const glm::vec3& centre) {
+    float     in[9];
+    const int n = PlateDepths(look, rot, centre, in);
+    if (n == 0) return std::numeric_limits<float>::quiet_NaN();
+    const float median = n % 2 ? in[n / 2] : 0.5f * (in[n / 2 - 1] + in[n / 2]);
+    return std::max(median - kPlateMedianIn, in[n - 1] - kPlateMostIn);
+}
+
+// How far nine points of the butt plate are inside the skin of the right shoulder (- in front of
+// it), least first; returns how many have skin behind them at all.
+int Character::PlateDepths(const WeaponLook& look, const glm::quat& rot, const glm::vec3& centre, float* in) {
+    const SkinPatch& skin = sk_->ShoulderSkin(kRight);
+    if (skin.triangles.empty() || look.plateHalfX <= 0.0f) return 0;
+    const glm::quat inv = glm::conjugate(rot);
+    skinNow_.resize(skin.vertices.size());
+    for (size_t i = 0; i < skin.vertices.size(); ++i) skinNow_[i] = inv * (sk_->Skinned(skin.vertices[i], globals_) - centre);  // the weapon's frame
+    glm::vec2 at[9];
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) at[r * 3 + c] = {look.plateHalfX * 0.6f * static_cast<float>(c - 1), look.plateY0 + 0.012f + (look.plateY1 - look.plateY0 - 0.024f) * 0.5f * static_cast<float>(r)};
+    }
+    float front[9];
+    FrontAlongZ(skinNow_, skin.triangles, at, 9, look.plateZ - 0.2f, look.plateZ + 0.2f, front);
+    int n = 0;
+    for (float f : front) {
+        if (f > -1e8f) in[n++] = f - look.plateZ;
+    }
+    std::sort(in, in + n);
+    return n;
 }
 
 // A shooter brings the head down beside the stock until the eye is behind the sights.
 void Character::CheekToStock() {
-    const auto& m = sk_->Map();
+    const auto& m         = sk_->Map();
+    metrics_.cheekNeckDeg = 0.0f;
     if (shouldered_ <= 0.01f || m.neckChain.size() < 2 || WeaponProp(equipped_) < 0) return;
     const PropDef& def  = host_->Props()[WeaponProp(equipped_)].def;
     const int      base = m.neckChain.front();
     const size_t   n    = m.neckChain.size() - 1;  // the head itself keeps looking where it looked
-    float          left = Radians(32.0f) * shouldered_;
-    for (int pass = 0; pass < 3 && left > 1e-3f; ++pass) {
+    // The neck flexes and bends sideways up to about 45 degrees in a person.
+    const float    budget = Radians(45.0f) * shouldered_;
+    float          left   = budget;
+    // Each pass gets only part of the way (the head turning back moves the eye too): several.
+    for (int pass = 0; pass < 8 && left > 1e-3f; ++pass) {
         const Xform     hand = globals_[m.hand[kRight]];
         const glm::quat rot  = hand.rot * GunInHand();
         const glm::vec3 centre = (hand * gripInHand_[kRight]).pos - rot * def.grip;
@@ -595,6 +880,7 @@ void Character::CheekToStock() {
         const glm::quat back = glm::slerp(kQuatIdentity, looking * glm::conjugate(globals_[m.head].rot), 0.85f);
         RotateGlobal(*sk_, pose_, globals_, m.head, back);
     }
+    metrics_.cheekNeckDeg = Degrees(budget - left);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -632,7 +918,10 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
 
     // --- Obstacle: weapon hand moved back out of the wall -------------------------------------------
     if (WeaponProp(equipped_) >= 0 && glm::length(wallCorr_) > 0.0f) {
-        reach(kRight, (globals_[m.hand[kRight]] * gripInHand_[kRight]).pos + wallCorr_, 1.0f);
+        // Moved, not turned: the weapon keeps pointing where it did (a barrel lifted over a top
+        // stays on the target; the swing away from a wall is wallRot_'s, at the wrist).
+        const glm::quat keep = globals_[m.hand[kRight]].rot;
+        reach(kRight, (globals_[m.hand[kRight]] * gripInHand_[kRight]).pos + wallCorr_, 1.0f, &keep);
     }
 
     // --- Recoil: the shot shoves the weapon hand back (the support hand follows the weapon) ----
@@ -707,6 +996,14 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         }
     }
 
+    // --- A sip: the hand with the drink comes up to the mouth and goes back --------------------
+    if (sipT_ >= 0.0f) {
+        float w = std::sin(kPi * Saturate(sipT_));
+        w       = w * w * (3.0f - 2.0f * w);
+        // Before the mouth: the head bone is at the skull's base, the mouth a hand's width up and forward.
+        reach(sipHand_, globals_[m.head].pos + glm::vec3(0.0f, 0.03f, 0.15f), w);
+    }
+
     // --- Two-hand carry: the crate rides in front of the chest, hands on its sides -----------
     if (twoHand_ >= 0) {
         const PropDef& def = host_->Props()[twoHand_].def;
@@ -728,11 +1025,27 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         int   k = static_cast<int>(equipped_);
         float w = equipped_ == WeaponKind::Rifle ? SmoothStep01(weaponAlpha_) : SmoothStep01(weaponAlpha_) * SmoothStep01(aimAlpha_) * (1.0f - CarriedLow());
         w *= 1.0f - reachWeight_;
-        if (reloadTime_ >= 0.0f) w = 0.0f;  // the reload clip moves the hand itself
         if (drawT_ >= 0.0f) w *= drawOut_ ? Saturate((drawT_ - 0.6f) / 0.4f) : 1.0f - Saturate(drawT_ / 0.3f);
         Xform     hand = globals_[m.hand[kRight]];
         glm::quat rot  = hand.rot * GunInHand();
         Xform     weapon{(hand * gripInHand_[kRight]).pos, rot};
+        if (reloadTime_ >= 0.0f) {
+            // The reload clip moves the hand itself, but about the clip's weapon, and the aim and the
+            // hold have this one elsewhere (12 to 28 cm): where the hand works on the weapon it
+            // does so about the one in hand, as the clip has it about its own. (Without this the new
+            // magazine flew the last 28 cm into a pistol's well at 3.6 m/s.)
+            w                  = 0.0f;
+            const float follow = ReloadHandFollow();
+            const Clip* clip   = ReloadClip();
+            if (follow > 0.005f && clip) {
+                clip->Sample(reloadSampleT_, reloadPose_, *sk_);
+                ComputeGlobals(*sk_, reloadPose_, reloadGlobals_);
+                const Xform cr = reloadGlobals_[m.hand[kRight]];
+                const Xform clipWeapon{(cr * gripInHand_[kRight]).pos, glm::normalize(cr.rot * GunInHand())};
+                const Xform handL = weapon * (clipWeapon.Inverse() * reloadGlobals_[m.hand[kLeft]]);
+                reach(kLeft, (handL * gripInHand_[kLeft]).pos, follow, &handL.rot);
+            }
+        }
         const glm::vec3 target = weapon.Apply(supportNow_);
         // Turned on the weapon as in the hold, not rolled with the forearm.
         const glm::quat onIt = glm::normalize(weapon.rot * supportRotNow_);
@@ -1016,6 +1329,9 @@ void Character::UpdateAttachments(float dt) {
         phys.MoveKinematic(p.body, k >= 1.0f ? target : XformLerp(p.attachFrom, target, k));
     };
 
+    // The bag on the back: between the shoulder blades, hanging a little below them.
+    if (wornBag_ >= 0) place(wornBag_, W * (globals_[m.chest] * Xform{glm::vec3(0.0f, -0.10f, -0.19f), kQuatIdentity}));
+
     // Equipped weapon in the hand; the other one holstered on the body.
     auto holster = [&](int prop, bool rifle) {
         if (prop >= 0) place(prop, HolsterWorld(rifle));
@@ -1039,6 +1355,112 @@ void Character::UpdateAttachments(float dt) {
         place(item_[s], {palm.pos + palm.rot * palmNormalLocal_[s] * (thick + 0.004f), rot});
     }
     if (twoHand_ >= 0) place(twoHand_, twoHandWorld_);
+    UpdateWeaponAnim(dt);
+}
+
+float Character::ReloadHandFollow() const {
+    const int prop = WeaponProp(equipped_);
+    if (reloadTime_ < 0.0f || reloadSampleT_ < 0.0f || prop < 0) return 0.0f;
+    const WeaponModel     model = host_->Props()[static_cast<size_t>(prop)].def.weapon.model;
+    const ReloadTimeline& L     = Weapons::Reload(model);
+    const float           t     = reloadSampleT_;
+    auto window = [&](float a0, float a1, float b1, float b2) {
+        return SmoothStep01(Saturate((t - a0) / std::max(a1 - a0, 1e-3f))) * (1.0f - SmoothStep01(Saturate((t - b1) / std::max(b2 - b1, 1e-3f))));
+    };
+    // From the belt to the well (the hand comes over to the weapon on the way), home, then the slide.
+    float w = window(L.magGrab, L.magGrab + 0.6f * (L.magIn - L.magGrab), L.rackTo + 0.1f, L.rackTo + 0.3f);
+    // A magazine that does not fall out by itself is taken off the well by the hand.
+    if (!Weapons::Look(model).dropFree) w = std::max(w, window(L.magOut - 0.25f, L.magOut - 0.05f, L.magOut + 0.05f, L.magOut + 0.2f));
+    return w * reloadBlend_;
+}
+
+// The weapon's moving parts, and the magazines of a reload: out of the well, in the hand, falling,
+// the new one in. The rounds go in when it seats.
+void Character::UpdateWeaponAnim(float dt) {
+    auto& props = host_->Props();
+    if (reloadRun_.prop >= 0 && (reloadTime_ < 0.0f || reloadRun_.prop != WeaponProp(equipped_))) EndReload();
+    const int held = WeaponProp(equipped_);
+    for (int k : {pistolProp_, rifleProp_}) {
+        if (k < 0 || k == held) continue;
+        WeaponAnim& a = props[static_cast<size_t>(k)].anim;
+        a.trigger = a.charger = 0.0f;
+        a.magInHand   = false;
+        a.magInWeapon = true;
+    }
+    if (held < 0) return;
+    Prop&             p     = props[static_cast<size_t>(held)];
+    WeaponAnim&       a     = p.anim;
+    const WeaponModel model = p.def.weapon.model;
+    const WeaponLook& look  = Weapons::Look(model);
+    a.trigger               = triggerPull_;
+    // Each shot throws the slide (bolt) back and it comes home; on the last round it stays back.
+    if (slideCycle_ >= 0.0f) {
+        slideCycle_ += dt;
+        const float t = slideCycle_;
+        float       s = t < 0.018f ? t / 0.018f : 1.0f - Saturate((t - 0.018f) / 0.045f);
+        if (p.ammo <= 0 && look.lockBack && t >= 0.018f) s = 1.0f;
+        a.slide = s;
+        if (t > 0.07f) slideCycle_ = -1.0f;
+    }
+    if (reloadRun_.prop != held) return;
+
+    const ReloadTimeline& line = Weapons::Reload(model);
+    // On the clock of the pose drawn this tick (reloadTime_ is already the next tick's): a tick
+    // apart, a hand going in at 3 m/s was 5 cm off the magazine it holds.
+    const float t = reloadSampleT_ >= 0.0f ? reloadSampleT_ : reloadTime_;
+    const Xform           weapon = WeaponWorld();
+    const Xform           palm   = HandGripWorld(kLeft);
+    reloadRun_.palmVel           = (palm.pos - reloadRun_.palmPrev) / std::max(dt, 1e-4f);
+    reloadRun_.palmPrev          = palm.pos;
+    if (!reloadRun_.out && t >= line.magOut) {
+        reloadRun_.out = true;
+        a.magInWeapon  = false;
+        if (look.dropFree) {
+            // A pistol's falls out of the grip by itself.
+            host_->Drop({model, false, weapon, mover_.Velocity() - kUp * 0.6f, weapon.rot * glm::vec3(1.5f, 0.0f, 0.0f)});
+            reloadRun_.dropped = true;
+        } else {
+            reloadRun_.oldInPalm = palm.Inverse() * weapon;  // the hand has it where it was
+        }
+    }
+    if (reloadRun_.out && !reloadRun_.dropped && t >= line.magDrop) {
+        reloadRun_.dropped = true;
+        host_->Drop({model, false, palm * reloadRun_.oldInPalm, reloadRun_.palmVel, palm.rot * glm::vec3(2.0f, 0.5f, 1.0f)});
+    }
+    if (!reloadRun_.grabbed && t >= line.magGrab) reloadRun_.grabbed = true;
+    // It seats on the tick nearest the clip's moment, not the first one after it: the hand goes on
+    // past the well (to the slide), and half a tick at 2.5 m/s is 2 cm.
+    const float halfTick = 0.5f * dt * p.def.weapon.reloadRate;
+    if (!reloadRun_.in && t >= line.magIn - halfTick) {
+        reloadRun_.in      = true;
+        reloadRun_.seatGap = reloadRun_.grabbed ? glm::distance((palm * reloadRun_.newInPalm).pos, weapon.pos) : -1.0f;
+        a.magInWeapon      = true;
+        // What was left in the old one goes back to the spare rounds; the new one is filled from them.
+        p.reserve += p.ammo;
+        p.ammo        = std::min(p.def.weapon.magazine, p.reserve);
+        p.reserve    -= p.ammo;
+    }
+    a.magInHand = false;
+    if (reloadRun_.out && !reloadRun_.dropped) {
+        a.magWorld  = palm * reloadRun_.oldInPalm;
+        a.magInHand = true;
+    } else if (reloadRun_.grabbed && !reloadRun_.in) {
+        // In the palm all the way: the hand brings it to the well (SolveHands has the hand work
+        // about this weapon), and it seats where the palm has it then (ReloadSeatGap).
+        // (Slid in on its own over the last 0.14 s, it left the hand 10 cm behind on a pistol.)
+        const Xform inPalm = palm * reloadRun_.newInPalm;
+        a.magWorld         = inPalm;
+        a.magInHand        = true;
+        reloadRun_.slip    = std::max(reloadRun_.slip, glm::distance(a.magWorld.pos, inPalm.pos));
+    }
+    // The slide (a long gun's charging handle) is worked; one held back goes home.
+    if (t >= line.rackFrom && t <= line.rackTo + 0.1f) {
+        const float u    = Saturate((t - line.rackFrom) / std::max(line.rackTo - line.rackFrom, 0.01f));
+        const float pull = u < 0.45f ? SmoothStep01(u / 0.45f) : 1.0f - SmoothStep01((u - 0.45f) / 0.55f);
+        const float bolt = reloadRun_.locked ? (u < 0.45f ? 1.0f : 1.0f - SmoothStep01((u - 0.45f) / 0.55f)) : pull;
+        a.slide          = bolt;
+        if (p.def.weapon.kind == WeaponKind::Rifle) a.charger = pull;
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1052,7 +1474,11 @@ void Character::UpdateMetrics(float dt) {
         if (b < 0 || !comparable) return;
         glm::vec3 w = QuatToScaledAxis(globals_[b].rot * glm::conjugate(prevGlobals_[b].rot)) / dt;
         maxSpeed    = std::max(maxSpeed, glm::length(w));
-        maxAccel    = std::max(maxAccel, glm::length(w - prevBoneVel_[b]) / dt);
+        const float a = glm::length(w - prevBoneVel_[b]) / dt;
+        if (a > maxAccel) {
+            maxAccel         = a;
+            debug_.accelBone = b;
+        }
         prevBoneVel_[b] = w;
     };
     // Feet, hands and fingers are left out: heel strikes and grips are legitimately abrupt.
@@ -1088,7 +1514,8 @@ void Character::UpdateMetrics(float dt) {
     // Weapon handling.
     {
         auto& phys = host_->Physics();
-        metrics_.gripError = metrics_.weaponRollDeg = metrics_.stockGap = metrics_.aimMiss = metrics_.muzzleInWall = 0.0f;
+        metrics_.gripError = metrics_.weaponRollDeg = metrics_.stockGap = metrics_.aimMiss = metrics_.muzzleInWall = metrics_.plateGap = 0.0f;
+        metrics_.plateIn   = -1.0f;
         metrics_.eyeOffSight = -1.0f;
         metrics_.recoil    = recoilAngle_;
         int w = WeaponProp(equipped_);
@@ -1111,6 +1538,12 @@ void Character::UpdateMetrics(float dt) {
                 if (equipped_ == WeaponKind::Rifle) {
                     glm::vec3 stock    = weapon.Apply(prop.def.weapon.butt);
                     metrics_.stockGap  = glm::distance(stock, W.Apply(globals_[m.upperArm[kRight]].pos));
+                    const Xform inChar = W.Inverse() * weapon;
+                    float       in[9];
+                    if (const int n = PlateDepths(Weapons::Look(prop.def.weapon.model), inChar.rot, inChar.pos, in); n > 0) {
+                        metrics_.plateGap = -(n % 2 ? in[n / 2] : 0.5f * (in[n / 2 - 1] + in[n / 2]));
+                        metrics_.plateIn  = in[n - 1];
+                    }
                 }
                 const glm::vec3 eye  = W.Apply(EyeChar()) - weapon.Apply({0.0f, prop.def.weapon.sight, 0.0f});
                 metrics_.eyeOffSight = glm::length(eye - dir * glm::dot(eye, dir));

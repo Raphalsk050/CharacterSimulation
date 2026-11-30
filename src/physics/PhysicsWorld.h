@@ -31,11 +31,12 @@ enum : int {
     Held      = 1 << 4,  // objects in a hand: collide with nothing
     Walkway   = 1 << 5,  // invisible ramps over stairs: only character capsules collide with them
     Vehicle   = 1 << 6,  // car bodies and the parts that came off them
+    Debris    = 1 << 7,  // spent cases and dropped magazines: they fall on the level and nothing else
     All       = 0xFFFF
 };
 }
 
-enum class BodyKind : uint8_t { World, Prop, Character, RagdollBone, Vehicle, VehiclePart };
+enum class BodyKind : uint8_t { World, Prop, Character, RagdollBone, Vehicle, VehiclePart, Debris };
 
 struct BodyTag {
     BodyKind kind  = BodyKind::World;
@@ -182,6 +183,10 @@ class PhysicsWorld {
     void      SetTorsionFriction(int id, float radius);
     void      SetRestitution(int id, float restitution);
     void      KeepAwake(int id, bool awake);
+    // Puts a body to sleep now, at rest: no solving and no moving until something awake touches
+    // it or a velocity, impulse or pose is given to it. Bodies joined to it should sleep together.
+    void      Sleep(int id);
+    bool      Asleep(int id) const;
     // Called at the start of every 240 Hz substep: the place to apply suspension and tyre forces
     // (as impulses: force * dt).
     void SetPreTick(std::function<void(float dt)> fn);

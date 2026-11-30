@@ -40,6 +40,8 @@ struct Stat {
 struct Recorder {
     Stat slide, footError, penetration, stretch, poseSpeed, poseAccel, aimError, speedError, handError, headTilt, speed, pelvis;
     Stat gripError, roll, stockGap, aimMiss, muzzleInWall, itemGap, recoil, wallBlock, supportError, upperLeak, eyeOffSight;
+    Stat plateGap, plateIn;  // a shouldered long gun's butt plate against the skin
+    int  plateOff = 0;       // steady aimed ticks with no shoulder behind the plate
     int  frames = 0, nanFrames = 0;
     int  resteps = 0, restepsFrom = -1;  // corrective steps of a planted foot during the recording
 
@@ -68,7 +70,11 @@ struct Recorder {
         if (m.weaponRollDeg > 0.0f || m.aimMiss > 0.0f) {
             roll.Add(m.weaponRollDeg);
             aimMiss.Add(m.aimMiss);
-            if (m.stockGap > 0.0f) stockGap.Add(m.stockGap);
+            if (m.stockGap > 0.0f) {
+                stockGap.Add(m.stockGap);
+                if (m.plateIn > -0.5f) plateGap.Add(m.plateGap), plateIn.Add(m.plateIn);
+                else ++plateOff;
+            }
         }
         speedError.Add(m.speedError);
         upperLeak.Add(m.upperLeak);

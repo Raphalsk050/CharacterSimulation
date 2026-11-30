@@ -113,6 +113,10 @@ class Ragdoll {
     // Back to animated mode.
     void Deactivate();
     bool Simulated() const { return simulated_; }
+    // A body lying still for good (the dead): every part sleeps until something touches it.
+    void Sleep();
+    bool Asleep() const;  // every part is asleep
+    void KeepAwake();     // woken: the parts stay awake again while the body moves
 
     // --- Muscles ---------------------------------------------------------------------------
     // targetRot: the world rotation wanted for every part's body; mode (per part, may be null =

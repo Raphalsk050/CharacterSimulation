@@ -50,6 +50,24 @@ struct Bone {
     Xform       bindGlobal;  // character space
 };
 
+// A point of the model's skin: where it is in the bind pose (character space) and the bones it
+// follows.
+struct SkinVertex {
+    glm::vec3 bind{0.0f};
+    int       bone[4]   = {-1, -1, -1, -1};
+    float     weight[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+// A piece of the skin: its vertices and its triangles (three indices into them each).
+struct SkinPatch {
+    std::vector<SkinVertex> vertices;
+    std::vector<uint32_t>   triangles;
+};
+
+// Lines along z through `count` points (x, y): for each, the largest z at which it crosses one of
+// the triangles (points given in that frame), between zMin and zMax; -1e9 where it crosses none.
+void FrontAlongZ(const std::vector<glm::vec3>& points, const std::vector<uint32_t>& triangles, const glm::vec2* at, int count, float zMin, float zMax, float* front);
+
 class Skeleton {
    public:
     // targetHeight <= 0 keeps the model's own height (source units assumed to be centimetres
@@ -72,6 +90,12 @@ class Skeleton {
     float LegLength(Side s) const { return legLen_[s]; }
     float AnkleHeight(Side s) const { return ankleHeight_[s]; }
 
+    // The skin over the front of each shoulder and the top of the chest beside it, where a butt
+    // plate is put.
+    const SkinPatch& ShoulderSkin(Side s) const { return shoulderSkin_[s]; }
+    // Where a skin point is with the bones at `globals` (character space).
+    glm::vec3 Skinned(const SkinVertex& v, const std::vector<Xform>& globals) const;
+
     // Scene space of the source file (all ancestor nodes of the parentless bone applied) ->
     // character space. Animation files are evaluated in scene space and mapped through this.
     const glm::mat4& SourceToChar() const { return sourceToChar_; }
@@ -85,6 +109,8 @@ class Skeleton {
     HumanoidMap       map_;
     float             height_ = 1.8f, unitScale_ = 0.01f, bindScale_ = 0.01f;
     float             legLen_[2] = {0.9f, 0.9f}, ankleHeight_[2] = {0.1f, 0.1f};
+    SkinPatch               shoulderSkin_[2];
+    std::vector<Xform>      bindInverse_;  // per bone, character space
     glm::mat4         sourceToChar_{1.0f}, globalInverse_{1.0f};
     glm::quat         sourceToCharRot_{1.0f, 0.0f, 0.0f, 0.0f};
 };

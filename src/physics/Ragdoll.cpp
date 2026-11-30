@@ -403,6 +403,25 @@ void Ragdoll::Deactivate() {
     simulated_ = false;
 }
 
+void Ragdoll::Sleep() {
+    if (!simulated_) return;
+    Relax(0.0f, 0.0f);
+    for (auto& p : parts_) world_->Sleep(p.body);
+}
+
+bool Ragdoll::Asleep() const {
+    if (!simulated_ || parts_.empty()) return false;
+    for (const auto& p : parts_) {
+        if (!world_->Asleep(p.body)) return false;
+    }
+    return true;
+}
+
+void Ragdoll::KeepAwake() {
+    if (!simulated_) return;
+    for (auto& p : parts_) world_->KeepAwake(p.body, true);
+}
+
 void Ragdoll::Drive(const glm::quat* targetRot, const unsigned char* mode, const Muscle* muscles, float dt) {
     if (!simulated_) return;
     for (int i = 0; i < PartCount; ++i) {

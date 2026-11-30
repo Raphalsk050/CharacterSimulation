@@ -1,12 +1,14 @@
 #include "app/DebugUI.h"
 
 #include <filesystem>
+#include <string>
 
 #include <imgui.h>
 
 #include "engine/Application.h"
 #include "engine/Renderer.h"
 #include "engine/renderer/SceneRenderer.h"
+#include "world/Weapons.h"
 
 namespace loco {
 
@@ -143,7 +145,11 @@ void DebugUI::Character(Simulation& sim, GameState& state) {
         ImGui::SliderFloat("Foot lock max dist", &t.footLockMaxDist, 0.05f, 0.5f, "%.2f m");
     }
     if (ImGui::Button("Copy tuning to NPCs")) {
-        for (size_t i = 1; i < sim.Characters().size(); ++i) sim.Characters()[i]->tuning = t;
+        for (size_t i = 1; i < sim.Characters().size(); ++i) {
+            const bool immortal               = sim.Characters()[i]->tuning.immortal;  // who they are, not a tuning
+            sim.Characters()[i]->tuning          = t;
+            sim.Characters()[i]->tuning.immortal = immortal;
+        }
     }
     ImGui::End();
 }
@@ -344,7 +350,7 @@ void DebugUI::Physics(Simulation& sim, GameState& state) {
     for (size_t i = 1; i < sim.Characters().size(); ++i) {
         loco::Character& c = *sim.Characters()[i];
         ImGui::PushID(static_cast<int>(i));
-        ImGui::Text("#%zu  %-10s hp %3.0f", i, ToString(c.State()), c.Health());
+        ImGui::Text("#%zu  %-10s hp %3.0f%s", i, ToString(c.State()), c.Health(), c.tuning.immortal ? "  imortal" : "");
         ImGui::SameLine(210.0f);
         if (ImGui::SmallButton("push")) c.ForceRagdoll(SafeNormalize(c.Position() - p.Position(), p.Forward()) * 120.0f + kUp * 30.0f);
         ImGui::SameLine();
@@ -352,7 +358,13 @@ void DebugUI::Physics(Simulation& sim, GameState& state) {
         ImGui::PopID();
     }
     ImGui::SeparatorText("Spawn a prop in front of the player");
-    ImGui::Combo("Type", &spawnType_, "ball\0can\0bottle\0brick\0small box\0crate\0big crate\0barrel\0pistol\0rifle\0");
+    // The things, then every weapon model.
+    static const std::string kSpawnNames = [] {
+        std::string s = std::string("ball\0can\0bottle\0brick\0small box\0crate\0big crate\0barrel\0", 55);
+        for (WeaponModel m : Weapons::All()) s += std::string(Weapons::Name(m)) + '\0';
+        return s + '\0';
+    }();
+    ImGui::Combo("Type", &spawnType_, kSpawnNames.c_str());
     if (ImGui::Button("Spawn")) {
         PropDef def;
         switch (spawnType_) {
@@ -364,8 +376,12 @@ void DebugUI::Physics(Simulation& sim, GameState& state) {
             case 5: def = PropLibrary::Crate(); break;
             case 6: def = PropLibrary::BigCrate(); break;
             case 7: def = PropLibrary::Barrel(); break;
-            case 8: def = PropLibrary::Pistol(); break;
-            default: def = PropLibrary::Rifle(); break;
+            default: {
+                const auto&  all = Weapons::All();
+                const size_t w   = static_cast<size_t>(spawnType_ - 8);
+                def              = PropLibrary::Weapon(w < all.size() ? all[w] : all.front());
+                break;
+            }
         }
         sim.AddProp(def, {p.Position() + p.Forward() * 1.0f + kUp * 1.0f, kQuatIdentity});
     }

@@ -158,10 +158,174 @@ std::vector<SkinPoint> SkinnedPoints(Simulation& sim) {
                 total += v.BoneWeights[i];
                 if (v.BoneWeights[i] > most) most = v.BoneWeights[i], main = b;
             }
-            if (total > 0.0f) out.push_back({at / total, main});
+            out.push_back({total > 0.0f ? at / total : bind, main});  // every vertex, so that triangle indices hold
         }
     }
     return out;
+}
+
+// The same with the model's triangles (indices into points), every sub-mesh after the other.
+struct SkinMesh {
+    std::vector<SkinPoint> points;
+    std::vector<uint32_t>  triangles;
+};
+SkinMesh SkinnedMesh(Simulation& sim) {
+    SkinMesh out;
+    out.points        = SkinnedPoints(sim);
+    const auto data   = sim.ModelData();
+    uint32_t   offset = 0;
+    for (const auto& sub : data->SubMeshes) {
+        for (uint32_t i : sub.Indices) out.triangles.push_back(offset + i);
+        offset += static_cast<uint32_t>(sub.Vertices.size());
+    }
+    return out;
+}
+
+// The butt plate of a long gun against the skin of the shoulder it is put into.
+// Points on the plate's back face (weapon frame: 5 rows top to bottom, 3 columns from the gun's
+// right to its left); for each, the skin of the trunk and the right shoulder and upper arm that
+// lies within 12 mm of the gun's axis through that point. gap > 0: the plate stands that far in
+// front of the skin; < 0: it is that far into the body; no skin on the line: off the body.
+struct StockContact {
+    float gap[5][3];
+    bool  on[5][3];
+    int   centreBone = -1;
+    float centreGap  = 0.0f;
+    bool  centreOn   = false;
+    int   touching = 0, off = 0;   // within 12 mm of the skin / with no skin behind
+    float worstGap = 0.0f, worstIn = 0.0f, medianGap = 0.0f;
+};
+
+StockContact MeasureStock(Simulation& sim, const Character& p, const Xform& weapon, WeaponModel model) {
+    StockContact out{};
+    const auto& sk = p.Rig();
+    const auto& m  = sk.Map();
+    // The plate: the rubber block at the back end.
+    glm::vec3 lo(1e9f), hi(-1e9f);
+    for (const WeaponShape& s : Weapons::Look(model).shapes) {
+        if (s.mat != WeaponMat::Rubber || s.kind != WeaponShape::Block) continue;
+        for (const glm::vec2& q : s.outline) {
+            if (q.x > -0.39f) continue;
+            lo = glm::min(lo, glm::vec3(s.x - s.halfWidth, q.y, q.x));
+            hi = glm::max(hi, glm::vec3(s.x + s.halfWidth, q.y, q.x));
+        }
+    }
+    if (lo.x > hi.x) return out;
+    // The skin in the weapon's frame; the triangles of the trunk, the right shoulder and arm.
+    const int              base = m.spineChain.empty() ? m.chest : m.spineChain.front();
+    const SkinMesh         mesh = SkinnedMesh(sim);
+    const Xform            inv  = weapon.Inverse() * p.World();
+    std::vector<glm::vec3> pts(mesh.points.size());
+    std::vector<char>      ok(mesh.points.size());
+    for (size_t i = 0; i < pts.size(); ++i) {
+        const int b = mesh.points[i].bone;
+        pts[i]      = inv.Apply(mesh.points[i].pos);
+        ok[i]       = sk.IsDescendant(b, base) && !sk.IsDescendant(b, m.neck) && !sk.IsDescendant(b, m.clavicle[kLeft]) && !sk.IsDescendant(b, m.lowerArm[kRight]);
+    }
+    std::vector<uint32_t> tris;
+    for (size_t t = 0; t + 2 < mesh.triangles.size(); t += 3) {
+        if (ok[mesh.triangles[t]] && ok[mesh.triangles[t + 1]] && ok[mesh.triangles[t + 2]]) tris.insert(tris.end(), {mesh.triangles[t], mesh.triangles[t + 1], mesh.triangles[t + 2]});
+    }
+    auto probe = [&](const glm::vec3& local, float& gap, int* nearestBone) {
+        const glm::vec2 at(local.x, local.y);
+        float           front = -1e9f;
+        FrontAlongZ(pts, tris, &at, 1, local.z - 0.25f, local.z + 0.25f, &front);
+        if (front < -1e8f) return false;
+        gap = local.z - front;
+        if (nearestBone) {
+            // The bone of the skin vertex nearest to where the line meets it.
+            float best = 1e9f;
+            for (size_t i = 0; i < pts.size(); ++i) {
+                if (!ok[i]) continue;
+                const float d = glm::distance(pts[i], glm::vec3(at, front));
+                if (d < best) best = d, *nearestBone = mesh.points[i].bone;
+            }
+        }
+        return true;
+    };
+    for (int r = 0; r < 5; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            const glm::vec3 local(hi.x - (hi.x - lo.x) * (0.15f + 0.35f * static_cast<float>(c)), hi.y - 0.008f - (hi.y - lo.y - 0.016f) * static_cast<float>(r) / 4.0f, lo.z);
+            float g = 0.0f;
+            out.on[r][2 - c] = probe(local, g, nullptr);  // column 0 = the gun's right (-x)
+            out.gap[r][2 - c] = g;
+            if (!out.on[r][2 - c]) {
+                ++out.off;
+                continue;
+            }
+            if (std::abs(g) <= 0.012f) ++out.touching;
+            out.worstGap = std::max(out.worstGap, g);
+            out.worstIn  = std::max(out.worstIn, -g);
+        }
+    }
+    out.centreOn = probe({0.0f, 0.5f * (lo.y + hi.y), lo.z}, out.centreGap, &out.centreBone);
+    std::vector<float> gaps;
+    for (int r = 0; r < 5; ++r)
+        for (int c = 0; c < 3; ++c)
+            if (out.on[r][c]) gaps.push_back(out.gap[r][c]);
+    if (!gaps.empty()) {
+        std::sort(gaps.begin(), gaps.end());
+        out.medianGap = gaps[gaps.size() / 2];
+    }
+    return out;
+}
+
+// loco_tests probe stock [model]: each long gun aimed standing, crouched, walking, up and down,
+// and how its butt plate meets the shoulder (see MeasureStock).
+int StockProbe(Simulation& sim, const std::string& only) {
+    struct Case {
+        const char* name;
+        bool        crouch;
+        float       move, pitch;
+    };
+    const Case cases[] = {{"stand", false, 0.0f, 0.0f}, {"crouch", true, 0.0f, 0.0f}, {"walk", false, 1.0f, 0.0f}, {"aim up", false, 0.0f, 45.0f}, {"aim down", false, 0.0f, -40.0f}};
+    const SkinPatch& patch = sim.Player().Rig().ShoulderSkin(kRight);
+    std::printf("## right shoulder skin the plate is fitted to: %zu vertices, %zu triangles\n", patch.vertices.size(), patch.triangles.size() / 3);
+    for (WeaponModel model : Weapons::All()) {
+        if (PropLibrary::Weapon(model).weapon.kind != WeaponKind::Rifle) continue;
+        if (!only.empty() && only != "all" && only != Weapons::Id(model)) continue;
+        for (const Case& cs : cases) {
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            Run(sim, 0.3f, nullptr);
+            Character& p = sim.Player();
+            sim.GiveWeapon(p, model, true);
+            Run(sim, 1.2f, nullptr);
+            Run(sim, 1.6f, [&](float t) {
+                PlayerControls k = Move(cs.move);
+                k.walk           = true;
+                k.aim            = true;
+                k.crouch         = cs.crouch;
+                k.lookPitch      = t < 0.5f ? Radians(cs.pitch * 2.0f) * kDt : 0.0f;
+                return k;
+            });
+            const int prop = p.WeaponProp(WeaponKind::Rifle);
+            if (prop < 0) {
+                std::printf("## %s %s: no rifle in hand\n", Weapons::Id(model), cs.name);
+                continue;
+            }
+            const Xform        w  = sim.Physics().GetPose(sim.Props()[prop].body);
+            const StockContact sc = MeasureStock(sim, p, w, model);
+            const auto&        m  = p.Rig().Map();
+            // Where the plate's middle is from the right shoulder joint, in the chest's axes (cm:
+            // + towards the body's left, up, ahead).
+            const glm::quat chestQ = p.Globals()[m.chest].rot * glm::conjugate(p.Rig()[m.chest].bindGlobal.rot);
+            const glm::vec3 butt   = p.World().Inverse().Apply(w.Apply(PropLibrary::Weapon(model).weapon.butt));
+            const glm::vec3 rel    = glm::conjugate(chestQ) * (butt - p.Globals()[m.upperArm[kRight]].pos) * 100.0f;
+            std::printf("## %-14s %-8s centre %s %5.1f mm on %-16s | butt from shoulder joint %5.1f %5.1f %5.1f cm | touching %2d/15 off %2d | median gap %3.0f worst gap %3.0f in %3.0f mm | eye off sights %.1f cm head tilt %.0f neck %.0f deg\n",
+                        Weapons::Id(model), cs.name, sc.centreOn ? "gap" : "OFF", sc.centreGap * 1000.0f, sc.centreBone >= 0 ? p.Rig()[sc.centreBone].name.c_str() : "-", rel.x, rel.y, rel.z,
+                        sc.touching, sc.off, sc.medianGap * 1000.0f, sc.worstGap * 1000.0f, sc.worstIn * 1000.0f, p.Metrics().eyeOffSight * 100.0f, p.Metrics().headTilt, p.Metrics().cheekNeckDeg);
+            for (int r = 0; r < 5; ++r) {
+                std::printf("##      ");
+                for (int c = 0; c < 3; ++c) {
+                    if (sc.on[r][c]) std::printf(" %5.0f", sc.gap[r][c] * 1000.0f);
+                    else std::printf("   off");
+                }
+                std::printf("\n");
+            }
+        }
+    }
+    return 0;
 }
 
 // loco_tests probe heft <pistol|rifle>: setting off, stopping and turning with the gun unaimed: how
@@ -575,6 +739,7 @@ int RunProbe(int argc, char** argv) {
     if (what == "grip") return GripProbe(sim, std::string(argv[3]) == "rifle");
     if (what == "heft") return HeftProbe(sim, std::string(argv[3]) == "rifle");
     if (what == "weapon") return WeaponProbe();
+    if (what == "stock") return StockProbe(sim, argv[3]);
     if (what == "move") {
         sim.TeleportPlayerTo(argv[3]);
         float seconds = argc > 4 ? static_cast<float>(std::atof(argv[4])) : 4.0f;
@@ -618,6 +783,35 @@ int RunProbe(int argc, char** argv) {
             }
             std::printf("## %-12s %-26s torso %5.1f (max %5.1f)  chest-to-head %5.1f (max %5.1f)  hips %.2f m (min %.2f, standing %.2f)\n", argv[a], c->name.c_str(), torso / n, torsoMax, upper / n,
                         upperMax, hip / n, hipMin, sk.HipHeight());
+        }
+        return 0;
+    }
+    if (what == "handtrack") {
+        // loco_tests probe handtrack <slot> [step s]: where the left hand is from the right one over a
+        // clip (right hand's frame, cm), how fast it goes, and the right hand's own travel: a reload's
+        // phases (hand on the magazine, away at the belt, back) read off the closest approaches.
+        const Skeleton& sk = sim.Player().Skel();
+        const auto&     m  = sk.Map();
+        const Clip*     c  = sim.Anims().Get(argv[3]);
+        if (!c) {
+            std::printf("## no slot %s\n", argv[3]);
+            return 1;
+        }
+        const float        step = argc > 4 ? static_cast<float>(std::atof(argv[4])) : 0.05f;
+        Pose               pose;
+        std::vector<Xform> g;
+        glm::vec3          prevL(0.0f), firstR(0.0f);
+        std::printf("## %s (%s) %.2f s, %d frames\n", argv[3], c->name.c_str(), c->duration, c->frames);
+        for (float t = 0.0f; t <= c->duration + 1e-4f; t += step) {
+            c->Sample(t, pose, sk);
+            ComputeGlobals(sk, pose, g);
+            const Xform     r     = g[m.hand[kRight]];
+            const glm::vec3 l     = g[m.hand[kLeft]].pos;
+            const glm::vec3 local = glm::conjugate(r.rot) * (l - r.pos);
+            if (t == 0.0f) firstR = r.pos, prevL = l;
+            std::printf("## t=%5.2f  L in R (%6.1f %6.1f %6.1f) |%5.1f| cm  L speed %5.2f m/s  L at (%5.2f %5.2f %5.2f)  R moved %5.1f cm\n", t, local.x * 100.0f, local.y * 100.0f,
+                        local.z * 100.0f, glm::length(local) * 100.0f, glm::distance(l, prevL) / step, l.x, l.y, l.z, glm::distance(r.pos, firstR) * 100.0f);
+            prevL = l;
         }
         return 0;
     }
@@ -875,6 +1069,106 @@ int RunProbe(int argc, char** argv) {
             std::printf("## %3d block=%.2f ahead=%.3f ext=%.3f free=%.3f pull=%.3f lift=%.3f inWall=%.3f muzzle=(%.2f %.2f %.2f) dir=(%.2f %.2f %.2f) palmZ=%.2f\n", i,
                         p.Metrics().wallBlock, db.wallAhead, db.wallExt, db.wallFree, db.wallPull, db.wallLift, p.Metrics().muzzleInWall, db.muzzleWorld.x, db.muzzleWorld.y,
                         db.muzzleWorld.z, dir.x, dir.y, dir.z, p.PalmWorld(kRight).z);
+        }
+        return 0;
+    }
+    if (what == "edge") {
+        // One surveyed edge, as the survey judged it and as play does: probe edge <index>
+        const auto& es = sim.ClimbEdges();
+        const size_t i = argc > 3 ? static_cast<size_t>(std::atoi(argv[3])) : 0;
+        if (i >= es.size()) return 1;
+        const ClimbEdge& e = es[i];
+        const LevelBox&  b = sim.GetLevel().boxes[static_cast<size_t>(e.box)];
+        std::printf("## edge %zu %s h=%.2f a=(%.2f %.2f %.2f) b=(%.2f %.2f %.2f) n=(%.2f %.2f) stand=(%.2f %.2f %.2f) box c=(%.2f %.2f %.2f) half=(%.2f %.2f %.2f)\n", i,
+                    ClimbKindName(e.kind), e.height, e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z, e.normal.x, e.normal.z, e.stand.x, e.stand.y, e.stand.z, b.center.x, b.center.y,
+                    b.center.z, b.half.x, b.half.y, b.half.z);
+        auto judge = [&](const char* label, const glm::vec3& feet) {
+            {  // the standing-room sweep on top, as ProbeAt makes it, alone
+                RayHit          hit;
+                const glm::vec3 spot = feet - e.normal * (glm::dot(feet - e.a, e.normal) + 0.55f) + kUp * e.height;
+                const bool      room = sim.Physics().SweepSphere(spot + kUp * 0.35f, spot + kUp * 1.6f, 0.27f, hit, Layer::Static | Layer::Vehicle, -1);
+                std::printf("## %-10s room sweep at (%.3f %.3f %.3f): %s frac=%.3f point=(%.3f %.3f %.3f)\n", label, spot.x, spot.y, spot.z, room ? "HIT" : "clear", hit.fraction,
+                            hit.point.x, hit.point.y, hit.point.z);
+            }
+            float       h = 0.0f;
+            glm::vec3   face{0.0f};
+            std::string why;
+            const int   k = Character::ProbeEdge(sim.Physics(), feet, -e.normal, &h, &face, &why);
+            std::printf("## %-10s feet=(%.3f %.3f %.3f) -> %s h=%.2f face=(%.2f %.2f %.2f) %s\n", label, feet.x, feet.y, feet.z, ClimbKindName(k), h, face.x, face.y, face.z, why.c_str());
+        };
+        judge("stand", e.stand);
+        const glm::vec3 m     = 0.5f * (e.a + e.b);
+        const glm::vec3 along = SafeNormalize(e.b - e.a, glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 feet  = e.stand + along * glm::dot(m - e.stand, along);
+        judge("middle", feet);
+        sim.Reset();
+        judge("reset", feet);
+        Run(sim, 0.6f, nullptr);
+        judge("run", feet);
+        sim.TeleportPlayer(feet, YawOf(-e.normal));
+        Run(sim, 0.6f, nullptr);
+        std::printf("## settled pos=(%.3f %.3f %.3f) yaw=%.3f want %.3f\n", sim.Player().Position().x, sim.Player().Position().y, sim.Player().Position().z, sim.Player().Yaw(),
+                    YawOf(-e.normal));
+        for (int f = 0; f < 6; ++f) {
+            PlayerControls in;
+            in.jump = f == 0;
+            sim.Step(in, kDt);
+            std::printf("## play %d active=%d why=%s\n", f, sim.Player().Traversal().active ? 1 : 0, sim.Player().Traversal().why.c_str());
+        }
+        return 0;
+    }
+    if (what == "idle") {
+        // Teleport to a marker and stand still: probe idle <marker>
+        if (argc < 4 || !sim.TeleportPlayerTo(argv[3])) return 1;
+        Character& p = sim.Player();
+        for (int i = 0; i <= 240; ++i) {
+            if (i % 30 == 0)
+                std::printf("## t=%.1f pos=(%.2f %.2f %.2f) yaw=%.2f state=%s v=%.2f\n", static_cast<float>(i) * kDt, p.Position().x, p.Position().y, p.Position().z, p.Yaw(),
+                            ToString(p.State()), glm::length(p.Velocity()));
+            sim.Step(PlayerControls{}, kDt);
+        }
+        return 0;
+    }
+    if (what == "cover") {
+        // Aiming over a wall of the cover station: probe cover <pistol|rifle> <cover0_5..cover2_2> [crouch]
+        const bool  rifle = argc > 3 && std::string(argv[3]) == "rifle";
+        const char* wall  = argc > 4 ? argv[4] : "cover1_4";
+        const bool  crouch = argc > 5;
+        sim.Reset();
+        if (!sim.TeleportPlayerTo(wall)) return 1;
+        Run(sim, 0.3f, nullptr);
+        Character& p = sim.Player();
+        {  // as the weapon_over_cover test gives it: picked up from in front, at the wall
+            const int idx = sim.AddProp(rifle ? PropLibrary::Rifle() : PropLibrary::Pistol(), {p.Position() + p.Forward() * 0.55f + kUp * 0.9f, kQuatIdentity});
+            sim.Physics().SetKinematic(sim.Props()[idx].body, true);
+            PlayerControls c;
+            c.interact = true;
+            sim.Step(c, kDt);
+            Run(sim, 1.5f, nullptr);
+        }
+        Run(sim, 0.4f, nullptr);
+        const glm::vec3 board = {sim.GetLevel().FindMarker(wall)->pos.x, 1.3f, -36.0f};
+        auto            ctl   = [&](bool aim, bool fire) {
+            const glm::vec3 d = board - sim.Camera().Position();
+            sim.Camera().SetAngles(YawOf(d), std::atan2(d.y, glm::length(Flatten(d))));
+            PlayerControls c;
+            c.crouch = crouch;
+            c.aim    = aim;
+            c.fire   = fire;
+            return c;
+        };
+        Run(sim, 0.8f, [&](float) { return ctl(false, false); });
+        for (int i = 0; i < 144; ++i) {
+            const float t = static_cast<float>(i) * kDt;
+            sim.Step(ctl(true, t > 1.0f && std::fmod(t, 0.35f) < 0.1f), kDt);
+            if (i % 5 && i > 20 && p.Metrics().muzzleInWall <= 0.0f && p.Metrics().poseAccel < 2500.0f) continue;
+            const auto& db = p.Debug();
+            const auto& m  = p.Metrics();
+            const glm::vec3 to  = SafeNormalize(SafeNormalize(board - db.muzzleWorld, kFwd) + kUp * std::tan(std::min(m.recoil, 0.5f)), kFwd);
+            const float     off = Degrees(std::acos(std::clamp(glm::dot(db.muzzleDirWorld, to), -1.0f, 1.0f)));
+            std::printf("## %3d crouch=%d eye=%.2f need=%+.3f eyeOver=%+.3f dist=%.2f | low need=%+.3f over=%+.3f dist=%.2f | top=%.2f lift=%.3f rise=%d block=%.2f wallLift=%.2f pull=%.2f inWall=%.3f muzzle=(%.2f %.2f) up=%.2f aimErr=%.1f off=%.1f recoil=%.3f face=%.2f deficit=%.3f now=%+.3f lowest=%.2f palmY=%.2f tipY=%.2f aimA=%.2f low=%.2f careful=%d under=%d@%.2f accel=%.0f(%s)\n", i,
+                        p.Crouched() ? 1 : 0, db.coverEye, db.coverNeed, db.coverEyeOver, db.coverDist, db.coverLowNeed, db.coverLowEyeOver, db.coverLowDist, m.coverTop, m.coverLift,
+                        m.coverRise ? 1 : 0, m.wallBlock, db.wallLift, db.wallPull, m.muzzleInWall, db.muzzleWorld.y, db.muzzleWorld.z, db.muzzleDirWorld.y, m.aimErrorDeg, off, m.recoil, db.coverFaceTop, db.coverDeficit, db.coverNow, db.coverLowest, db.coverPalmY, db.coverTipY, db.aimAlpha, db.carriedLow, db.careful ? 1 : 0, db.coverUnder, db.coverUnderY, m.poseAccel, db.accelBone >= 0 ? p.Skel()[db.accelBone].name.c_str() : "-");
         }
         return 0;
     }

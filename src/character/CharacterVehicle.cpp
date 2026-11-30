@@ -155,8 +155,11 @@ void Character::BeginCarSequence() {
     drawT_      = -1.0f;
     equipGoal_  = WeaponKind::None;
     throwTime_  = -1.0f;
-    reloadTime_ = -1.0f;
+    EndReload();
+    dryTime_    = -1.0f;
     reachProp_  = -1;
+    reachTouch_ = false;
+    sipT_       = -1.0f;
     crouched_   = false;
     // From here on the root is a frame in the car's space, starting exactly where we stand.
     carRoot_      = car->vehicle.Origin().Inverse() * World();

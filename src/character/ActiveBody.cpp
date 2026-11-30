@@ -124,7 +124,7 @@ void ActiveBody::Start(float facingYaw, bool alive) {
     hipsYSet_    = false;
     wantOffSet_  = false;
     gcShare_[0] = gcShare_[1] = 0.0f;
-    steadyTime_ = crouch_ = noFootTime_ = restTime_ = 0.0f;
+    steadyTime_ = crouch_ = noFootTime_ = restTime_ = freeTime_ = 0.0f;
     armOn_ = armGate_ = 0.0f;
     landing_    = 0.0f;
     seated_     = 0.0f;
@@ -449,6 +449,18 @@ void ActiveBody::Update(float dt) {
     tg_      = refG_;
     support_ = 0.0f;
     st_.matching = match_ && st_.mode == BodyMode::Ground;
+    // Gone over an edge while falling over or lying (shoved off a roof, rolled off a ledge): nothing
+    // under the body any more and a long way to the ground. That is a long fall, not a fall over,
+    // and it lands as one (the landing hurts by its speed). Left in Fall, a body shoved off the
+    // 10 m tower reached the floor unhurt.
+    if ((st_.mode == BodyMode::Fall || st_.mode == BodyMode::Ground) && alive_) {
+        bool held = false;
+        for (int p = 0; p < Ragdoll::PartCount; ++p) held = held || st_.supported[p] || st_.touching[p];
+        freeTime_ = held ? 0.0f : freeTime_ + dt;
+        if (freeTime_ > tuning.airborneGiveUp && st_.fallHeight > tuning.highFall + refHips_ && st_.comVel.y < -1.0f) SetMode(BodyMode::Airborne);
+    } else {
+        freeTime_ = 0.0f;
+    }
     switch (st_.mode) {
         case BodyMode::Balance: UpdateBalance(dt); break;
         case BodyMode::Fall: UpdateFall(dt); break;
@@ -1558,6 +1570,10 @@ void ActiveBody::UpdateLimp(float dt) {
         // What is left after the muscles drain: a dead body's joints still resist a little.
         muscle_[p] = {3.0f * Saturate(f * 2.0f), 1.0f, std::max(strength * f, 6.0f), 4.0f};
         if (f < 0.02f) muscle_[p] = {0.0f, 0.0f, 6.0f, 4.0f};
+        // The aims are placed on where the hips are now, so they move with the body: aiming at
+        // their speed, the joints' damping kept the limbs swinging (a corpse still twitching at
+        // 0.5 m/s four seconds after it fell). Dead joints only resist moving.
+        muscle_[p].still = true;
     }
 }
 

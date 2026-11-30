@@ -38,9 +38,8 @@ conjuntos de animação (`assets/animsets/*.json`), receitas e descrições dos 
 
 | Ação | Teclado e mouse | Controle (Xbox) |
 |---|---|---|
-| Mover / olhar | WASD / mouse | Analógicos |
-| Correr | Shift | L3 |
-| Andar devagar | Alt (segurar) ou Caps Lock | |
+| Andar / olhar | WASD / mouse | Analógicos |
+| Correr (segurar) | Shift | L3 |
 | Agachar | C | B |
 | Pular / rolar | Espaço / Ctrl | A / RB |
 | Pegar | E | X |
@@ -51,10 +50,130 @@ conjuntos de animação (`assets/animsets/*.json`), receitas e descrições dos 
 | Derrubar o jogador (teste de ragdoll) | K | |
 | Reiniciar o level | F5 | |
 | Painéis de debug | F1 | |
-| Soltar o mouse para usar os painéis | Tab | |
+| Roda de armas (segurar) / soltar o mouse para os painéis (tocar) | Tab | |
+| Visão noturna (liga sozinha no pátio à noite) | N | |
 | Pausar | P | |
 
+O personagem anda por padrão. Segurando Shift ele corre; soltando, continua trotando enquanto
+houver direção apertada, e só volta a andar depois de parar (soltar as teclas de direção por 0,2 s)
+e recomeçar.
+
 Sem arma na mão, o botão de atirar arremessa o objeto que estiver segurando.
+
+## Testar sem compilar
+
+`C:\dev\_build\gta-loco-teste` tem o jogo pronto. Cada `.bat` abre numa estação:
+
+| Arquivo | Onde abre |
+|---|---|
+| `jogar.bat` | início do level |
+| `jogar_cobertura.bat` | muros de 0,5 a 2,2 m para mirar por cima (marcador `cover`) |
+| `jogar_imortais.bat` | os três NPCs que nunca morrem (marcador `immortals`) |
+| `jogar_quinas.bat` | formas para escalar por todos os lados (marcador `edges`) |
+| `jogar_apartamento.bat` | o apartamento de dia, no corredor da entrada (marcador `apartment`) |
+| `jogar_patio.bat` | o pátio à noite, na câmara antes do cano (marcador `night_yard`) |
+
+Para abrir em outro marcador: `set LOCO_TELEPORT=<marcador>` antes de `loco_lab.exe`, ou o painel
+**Camera / Render** (F1).
+
+## Apartamento e pátio à noite
+
+Dois lugares para testar as mecânicas num ambiente que parece real. No início do level há dois
+pads no chão, um azul (apartamento) e um verde (pátio). Pisar num deles leva até lá; dentro de cada
+lugar há um pad igual que traz de volta. O pad só funciona a pé e com os pés no chão: pular por
+cima não leva a lugar nenhum.
+
+- **Apartamento** (de dia, num 10.º andar de frente para o mar), nas medidas que um apartamento
+  tem: sala de 7,4 × 6,8 m com pé-direito de 2,7 m, corredor de 1,2 m, bancada a 0,92 m com
+  1,05 m até a ilha, mesa redonda de 1,2 m a 0,75 m com quatro poltronas, sofá em L com assento a
+  0,44 m, mesa de centro, rack de TV, aparador com prateleiras iluminadas e sacada de 1,5 m com
+  guarda-corpo de vidro de 1,1 m. Uma pessoa na sacada. Planta, cores e quadros são do projeto.
+- **Pátio** (à noite): começa numa câmara de concreto com grade; um cano de 12 m, onde só se passa
+  agachado (não dá para levantar lá dentro), sai num pátio de contêineres com um galpão, postes de
+  luz de sódio, paletes e tambores. Dois vigias fazem ronda e um fica na porta do galpão.
+
+Lá dentro as quinas não têm a faixa colorida da estação de quinas, mas continuam sendo achadas e
+escaladas do mesmo jeito. No pátio a luz do sol vira luz da lua e a visão noturna liga sozinha
+(tela verde, com granulação e borda escura); a tecla N desliga e liga. A visão noturna tem uma
+lâmpada infravermelha na cabeça, como os óculos de verdade.
+
+```powershell
+scripts\test.ps1 -Filter places        # pads, corredor, sacada, cano agachado, pessoas
+scripts\test.ps1 -Filter climb_edges   # inclui todas as quinas dos dois lugares
+```
+
+## Itens para interagir e missões
+
+A tecla de interagir (E) faz o que estiver ao alcance, e o texto sob a mira diz o quê:
+
+- **Itens fixos** (`LevelFixture`, em `world/Level.h`): a mão vai até o puxador ou botão e só
+  então a coisa acontece. Dois tipos servem para quase tudo: **porta** (abre e fecha; peças que
+  giram numa dobradiça ou deslizam) e **dispensador** (trabalha um tempo e entrega um objeto). No
+  apartamento: a porta da **geladeira** e a **cafeteira**, que leva 4 s e deixa uma caneca na
+  bandeja. Uma porta não atravessa ninguém: se há um corpo no caminho, ela espera.
+- **Objetos com uso** (campos de `PropDef`): `sips` faz do objeto uma bebida (E com ela na mão
+  dá um gole, a mão vai à boca); `value` faz dele um espólio; `bag` faz dele uma **bolsa**, que vai
+  nas costas em vez da mão. Com a bolsa nas costas, pegar um espólio guarda-o nela. G com as mãos
+  vazias tira a bolsa.
+- O que está atrás de uma porta fechada ou de uma parede não é oferecido à mão.
+
+Tudo que acontece vai para um diário (`Simulation::Journal`, `Happened("opened", "fridge")`). Uma
+**missão** (`sim/Mission.h`) é uma lista de passos, cada um uma pergunta ao diário ou ao estado do
+jogo; a do apartamento ("A morning at the flat": abrir a geladeira, fazer café, pegar a caneca,
+beber, pôr a bolsa, guardar três espólios, sair pelo pad) aparece no canto da tela enquanto se
+está lá. Para criar outra: uma função como `ApartmentMorning()` em `sim/Missions.cpp`.
+
+```powershell
+scripts\test.ps1 -Filter items         # geladeira, cafeteira, caneca, bolsa, espólios e a missão
+```
+
+## Luz e materiais
+
+O que o jogo usa da engine para um lugar parecer real (os detalhes das mudanças na engine estão
+em "Correções feitas na Monster Engine"):
+
+- **Sondas de luz com bake**: cada zona pode pedir um volume de sondas (`LevelZone::probeMin`,
+  `probeMax`, `probeSpacing`). Ao abrir o jogo, um traçador de raios próprio (`world/LightBake.h`,
+  em todas as threads) calcula em cada sonda a luz que chega de todos os lados: céu pelas janelas,
+  sol e lâmpadas rebatidos nas paredes, três rebatidas. Leva menos de 0,1 s por zona. Sob um teto
+  a luz do céu deixa de entrar como se não houvesse teto.
+- **Sombra do sol inteira** e sem as luzes de preenchimento da engine: só luz que existe.
+- **Spots**: lâmpada com cone (`Builder::Spot`), para embutidos de teto e postes.
+- **Luz volumétrica**: o ar de uma zona pode espalhar luz (`LevelZone::haze`); o sol aparece em
+  feixes onde as sombras deixam, e cada poste tem seu cone na névoa.
+- **Materiais**: pedra com veios e juntas, laje, madeira com veio, tecido, reboco, asfalto e
+  concreto de fôrma (`app/Surfaces.h`), cada um com cor, relevo e rugosidade desenhados em código,
+  sem arquivos. Caixas com quina chanfrada (`LevelBox::bevel`), cilindros e esferas.
+- **Céu aberto** (`LevelZone::openSky`): céu liso até um horizonte de mar, no lugar do panorama.
+
+```powershell
+scripts\scene.ps1                       # cada vista: custo do quadro, brilho e um PNG
+scripts\scene.ps1 -Only apartment
+scripts\test.ps1 -Filter light_bake     # o bake pelos números
+```
+
+Na RTX 3070 em 1600 × 900 o quadro custa 9 a 10 ms nas três cenas (academia, apartamento, pátio),
+o mesmo de antes dessas mudanças. Falta: vidro desenhado (hoje é só colisão), sombra das
+lâmpadas (só o sol faz sombra) e reflexo do ambiente no piso polido.
+
+## Armas
+
+- **Roda de armas**: segure Tab. O mouse escolhe a fatia (desarmado e os sete modelos), soltar Tab
+  equipa. Com a roda aberta, as teclas 1 a 8 escolhem direto.
+- **Recarga**: R. A mão de apoio acompanha o carregador durante a animação; a munição de cada
+  modelo guardado pela roda é lembrada.
+- **Muro na frente**: mirando, a arma passa por cima do que estiver abaixo da linha dos olhos. Em
+  pé, até 1,40 m; agachado, até 1,00 m; agachado atrás de 1,20 a 1,40 m o personagem levanta para
+  mirar. De 1,60 m para cima a arma sobe para a posição alta (cano para cima), sem atravessar a
+  parede. Subindo, a arma vem primeiro rente ao corpo e só depois passa por cima, como uma pessoa
+  faz: a mão não entra no muro em nenhum momento do movimento.
+- **NPCs que nunca morrem** (estação 13): têm o comportamento dos outros (caem com tiro,
+  empurrão, atropelamento e queda, e levantam), mas nunca morrem.
+
+```powershell
+scripts\test.ps1 -Filter weapon_                          # 13 cenários de arma
+loco_tests probe cover pistol cover1_4 [crouch]           # quadro a quadro diante de um muro
+```
 
 ## Subir nas coisas
 
@@ -72,6 +191,14 @@ Pular de frente para um obstáculo faz o que a forma dele pede (medida com raios
 Chegando torto, o personagem primeiro se alinha com a face. Não sobe carregando algo com as duas
 mãos nem nas paredes da borda do mapa. A pista de testes fica no marcador `parkour`
 (`trav_<pista>` a uma corrida de distância, `trav_<pista>_near` a 0,7 m).
+
+Toda quina do level que dá para subir tem uma faixa embaixo: amarela, sobe apoiando as mãos;
+laranja, escala; verde, passa por cima. Sem faixa, não dá. As faixas saem de um levantamento que
+julga cada quina como o personagem julga ao pular nela (`sim/ClimbSurvey.h`), e só marca o que
+dá certo também a poucos centímetros para os lados, mais perto e mais longe. A estação 15
+(marcador `edges`) tem formas para subir por todos os lados (pirâmide de degraus de 0,9 m, muro de
+1,4 m, viga de 1 m, bloco girado 45°, contêiner de 2,6 m) e três que não dão (bloco de 3,4 m, bloco
+sob um teto, beiral de 0,35 m). O cenário `climb_edges` lista cada quina e tenta subir em cada uma.
 
 ```powershell
 loco_tests run traverse                    # matriz de obstáculos, interrupções, encadeamento, limites
@@ -175,9 +302,15 @@ scripts\shot.ps1 -Only caixote -Variants "normal=;normais=LOCO_RENDER_DEBUG:2;se
 Vídeo: um tour roteirizado e legendado por todas as variantes (trechos 0–8: gaits, agachar/pulo/
 rolamento, pistola, parede, rifle, lata + pistola, caixote, tiros em NPCs, ragdoll; 9–17: carros;
 18–26: corpo físico; 27: subir nas coisas; 28: armas andando; 29: armas sem mirar; 30: mãos de
-perto, gatilho e tiro), gravado direto
+perto, gatilho e tiro; 31: mirar por cima de muros; 32: quinas marcadas; 33: apartamento de
+dia; 34: pátio à noite com visão noturna; 35: itens para interagir), gravado direto
 do app em H.264 pelo codificador do próprio Windows, sem ferramenta externa. A simulação anda um
 passo fixo por quadro, então o vídeo sai na velocidade certa. Use caminho absoluto no `-Record`.
+
+Toda execução por script (tour, gravação, capturas, `LOCO_QUIT_AT`) abre no segundo monitor,
+escondida até chegar lá, sem pegar o teclado nem prender o mouse, para não atrapalhar quem está no
+monitor principal. `set LOCO_MONITOR=n` escolhe outro (contado de 1, o principal primeiro). Abrir
+o `loco_lab.exe` à mão continua no monitor principal, como antes.
 
 ```powershell
 scripts\run.ps1 -Tour                                             # só assistir
@@ -393,6 +526,22 @@ Feitas no repositório da engine, sem commit:
   uma, as mensagens de movimento do Windows custavam cerca de 0,4 ms cada nesta máquina; com um
   mouse que manda milhares por segundo, girar a câmera rápido travava quadros em 30 a 80 ms e
   cortava o movimento na borda da janela. O jogo liga; `LOCO_RAW_MOUSE=0` volta ao jeito antigo.
+- Luzes pontuais e spots (`assets/shaders/include/point_lights.glsl`,
+  `SceneRenderer::SetPointLights`): até 32, sem sombra, nos três shaders de malha (`model`,
+  `instanced`, `skinned_model`). Com zero luzes, nada muda.
+- `scene_light.glsl`: força da sombra do sol (`SetShadowStrength`; antes 35% do sol atravessava
+  qualquer sombra) e volume de sondas de luz em três texturas 3D (`SetLightProbes`).
+- O SSAO, que já era calculado todo quadro, passou a ser lido também por `model.frag` (cenário).
+- `VolumetricPass` (`SetVolumetric`): luz espalhada pelo ar, antes do bloom. Desligado até o ar
+  ter densidade.
+- `IBLData::SkyIntensity` escurece o céu, `SkyOpen` desenha um céu liso no lugar do panorama e
+  `AmbientFloorCut` tira os preenchimentos de luz ambiente dos shaders.
+- `model.frag`: tangente calculada pelas derivadas ficou ortogonal à normal e protegida contra
+  comprimento zero; um pixel inválido não vira mais um ponto branco no bloom.
+- Todo uniforme novo vale 0 = "como era", e os amostradores 3D nomeiam a própria unidade: um
+  programa que não conhece nada disso desenha igual.
+- Visão noturna no `ColorGradingPass` (`NightVision()`, `NightVisionGain()`): verde de fósforo,
+  granulação e borda do tubo. Desligada por padrão.
 
 ## Carros
 

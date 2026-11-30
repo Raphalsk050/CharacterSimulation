@@ -527,6 +527,180 @@ void TraverseCarrying(Simulation& sim, Report& r) {
     r.True("still holding the crate", c.TwoHandItem() >= 0);
 }
 
+// The nearest station label to a point (what the edge is part of), for the listing.
+std::string NearLabel(Simulation& sim, const glm::vec3& p) {
+    const LevelLabel* best = nullptr;
+    float             d    = 1e9f;
+    for (const LevelLabel& l : sim.GetLevel().labels) {
+        const float dl = glm::distance(Flatten(l.pos), Flatten(p));
+        if (dl < d) d = dl, best = &l;
+    }
+    return best ? best->text.substr(0, 40) : std::string("?");
+}
+
+// Every edge the survey marks as climbable (the bands on the level) is climbed in play, from a
+// standing start where the survey's probe stood, with the move it was marked for; each edge of
+// the CLIMB EDGES station (Level.cpp section 15) and every fourth elsewhere. Its three shapes
+// that cannot be climbed carry no band, and a jump at them starts no move.
+void ClimbEdges(Simulation& sim, Report& r) {
+    r.quiet                          = true;
+    const std::vector<ClimbEdge>& es = sim.ClimbEdges();
+    const auto inStation = [](const glm::vec3& p) { return p.x > 30.0f && p.x < 44.5f && p.z > 10.5f && p.z < 26.5f; };
+    int        counts[3] = {0, 0, 0}, station = 0;
+    for (size_t i = 0; i < es.size(); ++i) {
+        const ClimbEdge& e = es[i];
+        if (e.kind >= 0 && e.kind < 3) ++counts[e.kind];
+        const glm::vec3 m = 0.5f * (e.a + e.b);
+        station += inStation(m) ? 1 : 0;
+        char line[220];
+        std::snprintf(line, sizeof(line), "edge %3zu %-6s %.2f m, %.1f m long at (%.1f, %.1f) facing %+.0f deg | %s", i, ClimbKindName(e.kind), e.height, glm::distance(e.a, e.b), m.x,
+                      m.z, Degrees(YawOf(e.normal)), NearLabel(sim, m).c_str());
+        r.Summary(line);
+    }
+    r.Info("edges marked: mantle", static_cast<float>(counts[static_cast<int>(TraverseKind::Mantle)]));
+    r.Info("edges marked: climb", static_cast<float>(counts[static_cast<int>(TraverseKind::Climb)]));
+    r.Info("edges marked: vault", static_cast<float>(counts[static_cast<int>(TraverseKind::Hurdle)]));
+    r.Min("edges marked in the CLIMB EDGES station", static_cast<float>(station), 20.0f);
+    r.Min("edges marked elsewhere in the level", static_cast<float>(es.size() - static_cast<size_t>(station)), 20.0f);
+    // A band for each edge, on the level, except in the places made to look real (the apartment,
+    // the night yard): there the edges are found all the same, unmarked.
+    int bands = 0, bandsInPlaces = 0, marked = 0;
+    for (const LevelBox& b : sim.GetLevel().boxes) {
+        if (b.collide || b.half.y >= 0.04f || b.half.z >= 0.005f) continue;
+        const LevelZone* z = sim.GetLevel().ZoneAt(b.center);
+        (z && !z->bands ? bandsInPlaces : bands) += 1;
+    }
+    int unmarked = 0;
+    for (const ClimbEdge& e : es) {
+        const LevelZone* z = sim.GetLevel().ZoneAt((e.a + e.b) * 0.5f);
+        (z && !z->bands ? unmarked : marked) += 1;
+    }
+    r.Min("a band on the level for each edge", static_cast<float>(bands), static_cast<float>(marked));
+    r.Max("bands in the apartment and the night yard", static_cast<float>(bandsInPlaces), 0.0f);
+    r.Info("edges found there, unmarked", static_cast<float>(unmarked));
+
+    // The station's three that are not to be climbed: no band on them.
+    const glm::vec3 notClimbable[3] = {{33.0f, 1.7f, 24.5f}, {37.5f, 0.6f, 24.5f}, {42.0f, 0.75f, 24.625f}};
+    const char*     notNames[3]     = {"3.4 m block", "block under the roof", "narrow ledge"};
+    for (int k = 0; k < 3; ++k) {
+        int marked = 0;
+        for (const ClimbEdge& e : es) {
+            const LevelBox& b = sim.GetLevel().boxes[static_cast<size_t>(e.box)];
+            marked += glm::distance(b.center, notClimbable[k]) < 0.05f ? 1 : 0;
+        }
+        r.prefix = notNames[k];
+        r.Max("edges marked on it", static_cast<float>(marked), 0.0f);
+        // And in play: a jump at it, from in front, starts no move.
+        sim.Reset();
+        const glm::vec3 front = glm::vec3(notClimbable[k].x, 0.0f, k == 2 ? 23.6f : 22.9f);
+        sim.TeleportPlayer(front, 0.0f);
+        Run(sim, 0.5f, nullptr);
+        const int before = sim.Player().Traversal().started;
+        Run(sim, 2.5f, [&](float t) {
+            PlayerControls in;
+            in.jump = Once(t, 0.25f);
+            return in;
+        });
+        r.True("a jump at it starts no climb", sim.Player().Traversal().started == before);
+    }
+
+    // Jogged up onto a short top, the stick let go once the move starts: it stops on the top, as
+    // anyone would, not carried off the far side by the stride the clip ends in (the 1.4 m wall,
+    // 1 m deep: face at z 12, back at z 13).
+    {
+        r.prefix = "jogged onto the 1 m deep wall, stick let go";
+        sim.Reset();
+        sim.TeleportPlayer({40.0f, 0.0f, 8.6f}, 0.0f);
+        Run(sim, 0.5f, nullptr);
+        Character& c       = sim.Player();
+        const int  before  = c.Traversal().started;
+        bool       pressed = false;
+        Run(sim, 5.0f, [&](float) {
+            PlayerControls in;
+            const bool     started = c.Traversal().started > before;
+            if (!started) in.move = {0.0f, 1.0f};
+            if (!pressed && !started && 12.0f - c.Position().z <= 2.4f) in.jump = pressed = true;
+            return in;
+        });
+        r.True("a move started", c.Traversal().started > before);
+        r.Near("on top at the end (feet)", c.Position().y, 1.4f, 0.1f, "m");
+        r.Max("... short of its far side (z)", c.Position().z, 12.95f, "m");
+    }
+
+    // Climbed in play.
+    // Every one in the station and in the two places (furniture, containers: each is its own
+    // case); one in four elsewhere in the gym.
+    int tried = 0, climbed = 0, elsewhere = 0;
+    for (size_t i = 0; i < es.size(); ++i) {
+        const ClimbEdge&  e     = es[i];
+        const glm::vec3   m     = 0.5f * (e.a + e.b);
+        const bool        st    = inStation(m);
+        const LevelZone*  zone  = sim.GetLevel().ZoneAt(m);
+        const bool        place = zone && !zone->bands;
+        if (!st && !place && (elsewhere++ % 4) != 0) continue;
+        char label[96];
+        std::snprintf(label, sizeof(label), "edge %zu %s %.2f m (%.1f, %.1f)", i, ClimbKindName(e.kind), e.height, m.x, m.z);
+        r.prefix = label;
+        sim.Reset();
+        Character& c = sim.Player();
+        // Where the probe stood, moved along to the middle of the segment.
+        const glm::vec3 along = SafeNormalize(e.b - e.a, glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 feet  = e.stand + along * glm::dot(m - e.stand, along);
+        sim.TeleportPlayer(feet, YawOf(-e.normal));
+        Run(sim, 0.6f, nullptr);
+        const int before = c.Traversal().started;
+        bool      started = false, finished = false, wasActive = false;
+        int       kind    = -1;
+        glm::vec3 end{0.0f};
+        for (float t = 0.0f; t < 7.0f; t += kDt) {
+            PlayerControls in;
+            in.jump = Once(t, 0.25f);
+            sim.Step(in, kDt);
+            const TraverseStatus& ts = c.Traversal();
+            if (ts.started > before && ts.active && !started) {
+                started = true;
+                kind    = static_cast<int>(ts.kind);
+            }
+            if (wasActive && !ts.active) {
+                finished = true;
+                Run(sim, 0.8f, nullptr);
+                end = c.Position();
+                break;
+            }
+            wasActive = ts.active;
+        }
+        ++tried;
+        const float past = glm::dot(end - m, -e.normal);  // how far beyond the face it ended
+        r.True("the jump starts a move", started);
+        if (started) r.True((std::string("... the one it is marked for: ") + ClimbKindName(e.kind)).c_str(), kind == e.kind);
+        r.True("... and it is completed", finished);
+        if (finished) {
+            if (e.kind == static_cast<int>(TraverseKind::Hurdle)) {
+                r.Min("over it: past the face", past, 0.3f, "m");
+                r.Near("on the floor behind (feet)", end.y, feet.y, 0.15f, "m");
+            } else {
+                r.Min("on top: past the face", past, 0.15f, "m");
+                // The solid floor under it, not the body: on stairs the body rides the invisible
+                // ramp through the step edges (the feet are on the treads).
+                RayHit      g;
+                const float floor = sim.Physics().Raycast(end + kUp * 0.5f, end - kUp * 1.0f, g, Layer::Static) ? g.point.y : end.y;
+                r.Near("on top (the floor under it at the top's height)", floor, m.y, 0.12f, "m");
+            }
+        }
+        const bool ok = started && finished && kind == e.kind;
+        climbed += ok ? 1 : 0;
+        if (!ok) {
+            char why[200];
+            std::snprintf(why, sizeof(why), "not climbed: started %d (%s) finished %d | %s", started ? 1 : 0, started ? ClimbKindName(kind) : "-", finished ? 1 : 0,
+                          c.Traversal().why.c_str());
+            r.Summary(why);
+        }
+    }
+    r.prefix.clear();
+    r.Info("edges tried in play", static_cast<float>(tried));
+    r.Near("edges tried that were climbed as marked", static_cast<float>(climbed), static_cast<float>(tried), 0.0f);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> TraverseScenarios() {
@@ -537,5 +711,6 @@ std::vector<kit::Scenario> TraverseScenarios() {
         {"traverse_chain", TraverseChain},
         {"traverse_bounds", TraverseBounds},
         {"traverse_exit_feet", TraverseExitFeet},
+        {"climb_edges", ClimbEdges},
     };
 }

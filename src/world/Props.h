@@ -17,19 +17,30 @@ enum class CarryKind {
     Weapon    // pistol, rifle
 };
 
+// How a weapon is held (the hold clips, the holster): one hand and a two-hand grip, or a long gun
+// at the shoulder.
 enum class WeaponKind { None, Pistol, Rifle };
 
+// Which weapon it is (its model, its numbers). Each is held as one WeaponKind; all of a kind share
+// the grip and the trigger, so the hand fits every one of them alike.
+enum class WeaponModel { None, Pistol, HeavyPistol, MachinePistol, Smg, Rifle, Shotgun, Marksman, Count };
+
 struct WeaponDef {
-    WeaponKind kind         = WeaponKind::None;
-    bool       automatic    = false;
-    float      fireInterval = 0.2f;    // seconds between shots
-    float      damage       = 20.0f;
-    float      impulse      = 14.0f;   // N*s delivered to what the bullet hits
-    float      range        = 120.0f;
-    float      spreadDeg    = 0.35f;
-    float      recoilKick   = 0.035f;  // radians of muzzle climb per shot
-    float      recoilBack   = 0.02f;   // metres the weapon is pushed back per shot
-    int        magazine     = 15;
+    WeaponKind  kind         = WeaponKind::None;
+    WeaponModel model        = WeaponModel::None;
+    bool        automatic    = false;
+    float       fireInterval = 0.2f;    // seconds between shots
+    float       damage       = 20.0f;   // per pellet
+    float       impulse      = 14.0f;   // N*s delivered to what the bullet hits (per pellet)
+    float       range        = 120.0f;
+    float       spreadDeg    = 0.35f;
+    float       recoilKick   = 0.035f;  // radians of muzzle climb per shot
+    float       recoilBack   = 0.02f;   // metres the weapon is pushed back per shot
+    int         magazine     = 15;
+    int         pellets      = 1;       // a shotgun's load: each pellet its own line
+    float       pelletSpreadDeg = 0.0f; // how wide the pellets scatter about the aim
+    int         reserve      = 60;      // spare rounds that come with the weapon
+    float       reloadRate   = 1.0f;    // how fast its reload plays (1 = the clip's own pace)
     // Body-local points (origin = centre of the prop). +Z is the muzzle direction, +Y is up.
     glm::vec3 muzzle{0.0f, 0.05f, 0.10f};
     glm::vec3 foregrip{0.0f, 0.0f, 0.0f};  // support-hand position (rifles)
@@ -64,6 +75,20 @@ struct PropDef {
     float       metallic = 0.0f, roughness = 0.6f;
     float       friction = 0.8f, restitution = 0.15f;
     float       harm = 1.0f;  // how much of its blow injures (a padded thing: 0)
+    // Things to do with it beyond carrying it (all 0: nothing).
+    int         sips  = 0;    // a drink: this many sips in it (the interact key, with it in the hand)
+    int         value = 0;    // loot: what it is worth; taken with a bag on, it goes into the bag
+    int         bag   = 0;    // a bag: worn on the back, not held; holds this many pieces of loot
+};
+
+// The moving parts of a weapon as they are now: written by whoever holds it, read by the renderer.
+struct WeaponAnim {
+    float slide   = 0.0f;  // slide or bolt: 0 home .. 1 all the way back (each shot; held back on an empty magazine)
+    float charger = 0.0f;  // a long gun's charging handle, pulled in the reload
+    float trigger = 0.0f;  // 0 forward .. 1 pulled
+    bool  magInWeapon = true;   // the magazine sits in the well
+    bool  magInHand   = false;  // the support hand has a magazine (old or new): it is drawn at magWorld
+    Xform magWorld;             // where the weapon's frame would be for the magazine to sit as it does in the hand
 };
 
 struct Prop {
@@ -76,7 +101,12 @@ struct Prop {
     std::vector<int> ignoreMore;      // and the thrower's own hit volumes (an arm or the head is in the way of a throw)
     Xform     attachFrom;             // where it was when a hand closed on it
     float     attachT        = 1.0f;  // seconds since then (it eases into the hand, never pops)
-    int       ammo = 0;
+    int       ammo    = 0;            // rounds in the weapon
+    int       reserve = 0;            // spare rounds carried with it
+    int       sips    = 0;            // a drink: sips left
+    int       stowed  = 0, stowedValue = 0;  // a bag: pieces of loot in it and what they are worth together
+    bool      inBag   = false;        // loot that went into a bag: out of the world
+    WeaponAnim anim;
 };
 
 // What a free prop collides with.
@@ -92,9 +122,18 @@ PropDef Crate();
 PropDef BigCrate();
 PropDef Barrel();
 PropDef Cone();
-PropDef Pistol();
-PropDef Rifle();
-const std::vector<WeaponPart>& Parts(WeaponKind kind);  // the first is the grip the hand closes on
+PropDef Mug();        // a mug of coffee: three sips
+PropDef LootBag();    // a duffel bag worn on the back: eight pieces of loot
+PropDef GoldBar();    // loot
+PropDef CashStack();
+PropDef Watch();
+PropDef Pistol();  // Weapon(WeaponModel::Pistol)
+PropDef Rifle();   // Weapon(WeaponModel::Rifle)
+PropDef Weapon(WeaponModel model);  // (world/Weapons.cpp)
+// The solid parts the fingers rest on: the first is the grip the hand closes on; of a long gun the
+// third is the handguard the support hand holds.
+const std::vector<WeaponPart>& Parts(WeaponModel model);
+const std::vector<WeaponPart>& Parts(WeaponKind kind);  // of the first model of that kind
 }  // namespace PropLibrary
 
 }  // namespace loco

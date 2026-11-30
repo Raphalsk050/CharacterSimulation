@@ -2,9 +2,12 @@
 // ledge, death on the run. Each scenario drives the player in the REACTIONS station and asserts on
 // what the active body did: kept its feet or fell well, landed, got hurt as much as the drop
 // deserves, got back up, and never blew up.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "TestKit.h"
 
@@ -248,6 +251,226 @@ void DeathOnTheRun(Simulation& sim, Report& r) {
     r.True("no NaN", e.nan == 0);
 }
 
+// A dead body at rest sleeps (nothing solved for it), wakes when it is shot or something lands
+// on it, moves as a body would, and sleeps again. Eight sleeping bodies cost about what none do.
+void DeadBodySleeps(Simulation& sim, Report& r) {
+    sim.TeleportPlayerTo("range");
+    Run(sim, 0.5f, nullptr);
+    Character* npc = nullptr;
+    for (size_t i = 1; i < sim.Characters().size() && !npc; ++i) {
+        if (glm::distance(sim.Characters()[i]->Position(), sim.GetLevel().FindMarker("range_npc")->pos) < 0.5f) npc = sim.Characters()[i].get();
+    }
+    if (!npc) return r.True("range NPC found", false);
+    npc->SetHealth(0.0f);
+    npc->ForceRagdoll(-npc->Forward() * 90.0f);
+    float asleepAt = -1.0f, fastest = 0.0f;
+    std::string speeds;
+    Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
+        if (asleepAt < 0.0f && npc->GetRagdoll().Asleep()) asleepAt = t;
+        fastest = std::max(fastest, npc->GetRagdoll().MaxSpeed());
+        if (std::fmod(t + kDt * 0.5f, 0.5f) < kDt) {
+            char b[64];
+            std::snprintf(b, sizeof(b), " %.1fs:%.2f", t, fastest);
+            speeds += b;
+            fastest = 0.0f;
+        }
+    });
+    std::printf("##   fastest part per half second (m/s):%s\n", speeds.c_str());
+    r.Max("asleep after it came to rest", asleepAt < 0.0f ? 99.0f : asleepAt, 5.0f, "s");
+    const glm::vec3 lay = npc->GetRagdoll().PartPose(Ragdoll::Pelvis).pos;
+    Run(sim, 1.0f, nullptr);
+    r.Max("asleep, it does not creep", glm::distance(lay, npc->GetRagdoll().PartPose(Ragdoll::Pelvis).pos), 0.002f, "m");
+
+    // Shot in the chest from above and behind.
+    BulletShot shot;
+    shot.shooter = 0;
+    shot.weapon  = PropLibrary::Rifle().weapon;
+    const glm::vec3 chest = npc->GetRagdoll().PartPose(Ragdoll::Torso).pos;
+    shot.from    = chest + glm::vec3(0.0f, 1.5f, 1.5f);
+    shot.dir     = glm::normalize(chest - shot.from);
+    sim.Fire(shot);
+    Run(sim, 0.1f, nullptr);
+    r.True("a shot wakes it", !npc->GetRagdoll().Asleep());
+    float moved = 0.0f;
+    Run(sim, 0.5f, nullptr, nullptr, [&](float) { moved = std::max(moved, glm::distance(chest, npc->GetRagdoll().PartPose(Ragdoll::Torso).pos)); });
+    r.Min("the shot moves the chest", moved, 0.005f, "m");
+    float again = -1.0f;
+    Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
+        if (again < 0.0f && npc->GetRagdoll().Asleep()) again = t;
+    });
+    r.Max("asleep again after the shot", again < 0.0f ? 99.0f : again, 5.0f, "s");
+
+    // A crate dropped on it from 1.2 m: the part it lands on gives.
+    const glm::vec3 pelvis = npc->GetRagdoll().PartPose(Ragdoll::Pelvis).pos;
+    glm::vec3       was[Ragdoll::PartCount];
+    for (int i = 0; i < Ragdoll::PartCount; ++i) was[i] = npc->GetRagdoll().PartPose(i).pos;
+    sim.AddProp(PropLibrary::Crate(), {pelvis + kUp * 1.2f, kQuatIdentity});
+    bool  woke   = false;
+    float pushed = 0.0f;
+    Run(sim, 1.5f, nullptr, nullptr, [&](float) {
+        woke = woke || !npc->GetRagdoll().Asleep();
+        for (int i = 0; i < Ragdoll::PartCount; ++i) pushed = std::max(pushed, glm::distance(was[i], npc->GetRagdoll().PartPose(i).pos));
+    });
+    r.True("a crate landing on it wakes it", woke);
+    r.Min("the crate moves the body", pushed, 0.005f, "m");
+    r.True("still dead", npc->State() == BodyState::Dead);
+
+    // Cost: every NPC dead and asleep against none.
+    sim.Reset();
+    sim.TeleportPlayerTo("spawn");
+    Run(sim, 0.5f, nullptr);
+    float before = 0.0f;
+    Run(sim, 2.0f, nullptr, nullptr, [&](float) { before += sim.Times().physics / 120.0f; });
+    // (The immortals cannot be killed: they are left standing, out of the count.)
+    int bodies = 0;
+    for (size_t i = 1; i < sim.Characters().size(); ++i) {
+        Character& c = *sim.Characters()[i];
+        if (c.InVehicle() || c.tuning.immortal) continue;
+        c.SetHealth(0.0f);
+        c.ForceRagdoll(c.Forward() * -100.0f);
+        ++bodies;
+    }
+    Run(sim, 8.0f, nullptr);
+    int asleep = 0;
+    for (size_t i = 1; i < sim.Characters().size(); ++i) asleep += !sim.Characters()[i]->tuning.immortal && sim.Characters()[i]->GetRagdoll().Asleep() ? 1 : 0;
+    float after = 0.0f;
+    Run(sim, 2.0f, nullptr, nullptr, [&](float) { after += sim.Times().physics / 120.0f; });
+    r.Near("every body asleep", static_cast<float>(asleep), static_cast<float>(bodies), 0.0f);
+    r.Info("physics ms with no bodies", before, "ms");
+    r.Max("physics ms with them asleep, against none", after / std::max(before, 1e-3f), 1.25f, "x");
+}
+
+// Where a round at this person should go: the chest, or the trunk of the body lying down.
+glm::vec3 TrunkOf(const Character& c) {
+    return c.State() == BodyState::Ragdoll || c.State() == BodyState::Dead ? c.GetRagdoll().PartPose(Ragdoll::Torso).pos : c.ChestWorld();
+}
+
+// Rifle rounds at `who`, one every 0.1 s from 2.5 m in front of it and a little above, for
+// `seconds`; then `after` seconds of nothing. Hits counted; `each` sees every tick.
+int Volley(Simulation& sim, Character& who, const glm::vec3& side, float seconds, float after, const std::function<void(float)>& each) {
+    BulletShot shot;
+    shot.shooter           = 0;
+    shot.weapon            = PropLibrary::Rifle().weapon;
+    shot.weapon.spreadDeg  = 0.0f;
+    int hits = 0;
+    Run(sim, seconds + after, nullptr, nullptr, [&](float t) {
+        if (t < seconds && std::fmod(t + 0.5f * kDt, 0.1f) < kDt) {
+            const glm::vec3 at = TrunkOf(who);
+            shot.from          = at + side * 2.5f + kUp * 0.6f;
+            shot.dir           = glm::normalize(at - shot.from);
+            sim.Fire(shot);
+        }
+        for (const auto& e : sim.Events()) hits += e.type == SimEvent::Hit && e.character == who.Id() ? 1 : 0;
+        if (each) each(t);
+    });
+    return hits;
+}
+
+// Station 13: three who never die. The same body, the same hits, the same reactions as anyone
+// (a mortal from the range takes the same volley and dies of it); only death is taken out. Shot
+// far past what kills, thrown off the 10 m tower, shoved: they go down, get up and heal.
+void Immortals(Simulation& sim, Report& r) {
+    std::vector<Character*> them;
+    int                     mortals = 0;
+    for (size_t i = 1; i < sim.Characters().size(); ++i) {
+        Character* c = sim.Characters()[i].get();
+        if (c->tuning.immortal) them.push_back(c);
+        else ++mortals;
+    }
+    r.Near("immortals on the map", static_cast<float>(them.size()), 3.0f, 0.0f);
+    r.Min("the other people are mortal", static_cast<float>(mortals), 5.0f);
+    const auto* mark = sim.GetLevel().FindMarker("immortals");
+    r.True("marker \"immortals\"", mark != nullptr);
+    if (them.size() != 3 || !mark) return;
+    float     apart = 0.0f;
+    glm::vec3 mid{0.0f};
+    for (Character* a : them) {
+        mid += a->Position() / 3.0f;
+        for (Character* b : them) apart = std::max(apart, glm::distance(a->Position(), b->Position()));
+    }
+    r.Max("stand close together (widest gap)", apart, 3.5f, "m");
+    r.Near("6 m in front of the mark", glm::distance(Flatten(mid), Flatten(mark->pos)), 6.0f, 0.5f, "m");
+    sim.TeleportPlayerTo("immortals");
+    Run(sim, 0.5f, nullptr);
+
+    // 1. Shot far past death: 40 rifle rounds in 4 s, then 12 s to get up and heal.
+    Character&      im      = *them[1];
+    const glm::vec3 towards = SafeNormalize(Flatten(mark->pos - im.Position()), kFwd);
+    bool            died = false, wentDown = false, firstHitDown = false;
+    float           lowest = im.Health(), upAt = -1.0f, fullAt = -1.0f;
+    int             hits = Volley(sim, im, towards, 4.0f, 12.0f, [&](float t) {
+        died   = died || !im.Alive() || im.State() == BodyState::Dead;
+        lowest = std::min(lowest, im.Health());
+        if (im.State() == BodyState::Ragdoll && !wentDown) firstHitDown = t < 0.15f;
+        wentDown = wentDown || im.State() == BodyState::Ragdoll;
+        if (t > 4.0f && upAt < 0.0f && im.State() == BodyState::Locomotion) upAt = t - 4.0f;
+        if (t > 4.0f && fullAt < 0.0f && im.Health() >= im.tuning.maxHealth) fullAt = t - 4.0f;
+    });
+    const float dealt = static_cast<float>(hits) * PropLibrary::Rifle().weapon.damage;
+    r.Summary((std::to_string(hits) + " hits, " + std::to_string(static_cast<int>(dealt)) + " hp dealt, lowest health " + std::to_string(lowest)).c_str());
+    r.Min("shot: damage dealt / health", dealt / im.tuning.maxHealth, 3.0f, "x");
+    r.True("shot: never died", !died);
+    r.Near("shot: health stops at the floor", lowest, Character::kImmortalFloor, 0.01f, "hp");
+    r.True("shot: the first round takes it physically, like anyone", firstHitDown);
+    r.True("shot: went down", wentDown);
+    r.Max("shot: back on its feet after the volley", upAt < 0.0f ? 99.0f : upAt, 9.0f, "s");
+    r.Max("shot: healed to full after the volley", fullAt < 0.0f ? 99.0f : fullAt, 12.0f, "s");
+
+    // The same volley at a mortal on the range kills it.
+    Character* mortal = sim.Characters()[1].get();
+    if (!mortal->tuning.immortal) {
+        const glm::vec3 side = SafeNormalize(Flatten(sim.Player().Position() - mortal->Position()), kFwd);
+        Volley(sim, *mortal, side, 4.0f, 1.0f, nullptr);
+        r.True("the same volley kills a mortal", !mortal->Alive() && mortal->State() == BodyState::Dead);
+    }
+
+    // 2. Off the 10 m tower: a landing that kills anyone.
+    Character&  faller = *them[0];
+    const auto* top    = sim.GetLevel().FindMarker("drop10");
+    if (top) {
+        // A mortal shoved off it the same way does not survive it.
+        Character* other = sim.Characters()[2].get();
+        if (!other->tuning.immortal) {
+            other->Teleport(top->pos + glm::vec3(0.0f, 0.0f, 0.8f), top->yaw);
+            Run(sim, 0.5f, nullptr);
+            other->ForceRagdoll(other->Forward() * 140.0f + kUp * 20.0f);
+            float impact = 0.0f;
+            Run(sim, 6.0f, nullptr, nullptr, [&](float) { impact = std::max(impact, other->Body().State().impactSpeed); });
+            r.Info("10 m drop, mortal: landing speed", impact, "m/s");
+            r.True("10 m drop: the same shove off the tower kills a mortal", !other->Alive());
+        }
+        faller.Teleport(top->pos, top->yaw);
+        Run(sim, 0.5f, nullptr);
+        faller.ForceRagdoll(faller.Forward() * 140.0f + kUp * 20.0f);
+        bool  fallDied = false;
+        float fallLow  = faller.Health(), fallUp = -1.0f, fallY = 99.0f;
+        Run(sim, 14.0f, nullptr, nullptr, [&](float t) {
+            fallDied = fallDied || !faller.Alive() || faller.State() == BodyState::Dead;
+            fallLow  = std::min(fallLow, faller.Health());
+            fallY    = std::min(fallY, faller.GetRagdoll().PartPose(Ragdoll::Pelvis).pos.y);
+            if (t > 1.0f && fallUp < 0.0f && faller.State() == BodyState::Locomotion) fallUp = t;
+        });
+        r.Max("10 m drop: reached the floor (pelvis)", fallY, 0.5f, "m");
+        r.True("10 m drop: never died", !fallDied);
+        r.Max("10 m drop: the landing would have killed (health left)", fallLow, Character::kImmortalFloor + 0.01f, "hp");
+        r.Max("10 m drop: back on its feet", fallUp < 0.0f ? 99.0f : fallUp, 12.0f, "s");
+    }
+
+    // 3. Set to no health and shoved hard: down and up again.
+    Character& shoved = *them[2];
+    shoved.SetHealth(0.0f);
+    r.True("no health: still alive", shoved.Alive());
+    shoved.ForceRagdoll(-shoved.Forward() * 120.0f + kUp * 30.0f);
+    bool  shoveDied = false;
+    float shoveUp   = -1.0f;
+    Run(sim, 10.0f, nullptr, nullptr, [&](float t) {
+        shoveDied = shoveDied || shoved.State() == BodyState::Dead;
+        if (t > 0.5f && shoveUp < 0.0f && shoved.State() == BodyState::Locomotion) shoveUp = t;
+    });
+    r.True("shoved: never died", !shoveDied);
+    r.Max("shoved: back on its feet", shoveUp < 0.0f ? 99.0f : shoveUp, 9.0f, "s");
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> PhysicalScenarios() {
@@ -257,5 +480,7 @@ std::vector<kit::Scenario> PhysicalScenarios() {
         {"physical_run_off_ledge", RunOffLedge},
         {"physical_shove_off_ledge", ShoveOffLedge},
         {"physical_death_on_the_run", DeathOnTheRun},
+        {"physical_dead_body_sleeps", DeadBodySleeps},
+        {"npc_immortals", Immortals},
     };
 }

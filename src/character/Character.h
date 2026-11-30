@@ -25,6 +25,7 @@
 #include "character/ActiveBody.h"
 #include "physics/Ragdoll.h"
 #include "world/Props.h"
+#include "world/Weapons.h"
 
 namespace loco {
 
@@ -57,6 +58,14 @@ struct BulletShot {
     WeaponDef weapon;
 };
 
+// Something that leaves a weapon and falls: a spent case out of the port, or the empty magazine.
+struct WeaponDrop {
+    WeaponModel model  = WeaponModel::None;
+    bool        casing = false;
+    Xform       weapon;  // the weapon's frame (world) as it lets go
+    glm::vec3   velocity{0.0f}, spin{0.0f};
+};
+
 class Car;
 class Character;
 
@@ -67,10 +76,14 @@ class ICharacterHost {
     virtual PhysicsWorld&      Physics()            = 0;
     virtual std::vector<Prop>& Props()              = 0;
     virtual void               Fire(const BulletShot& shot) = 0;
+    virtual void               Drop(const WeaponDrop&) {}
     // Cars (none by default, so a host without vehicles needs nothing).
     virtual int        CarCount() { return 0; }
     virtual Car*       GetCar(int) { return nullptr; }
     virtual Character* GetCharacter(int) { return nullptr; }
+    // Something a mission may care about happened to a prop in this character's hands
+    // ("wore", "looted", "dropped_bag", "drank").
+    virtual void Note(int /*character*/, const char* /*what*/, int /*prop*/) {}
 };
 
 struct CharacterTuning {
@@ -106,6 +119,10 @@ struct CharacterTuning {
     // death from fallDeathSpeed (about 9 m), the harm growing as the 1.5th power between them.
     float fallHurtSpeed = 7.0f, fallDeathSpeed = 13.0f;
     float maxHealth = 100.0f;
+    // Never dies: hits, falls and cars hurt and knock down as they do anyone, but the health stops
+    // at kImmortalFloor, so the body always fights back and gets up; on its feet it heals.
+    bool  immortal = false;
+    float healRate = 25.0f, healDelay = 3.0f;  // hp/s, after s without a hit (immortal only)
 };
 
 enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp, Dead, Vehicle };
@@ -153,9 +170,18 @@ struct CharacterMetrics {
     float weaponRollDeg  = 0.0f;          // sights tilted off vertical while aiming
     float stockGap       = 0.0f;          // rifle: m between the stock and the right shoulder while aiming
     float eyeOffSight    = -1.0f;         // m between the right eye and the sight line while aiming (< 0: not aiming)
+    float cheekNeckDeg   = 0.0f;          // how far the neck bent to bring the eye down to the stock, degrees
+    // A shouldered long gun's butt plate against the skin of the shoulder (m): half of it is at
+    // least plateGap in front of the skin (< 0: in it), and no point of it is deeper than plateIn.
+    // plateIn < -0.5: no skin behind it, or not aiming a long gun.
+    float plateGap = 0.0f, plateIn = -1.0f;
     float aimMiss        = 0.0f;          // degrees between the barrel and the line to what it should cover
     float muzzleInWall   = 0.0f;          // m of barrel inside level geometry
     float wallBlock      = 0.0f;          // 0 free .. 1 weapon fully pulled in because of an obstacle
+    // Aimed over something in front (a wall, a crate): its top (m, world; -1 none or too tall to
+    // see), how far the weapon is lifted to clear it (m) and whether a crouch was stood up from.
+    float coverTop = -1.0f, coverLift = 0.0f;
+    bool  coverRise = false;
     float recoil         = 0.0f;          // current muzzle climb, radians
     float itemGap[2]     = {0.0f, 0.0f};  // m between a carried item and its hand
     float pelvisOffset   = 0.0f;
@@ -175,6 +201,14 @@ struct CharacterDebug {
     glm::vec3                                   desiredVelocity{0.0f}, aimDirChar{0.0f, 0.0f, 1.0f}, muzzleWorld{0.0f}, muzzleDirWorld{0.0f, 0.0f, 1.0f};
     float                                       weaponAlpha = 0.0f, aimAlpha = 0.0f, carryAlpha = 0.0f, crouchAlpha = 0.0f, muscle = 0.0f;
     float                                       wallAhead = 0.0f, wallExt = 0.0f, wallFree = -1.0f, wallPull = 0.0f, wallLift = 0.0f;  // obstacle solve
+    float                                       coverNeed = 0.0f, coverEyeOver = 0.0f, coverDist = -1.0f, coverEye = 0.0f;   // FindCover as aimed (eye: above the feet)
+    float                                       coverLowNeed = 0.0f, coverLowEyeOver = 0.0f, coverLowDist = -1.0f;            // ... with the crouched eyes
+    float                                       coverFaceTop = -1.0f, coverDeficit = 0.0f;                                     // the weapon's clearance over it
+    float                                       coverNow = 0.0f, coverLowest = 0.0f, coverPalmY = 0.0f, coverTipY = 0.0f;      // m past the face, lowest point, as animated
+    float                                       carriedLow = 0.0f; bool careful = false;                                       // the raise as it goes
+    int                                         accelBone = -1;  // the bone with the largest poseAccel this tick
+    mutable int                                 coverUnder = 0;  // FindFaceUnder: 1 nothing, 2 floor, 3 no top, 4 top out of sight, 5 a face (y of the line in coverUnderY)
+    mutable float                               coverUnderY = 0.0f;
     float                                       strafeAlpha = 0.0f;
     int                                         switches = 0;  // locomotion clips replaced at once (lane, gear, reversed cycle), running count
     int                                         resteps = 0;   // corrective steps of a planted foot while moving, running count
@@ -236,7 +270,9 @@ class Character {
     ActionKind                Action() const { return action_; }
     bool                      Alive() const { return health_ > 0.0f; }
     float                     Health() const { return health_; }
-    void                      SetHealth(float h) { health_ = h; }
+    void                      SetHealth(float h) { Hurt(health_ - h); }
+    static constexpr float    kImmortalFloor = 1.0f;  // hp an immortal is never brought below
+    float                     SinceHurt() const { return sinceHurt_; }  // s since health was last taken
     bool                      Crouched() const { return crouched_; }
     bool                      Aiming() const { return aimAlpha_ > 0.5f; }
     WeaponKind                Equipped() const { return equipped_; }
@@ -245,8 +281,40 @@ class Character {
     int                       ItemInHand(Side s) const { return item_[s]; }
     int                       TwoHandItem() const { return twoHand_; }
     int                       Ammo() const;
+    int                       Reserve() const;  // spare rounds for the weapon in hand
+    WeaponModel               EquippedModel() const;
+    bool                      Reloading() const { return reloadTime_ >= 0.0f; }
+    float                     ReloadProgress() const;  // 0..1 through the reload in hand (0 when none)
+    float                     ReloadClipTime() const { return reloadTime_; }
+    // The last reload (or the one going on): m between the new magazine in the palm and the well
+    // as it seated (-1 not yet), and the most the drawn magazine was ever off the palm.
+    float                     ReloadSeatGap() const { return (reloadRun_.prop >= 0 ? reloadRun_ : lastReload_).seatGap; }
+    float                     ReloadSlip() const { return (reloadRun_.prop >= 0 ? reloadRun_ : lastReload_).slip; }
+    float                     ReloadFollow() const { return ReloadHandFollow(); }  // s into the reload clip at its own pace (ReloadTimeline's clock), -1 when none
     bool                      Holds(int prop) const;
+    // Straight onto the body, no reaching for it (the weapon menu): into its holster, or the hand.
+    void                      TakeWeapon(int prop, bool equip);
+    void                      EquipWeapon(WeaponKind kind) { Equip(kind); }
+    // This prop (one of the character's weapons) has become another weapon: stop what was going on with it.
+    void                      WeaponChanged(int prop);
+    // Starts a reload of the weapon in hand if it can (not full, spare rounds, hands free).
+    bool                      StartReload();
     int                       PickupCandidate() const { return FindPickup(); }  // prop "interact" would take, or -1
+    // A hand reaches to a point in the world and touches it (a handle, a button): the reach of a
+    // pick-up, with nothing taken. Refused (false) while the body cannot act or is reaching already.
+    // TookTouch() is true once, when the hand got there.
+    bool                      StartTouch(const glm::vec3& worldPoint);
+    bool                      Touching() const { return reachTouch_; }
+    bool                      TookTouch() {
+        const bool t = touched_;
+        touched_     = false;
+        return t;
+    }
+    // A sip of the drink in a hand: the hand comes up to the mouth and goes back. -1: no drink held.
+    int                       DrinkInHand() const;
+    bool                      StartSip();
+    bool                      Sipping() const { return sipT_ >= 0.0f; }
+    int                       WornBag() const { return wornBag_; }  // the bag on the back (a prop), or -1
     const CharacterMetrics&   Metrics() const { return metrics_; }
     const CharacterDebug&     Debug() const { return debug_; }
     CharacterMover&           Mover() { return mover_; }
@@ -262,6 +330,10 @@ class Character {
     float                     ShotsFired() const { return static_cast<float>(shots_); }
     float                     RecoilPitch() const { return recoilAngle_; }  // radians, for the camera
     const TraverseStatus&     Traversal() const { return travStatus_; }
+    // The obstacle a character standing at `feet` facing `fwd` would meet, the way it would judge it
+    // on a jump (no character needed: the level's climbable edges are surveyed with it). Returns the
+    // TraverseKind, or -1 and why not; `height` is the top above the feet, `face` where it was met.
+    static int ProbeEdge(PhysicsWorld& pw, const glm::vec3& feet, const glm::vec3& fwd, float* height = nullptr, glm::vec3* face = nullptr, std::string* why = nullptr);
     // The clips this character can climb and vault with, and what was read off each.
     struct TraverseMove {
         const Clip*  clip = nullptr;
@@ -327,6 +399,11 @@ class Character {
     glm::vec3 EyeChar() const;  // the right eye, character space
     // lineFrom(muzzle) is the direction the barrel must point from there (character space).
     void      HoldOnTarget(const std::function<glm::vec3(const glm::vec3&)>& lineFrom, const glm::vec3& muzzleNow, float weight);
+    float     PlateToSkin(const WeaponLook& look, const glm::quat& rot, const glm::vec3& centre);
+    int       PlateDepths(const WeaponLook& look, const glm::quat& rot, const glm::vec3& centre, float* in);
+    static constexpr float kPlateMedianIn = 0.002f;  // m half the butt plate presses into the shoulder
+    static constexpr float kPlateMostIn   = 0.012f;  // m no point of it further
+    std::vector<glm::vec3> skinNow_;              // the shoulder's skin points at this tick (scratch)
     void      CheekToStock();
     // Cars (CharacterVehicle.cpp)
     CharacterInput ApproachCar(const CharacterInput& in, float dt);
@@ -338,6 +415,8 @@ class Character {
     struct ObstacleProbe;
     void  BuildTraverseMoves();
     bool  ProbeObstacle(ObstacleProbe& out) const;
+    static bool ProbeAt(PhysicsWorld& pw, int self, const glm::vec3& feet, const glm::vec3& fwd, ObstacleProbe& out);
+    static int  Classify(const ObstacleProbe& o, const char** why);
     bool  TryTraverse(bool fromJump);
     void  UpdateTraverse(float dt);
     Xform TraverseRoot(float t) const;
@@ -363,7 +442,10 @@ class Character {
     // State
     BodyState  state_  = BodyState::Locomotion;
     ActionKind action_ = ActionKind::None;
-    float      stateTime_ = 0.0f, health_ = 100.0f;
+    float      stateTime_ = 0.0f, health_ = 100.0f, sinceHurt_ = 1e6f;
+    // Takes this much health (negative heals); an immortal stops at kImmortalFloor.
+    void       Hurt(float amount);
+    void       Heal(float dt);
     float      yaw_ = 0.0f, yawVel_ = 0.0f, visualOffsetY_ = 0.0f;
     bool       crouched_ = false, wantAim_ = false, jumpQueued_ = false;
     glm::vec3  simVel_{0.0f}, simAcc_{0.0f};  // spring-smoothed desired velocity (world)
@@ -406,6 +488,7 @@ class Character {
     // ... and with the stick let go, the step in hand is finished before slowing down.
     float        followT_ = 0.0f;
     glm::vec3    followVel_{0.0f};
+    bool         moveHeld_ = false;  // the stick or the keys pushed this tick
     float        contact_[2] = {1.0f, 1.0f};
 
     // Upper body
@@ -431,6 +514,29 @@ class Character {
     bool       chestFixKnown_ = false;
     float      fireCooldown_ = 0.0f, recoilAngle_ = 0.0f, recoilVel_ = 0.0f, recoilBack_ = 0.0f, recoilBackVel_ = 0.0f;
     float      upperTime_ = 0.0f, throwTime_ = -1.0f, throwRelease_ = 0.5f, reloadTime_ = -1.0f;
+    // The reload in hand (reloadTime_ is the clip's time, at its own pace): what has happened yet,
+    // and where the magazines are held.
+    struct ReloadRun {
+        int       prop = -1;
+        bool      out = false, dropped = false, grabbed = false, in = false, locked = false;
+        Xform     newInPalm, oldInPalm;  // the weapon's frame in the left palm, for each magazine
+        glm::vec3 palmPrev{0.0f}, palmVel{0.0f};
+        float     seatGap = -1.0f;  // m between the magazine in the palm and its seat as it went in
+        float     slip    = 0.0f;   // m the drawn magazine was ever off the palm holding it
+    } reloadRun_, lastReload_;
+    float      dryTime_      = -1.0f;  // the dry-fire clip (a pull on an empty weapon)
+    float      reloadBlend_  = 0.0f;   // how much of the upper body the reload clip has this tick
+    float      reloadSampleT_ = -1.0f; // the reload clip's time in the pose this tick
+    Pose               reloadPose_;     // that sample, for the support hand (SolveHands)
+    std::vector<Xform> reloadGlobals_;
+    // How much the support hand works about the weapon in hand rather than where the clip has it
+    // (0..1): while it pulls the old magazine, pushes the new one home and works the slide.
+    float      ReloadHandFollow() const;
+    float      slideCycle_   = -1.0f;  // s since the last shot: the slide (bolt) goes back and comes home
+    float      autoReload_   = -1.0f;  // s until the reload that follows the last round
+    void       UpdateWeaponAnim(float dt);  // the weapon's moving parts and the reload's magazines
+    void       EndReload();  // the reload is over or was broken off
+    const WeaponLook* LookInHand() const;
     int        shots_ = 0;
     bool       triggerHeld_ = false;
     Xform      gripInHand_[2];        // palm frame in hand-bone space
@@ -451,6 +557,12 @@ class Character {
     bool      reachGrabbed_ = false;
     bool      rehomeFeet_ = false;  // after a reach: a foot left out front comes back under the body
     glm::vec3 reachPoint_{0.0f};
+    bool      reachTouch_ = false, touched_ = false;  // reaching to touch a point, and the hand got there
+    bool      Reaching() const { return reachProp_ >= 0 || reachTouch_; }
+    float     sipT_ = -1.0f;  // 0..1 through a sip, -1 none
+    Side      sipHand_ = kRight;
+    bool      sipTaken_ = false;
+    int       wornBag_ = -1;
 
     // Procedural state
     Inertializer inertial_;
@@ -486,6 +598,7 @@ class Character {
     float       flinchTime_ = -1.0f;
     // Ragdoll
     float ragdollTime_ = 0.0f, settleTime_ = 0.0f, muscle_ = 0.0f;
+    bool  bodyAsleep_ = false;  // dead and at rest: the physics has put the body to sleep
     // Getting ready to get up (see ActiveBody::MatchPose): s spent at it (< 0: not yet), the first pose
     // of the get-up clip and the yaw it is turned by.
     float              riseTime_ = -1.0f, riseYaw_ = 0.0f;
@@ -515,7 +628,45 @@ class Character {
     glm::vec3   lastAimPoint_{0.0f, 1.5f, 50.0f};
     float       prePelvis_ = 0.0f;
     glm::vec3   wallCorr_{0.0f}, wallRot_{0.0f};  // character space: palm offset, barrel swing (axis * angle)
+    glm::vec3   wallPush_{0.0f}, wallCorrVel_{0.0f};  // the palm offset bar the lift over a top, and its rate (on a spring)
+    float       coverRaise_ = 0.0f, coverRaiseVel_ = 0.0f;  // m the weapon is lifted to pass over a top, and its rate
+    float       coverLiftVel_ = 0.0f;
+    bool        careful_ = false;                 // last tick the obstacle corrections were at work: the aim comes up slower
     float       wallBlock_ = 0.0f, aimReach_[3] = {0.6f, 0.6f, 0.9f};
+    // Over the top. Aimed with something in the way that the eyes see over, the weapon is lifted
+    // until its line clears the top (kCoverLift at most); crouched behind something only standing
+    // clears, the body stands while it aims (coverRise_). Higher still, the weapon comes up to high
+    // ready, muzzle up, and does not fire.
+    struct CoverAhead {
+        bool      wall = false, topKnown = false;
+        float     top = 0.0f, need = 0.0f, eyeOver = 0.0f, dist = 0.0f;  // m: top (world y), lift to clear it, eye line above it, face from the body's axis
+        glm::vec3 at{0.0f}, normal{0.0f};                                // where the line meets the face, and the face's normal (level)
+        // Aimed over as it is (lifted if need be); `margin` > 0 lets a little more through.
+        bool      Clears(float margin = 0.0f) const { return !wall || (topKnown && need <= kCoverLift + margin && eyeOver >= -0.02f - margin); }
+    };
+    // What the weapon held on the target meets, as if the eyes were `drop` lower: the line under it
+    // (the hands round the grips) as far as the weapon reaches, and the rounds' line beyond. `level`:
+    // the lines run level towards the target, not on the sight line; what is decided on them (aim
+    // over or not, stand or not) must not follow the crosshair grazing the top up and down.
+    CoverAhead  FindCover(const PropDef& def, float reach, float drop, bool level = false) const;
+    // The face in front of the weapon at the height of its lowest point `y` (world), below the aim
+    // (it is raised or lowered past it): none if there is none, or its top is out of the eyes' sight.
+    CoverAhead  FindFaceUnder(float y) const;
+    static constexpr float kCoverLift  = 0.16f;  // m the hold lifts a weapon at most
+    static constexpr float kCoverClear = 0.05f;  // m the line passes over a top
+    static constexpr float kFist       = 0.04f;  // m of closed hand under a grip
+    float       coverLift_ = 0.0f;
+    bool        coverRise_ = false;
+    float       eyeH_[2]   = {1.56f, 1.11f};  // eyes above the feet aiming, standing / crouched (measured as it goes)
+    // The face of what is aimed over this tick (valid: the eyes see over it), for the weapon's own
+    // clearance: the part of the weapon past it goes up over its top.
+    struct {
+        bool      valid = false;
+        glm::vec3 point{0.0f}, normal{0.0f};
+        float     top = 0.0f;
+    } coverFace_;
+    glm::vec3   prevPalmW_{0.0f}, prevTipW_{0.0f};  // the weapon as posed last tick (world), before the obstacle correction
+    bool        prevWeaponKnown_ = false;
     // The gun's own weight: how far it is left behind the body (character space, metres) and how
     // far round (radians) when the body sets off, stops or turns. `gunFree_`: how much of it the
     // hold lets through (none when aiming).

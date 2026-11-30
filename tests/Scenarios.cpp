@@ -56,6 +56,41 @@ void Gait(Simulation& sim, Report& r, float target, bool sprint, bool walk) {
     r.Info("play rate", sim.Player().Debug().playRate);
 }
 
+// The player's run button (GaitLatch, as the game reads the keys): W alone walks, W with Shift
+// sprints, Shift let go keeps a jog, a moment with nothing pressed and W again walks. A key
+// change that leaves two frames empty does not count as stopping.
+void RunButton(Simulation& sim, Report& r) {
+    sim.TeleportPlayerTo("track");
+    Settle(sim);
+    GaitLatch gait;
+    // t: 0-2.5 W, 2.5-5.5 W+Shift, 5.5-9 W (two empty frames at 7.5), 9-9.6 nothing, 9.6-12.5 W.
+    auto script = [&](float t) {
+        PlayerControls c;
+        const bool gap = t >= 7.5f && t < 7.5f + 2.0f * kDt;
+        if (!(t >= 9.0f && t < 9.6f) && !gap) c.move = {0.0f, 1.0f};
+        gait.Update(c, t >= 2.5f && t < 5.5f, kDt);
+        return c;
+    };
+    Stat walk, sprint, jog, jogAfterGap, walkAgain;
+    GaitLatch::Gear afterGap = GaitLatch::Gear::Walk;
+    Run(sim, 12.5f, script, nullptr, [&](float t) {
+        const float v = glm::length(Flatten(sim.Player().Velocity()));
+        if (t > 1.2f && t < 2.5f) walk.Add(v);
+        if (t > 4.0f && t < 5.5f) sprint.Add(v);
+        if (t > 6.8f && t < 7.5f) jog.Add(v);
+        if (t > 8.0f && t < 9.0f) jogAfterGap.Add(v);
+        if (t > 11.0f && t < 12.5f) walkAgain.Add(v);
+        if (t > 7.6f && t < 7.62f) afterGap = gait.gear;
+    });
+    const auto& T = sim.Player().tuning;
+    r.Near("W alone walks", walk.Mean(), T.walkSpeed, 0.15f, "m/s");
+    r.Near("Shift held sprints", sprint.Mean(), T.sprintSpeed, 0.3f, "m/s");
+    r.Near("Shift let go jogs", jog.Mean(), T.jogSpeed, 0.2f, "m/s");
+    r.True("a key change is not a stop", afterGap == GaitLatch::Gear::Jog);
+    r.Near("still jogging after it", jogAfterGap.Mean(), T.jogSpeed, 0.2f, "m/s");
+    r.Near("stopped and W again walks", walkAgain.Mean(), T.walkSpeed, 0.15f, "m/s");
+}
+
 // On foot from the gym, over the bridge, to the car park: the ground holds all the way.
 void BridgeToCars(Simulation& sim, Report& r) {
     sim.TeleportPlayerTo("bridge");
@@ -278,6 +313,7 @@ std::vector<Scenario> All() {
         {"walk", [](Simulation& s, Report& r) { Gait(s, r, s.Player().tuning.walkSpeed, false, true); }},
         {"jog", [](Simulation& s, Report& r) { Gait(s, r, s.Player().tuning.jogSpeed, false, false); }},
         {"sprint", [](Simulation& s, Report& r) { Gait(s, r, s.Player().tuning.sprintSpeed, true, false); }},
+        {"run_button", RunButton},
         {"start_stop", StartStop},
         {"bridge_to_cars", BridgeToCars},
         {"turn_180", Turn180},
@@ -305,6 +341,10 @@ std::vector<kit::Scenario> BlendScenarios();
 std::vector<kit::Scenario> VehicleScenarios();
 std::vector<kit::Scenario> PhysicalScenarios();
 std::vector<kit::Scenario> TraverseScenarios();
+std::vector<kit::Scenario> WeaponScenarios();
+std::vector<kit::Scenario> PlaceScenarios();
+std::vector<kit::Scenario> ItemScenarios();
+std::vector<kit::Scenario> LightScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -314,6 +354,10 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : VehicleScenarios()) all.push_back(sc);
     for (auto& sc : PhysicalScenarios()) all.push_back(sc);
     for (auto& sc : TraverseScenarios()) all.push_back(sc);
+    for (auto& sc : WeaponScenarios()) all.push_back(sc);
+    for (auto& sc : PlaceScenarios()) all.push_back(sc);
+    for (auto& sc : ItemScenarios()) all.push_back(sc);
+    for (auto& sc : LightScenarios()) all.push_back(sc);
     return all;
 }
 

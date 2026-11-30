@@ -125,8 +125,12 @@ int RunBalanceAudit(int argc, char** argv);
 int RunLoopCheck(int argc, char** argv);
 int RunTraversalCheck(int argc, char** argv);
 int RunExitTrace(int argc, char** argv);
+int RunPerfSweep(int argc, char** argv);
+int RunWeaponTools(int argc, char** argv);
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "weapons") == 0) return RunWeaponTools(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "perf") == 0) return RunPerfSweep(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "mannequin") == 0) return RunMannequin(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "balance") == 0) return RunBalanceAudit(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "loops") == 0) return RunLoopCheck(argc, argv);
@@ -143,6 +147,6 @@ int main(int argc, char** argv) {
         bool loop = !(argc > 4 && std::strcmp(argv[4], "noloop") == 0);
         return Inspect(argv[2], argc > 3 ? argv[3] : "", loop);
     }
-    std::puts("usage: loco_tests run [filter] | audit [filter] [-top N] [-ascii N] [-at s] [-npc] | clips [filter] [-v] [-pose slot s] | seat [model] [-seat N] | body [-joint name] [-stand s] | inspect <model> [animation file or folder] [noloop]");
+    std::puts("usage: loco_tests run [filter] | perf [marker filter] | audit [filter] [-top N] [-ascii N] [-at s] [-npc] | clips [filter] [-v] [-pose slot s] | seat [model] [-seat N] | body [-joint name] [-stand s] | inspect <model> [animation file or folder] [noloop]");
     return 0;
 }

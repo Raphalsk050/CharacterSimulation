@@ -1,0 +1,64 @@
+# Looks at fixed views of the level without anybody at the keyboard: for each view, the frame
+# time and what the picture measures (mean brightness, dark and burnt-out share), and a PNG.
+# The window opens on the second monitor (main.cpp does that for scripted runs).
+#   scripts\scene.ps1                      # every view
+#   scripts\scene.ps1 -Only apartment      # views whose name matches
+#   scripts\scene.ps1 -Out C:\dev\_build\gta-loco\cap\after -Scale 2
+param(
+    [string]$Only = "",
+    [string]$Out = "C:\dev\_build\gta-loco\cap\scenes",
+    [string]$Scale = "2",
+    [string]$Seconds = "4",
+    [string]$Config = "RelWithDebInfo",
+    [string]$BuildDir = "C:\dev\_build\gta-loco"
+)
+# name = marker ; eye x,y,z ; target x,y,z (metres from the marker's place: see the origins below)
+$apartment = @(-140.0, 30.0, 0.0)
+$yard      = @(-320.0, 0.0, -80.0)
+$gym       = @(0.0, 0.0, 0.0)
+$views = [ordered]@{
+    "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
+    "apartment_kitchen"  = @("apartment",   $apartment, @(4.3, 1.6, 4.5),    @(0.6, 1.0, 2.6))
+    "apartment_living"   = @("apartment",   $apartment, @(1.2, 1.6, 4.9),    @(6.6, 0.8, 5.0))
+    "apartment_dining"   = @("apartment",   $apartment, @(3.1, 1.6, 3.95),   @(5.4, 0.9, 1.2))
+    "apartment_hall"     = @("apartment",   $apartment, @(6.3, 1.6, 1.2),    @(6.3, 1.0, -3.6))
+    "apartment_window"   = @("apartment",   $apartment, @(5.9, 1.6, 0.9),    @(2.6, 1.1, 8.0))
+    "yard_pipe"          = @("night_yard",  $yard,      @(0.4, 1.2, -2.6),   @(0.0, 0.7, 6.0))
+    "yard_containers"    = @("night_yard_out", $yard,   @(2.5, 1.7, 13.6),   @(-8.0, 1.6, 26.0))
+    "yard_hangar"        = @("night_hangar", $yard,     @(-4.0, 1.7, 30.0),  @(1.0, 2.5, 44.0))
+}
+$exe = "$BuildDir\$Config\loco_lab.exe"
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
+New-Item -ItemType Directory -Force $Out | Out-Null
+$vars = "LOCO_UI", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_STATS", "LOCO_VSYNC"
+foreach ($name in $views.Keys) {
+    if ($Only -and $name -notmatch $Only) { continue }
+    $marker, $o, $eye, $at = $views[$name]
+    foreach ($v in $vars) { Set-Item "env:$v" "" }
+    $env:LOCO_UI = "0"
+    $env:LOCO_STATS = "1"
+    $env:LOCO_VSYNC = "0"   # the frame time is then what the frame costs, not the monitor's rate
+    if ($marker) { $env:LOCO_TELEPORT = $marker }
+    if ($eye[0] -ne 0 -or $eye[1] -ne 0 -or $eye[2] -ne 0) {
+        $env:LOCO_CAMERA = [string]::Format($inv, "look:{0},{1},{2},{3},{4},{5}", ($o[0] + $eye[0]), ($o[1] + $eye[1]), ($o[2] + $eye[2]), ($o[0] + $at[0]), ($o[1] + $at[1]), ($o[2] + $at[2]))
+    }
+    $dir = Join-Path $Out "_$name"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Get-ChildItem $dir -Filter *.png | Remove-Item -Force
+    $env:LOCO_CAPTURE = "$dir\"
+    $env:LOCO_CAPTURE_TIMES = [string]::Format($inv, "{0}", ([double]$Seconds - 0.5))
+    $env:LOCO_CAPTURE_SCALE = $Scale
+    $env:LOCO_QUIT_AT = $Seconds
+    Push-Location "$BuildDir\run"
+    try { $log = & $exe 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location }
+    $frames = ($log | Where-Object { $_ -match '^## frames=' } | Select-Object -Last 1)
+    $image  = ($log | Where-Object { $_ -match '^## image ' } | Select-Object -Last 1)
+    $png = Get-ChildItem $dir -Filter *.png | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($png) { Copy-Item $png.FullName (Join-Path $Out "$name.png") -Force }
+    $ms = if ($frames -match 'avg_ms=([\d\.]+).*p99_ms=([\d\.]+)') { "avg {0} ms, p99 {1} ms" -f $Matches[1], $Matches[2] } else { "no frame line" }
+    $im = if ($image -match 'luma_mean=([\d\.]+).*luma_std=([\d\.]+).*dark=([\d\.]+).*bright=([\d\.]+)') { "luma {0} +-{1}, dark {2}, burnt {3}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4] } else { "no image line" }
+    "{0,-20} {1} | {2}" -f $name, $ms, $im
+    # A shader that does not compile, a texture that does not load: said here, not left in the log.
+    $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
+}
+foreach ($v in $vars) { Set-Item "env:$v" "" }

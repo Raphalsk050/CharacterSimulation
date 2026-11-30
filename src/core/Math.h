@@ -63,6 +63,17 @@ inline float     YawOfQuat(const glm::quat& q) { return YawOf(Flatten(q * kFwd))
 // Frame-rate independent blend factor: fraction to move towards a target in dt.
 inline float Damp(float rate, float dt) { return 1.0f - std::exp(-rate * dt); }
 
+// A critically damped spring to `target` (angular frequency w, 1/s), stepped exactly: unlike Damp,
+// the velocity never jumps when the target does, so what follows it has no acceleration spike.
+template <typename T>
+inline void SpringTo(T& x, T& v, const T& target, float w, float dt) {
+    const float e = std::exp(-w * dt);
+    const T     d = x - target;
+    const T     j = (v + d * w) * dt;
+    x             = target + (d + j) * e;
+    v             = (v - j * w) * e;
+}
+
 // Shortest-arc quaternion helpers.
 inline glm::quat QuatAbs(const glm::quat& q) { return q.w < 0.0f ? -q : q; }
 inline glm::quat NLerp(const glm::quat& a, const glm::quat& b, float t) {

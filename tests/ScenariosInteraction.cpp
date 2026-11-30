@@ -101,11 +101,19 @@ void PickupKinds(Simulation& sim, Report& r) {
         r.Max((std::string(c.label) + ": distance hand to object").c_str(), worst, 0.22f, "m");
         // Drop it: it becomes a free body again and comes to rest on the ground.
         PlayerControls drop;
-        drop.drop = true;
+        drop.drop                 = true;
+        const float     paceBefore = glm::length(Flatten(p.Velocity()));
+        const glm::vec3 letGo      = sim.Physics().GetPose(sim.Props()[idx].body).pos;
         sim.Step(drop, kDt);
+        // Letting go does not stop the body (it goes on through what it dropped, the way its own
+        // physics body does) and the object does not get shoved off ahead of it.
+        r.Min((std::string(c.label) + ": pace kept through the drop").c_str(), glm::length(Flatten(p.Velocity())) / std::max(paceBefore, 0.1f), 0.8f, "x");
+        r.Max((std::string(c.label) + ": leaves the hand at the body's pace").c_str(), glm::length(Flatten(sim.Physics().LinearVelocity(sim.Props()[idx].body))), paceBefore + 0.8f, "m/s");
         Run(sim, 2.0f, nullptr);
         r.True((std::string(c.label) + ": released").c_str(), sim.Props()[idx].heldBy < 0 && p.ItemInHand(kRight) < 0);
         r.Max((std::string(c.label) + ": rests on the ground").c_str(), sim.Physics().GetPose(sim.Props()[idx].body).pos.y, 0.25f, "m");
+        r.Summary((std::string(c.label) + ": came to rest " + std::to_string(glm::length(Flatten(sim.Physics().GetPose(sim.Props()[idx].body).pos - letGo))).substr(0, 4) + " m from where it was let go at " +
+                   std::to_string(paceBefore).substr(0, 4) + " m/s").c_str());
     }
 }
 
@@ -139,7 +147,7 @@ void CarryCrate(Simulation& sim, Report& r) {
     r.Min("heave speed", maxSpeed, 3.0f, "m/s");
 }
 
-void Weapons(Simulation& sim, Report& r) {
+void WeaponsPickup(Simulation& sim, Report& r) {
     sim.TeleportPlayer({0.0f, 0.0f, 0.0f}, 0.0f);
     int        pistol = Give(sim, PropLibrary::Pistol());
     Character& p      = sim.Player();
@@ -407,7 +415,7 @@ std::vector<kit::Scenario> InteractionScenarios() {
         {"pickup_heights", PickupHeights},
         {"pickup_kinds", PickupKinds},
         {"carry_crate", CarryCrate},
-        {"weapons", Weapons},
+        {"weapons", WeaponsPickup},
         {"shoot_pistol_standing", [](Simulation& s, Report& r) { Shoot(s, r, WeaponKind::Pistol, 0); }},
         {"shoot_pistol_strafing", [](Simulation& s, Report& r) { Shoot(s, r, WeaponKind::Pistol, 1); }},
         {"shoot_pistol_crouched_with_can", [](Simulation& s, Report& r) { Shoot(s, r, WeaponKind::Pistol, 2); }},

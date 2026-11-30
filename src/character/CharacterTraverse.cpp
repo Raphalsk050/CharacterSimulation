@@ -81,11 +81,48 @@ void Character::BuildTraverseMoves() {
     }
 }
 
-bool Character::ProbeObstacle(ObstacleProbe& o) const {
-    PhysicsWorld&   pw   = host_->Physics();
-    const int       self = mover_.BodyId();
-    const glm::vec3 feet = mover_.Feet();
-    const glm::vec3 fwd  = Forward();
+bool Character::ProbeObstacle(ObstacleProbe& o) const { return ProbeAt(host_->Physics(), mover_.BodyId(), mover_.Feet(), Forward(), o); }
+
+// What a move would be over the obstacle the probe found (TraverseKind), or -1 and why not.
+int Character::Classify(const ObstacleProbe& o, const char** why) {
+    auto no = [&](const char* w) {
+        if (why) *why = w;
+        return -1;
+    };
+    if (o.height < 0.45f) return no("low enough to step or jump");
+    TraverseKind kind;
+    if (o.thin && o.height <= 1.3f) {
+        if (!o.landing || !o.roomOver) return no("nowhere to land behind");
+        kind = TraverseKind::Hurdle;
+    } else if (o.depth < 0.45f) {
+        return no("top too narrow to stand on");
+    } else if (o.height <= 1.55f) {
+        kind = TraverseKind::Mantle;
+    } else if (o.height <= 2.95f) {
+        kind = TraverseKind::Climb;
+    } else {
+        return no("too high");
+    }
+    if (kind != TraverseKind::Hurdle && !o.roomOnTop) return no("no room on top");
+    if (!o.headroom) return no("no headroom");
+    return static_cast<int>(kind);
+}
+
+int Character::ProbeEdge(PhysicsWorld& pw, const glm::vec3& feet, const glm::vec3& fwd, float* height, glm::vec3* face, std::string* why) {
+    ObstacleProbe o;
+    if (!ProbeAt(pw, -1, feet, fwd, o)) {
+        if (why) *why = o.why;
+        return -1;
+    }
+    if (height) *height = o.height;
+    if (face) *face = o.hit;
+    const char* w    = nullptr;
+    const int   kind = Classify(o, &w);
+    if (why && w) *why = w;
+    return kind;
+}
+
+bool Character::ProbeAt(PhysicsWorld& pw, int self, const glm::vec3& feet, const glm::vec3& fwd, ObstacleProbe& o) {
     RayHit          hit;
     // The face: the nearest wall straight ahead at shin, knee or hip height, facing us.
     float best    = 1e9f;
@@ -138,15 +175,19 @@ bool Character::ProbeObstacle(ObstacleProbe& o) const {
     o.height        = hit.point.y - feet.y;
     const float top = hit.point.y;
     // How far the top goes on behind the face, at its own height (a step up behind ends it too).
-    o.depth = 3.0f;
+    o.depth     = 3.0f;
+    float known = 0.12f;  // as far as it was seen to go on (the depth is where it was first seen not to)
     for (float z : {0.3f, 0.45f, 0.6f, 0.8f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f}) {
-        glm::vec3 b    = base + in * (o.dist + z) + kUp * (o.height + 0.4f);
+        // A centimetre past each mark: a top that ends right on one (a stair tread 30 cm deep)
+        // is seen to end there, not decided by which of the two boxes the ray happens to meet.
+        glm::vec3 b    = base + in * (o.dist + z + 0.01f) + kUp * (o.height + 0.4f);
         bool      same = !pw.Raycast(base + in * (o.dist + 0.12f) + kUp * (o.height + 0.4f), b, hit, kTraverseMask, self) &&
                     pw.Raycast(b, b - kUp * 0.55f, hit, kTraverseMask, self) && std::abs(hit.point.y - top) < 0.12f;
         if (!same) {
             o.depth = z;
             break;
         }
+        known = z;
     }
     // The back face, seen from behind: how thick the thing is where it ends.
     o.thick = o.depth;
@@ -165,8 +206,10 @@ bool Character::ProbeObstacle(ObstacleProbe& o) const {
         glm::vec3 p0 = base + in * (o.dist - 0.25f) + kUp * (o.height + 0.55f), p1 = base + in * (o.dist + o.thick + 1.0f) + kUp * (o.height + 0.55f);
         o.roomOver   = !pw.SweepSphere(p0, p1, 0.25f, hit, kTraverseMask, self);
     } else {
-        // Standing room on top, and the way over the edge at chest height.
-        glm::vec3 spot = base + in * (o.dist + 0.55f) + kUp * o.height;
+        // Standing room on top, and the way over the edge at chest height. On a short top (a step
+        // of a few tens of centimetres) where a body stands on it, not past it: against whatever
+        // ends it, a check reaching to there would decide by the last centimetre.
+        glm::vec3 spot = base + in * (o.dist + std::clamp(known - 0.28f, 0.2f, 0.55f)) + kUp * o.height;
         bool      room = !pw.SweepSphere(spot + kUp * 0.35f, spot + kUp * 1.6f, 0.27f, hit, kTraverseMask, self);
         glm::vec3 p0 = base + in * (o.dist - 0.25f) + kUp * (o.height + 0.75f), p1 = spot + kUp * 0.75f;
         o.roomOnTop  = room && !pw.SweepSphere(p0, p1, 0.25f, hit, kTraverseMask, self);
@@ -190,22 +233,10 @@ bool Character::TryTraverse(bool fromJump) {
         travWant_ = 0.0f;
         return refuse(o.why.c_str());
     }
-    if (o.height < 0.45f) return refuse("low enough to step or jump");
-    TraverseKind kind;
-    if (o.thin && o.height <= 1.3f) {
-        if (!o.landing || !o.roomOver) return refuse("nowhere to land behind");
-        kind = TraverseKind::Hurdle;
-    } else if (o.depth < 0.45f) {
-        return refuse("top too narrow to stand on");
-    } else if (o.height <= 1.55f) {
-        kind = TraverseKind::Mantle;
-    } else if (o.height <= 2.95f) {
-        kind = TraverseKind::Climb;
-    } else {
-        return refuse("too high");
-    }
-    if (kind != TraverseKind::Hurdle && !o.roomOnTop) return refuse("no room on top");
-    if (!o.headroom) return refuse("no headroom");
+    const char* why  = nullptr;
+    const int   kindI = Classify(o, &why);
+    if (kindI < 0) return refuse(why);
+    const TraverseKind kind = static_cast<TraverseKind>(kindI);
     const float speed = glm::length(Flatten(simVel_));
     // Met at an angle, or off to the side: square up to the face on the way in first.
     const float lateral = glm::length(o.lateral);
@@ -433,6 +464,16 @@ void Character::EndTraverse() {
     const float d  = 0.05f;
     RootSample  r0 = mv.clip->RootAt(std::max(t - d, 0.0f)), r1 = mv.clip->RootAt(std::min(t + d, mv.clip->duration));
     glm::vec3   v  = YawQuat(travYaw_) * (r1.pos - r0.pos) / (2.0f * d) * actionRate_;
+    // Up on a short top with nothing pushing on: the body stops on it, as anyone would, not carried
+    // off the far side by the stride the clip ends in. No faster than it can still stop in the room
+    // left before the end (the gait's own braking takes about a third of a second's worth of it).
+    const bool stopOnTop = mv.info.kind != TraverseKind::Hurdle && !moveHeld_ && travStatus_.depth < 3.0f;
+    if (stopOnTop) {
+        const float along = glm::dot(Flatten(feet - travStatus_.edge), -travStatus_.normal);
+        const float most  = std::max(travStatus_.depth - along - 0.3f, 0.0f) / 0.35f;
+        const float speed = glm::length(Flatten(v));
+        if (speed > most) v *= most / std::max(speed, 1e-4f);
+    }
     // Where the clip has the feet and which way they are going: the gait carries on from there.
     // (Started at whatever phase it was left in, a foot was flung ahead and drawn back.)
     {
@@ -456,7 +497,7 @@ void Character::EndTraverse() {
     matchGait_ = onTheMove;
     wasMoving_ = onTheMove && wasMoving_;
     followVel_ = simVel_;
-    followT_   = onTheMove ? 0.22f : 0.0f;
+    followT_   = onTheMove && !stopOnTop ? 0.22f : 0.0f;
     action_ = ActionKind::None;
     SetState(BodyState::Locomotion);
     TransitionNow(0.2f);

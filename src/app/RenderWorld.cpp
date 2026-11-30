@@ -3,13 +3,18 @@
 
 #include "app/RenderWorld.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <filesystem>
+#include <map>
 
 #include <gtx/matrix_decompose.hpp>
 
 #include <cstdlib>
 
 #include "app/MeshBuilder.h"
+#include "app/Surfaces.h"
+#include "world/WeaponBake.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
 #include "engine/Renderer.h"
@@ -19,7 +24,9 @@
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
+#include "engine/renderer/ColorGradingPass.h"
 #include "engine/renderer/IBLProcessor.h"
+#include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Material.h"
 #include "engine/renderer/VertexArray.h"
@@ -104,6 +111,33 @@ std::shared_ptr<se::TextureMaterial> RenderWorld::Material(const glm::vec3& colo
     return tm;
 }
 
+// A finish with maps drawn in code (app/Surfaces.h): its colour map in this colour, and the relief
+// and roughness maps every colour of the finish shares.
+std::shared_ptr<se::TextureMaterial> RenderWorld::Finish(Surface surface, const glm::vec3& color, const glm::vec3& emissive) {
+    Relief&        relief = relief_[static_cast<int>(surface)];
+    const uint64_t key    = (static_cast<uint64_t>(static_cast<int>(surface) + 1) << 56) | (static_cast<uint64_t>(Encode(color.r)) << 40) | (static_cast<uint64_t>(Encode(color.g)) << 32) |
+                            (static_cast<uint64_t>(Encode(color.b)) << 24);
+    auto           it     = textures_.find(key);
+    if (it == textures_.end() || !relief.normal) {
+        const SurfaceMaps maps = MakeSurface(surface, color, !relief.normal);
+        const uint32_t    n    = static_cast<uint32_t>(maps.size);
+        if (!relief.normal && !maps.normal.empty()) {
+            relief.normal = se::Texture::CreateFromMemory(maps.normal.data(), n, n, 4, "loco_relief");
+            relief.rough  = se::Texture::CreateFromMemory(maps.rough.data(), n, n, 4, "loco_roughness");
+        }
+        if (it == textures_.end()) it = textures_.emplace(key, se::Texture::CreateFromMemory(maps.albedo.data(), n, n, 4, "loco_finish")).first;
+    }
+    auto tm             = std::make_shared<se::TextureMaterial>();
+    tm->Albedo          = it->second;
+    tm->Normal          = relief.normal;
+    tm->Roughness       = relief.rough;
+    tm->BaseColor       = glm::vec4(color, 1.0f);
+    tm->MetallicFactor  = 0.0f;
+    tm->RoughnessFactor = 1.0f;  // the map holds the roughness itself
+    tm->EmissiveColor   = emissive;
+    return tm;
+}
+
 se::Entity RenderWorld::Spawn(const std::string& name, const std::shared_ptr<se::VertexArray>& mesh, const std::shared_ptr<se::TextureMaterial>& material,
                               bool castShadows) {
     se::Entity e                 = scene_->CreateEntity(name);
@@ -119,28 +153,64 @@ se::Entity RenderWorld::Spawn(const std::string& name, const std::shared_ptr<se:
     return e;
 }
 
+std::shared_ptr<se::TextureMaterial> RenderWorld::WeaponMaterial(WeaponMat mat) {
+    if (weaponMaterials_.empty()) {
+        struct Finish {
+            glm::vec3 color;
+            float     metallic, roughness;
+            glm::vec3 emissive;
+        };
+        const Finish finishes[] = {
+            {{0.055f, 0.058f, 0.062f}, 0.85f, 0.38f, {0, 0, 0}},  // Steel
+            {{0.035f, 0.036f, 0.038f}, 0.00f, 0.62f, {0, 0, 0}},  // Polymer
+            {{0.30f, 0.155f, 0.07f}, 0.00f, 0.50f, {0, 0, 0}},    // Wood
+            {{0.62f, 0.63f, 0.65f}, 0.95f, 0.25f, {0, 0, 0}},     // Bright
+            {{0.50f, 0.41f, 0.27f}, 0.00f, 0.70f, {0, 0, 0}},     // Tan
+            {{0.04f, 0.07f, 0.11f}, 0.30f, 0.05f, {0.0f, 0.012f, 0.03f}},  // Glass
+            {{0.80f, 0.58f, 0.24f}, 0.95f, 0.30f, {0, 0, 0}},     // Brass
+            {{0.025f, 0.025f, 0.025f}, 0.00f, 0.90f, {0, 0, 0}},  // Rubber
+            {{0.005f, 0.005f, 0.005f}, 0.00f, 1.00f, {0, 0, 0}},  // Bore
+            {{0.55f, 0.06f, 0.05f}, 0.00f, 0.45f, {0, 0, 0}},     // ShellRed
+        };
+        for (const Finish& f : finishes) weaponMaterials_.push_back(Material(f.color, f.metallic, f.roughness, 0.0f, 0.0f, f.emissive));
+    }
+    return weaponMaterials_[std::min(static_cast<size_t>(mat), weaponMaterials_.size() - 1)];
+}
+
+const std::vector<RenderWorld::WeaponMesh>& RenderWorld::WeaponMeshes(WeaponModel model) {
+    if (weaponMeshes_.empty()) weaponMeshes_.resize(static_cast<size_t>(WeaponModel::Count));
+    auto& out = weaponMeshes_[static_cast<size_t>(model)];
+    if (!out.empty()) return out;
+    // The Blender bake when it was made from these shapes; else the shapes as they are, no holes.
+    const WeaponBake bake = WeaponBakes::Load(model);
+    if (bake.status == WeaponBake::Fresh) {
+        for (const WeaponBakeChunk& c : bake.chunks) {
+            MeshBuilder mb;
+            mb.Append(c.vertices.data(), c.vertices.size() / 6, c.indices.data(), c.indices.size());
+            if (!mb.Empty()) out.push_back({c.piece, c.mat, mb.Build()});
+        }
+        SE_LOG_INFO("[weapons] {}: Blender bake, {} triangles", Weapons::Id(model), bake.Triangles());
+        return out;
+    }
+    SE_LOG_WARN("[weapons] {}: bake {} ({}), drawing the code mesh; run scripts\\bake-weapons.ps1", Weapons::Id(model), WeaponBakes::StatusName(bake.status), WeaponBakes::Path(model));
+    const WeaponLook& look = Weapons::Look(model);
+    for (int piece = 0; piece < static_cast<int>(WeaponPiece::Count); ++piece) {
+        for (int mat = 0; mat < static_cast<int>(WeaponMat::Count); ++mat) {
+            MeshBuilder mb;
+            for (const WeaponShape& s : look.shapes) {
+                if (s.cut || static_cast<int>(s.piece) != piece || static_cast<int>(s.mat) != mat) continue;
+                if (s.kind == WeaponShape::Block) mb.Extrude(s.outline, s.x, s.halfWidth, s.chamfer);
+                else mb.TubeZ(s.axis.x, s.axis.y, s.z0, s.z1, s.r0, s.r1, s.segments, s.chamfer);
+            }
+            if (!mb.Empty()) out.push_back({static_cast<WeaponPiece>(piece), static_cast<WeaponMat>(mat), mb.Build()});
+        }
+    }
+    return out;
+}
+
 std::shared_ptr<se::VertexArray> RenderWorld::PropMesh(const PropDef& def) {
     MeshBuilder mb;
-    for (const WeaponPart& part : PropLibrary::Parts(def.weapon.kind)) {
-        const size_t from = mb.VertexCount();
-        mb.Box({0.0f, 0.0f, 0.0f}, part.half);
-        mb.Transform({part.centre, glm::angleAxis(Radians(part.tiltDeg), glm::vec3(1, 0, 0))}, from);
-    }
-    if (def.weapon.kind == WeaponKind::Pistol) {
-        mb.Box({0.0f, -0.009f, -0.0065f}, {0.004f, 0.0015f, 0.0205f});          // trigger guard, back to the grip
-        mb.Box({0.0f, -0.004f, 0.013f}, {0.004f, 0.006f, 0.0015f});
-        mb.Box({0.0f, -0.004f, -0.006f}, {0.002f, 0.005f, 0.0015f});            // trigger
-        mb.Box({0.0f, 0.068f, -0.085f}, {0.004f, 0.004f, 0.006f});              // rear sight
-        mb.Box({0.0f, 0.068f, 0.085f}, {0.002f, 0.004f, 0.004f});               // front sight
-    } else if (def.weapon.kind == WeaponKind::Rifle) {
-        const size_t from = mb.VertexCount();
-        mb.Cylinder({0.0f, 0.0f, 0.0f}, 0.010f, 0.085f, 12);                    // barrel
-        mb.Transform({{0.0f, 0.022f, 0.34f}, glm::angleAxis(Radians(90.0f), glm::vec3(1, 0, 0))}, from);
-        mb.Box({0.0f, -0.040f, -0.086f}, {0.004f, 0.002f, 0.026f});             // trigger guard, back to the grip
-        mb.Box({0.0f, -0.027f, -0.060f}, {0.004f, 0.015f, 0.002f});
-        mb.Box({0.0f, -0.027f, -0.086f}, {0.0025f, 0.012f, 0.0015f});           // trigger
-        mb.Box({0.0f, 0.066f, -0.06f}, {0.008f, 0.012f, 0.05f});                // sight rail
-    } else if (def.name == "ram") {
+    if (def.name == "ram") {
         // The test ram: an arrow along +Z (the way it flies), as long as its box.
         const float len = def.shape.half.z, rad = def.shape.half.x;
         mb.Cylinder({0.0f, -0.3f * len, 0.0f}, rad * 0.6f, 0.7f * len, 20);
@@ -162,12 +232,36 @@ std::shared_ptr<se::VertexArray> RenderWorld::PropMesh(const PropDef& def) {
 }
 
 void RenderWorld::BuildLevel(Simulation& sim) {
-    int i = 0;
+    // Boxes of one look (colour, surface, glow, shadow) are drawn as one mesh: the interiors are
+    // made of many small parts (slats, ribs, shelves), and one draw call each made the frame slow.
+    struct Group {
+        MeshBuilder mesh;
+        LevelBox    look;
+        bool        shadows = true;
+    };
+    std::map<std::string, Group> groups;
     for (const auto& box : sim.GetLevel().boxes) {
-        MeshBuilder mb;
-        mb.Box(glm::vec3(0.0f), box.half, 0.5f);
-        mb.Transform({box.center, box.rot});
-        float line = 0.0f, checker = 0.0f, metallic = 0.0f, roughness = 0.75f;
+        if (!box.visible) continue;  // glass and other colliders that are not drawn
+        const bool shadows = (box.collide || box.shade) && !box.walkway && glm::length(box.glow) <= 0.0f;
+        char       key[160];
+        std::snprintf(key, sizeof key, "%d|%d|%d|%.3f,%.3f,%.3f|%.3f,%.3f,%.3f", static_cast<int>(box.surface), box.walkway ? 1 : 0, shadows ? 1 : 0, box.color.r, box.color.g,
+                      box.color.b, box.glow.r, box.glow.g, box.glow.b);
+        Group& g = groups[key];
+        g.look    = box;
+        g.shadows = shadows;
+        const size_t from = g.mesh.VertexCount();
+        const float uv = SurfaceUvPerMetre(box.surface);  // the pattern keeps its real size whatever the box's
+        switch (box.shape) {
+            case BoxShape::Cylinder: g.mesh.Cylinder(glm::vec3(0.0f), box.half.x, box.half.y, box.half.x > 0.2f ? 40 : 24, box.surface >= Surface::Stone ? uv : 0.0f); break;
+            case BoxShape::Sphere: g.mesh.Sphere(glm::vec3(0.0f), box.half.x, 28, 16); break;
+            default: g.mesh.Box(glm::vec3(0.0f), box.half, uv, box.bevel); break;
+        }
+        g.mesh.Transform({box.center, box.rot}, from);
+    }
+    int i = 0;
+    for (auto& [key, g] : groups) {
+        const LevelBox& box  = g.look;
+        float           line = 0.0f, checker = 0.0f, metallic = 0.0f, roughness = 0.75f;
         switch (box.surface) {
             case Surface::Floor: line = 0.22f, checker = 0.07f, roughness = 0.82f; break;
             case Surface::Concrete: line = 0.14f, checker = 0.04f, roughness = 0.78f; break;
@@ -175,9 +269,12 @@ void RenderWorld::BuildLevel(Simulation& sim) {
             case Surface::Metal: metallic = 0.85f, roughness = 0.38f; break;
             case Surface::Wood: line = 0.10f, roughness = 0.65f; break;
             case Surface::Rubber: roughness = 0.9f; break;
+            case Surface::Water: roughness = 0.08f; break;
+            default: break;  // the finishes with maps of their own (Finish, below)
         }
         glm::vec3  color = box.walkway ? glm::vec3(0.1f, 0.8f, 0.9f) : box.color;
-        se::Entity e     = Spawn("level_" + std::to_string(i++), mb.Build(), Material(color, metallic, roughness, line, checker), box.collide && !box.walkway);
+        auto       look  = box.surface >= Surface::Stone && !box.walkway ? Finish(box.surface, color, box.glow) : Material(color, metallic, roughness, line, checker, box.glow);
+        se::Entity e     = Spawn("level_" + std::to_string(i++), g.mesh.Build(), look, g.shadows);
         if (box.walkway) {
             e.GetComponent<se::MeshRenderComponent>().IsVisible = settings.showWalkways;
             walkwayEntities_.push_back(e);
@@ -185,6 +282,20 @@ void RenderWorld::BuildLevel(Simulation& sim) {
             levelEntities_.push_back(e);
         }
     }
+    // Fixtures: each moving part its own mesh, placed every frame.
+    fixtureEntities_.clear();
+    for (const LevelFixture& fx : sim.GetLevel().fixtures) {
+        std::vector<se::Entity> parts;
+        for (const FixturePart& part : fx.parts) {
+            MeshBuilder mesh;
+            mesh.Box(glm::vec3(0.0f), part.half, SurfaceUvPerMetre(part.surface), part.bevel);
+            auto look = part.surface >= Surface::Stone ? Finish(part.surface, part.color, part.glow)
+                                                       : Material(part.color, part.surface == Surface::Metal ? 0.85f : 0.0f, part.surface == Surface::Metal ? 0.38f : 0.55f, 0.0f, 0.0f, part.glow);
+            parts.push_back(Spawn("fixture_" + fx.name + "_" + std::to_string(parts.size()), mesh.Build(), look, glm::length(part.glow) <= 0.0f));
+        }
+        fixtureEntities_.push_back(parts);
+    }
+    SE_LOG_INFO("[loco] level: {} boxes drawn as {} meshes", sim.GetLevel().boxes.size(), groups.size());
 }
 
 void RenderWorld::SetupLighting() {
@@ -205,6 +316,7 @@ void RenderWorld::SetupLighting() {
         SE_LOG_WARN("[loco] sky HDR not found at '{}': using the default ambient", kSkyHdr);
     }
     ibl.Intensity = settings.iblIntensity;
+    dayIbl_       = std::make_shared<se::IBLData>(ibl);
     renderer.SetEnvironmentLighting(ibl);
     renderer.SetCSMEnabled(true);
     renderer.SetCSMSplitLambda(0.88f);
@@ -229,8 +341,35 @@ void RenderWorld::ApplySettings() {
     if (!lightingReady_) return;
     auto& renderer = se::Application::Get().GetRenderer().GetSceneRenderer();
     renderer.SetPostProcessEnabled(settings.postProcess);
-    renderer.SetExposure(settings.exposure);
+    renderer.SetExposure(zoneExposure_ > 0.0f ? zoneExposure_ : night_ ? settings.nightExposure : settings.exposure);
     renderer.SetSSGIEnabled(settings.ssgi);
+    if (dayIbl_) {
+        // The shaders also add light from the sky's first SH term and colour that the intensity
+        // does not scale (a fill for deep shadows, a rim): at night those go down with it.
+        se::IBLData ibl = *dayIbl_;
+        ibl.Intensity   = settings.iblIntensity * zoneAmbient_;
+        // Only light that is there: none of the shaders' fills (a floor under the ambient, an
+        // all-round ambient, a rim light), and a shadow is a shadow.
+        ibl.AmbientFloorCut = settings.fills ? 0.0f : 1.0f;
+        ibl.SkyOpen         = zoneOpenSky_ ? 1.0f : 0.0f;
+        if (night_) {
+            const float k = settings.nightIbl / std::max(settings.iblIntensity, 1e-3f);
+            for (auto& sh : ibl.SphericalHarmonics) sh *= k;
+            ibl.SkyColor *= k;
+            ibl.GroundColor *= k;
+            ibl.Intensity       = settings.nightIbl;
+            ibl.SkyIntensity    = settings.nightSky;
+            ibl.AmbientFloorCut = 1.0f;
+        }
+        renderer.SetEnvironmentLighting(ibl);
+    }
+    renderer.SetShadowStrength(settings.shadowStrength);
+    if (auto* post = renderer.GetPostProcessPipeline()) {
+        if (auto* grade = post->GetPass<se::ColorGradingPass>()) {
+            grade->NightVision()     = nightVision_ ? 1.0f : 0.0f;
+            grade->NightVisionGain() = settings.nightVisionGain;
+        }
+    }
     // Diagnosis switches for unattended captures. LOCO_RENDER_DEBUG: 1 AO, 2 normals, 3 roughness,
     // 4 metallic. LOCO_CSM / LOCO_SSGI / LOCO_POST: 0 or 1.
     auto env = [](const char* name) -> int {
@@ -249,12 +388,45 @@ void RenderWorld::ApplySettings() {
     t.SetPosition({12.0f, 30.0f, 10.0f});
     t.SetRotation(settings.sunAngles);
     auto& light       = sun_.GetComponent<se::DirectionalLightComponent>();
-    light.Color       = settings.sunColor;
-    light.Intensity   = settings.sunIntensity;
+    light.Color       = night_ ? settings.moonColor : settings.sunColor;
+    light.Intensity   = night_ ? settings.moonIntensity : settings.sunIntensity;
     light.CastShadows = settings.shadows;
     for (auto& e : walkwayEntities_) {
         if (e.IsValid()) e.GetComponent<se::MeshRenderComponent>().IsVisible = settings.showWalkways;
     }
+}
+
+void RenderWorld::BakeLight(Simulation& sim) {
+    const Level& level = sim.GetLevel();
+    probes_.assign(level.zones.size(), ProbeVolume{});
+    char*  off = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&off, &len, "LOCO_BAKE") == 0 && off) {  // LOCO_BAKE=0: no baked light (to compare with and without)
+        const bool skip = off[0] == '0';
+        std::free(off);
+        if (skip) return;
+    }
+    // The way to the sun, as the engine takes it from the light's transform.
+    const glm::vec3 toSun = sun_.GetComponent<se::TransformComponent>().GetForward();
+    for (size_t i = 0; i < level.zones.size(); ++i) {
+        const LevelZone& z = level.zones[i];
+        if (z.probeSpacing.x <= 0.0f || z.probeSpacing.y <= 0.0f || z.probeSpacing.z <= 0.0f) continue;
+        BakeSun sun;
+        sun.toSun     = toSun;
+        sun.color     = z.night ? settings.moonColor : settings.sunColor;
+        sun.intensity = z.night ? settings.moonIntensity : settings.sunIntensity;
+        BakeSky sky;  // the colours the skybox draws for an open sky (se::IBLData's own)
+        sky.scale = z.skyLight;
+        BakeOptions options;
+        options.spacing = z.probeSpacing;
+        options.rays    = z.probeSpacing.x > 1.0f ? 64 : 128;
+        probes_[i]      = BakeProbes(level, z.probeMin, z.probeMax, sun, sky, options);
+        const ProbeVolume& v = probes_[i];
+        SE_LOG_INFO("[loco] light probes '{}': {} x {} x {}, {} in the open, {} buried, {}k rays in {:.3f} s", z.name, v.nx, v.ny, v.nz, v.open, v.buried, v.rays / 1000, v.seconds);
+        std::printf("## bake %s: %dx%dx%d probes, %d open, %d buried, %zuk rays, %.3f s, sky ref %.3f\n", z.name.c_str(), v.nx, v.ny, v.nz, v.open, v.buried, v.rays / 1000, v.seconds,
+                    v.skyRef);
+    }
+    std::fflush(stdout);
 }
 
 bool RenderWorld::Init(se::Scene& scene, Simulation& sim) {
@@ -262,28 +434,42 @@ bool RenderWorld::Init(se::Scene& scene, Simulation& sim) {
     material_ = se::MaterialManager::GetDefaultMaterial();
     BuildLevel(sim);
     SetupLighting();
+    BakeLight(sim);
     Rebuild(sim);
     return true;
 }
 
-void RenderWorld::Rebuild(Simulation& sim) {
-    for (auto& e : propEntities_) {
-        if (e.IsValid()) scene_->DestroyEntity(e);
+void RenderWorld::RebuildProps(Simulation& sim) {
+    for (auto& v : props_) {
+        for (auto& piece : v.pieces) {
+            if (piece.entity.IsValid()) scene_->DestroyEntity(piece.entity);
+        }
     }
-    propEntities_.clear();
+    props_.clear();
+    std::unordered_map<std::string, std::shared_ptr<se::VertexArray>> meshes;
+    int i = 0;
+    for (const auto& p : sim.Props()) {
+        PropVisual      v;
+        v.name                 = p.def.name;
+        const std::string name = "prop_" + p.def.name + "_" + std::to_string(i++);
+        if (p.def.carry == CarryKind::Weapon && p.def.weapon.model != WeaponModel::None) {
+            for (const WeaponMesh& wm : WeaponMeshes(p.def.weapon.model)) v.pieces.push_back({Spawn(name, wm.mesh, WeaponMaterial(wm.mat)), wm.piece});
+        } else {
+            auto& mesh = meshes[p.def.name];
+            if (!mesh) mesh = PropMesh(p.def);
+            bool grid = p.def.carry == CarryKind::None || p.def.carry == CarryKind::TwoHand;
+            v.pieces.push_back({Spawn(name, mesh, Material(p.def.color, p.def.metallic, p.def.roughness, grid ? 0.25f : 0.0f)), WeaponPiece::Body});
+        }
+        props_.push_back(std::move(v));
+    }
+}
+
+void RenderWorld::Rebuild(Simulation& sim) {
     for (auto& c : characters_) {
         if (c.entity.IsValid()) scene_->DestroyEntity(c.entity);
     }
     characters_.clear();
-
-    std::unordered_map<std::string, std::shared_ptr<se::VertexArray>> meshes;
-    int i = 0;
-    for (const auto& p : sim.Props()) {
-        auto& mesh = meshes[p.def.name];
-        if (!mesh) mesh = PropMesh(p.def);
-        bool grid = p.def.carry == CarryKind::None || p.def.carry == CarryKind::TwoHand;
-        propEntities_.push_back(Spawn("prop_" + p.def.name + "_" + std::to_string(i++), mesh, Material(p.def.color, p.def.metallic, p.def.roughness, grid ? 0.25f : 0.0f)));
-    }
+    RebuildProps(sim);
 
     const std::string stem = std::filesystem::path(sim.ModelPath()).stem().string();
     for (size_t c = 0; c < sim.Characters().size(); ++c) {
@@ -354,7 +540,10 @@ void RenderWorld::SyncArrow() {
 void RenderWorld::Shutdown() {
     arrow_ = se::Entity{};
     characters_.clear();
-    propEntities_.clear();
+    props_.clear();
+    debris_.clear();
+    weaponMeshes_.clear();
+    weaponMaterials_.clear();
     levelEntities_.clear();
     walkwayEntities_.clear();
     textures_.clear();
@@ -432,9 +621,150 @@ void RenderWorld::BuildCars(Simulation& sim) {
     }
 }
 
+void RenderWorld::SyncDebris(Simulation& sim) {
+    const auto& list = sim.DebrisList();
+    // Gone from the simulation: gone from the scene.
+    for (size_t i = 0; i < debris_.size();) {
+        bool alive = false;
+        for (const auto& d : list) alive = alive || d.serial == debris_[i].serial;
+        if (alive) {
+            ++i;
+            continue;
+        }
+        for (auto& e : debris_[i].entities) {
+            if (e.IsValid()) scene_->DestroyEntity(e);
+        }
+        debris_.erase(debris_.begin() + static_cast<long>(i));
+    }
+    auto& phys = sim.Physics();
+    for (const auto& d : list) {
+        DebrisVisual* v = nullptr;
+        for (auto& dv : debris_) v = dv.serial == d.serial ? &dv : v;
+        if (!v) {
+            debris_.push_back({d.serial, {}});
+            v = &debris_.back();
+            if (d.casing) {
+                // A case along +z: brass, or a shell's red hull on a brass head.
+                const bool shell = Weapons::Look(d.model).shell;
+                const auto len   = d.half.z, r = d.half.x;
+                MeshBuilder brass, hull;
+                if (shell) {
+                    brass.TubeZ(0.0f, 0.0f, -len, -len + 0.012f, r, r, 14, 0.0008f);
+                    hull.TubeZ(0.0f, 0.0f, -len + 0.012f, len, r * 0.97f, r * 0.97f, 14, 0.0008f);
+                    v->entities.push_back(Spawn("shell_hull", hull.Build(), WeaponMaterial(WeaponMat::ShellRed), false));
+                } else {
+                    brass.TubeZ(0.0f, 0.0f, -len, len, r, r * 0.92f, 12, 0.0006f);
+                }
+                v->entities.push_back(Spawn("case", brass.Build(), WeaponMaterial(WeaponMat::Brass), false));
+            } else {
+                for (const WeaponMesh& wm : WeaponMeshes(d.model)) {
+                    if (wm.piece == WeaponPiece::Magazine) v->entities.push_back(Spawn("dropped_magazine", wm.mesh, WeaponMaterial(wm.mat)));
+                }
+            }
+        }
+        // The body is the magazine's box; the meshes are in the weapon's frame.
+        const Xform body = phys.GetPose(d.body);
+        const Xform pose = d.casing ? body : body * d.meshInBody;
+        for (auto& e : v->entities) SetWorld(e, pose.ToMat4());
+    }
+}
+
+void RenderWorld::SyncLights(Simulation& sim) {
+    // Day or night by where the player stands; night vision comes on with the night and goes with it.
+    const LevelZone* zone  = sim.GetLevel().ZoneAt(sim.Player().Position());
+    const bool       night = zone && zone->night;
+    if (night != night_ || !nightKnown_) {
+        if (nightKnown_ || night) nightVision_ = night;
+        night_      = night;
+        nightKnown_ = true;
+    }
+    int zoneIndex = -1;
+    for (size_t i = 0; i < sim.GetLevel().zones.size(); ++i) {
+        if (&sim.GetLevel().zones[i] == zone) zoneIndex = static_cast<int>(i);
+    }
+    zoneOpenSky_  = zone && zone->openSky;
+    zoneAmbient_  = zone ? zone->ambient : 1.0f;
+    zoneExposure_ = zone ? zone->exposure : 0.0f;
+    zoneHaze_     = zone ? zone->haze : 0.0f;
+    if (zoneIndex != probeZone_) {
+        probeZone_ = zoneIndex;
+        auto& sceneRenderer = se::Application::Get().GetRenderer().GetSceneRenderer();
+        if (zoneIndex >= 0 && static_cast<size_t>(zoneIndex) < probes_.size() && !probes_[static_cast<size_t>(zoneIndex)].Empty()) {
+            const ProbeVolume&                  v = probes_[static_cast<size_t>(zoneIndex)];
+            se::SceneRenderer::LightProbeVolume out;
+            out.Min    = v.min;
+            out.Max    = v.max;
+            out.CountX = v.nx, out.CountY = v.ny, out.CountZ = v.nz;
+            out.NormalOffset = 0.3f;
+            out.SkyRef       = v.skyRef;
+            out.Red = v.r, out.Green = v.g, out.Blue = v.b;
+            sceneRenderer.SetLightProbes(out);
+        } else {
+            sceneRenderer.ClearLightProbes();
+        }
+    }
+    if (const int look = (zoneIndex + 1) * 4 + (night_ ? 2 : 0) + (nightVision_ ? 1 : 0); look != appliedLook_) {
+        appliedLook_ = look;
+        ApplySettings();
+    }
+
+    // The lamps nearest the camera (the shaders take 32), the goggles' infrared lamp first.
+    auto& renderer = se::Application::Get().GetRenderer().GetSceneRenderer();
+    std::vector<se::SceneRenderer::PointLightData> lights;
+    if (nightVision_ && settings.irLamp > 0.0f) {
+        se::SceneRenderer::PointLightData ir;
+        ir.Position  = sim.Player().Position() + glm::vec3(0.0f, 1.75f, 0.0f);
+        ir.Range     = 12.0f;
+        ir.Color     = glm::vec3(1.0f);
+        ir.Intensity = settings.irLamp;
+        lights.push_back(ir);
+    }
+    const glm::vec3                                    eye = sim.Camera().Position();
+    std::vector<std::pair<float, const LevelLight*>>   nearby;
+    for (const auto& l : sim.GetLevel().lights) {
+        const float d = glm::length(l.pos - eye) - l.range;
+        if (d < 40.0f) nearby.emplace_back(d, &l);
+    }
+    std::sort(nearby.begin(), nearby.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [d, l] : nearby) {
+        if (static_cast<int>(lights.size()) >= se::SceneRenderer::kMaxPointLights) break;
+        se::SceneRenderer::PointLightData p;
+        p.Position  = l->pos;
+        p.Range     = l->range;
+        p.Color     = l->color;
+        p.Intensity = l->intensity;
+        if (l->cone > 0.0f) {
+            p.Direction = l->dir;
+            p.ConeCos   = std::cos(Radians(l->cone));
+        }
+        p.Volumetric = l->haze;
+        lights.push_back(p);
+    }
+    renderer.SetPointLights(lights);
+    lampsLit_ = static_cast<int>(lights.size());
+    // Night vision, every frame: the post-process passes do not exist yet when the first frame's
+    // settings are applied.
+    if (auto* post = renderer.GetPostProcessPipeline()) {
+        if (auto* grade = post->GetPass<se::ColorGradingPass>()) {
+            grade->NightVision()     = nightVision_ ? 1.0f : 0.0f;
+            grade->NightVisionGain() = settings.nightVisionGain;
+        }
+    }
+    // The air of the place: what it scatters of the sun and the lamps (mist round a street lamp).
+    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, night_ ? glm::vec3(0.002f, 0.003f, 0.005f) : glm::vec3(0.35f, 0.42f, 0.55f));
+}
+
 void RenderWorld::Sync(Simulation& sim) {
     SyncArrow();
-    if (propEntities_.size() != sim.Props().size() || characters_.size() != sim.Characters().size()) Rebuild(sim);
+    SyncLights(sim);
+    for (size_t f = 0; f < fixtureEntities_.size() && f < sim.Fixtures().size(); ++f) {
+        for (size_t p = 0; p < fixtureEntities_[f].size(); ++p) SetWorld(fixtureEntities_[f][p], sim.FixturePartPose(static_cast<int>(f), static_cast<int>(p)).ToMat4());
+    }
+    if (characters_.size() != sim.Characters().size()) Rebuild(sim);
+    bool propsChanged = props_.size() != sim.Props().size();
+    for (size_t i = 0; i < props_.size() && !propsChanged; ++i) propsChanged = props_[i].name != sim.Props()[i].def.name;
+    if (propsChanged) RebuildProps(sim);
+    SyncDebris(sim);
     bool carsChanged = cars_.size() != sim.Cars().size();
     for (size_t i = 0; i < cars_.size() && !carsChanged; ++i) carsChanged = cars_[i].model != sim.Cars()[i]->model.get();
     if (carsChanged) BuildCars(sim);
@@ -447,7 +777,30 @@ void RenderWorld::Sync(Simulation& sim) {
         }
     }
     auto& phys = sim.Physics();
-    for (size_t i = 0; i < propEntities_.size() && i < sim.Props().size(); ++i) SetWorld(propEntities_[i], phys.GetPose(sim.Props()[i].body).ToMat4());
+    for (size_t i = 0; i < props_.size() && i < sim.Props().size(); ++i) {
+        const Prop&      p    = sim.Props()[i];
+        const glm::mat4  base = phys.GetPose(p.body).ToMat4();
+        const WeaponLook* look = p.def.carry == CarryKind::Weapon && p.def.weapon.model != WeaponModel::None ? &Weapons::Look(p.def.weapon.model) : nullptr;
+        for (auto& piece : props_[i].pieces) {
+            glm::mat4 m       = base;
+            bool      visible = true;
+            if (look) {
+                const WeaponAnim& a = p.anim;
+                switch (piece.piece) {
+                    case WeaponPiece::Slide: m = base * glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, -look->slideTravel * a.slide}); break;
+                    case WeaponPiece::Charger: m = base * glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, -look->chargerTravel * a.charger}); break;
+                    case WeaponPiece::Trigger: m = base * glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, -0.0035f * a.trigger}); break;
+                    case WeaponPiece::Magazine:
+                        if (a.magInHand) m = a.magWorld.ToMat4();
+                        else visible = a.magInWeapon;
+                        break;
+                    default: break;
+                }
+            }
+            SetWorld(piece.entity, m);
+            if (piece.entity.IsValid()) piece.entity.GetComponent<se::MeshRenderComponent>().IsVisible = visible;
+        }
+    }
 
     se::anim::Pose enginePose;
     for (size_t i = 0; i < characters_.size(); ++i) {

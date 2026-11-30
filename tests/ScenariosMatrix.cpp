@@ -66,6 +66,11 @@ void HoldChecks(Report& r, const Recorder& rec, Loadout l, bool aiming) {
         // The stock in the pocket of the shoulder (the joint lies a few cm inside it), and the
         // eye behind the sights, not looking over them.
         if (Kind(l) == WeaponKind::Rifle && aiming && !rec.stockGap.Empty()) r.Max("stock to shoulder p95", rec.stockGap.Pct(0.95f), 0.14f, "m");
+        // The butt plate on the skin of the shoulder: not standing off it, not sunk into it.
+        if (Kind(l) == WeaponKind::Rifle && aiming && !rec.plateGap.Empty()) {
+            r.Max("butt plate off the shoulder p95", rec.plateGap.Pct(0.95f), 0.012f, "m");
+            r.Max("butt plate into the shoulder p95", rec.plateIn.Pct(0.95f), 0.025f, "m");
+        }
         if (aiming && !rec.eyeOffSight.Empty()) r.Max("eye off the sight line p95", rec.eyeOffSight.Pct(0.95f), 0.06f, "m");
     }
     if (HasCan(l)) r.Max("can to hand max", rec.itemGap.Max(), 0.14f, "m");
@@ -775,7 +780,7 @@ void AimAccuracy(Simulation& sim, Report& r) {
                     return c;
                 }, &rec);
                 // One shot: where does it land relative to the crosshair point?
-                float     impactMiss = -1.0f;
+                float     impactMiss = -1.0f, blockedAt = -1.0f;
                 glm::vec3 aimPoint   = sim.AimPoint();
                 Run(sim, 0.4f, [&](float t) {
                     PlayerControls c;
@@ -787,8 +792,17 @@ void AimAccuracy(Simulation& sim, Report& r) {
                     for (const auto& e : sim.Events()) {
                         if (e.type != SimEvent::Shot || impactMiss >= 0.0f) continue;
                         // Where the bullet ended up, as the player sees it: the angle off the
-                        // centre of the screen.
-                        glm::vec3 seen = SafeNormalize(e.b - sim.Camera().Position(), sim.Camera().Forward());
+                        // centre of the screen. One stopped well short of the crosshair's point
+                        // (the spread dipped it into a low wall the camera sees over: the muzzle
+                        // is under the eye) is judged where it would have landed at the aimed
+                        // distance; this is about the aim, the cover is reported apart.
+                        glm::vec3   end = e.b;
+                        const float aimDist = glm::distance(aimPoint, e.a), went = glm::distance(e.b, e.a);
+                        if (went < aimDist - 1.5f) {
+                            end       = e.a + SafeNormalize(e.b - e.a, sim.Camera().Forward()) * aimDist;
+                            blockedAt = went;
+                        }
+                        glm::vec3 seen = SafeNormalize(end - sim.Camera().Position(), sim.Camera().Forward());
                         impactMiss     = Degrees(std::acos(std::clamp(glm::dot(seen, sim.Camera().Forward()), -1.0f, 1.0f)));
                     }
                 });
@@ -809,8 +823,8 @@ void AimAccuracy(Simulation& sim, Report& r) {
                 if (!rec.roll.Empty()) r.Max("sights roll p95", rec.roll.Pct(0.95f), 16.0f, "deg");
                 r.True("no NaN", rec.nanFrames + turn.nanFrames == 0);
                 char line[160];
-                std::snprintf(line, sizeof(line), "barrel %.2fdeg  aim95 %.2fdeg  bullet %.2fdeg (target %.0fm)  roll %.0fdeg", barrelDeg, rec.aimError.Pct(0.95f), impactMiss, dist,
-                              rec.roll.Pct(0.95f));
+                std::snprintf(line, sizeof(line), "barrel %.2fdeg  aim95 %.2fdeg  bullet %.2fdeg (target %.0fm)  roll %.0fdeg%s", barrelDeg, rec.aimError.Pct(0.95f), impactMiss, dist,
+                              rec.roll.Pct(0.95f), blockedAt >= 0.0f ? ("  stopped by cover at " + std::to_string(static_cast<int>(blockedAt + 0.5f)) + "m").c_str() : "");
                 r.Summary(line);
             }
         }
@@ -983,6 +997,116 @@ void WallRetract(Simulation& sim, Report& r) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The cover station: a wall in front, a board 12 m behind it; aim at the board, standing and
+// crouched, pistol and rifle. A top the eyes see over is aimed over: the weapon is lifted until
+// its line clears it and the rounds go over to the board, none into the wall. Crouched behind one
+// only standing clears, the body stands to aim and goes down again after. One higher than the
+// eyes: the weapon comes up to high ready (muzzle up), it does not fire, it never goes into the wall.
+void OverCover(Simulation& sim, Report& r) {
+    r.quiet = true;
+    struct Wall {
+        const char* name;
+        float       height;
+    };
+    const Wall  walls[] = {{"cover0_5", 0.5f}, {"cover0_75", 0.75f}, {"cover1", 1.0f}, {"cover1_2", 1.2f}, {"cover1_4", 1.4f}, {"cover1_6", 1.6f}, {"cover1_8", 1.8f}, {"cover2_2", 2.2f}};
+    const float zFace   = -24.0f;
+    for (Loadout l : {Loadout::Pistol, Loadout::Rifle}) {
+        for (int crouched = 0; crouched < 2; ++crouched) {
+            for (const Wall& w : walls) {
+                char label[80];
+                std::snprintf(label, sizeof(label), "%s %s %.2f m wall", Name(l), crouched ? "crouched" : "standing", w.height);
+                r.prefix = label;
+                if (!Setup(sim, l, w.name)) {
+                    r.True("loadout set up", false);
+                    continue;
+                }
+                Character&      p      = sim.Player();
+                const glm::vec3 mark   = sim.GetLevel().FindMarker(w.name)->pos;
+                const glm::vec3 board  = {mark.x, 1.3f, zFace - 12.0f};
+                // What a person can do here: aim over what the aimed eyes see over (1.56 m standing,
+                // 1.11 m crouched, the cheek down to the sights), the weapon lifted as far as its
+                // underside needs; crouched behind what only the standing eyes see over, stand.
+                const bool overStanding = w.height <= 1.45f, overCrouched = w.height <= 1.05f;
+                const bool over         = overStanding;  // crouched too: standing up when it must
+                const bool mustRise     = crouched && !overCrouched && overStanding;
+                auto       aimAt        = [&](bool fire, bool aim) {
+                    const glm::vec3 d = board - sim.Camera().Position();
+                    sim.Camera().SetAngles(YawOf(d), std::atan2(d.y, glm::length(Flatten(d))));
+                    PlayerControls c;
+                    c.crouch = crouched == 1;
+                    c.aim    = aim;
+                    c.fire   = fire;
+                    return c;
+                };
+                Run(sim, 0.8f, [&](float) { return aimAt(false, false); });  // settle (and crouch)
+                Recorder rec, firing;  // firing: from when it starts to fire
+                Stat     barrelOff;    // deg between the barrel (as posed) and the line from the muzzle to the board
+                int      shots = 0, intoWall = 0, toBoard = 0;
+                float    muzzleOverTop = 9.0f, muzzleUp = 0.0f, stoodFor = 0.0f, liftMax = 0.0f;
+                int      ticks = 0;
+                Run(sim, 2.4f, [&](float t) { return aimAt(t > 1.0f && std::fmod(t, 0.35f) < 0.1f, true); }, &rec, [&](float t) {
+                    if (t > 1.0f) firing.Sample(p);
+                    if (t > 1.0f && p.Metrics().recoil < 0.003f) {  // between the kicks of the shots (the flip is the shot's, not the hold's)
+                        // The line up to the board, raised by the recoil's climb (meant: the round has left).
+                        const glm::vec3 to = SafeNormalize(SafeNormalize(board - p.Debug().muzzleWorld, kFwd) + kUp * std::tan(std::min(p.Metrics().recoil, 0.5f)), kFwd);
+                        barrelOff.Add(Degrees(std::acos(std::clamp(glm::dot(p.Debug().muzzleDirWorld, to), -1.0f, 1.0f))));
+                    }
+                    for (const auto& e : sim.Events()) {
+                        if (e.type != SimEvent::Shot) continue;
+                        ++shots;
+                        if (e.b.z > zFace - 0.4f) ++intoWall;
+                        if (e.b.z < zFace - 11.0f) ++toBoard;
+                        muzzleOverTop = std::min(muzzleOverTop, e.a.y - w.height);
+                    }
+                    if (t > 1.0f) {
+                        ++ticks;
+                        muzzleUp += p.Debug().muzzleDirWorld.y;
+                        stoodFor += p.Crouched() ? 0.0f : 1.0f;
+                        liftMax = std::max(liftMax, p.Metrics().coverLift);
+                    }
+                });
+                muzzleUp /= std::max(ticks, 1);
+                stoodFor /= std::max(ticks, 1);
+                r.Max("barrel inside the wall max", rec.muzzleInWall.Max(), 0.015f, "m");
+                r.Max("grip error max", rec.gripError.Max(), 0.02f, "m");
+                r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), 1900.0f, "rad/s2");
+                r.True("no NaN", rec.nanFrames == 0);
+                if (over) {
+                    r.Min("fires over it", static_cast<float>(shots), 3.0f, "shots");
+                    r.Max("rounds into the wall", static_cast<float>(intoWall), 0.0f, "");
+                    r.Min("rounds over to the board", shots > 0 ? static_cast<float>(toBoard) / static_cast<float>(shots) : 0.0f, 0.9f, "of shots");
+                    r.Min("muzzle above the top as it fires", muzzleOverTop, 0.02f, "m");
+                    r.Max("weapon held off it (pulled in p50)", rec.wallBlock.Pct(0.5f), 0.1f);
+                    r.Max("aim error p95, firing", firing.aimError.Pct(0.95f), 3.0f, "deg");
+                    // The barrel as it is, every correction on it: on the board, not tipped up over the top.
+                    r.Max("barrel off the board p95, firing", barrelOff.Pct(0.95f), 3.0f, "deg");
+                } else {
+                    r.Max("does not fire into it", static_cast<float>(shots), 0.0f, "shots");
+                    r.Min("high ready: muzzle up (mean of the barrel's up)", muzzleUp, 0.35f, "");
+                    r.Min("pulled in p50", rec.wallBlock.Pct(0.5f), 0.5f);
+                }
+                if (crouched) {
+                    if (mustRise) r.Min("stood up to aim over it", stoodFor, 0.8f, "of the time");
+                    else r.Max("stayed crouched", stoodFor, 0.05f, "of the time");
+                    // Aim let go: down again.
+                    float downAfter = -1.0f;
+                    Run(sim, 1.5f, [&](float) { return aimAt(false, false); }, nullptr, [&](float t) {
+                        if (downAfter < 0.0f && p.Crouched()) downAfter = t;
+                    });
+                    r.Max("crouched again after the aim", downAfter < 0.0f ? 9.0f : downAfter, 1.0f, "s");
+                }
+                char line[300];
+                std::snprintf(line, sizeof(line), "%d shots (%d wall, %d board) | muzzle %+.2f m over the top | lift %.2f m | block %.2f | up %.2f | barrel off %.1f deg | in wall %.3f m | stood %.0f%%",
+                              shots, intoWall, toBoard, muzzleOverTop > 8.0f ? 0.0f : muzzleOverTop, liftMax, rec.wallBlock.Pct(0.5f), muzzleUp, barrelOff.Pct(0.95f),
+                              rec.muzzleInWall.Max(), stoodFor * 100.0f);
+                r.Summary(line);
+            }
+        }
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> MatrixScenarios() {
@@ -999,5 +1123,6 @@ std::vector<kit::Scenario> MatrixScenarios() {
         {"weapon_aim_accuracy", AimAccuracy},
         {"weapon_recoil", Recoil},
         {"weapon_wall_retract", WallRetract},
+        {"weapon_over_cover", OverCover},
     };
 }
