@@ -1173,3 +1173,148 @@ fraca. A cada quatro tiros de rifle ou submetralhadora, um traçante: vermelho, 
 fio de fumaça atrás. Longe, o risco não fica mais fino que um pixel (fica mais fraco na mesma medida).
 Bala que pega concreto ou metal em ângulo raso ricocheteia: uma centelha que sai rente à superfície e
 cai. Novo tipo de partícula no motor (`kParticleTracer`). Checado em `particles`.
+
+### Locomoção: as falhas antigas da suíte (01/12/2026)
+
+Quinze checagens falhavam havia tempo. Cada uma tinha uma causa no controle, não no limite:
+
+- **Postura do tronco nos clipes convertidos** (agachado, rolar, escalar, arremesso, empurrão, levantar):
+  a conversão copiava a rotação de cada osso da coluna, mas o manequim tem 5 ossos de coluna contra 3
+  da origem, e as mesmas curvas somavam outra linha do quadril ao peito (até 26° fora). Agora os ossos
+  abaixo do peito são girados até o peito ficar onde a origem o tem (erro de 0,0 a 0,1°); o peito em si
+  e os braços continuam virados como na origem. `LOCO_CONVERT_TRACE=1` imprime as duas linhas por clipe.
+- **Pegar do chão**: a inclinação era estimada de uma vez e ficava curta. Agora é procurada (cresce pelo
+  que ainda falta ao braço), para em cerca de 60° de tronco e o resto vem dos joelhos, sem o quadril
+  descer abaixo de um agachamento. Mão a 8,6 cm da empunhadura, cabeça a 0,47 m.
+- **Perna esticada demais na corrida**: a perna nunca mais é pedida além do comprimento. Os últimos 3%
+  do alcance são tomados cada vez mais devagar, e o que falta sai da altura do pé (calcanhar que sobe),
+  não do caminho até o quadril.
+- **Escada íngreme**: em terreno íngreme ninguém corre (até 0,8 m/s descendo, 1,05 subindo, de 23° em
+  diante). O quadril só desce por um pé que está no chão, nunca mais do que a outra perna tem de espaço
+  para dobrar (56% do comprimento), e nunca num tique só. A altura do chão sob o pé é seguida por mola.
+  O tranco de 16.000 rad/s² na coxa sumiu.
+- **Pulo**: sai do pé que está no chão (o outro continua o balanço, em vez de ser puxado para o chão), o
+  quadril não é segurado embaixo na impulsão, e o pé solto volta à animação com suavidade. Aceleração de
+  pose p99 de 1904 para 653 rad/s².
+- **Mistura andar/correr**: perto da velocidade de um clipe ele toca sozinho, um pouco mais rápido ou
+  mais devagar, em vez de levar um décimo do outro andar misturado.
+- **Auditoria de mistura**: media o salto do fim de uma passada para o começo da mesma passada, o que o
+  jogo nunca faz (os clipes têm de 2 a 4 passadas e são tocados por inteiro). Agora mede como o jogo toca.
+
+`LOCO_ACCEL_TRACE=<rad/s2>` em qualquer cenário imprime cada tique acima disso: quando, qual osso, os
+alvos dos dois pés, o quadril. Foi esse traço que achou as causas.
+
+## Polícia: medo, mira, granadas, carros; jogador sob fogo (01/12/2026, tarde)
+
+### Quem é cada policial
+
+Cada um nasce com **nervo** (o que é preciso para assustá-lo) e **mão** (pontaria). O **medo** é o que
+está acontecendo com ele: tiro rente à cabeça, tiro que acerta, colega que cai ao lado, explosão,
+esquadrão reduzido a dois. Passa com o tempo, mais rápido atrás de cobertura.
+
+Com medo ele fica mais tempo abaixado, aparece menos, escolhe cobertura mais longe, atira pior e não se
+oferece para entrar atrás de ninguém. Medido em `police_fear` (esquadrão apavorado contra esquadrão sem
+medo, na mesma luta): 61% do tempo abaixado contra 17%, e 10 m mais longe.
+
+### Mira sem aimbot
+
+Onde a bala vai é o alvo mais um erro: o da mão de cada um, vezes tudo o que piora uma mão.
+
+| o que | efeito no erro |
+|---|---|
+| atirador mediano, calmo, parado, alvo parado a 15 m | 0,35 m (um desvio padrão) |
+| atirador bom / ruim | ×0,64 / ×1,18 |
+| com medo | ×2,0 |
+| quinto tiro seguido | ×2,0 |
+| arma recém-erguida | ×2,2 |
+| no fim do alcance da arma | ×1,5 |
+| alvo cruzando a 6 m/s, a 15 m | ×1,8 ou mais (quanto mais perto, pior: é a arma que tem de girar) |
+| sem olhar, por cima da cobertura | ×6 |
+| errando há um tempo (ele capricha) | ×0,65, e demora mais entre tiros |
+
+Ele sabe quanto está abrindo: atirando em movimento em alguém perto e largo demais (ou errando duas
+vezes), **para um instante e atira parado**. Se está sob fogo com cobertura a poucos passos, continua
+correndo. Perseguindo quem foge sem atirar, quem é base de fogo **para, dá alguns tiros e segue**.
+
+### Atirar sem olhar
+
+Com medo demais para pôr a cabeça para fora, atrás de cobertura baixa: ergue a arma por cima e atira sem
+olhar (`CharacterInput::blindFire`: o corpo fica abaixado, só os braços sobem). Quase não acerta. Em
+`police_blind_fire`: cabeça à vista do jogador em 0,4% do tempo, nenhum tiro na própria cobertura.
+
+### Granada
+
+Granada que cai perto, ou que vem voando para onde ele está: corre para fora do alcance, para trás de
+algo se houver a tempo. Se ela rola, ele repensa. `police_grenade`: três policiais ao alcance, os três
+correndo em 0,75 s, nenhum ao alcance quando estoura, zero de vida perdida; com a regra desligada, 195
+de vida perdida.
+
+### Avançar
+
+Atrás de cobertura longe demais para a arma (ou com os tiros indo todos para fora), com o jogador
+parado sem atirar: os calmos saem e vão até uma distância boa, até três por vez, e ficam lá atirando em
+pé enquanto ninguém atira neles. Sob fogo voltam a pensar em cobertura, qualquer uma que esconda.
+
+### Carros
+
+Quem foge de carro não é alcançado a pé: os mais próximos dos carros parados vão até a porta do
+motorista, entram e vão atrás (no máximo metade do esquadrão).
+
+- Caminho numa grade própria, fechada a meia largura de carro de cada parede.
+- Volante num ponto alguns metros à frente no caminho; velocidade pela curva.
+- Freia para o que está à frente do nariz: parede, carro, caixote, qualquer pessoa. Sensores laterais
+  desviam do que passaria raspando. Dá passagem a carro que cruzaria com ele.
+- Atrás de um carro andando, fica a uns 11 m no passo dele.
+- Preso, dá ré virando para o lado com mais espaço.
+- Perto de alguém a pé, ou ao lado de carro que parou: para e desce para lutar a pé.
+
+`police_drives` (45 checagens): senta ao volante em 7,5 s, dirige até 11,5 m/s, para a 12 m do jogador;
+na perseguição, carro da polícia a 19 m do carro do jogador em média, 3 batidas acima de 3 m/s num
+minuto, ninguém atropelado por colega, nenhum capotamento. `LOCO_POLICE_TRACE=1` imprime quem pegou
+qual carro, quando ficou preso e por que desceu.
+
+### Jogador e NPCs sob fogo
+
+Antes, toda bala que não fosse na cabeça tirava o corpo da animação (cambaleava, muitas vezes caía).
+Agora, para quem o jogo marca (`SimOptions::playerBulletShock` 75, `npcBulletShock` 45): a bala é
+sentida em pé (recuo, molas) e é a **soma** das balas que derruba. Os impulsos somam (perna conta 1,6×,
+braço 0,5×) e a soma some em cerca de um segundo.
+
+`player_under_fire`: quatro tiros de pistola no peito, espaçados, correndo: nunca cai e continua
+correndo; rajada de rifle: cai no quarto tiro; tiros seguidos na perna: cai antes; o tiro que mata
+derruba. `LOCO_PLAYER_SHOCK=0` e `LOCO_NPC_SHOCK=0` voltam ao comportamento antigo.
+
+### Quem morre solta o que segura
+
+Só soltava a arma quem morria em pé. Derrubado vivo e morto no chão, ou morto pela queda, ficava com a
+arma grudada na mão. Agora todo caminho para a morte solta tudo (mão, costas, coldre), e quem perde a
+vida em pé sem levar golpe cai. `dead_drop_items`: 30 checagens.
+
+### Arma e parede
+
+- **Por cima do muro, mais rápido**: as correções (subir, puxar, girar) eram molas lentas e a própria
+  mira subia na metade do ritmo perto de um topo. Tempo até a arma estar alinhada por cima: de
+  0,62–0,88 s para 0,27–0,33 s em pé, 0,42–0,62 s quando precisa levantar. O giro de volta, que levava
+  mais de um segundo, agora é uma mola de um terço de segundo.
+- **Arma que subia só por olhar para a parede atrás**: a sondagem era feita na direção da câmera,
+  fizesse a mão o que fizesse. De costas para um muro, olhar para ele por cima do ombro punha a arma
+  para o céu. Agora sonda para onde a arma aponta: mirando, a mira; só carregando, a frente do corpo.
+  Caso novo em `weapon_wall_retract`.
+
+### Level da polícia a partir do level de testes, e voar
+
+- Pad vermelho **POLICE YARD** entre os dois pads do level de testes. O pátio da polícia é outro level:
+  pisar no pad reabre o jogo lá (uns 10 s). Atrás do spawn do pátio há o pad de volta.
+- **V** voa: W/S na direção da câmera, A/D de lado, Espaço sobe, Ctrl desce, Shift rápido. Atravessa
+  tudo. V de novo solta.
+
+### Testes novos
+
+`police_fear`, `police_aim`, `police_steadies`, `police_blind_fire`, `police_grenade`, `police_drives`,
+`player_under_fire`, `dead_drop_items`, mais sete perseguições (`chase_*`: correndo e virando, em volta
+do contêiner, por dentro da casa, escondendo-se, ziguezague, correndo e atirando, beco sem saída) com as
+mesmas regras de conduta em todas: ninguém atira correndo sem precisar, em parede ou com colega na
+frente; ninguém dentro de parede ou em cima de colega; sem arrancadas, guinadas ou troca de passo a
+toda hora.
+
+Trechos 43 (perseguição de carro) e 44 (granada, depois tiro sem olhar) do tour, com `LOCO_LEVEL=police`.

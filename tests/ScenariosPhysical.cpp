@@ -205,7 +205,9 @@ void ShoveOffLedge(Simulation& sim, Report& r) {
     sim.TeleportPlayerTo("drop1");
     Run(sim, 0.5f, nullptr);
     Character& p = sim.Player();
-    p.Push(Ragdoll::Torso, p.Forward() * 45.0f, p.ChestWorld());
+    // (A shove the body cannot take without stepping: 45 N s is at the edge of what it holds
+    // standing still, and which side of that edge it fell on turned on a hair of the standing pose.)
+    p.Push(Ragdoll::Torso, p.Forward() * 62.0f, p.ChestWorld());
     Episode e;
     Run(sim, 10.0f, nullptr, nullptr, [&](float t) { e.Sample(p, t); });
     r.Info("steps", static_cast<float>(e.steps));

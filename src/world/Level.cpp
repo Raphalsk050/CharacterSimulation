@@ -150,6 +150,7 @@ struct Builder {
     // A pad that takes the player to marker `to`: a lit ring on the floor and a frame over it.
     void Portal(const std::string& name, const glm::vec3& pos, const std::string& to, const std::string& label, const glm::vec3& tint) {
         L.portals.push_back({name, pos, 0.55f, to});
+        Marker(name + "_pad", pos, 0.0f);
         const float r = 0.6f, w = 0.05f;
         for (int s = -1; s <= 1; s += 2) {
             Glow(pos + glm::vec3(-r, 0.0f, s * r - w), pos + glm::vec3(r, 0.012f, s * r + w), tint, tint * 2.5f);
@@ -1580,6 +1581,8 @@ Level BuildAnimationTestLevel() {
     {
         b.Portal("to_apartment", {-2.5f, 0.0f, 6.5f}, "apartment", "APARTMENT  step on the pad", {0.3f, 0.8f, 1.0f});
         b.Portal("to_night_yard", {2.5f, 0.0f, 6.5f}, "night_yard", "NIGHT YARD  step on the pad", {0.3f, 1.0f, 0.4f});
+        // (The police yard is a level of its own: this pad starts the game again there.)
+        b.Portal("to_police", {0.0f, 0.0f, 6.5f}, "level:police", "POLICE YARD  step on the pad", {1.0f, 0.25f, 0.15f});
         b.Marker("apartment_door", {-2.5f, 0.0f, 4.9f}, kPi);
         b.Marker("night_yard_door", {2.5f, 0.0f, 4.9f}, kPi);
         b.Marker("pads", {0.0f, 0.0f, 3.6f}, 0.0f);
@@ -2142,6 +2145,8 @@ Level BuildPoliceLevel() {
     L.playerSpawn = {0.0f, 0.0f, -38.0f};
     L.playerYaw   = 0.0f;
     b.Marker("spawn", L.playerSpawn, L.playerYaw);
+    // Behind where the player comes in: the pad back to the test level.
+    b.Portal("to_test_level", {0.0f, 0.0f, -44.5f}, "level:", "TEST LEVEL  step on the pad", {0.3f, 0.8f, 1.0f});
     b.Marker("police_field", {0.0f, 0.0f, -38.0f}, 0.0f);
     b.Marker("police_open", {38.0f, 0.0f, -32.0f}, 0.0f);
     b.Marker("police_north", {30.0f, 0.0f, 38.0f}, Radians(180.0f));

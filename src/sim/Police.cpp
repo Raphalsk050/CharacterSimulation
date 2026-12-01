@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "sim/Simulation.h"
+#include "vehicle/Car.h"
 
 namespace loco {
 
@@ -26,6 +29,8 @@ const char* PoliceSquad::Name(Cop::State s) {
         case Cop::State::Advance: return "to a line of fire";
         case Cop::State::Chase: return "going to look";
         case Cop::State::Search: return "searching";
+        case Cop::State::Flee: return "running from a grenade";
+        case Cop::State::Drive: return "with a car";
         case Cop::State::Down: return "down";
     }
     return "?";
@@ -53,6 +58,15 @@ void PoliceSquad::Rebuild() {
     const float ground = level.playerSpawn.y;
     nav_.Build(level, ground);
     covers_.Build(level, nav_, ground);
+    // Where a car fits: the same floor, shut a car's half width from everything, and without the
+    // cars themselves (they are what moves over it; one in the way is seen from the wheel).
+    {
+        Level bare = level;
+        bare.cars.clear();
+        NavGrid::Options wide;
+        wide.agentRadius = 1.35f;
+        carNav_.Build(bare, ground, wide);
+    }
     // The spots of the sweep: the open floor, every four metres.
     spots_.clear();
     if (!nav_.Empty()) {
@@ -185,6 +199,9 @@ int PoliceSquad::Add(int character, WeaponModel weapon) {
         cop.scatter = Radians(def.spreadDeg + def.pelletSpreadDeg);
         cop.reach   = weapon == WeaponModel::Rifle ? 90.0f : weapon == WeaponModel::Shotgun ? 28.0f : 50.0f;
     }
+    // Its own nerve and its own hand: no two officers alike.
+    cop.nerve     = 0.2f + 0.7f * Rand();
+    cop.skill     = 0.3f + 0.6f * Rand();
     cop.thinkIn   = 0.05f * static_cast<float>(cops_.size() % 7);
     cop.lookIn    = 0.013f * static_cast<float>(cops_.size() % 8);
     cops_.push_back(cop);
@@ -219,6 +236,50 @@ void PoliceSquad::Hear(const glm::vec3& where) {
     }
 }
 
+// Fear goes up by `by`, less for the bold (and not at all with the switch off).
+void PoliceSquad::Frighten(Cop& cop, float by) {
+    if (!tuning.feelFear) return;
+    cop.fear = std::clamp(cop.fear + by * (1.25f - cop.nerve), 0.0f, 1.0f);
+}
+
+void PoliceSquad::Struck(int shooter) {
+    if (Cop* cop = Find(shooter)) cop->struck = true;
+    missedSince_ = 0;
+    struckLately_ += 1.0f;
+}
+
+void PoliceSquad::Blast(const glm::vec3& at, float radius) {
+    Hear(at);
+    for (Cop& cop : cops_) {
+        const Character* c = sim_.GetCharacter(cop.character);
+        if (!c || !c->Alive()) continue;
+        const float d = glm::distance(c->Position(), at);
+        if (d < radius * 3.0f) Frighten(cop, 0.45f * (1.0f - d / (radius * 3.0f)) + 0.1f);
+    }
+}
+
+// How wide of the mark: the hand's own error, and everything that makes a hand worse.
+float PoliceSquad::Sigma(const Cop& cop, const Character& c, float dist, float settle, bool blind) const {
+    const float own    = tuning.aimError * (1.6f - cop.skill);                                // 0.7 .. 1.3 of the usual hand
+    // A mark that moves: a little for moving at all; and for going across the line of sight, by
+    // how fast the weapon has to be swung to stay on it (the nearer, the faster).
+    const glm::vec3 toMark = Flatten(lastKnown_ - c.Position());
+    const float     range  = std::max(glm::length(toMark), 3.0f);
+    const glm::vec3 going  = Flatten(lastVel_);
+    const float     across = glm::length(going - toMark / range * glm::dot(going, toMark / range));
+    const float     target = 0.3f * tuning.movingError * glm::length(going) / 5.0f + 0.10f * std::min(across / range, 0.5f);
+    const float self   = 0.034f * std::min(glm::length(Flatten(c.Velocity())) / 3.2f, 1.6f);  // a shooter that moves
+    const float string = 0.0045f * std::min(cop.heat, 6.0f);                                  // shot after shot
+    float       sigma  = own + target + self + string;
+    sigma *= 1.0f + 1.6f * std::exp(-settle / 0.45f);              // the weapon only just up
+    sigma *= 1.0f + 1.3f * cop.fear;                               // afraid
+    sigma *= Hurt(c) ? 1.25f : 1.0f;                               // hurt
+    sigma *= 1.0f + 0.6f * (dist / std::max(cop.reach, 1.0f)) * (dist / std::max(cop.reach, 1.0f));  // far, for what it carries
+    sigma *= 1.0f - 0.35f * cop.care;                              // taking its time
+    if (blind) sigma *= tuning.blindWorse;                         // not looking
+    return sigma;
+}
+
 void PoliceSquad::ShotFired(const glm::vec3& from, const glm::vec3& dir) {
     Hear(from);
     if (!alerted_) return;
@@ -230,6 +291,7 @@ void PoliceSquad::ShotFired(const glm::vec3& from, const glm::vec3& dir) {
         const float     along = glm::dot(head - from, d);
         if (along < 1.0f || glm::length((head - from) - d * along) > tuning.duckWithin) continue;
         ++cop.ducks;
+        Frighten(cop, 0.16f);
         if (cop.state == Cop::State::Peek) {
             // Down behind what it has, and a little longer than usual.
             Enter(cop, Cop::State::Hide);
@@ -246,7 +308,26 @@ void PoliceSquad::ShotFired(const glm::vec3& from, const glm::vec3& dir) {
 }
 
 void PoliceSquad::Enter(Cop& cop, Cop::State state) {
+    // In a car, or on the way in or out of one: nothing else until it is on its feet again.
+    if (cop.state == Cop::State::Drive && state != Cop::State::Drive) {
+        const Character* c = sim_.GetCharacter(cop.character);
+        if (state != Cop::State::Down && c && c->Alive() && c->VehiclePhase() != CarPhase::None) return;
+        if (state == Cop::State::Down && c && c->InVehicle()) {
+            // (Dead at the wheel: the car is left to stop.)
+            if (Car* car = sim_.GetCar(cop.car)) {
+                DriveInput stop;
+                stop.handbrake = 1.0f;
+                car->vehicle.SetInput(stop);
+            }
+        }
+        cop.car     = -1;
+        cop.leaving = false;
+    }
     if (state != Cop::State::Search) Release(cop);
+    if (state != Cop::State::Open && state != Cop::State::Advance) cop.pushing = false;
+    // (Gone up on someone who is not shooting back, it stands and shoots for longer than someone
+    // caught in the open under fire, who is off again in a couple of seconds.)
+    if (state == Cop::State::Open) cop.plant = true, cop.timer = Rand(1.8f, 3.2f) * (cop.pushing ? 2.5f : 1.0f);
     cop.state     = state;
     cop.stateTime = 0.0f;
 }
@@ -258,16 +339,43 @@ void PoliceSquad::Update(float dt) {
     const Character& player = sim_.Player();
     sinceSeen_  += dt;
     sinceHeard_ += dt;
-    const glm::vec3 chest = player.ChestWorld(), head = player.HeadWorld();
+    // In a car, what is seen of them is the car (the line to just over its roof: its own body is
+    // not a wall they are hidden behind), and it is the car's speed they go at.
+    const Car*      theirs = player.InVehicle() ? sim_.GetCar(player.CarIndex()) : nullptr;
+    auto            over   = [](const Car& car) { return car.vehicle.ToWorld({0.0f, car.model->boundsMax.y + 0.2f, 0.0f}); };
+    const glm::vec3 chest = theirs ? over(*theirs) : player.ChestWorld(), head = theirs ? chest + kUp * 0.15f : player.HeadWorld();
     for (Cop& cop : cops_) {
         Character* c = sim_.GetCharacter(cop.character);
         if (!c) continue;
         cop.stateTime += dt;
         if (!c->Alive()) {
-            if (cop.state != Cop::State::Down) Enter(cop, Cop::State::Down), cop.cover = -1, cop.sees = false, cop.path.clear();
+            if (cop.state != Cop::State::Down) {
+                Enter(cop, Cop::State::Down), cop.cover = -1, cop.sees = false, cop.path.clear();
+                // A colleague down: those who are near enough to see it feel it.
+                for (Cop& o : cops_) {
+                    const Character* oc = sim_.GetCharacter(o.character);
+                    if (&o != &cop && oc && oc->Alive() && glm::distance(oc->Position(), c->Position()) < 30.0f) Frighten(o, 0.24f);
+                }
+            }
             continue;
         }
         if (alerted_) cop.alertedFor += dt;
+        cop.sinceShot += dt;
+        cop.heat *= std::exp(-dt / 0.6f);
+        // Fear ebbs towards what the moment warrants (more of it alone, or hurt), faster behind
+        // cover and when nobody has seen the player for a while.
+        {
+            int alive = 0;
+            for (const Cop& o : cops_) alive += o.state != Cop::State::Down ? 1 : 0;
+            const float rest = tuning.feelFear ? std::clamp(0.06f + (alive <= 2 ? 0.22f : 0.0f) + (Hurt(*c) ? 0.2f : 0.0f) - 0.08f * cop.nerve, 0.0f, 1.0f) : 0.0f;
+            const float rate = (cop.state == Cop::State::Hide ? 0.16f : 0.07f) + (sinceSeen_ > 3.0f ? 0.07f : 0.0f);
+            cop.fear += (rest - cop.fear) * (1.0f - std::exp(-rate * dt));
+            if (std::abs(cop.fear - cop.fearHeld) > 0.25f) cop.fearHeld = cop.fear;
+        }
+        // Hurt: by as much as it was.
+        if (cop.healthWas < 0.0f) cop.healthWas = c->Health();
+        if (c->Health() < cop.healthWas - 0.01f) Frighten(cop, 0.18f + 0.6f * (cop.healthWas - c->Health()) / std::max(c->tuning.maxHealth, 1.0f));
+        cop.healthWas = c->Health();
         // Shot: the alarm, whoever fired and from wherever.
         if (c->SinceHurt() < dt * 1.5f) {
             if (!alerted_ || sinceSeen_ > tuning.lostAfter) Hear(player.Position());
@@ -277,7 +385,8 @@ void PoliceSquad::Update(float dt) {
         cop.lookIn -= dt;
         if (cop.lookIn <= 0.0f) {
             cop.lookIn += 0.1f;
-            const glm::vec3 eye = c->HeadWorld();
+            const Car*      own = c->InVehicle() ? sim_.GetCar(c->CarIndex()) : nullptr;
+            const glm::vec3 eye = own ? over(*own) : c->HeadWorld();
             const float     d   = glm::distance(eye, chest);
             bool            sees = player.Alive() && d < tuning.sightRange;
             if (sees && !alerted_) {
@@ -296,7 +405,7 @@ void PoliceSquad::Update(float dt) {
             cop.unseenFor = 0.0f;
             cop.lastSeen  = player.Position();
             lastKnown_    = player.Position();
-            lastVel_      = player.Velocity();
+            lastVel_      = theirs ? theirs->vehicle.Velocity() : player.Velocity();
             sinceSeen_    = 0.0f;
             alerted_      = true;
             standDown_    = 0.0f;
@@ -305,6 +414,10 @@ void PoliceSquad::Update(float dt) {
             cop.unseenFor += dt;
         }
     }
+    if (sinceSeen_ > 3.0f) missedSince_ = 0;
+    firedLately_  *= std::exp(-dt / 15.0f);
+    struckLately_ *= std::exp(-dt / 15.0f);
+    if (tuning.fleeGrenades) WatchGrenades();
     // Lost: the sweep begins, with nowhere looked at yet.
     const bool lost = alerted_ && player.Alive() && sinceSeen_ >= tuning.lostAfter;
     if (lost && !searching_) {
@@ -320,6 +433,7 @@ void PoliceSquad::Update(float dt) {
         Plan();
     }
     if (!alerted_ || lost) chasing_ = false;
+    Mount(dt);
     // With the player dead, or nothing seen or heard for a long while, the squad stands down.
     if (alerted_) {
         standDown_ += dt;
@@ -474,9 +588,26 @@ void PoliceSquad::Plan() {
     // of the two takes one such way (the best, and the best that begins another way) and makes
     // for the first place on it that it can be at before the runner is: in front of them, not
     // behind. (With an officer there it is no longer a way out, and the next plan finds the next.)
+    for (Cop& cop : cops_) cop.cutFor = std::max(0.0f, cop.cutFor - 0.35f);
     if (chasing_ && n >= 3) {
         constexpr float kRunner = 6.0f, kOfficer = 5.4f;  // m/s at a run
-        Cop*            ends[2] = {order.front().cop, order.back().cop};
+        // Who goes ahead: the two at the ends of the arc. But whoever has been going ahead goes on
+        // doing it for a few seconds, wherever the arc's ends have got to meanwhile: an officer
+        // told every third of a second to cut them off, then to take cover, then to cut them off
+        // runs nowhere, in zigzags.
+        Cop* ends[2] = {nullptr, nullptr};
+        int  have_   = 0;
+        for (const Slot& sl : order) {
+            if (have_ < 2 && sl.cop->cutFor > 0.0f) ends[have_++] = sl.cop;
+        }
+        for (Cop* end : {order.front().cop, order.back().cop}) {
+            if (have_ < 2 && end != ends[0] && end != ends[1]) ends[have_++] = end, end->cutFor = 3.2f;
+        }
+        for (const Slot& sl : order) {
+            const bool cut = sl.cop == ends[0] || sl.cop == ends[1];
+            if (cut && sl.cop->role != Cop::Role::Cut) sl.cop->role = Cop::Role::Cut, sl.cop->focus = cutFocus;
+            if (!cut && sl.cop->role == Cop::Role::Cut) sl.cop->role = Cop::Role::Base, sl.cop->focus = focus_;
+        }
         glm::vec3       at[2];
         bool            have[2] = {false, false};
         for (int first = 0; first < 2; ++first) {
@@ -520,6 +651,373 @@ void PoliceSquad::Plan() {
     }
 }
 
+// ---- cars -------------------------------------------------------------------------------------
+namespace {
+int DriversDoor(const Car& car) {
+    for (const CarSeat& seat : car.model->seats) {
+        if (seat.driver) return seat.door;
+    }
+    return -1;
+}
+bool Usable(const Car& car) {
+    return car.model && car.occupant[0] < 0 && DriversDoor(car) >= 0 && car.DoorPart(DriversDoor(car)) >= 0 && !car.vehicle.Telemetry().upsideDown && car.vehicle.EngineHealth() > 0.2f &&
+           glm::length(car.vehicle.Velocity()) < 1.0f && (car.vehicle.Origin().rot * kUp).y > 0.8f;
+}
+}  // namespace
+
+bool PoliceSquad::TakeCar(int index, int carIndex) {
+    if (index < 0 || index >= static_cast<int>(cops_.size())) return false;
+    Cop&       cop = cops_[static_cast<size_t>(index)];
+    Character* c   = sim_.GetCharacter(cop.character);
+    Car*       car = sim_.GetCar(carIndex);
+    if (!c || !c->Alive() || c->State() != BodyState::Locomotion || !car || !Usable(*car) || cop.state == Cop::State::Drive) return false;
+    for (const Cop& o : cops_) {
+        if (&o != &cop && o.car == carIndex) return false;
+    }
+    glm::vec3 door;
+    if (!nav_.Nearest(car->StandWorld(DriversDoor(*car)), door, 3.0f)) return false;
+    if (std::getenv("LOCO_POLICE_TRACE")) std::printf("## car: officer %d takes car %d%c", cop.character, carIndex, 10);
+    Enter(cop, Cop::State::Drive);
+    cop.car     = carIndex;
+    cop.leaving = false;
+    cop.carFor  = 0.0f;
+    cop.cover   = -1;
+    cop.blind   = false;
+    cop.path.clear();
+    cop.stuckFor = cop.reverseFor = cop.stoppedFor = 0.0f;
+    cop.timesStuckDriving = 0;
+    ++cop.drives;
+    alerted_ = true;
+    return true;
+}
+
+// Someone getting away faster than legs go: the officers nearest the cars take them.
+void PoliceSquad::Mount(float dt) {
+    const Character& player = sim_.Player();
+    const Car*       theirs = player.InVehicle() ? sim_.GetCar(player.CarIndex()) : nullptr;
+    float            nearest = 1e9f;
+    int              alive = 0, driving = 0;
+    for (const Cop& cop : cops_) {
+        const Character* c = sim_.GetCharacter(cop.character);
+        if (!c || !c->Alive()) continue;
+        ++alive;
+        driving += cop.state == Cop::State::Drive ? 1 : 0;
+        nearest = std::min(nearest, Flat(c->Position(), lastKnown_));
+    }
+    // In a car and going, or in one a long shot off; or on foot and further than anyone will run.
+    // (On foot: running, and a street away from all of them. Across a yard, legs: six officers
+    // who went for the cars every time someone ran sixty metres spent the chase at car doors.)
+    const bool away = alerted_ && player.Alive() && sinceSeen_ < 8.0f &&
+                      (theirs ? glm::length(theirs->vehicle.Velocity()) > 4.0f || nearest > 30.0f : chasing_ && nearest > 90.0f);
+    awayFor_ = away ? std::min(awayFor_ + dt, 1.5f) : std::max(awayFor_ - dt, 0.0f);
+    mountIn_ -= dt;
+    if (!away || awayFor_ < 0.8f || mountIn_ > 0.0f) return;
+    mountIn_ = 0.5f;
+    // (Half of them at most: the rest hold where they are, for when the car comes round again.)
+    for (int i = 0; i < sim_.CarCount() && driving < std::max(1, alive / 2); ++i) {
+        const Car* car = sim_.GetCar(i);
+        if (!car || car == theirs || !Usable(*car)) continue;
+        bool taken = false;
+        for (const Cop& o : cops_) taken = taken || o.car == i;
+        if (taken) continue;
+        const glm::vec3 door = car->StandWorld(DriversDoor(*car));
+        int             who  = -1;
+        float           best = 40.0f;
+        for (size_t k = 0; k < cops_.size(); ++k) {
+            const Cop&       cop = cops_[k];
+            const Character* c   = sim_.GetCharacter(cop.character);
+            if (!c || !c->Alive() || c->State() != BodyState::Locomotion || cop.state == Cop::State::Drive || cop.state == Cop::State::Flee || Hurt(*c)) continue;
+            const float d = Flat(c->Position(), door);
+            if (d < best) best = d, who = static_cast<int>(k);
+        }
+        if (who >= 0 && TakeCar(who, i)) ++driving;
+    }
+}
+
+// The point `ahead` metres along a way from `from` (the way's end, if it is shorter).
+glm::vec3 PoliceSquad::Along(const std::vector<glm::vec3>& path, size_t& leg, const glm::vec3& from, float ahead) {
+    if (path.empty()) return from;
+    // (The corners already passed: nearer than a car's length, or behind the next one.)
+    while (leg + 1 < path.size() && (Flat(from, path[leg]) < 2.5f || glm::dot(Flatten(path[leg] - from), Flatten(path[leg + 1] - path[leg])) < 0.0f)) ++leg;
+    glm::vec3 at = from;
+    for (size_t i = std::min(leg, path.size() - 1); i < path.size(); ++i) {
+        const float d = Flat(at, path[i]);
+        if (d >= ahead) return at + Flatten(path[i] - at) * (ahead / d);
+        ahead -= d;
+        at = path[i];
+    }
+    return path.back();
+}
+
+DriveInput PoliceSquad::SteerAt(const Car& car, const glm::vec3& aim, float want) {
+    DriveInput      d;
+    const glm::vec3 local = car.vehicle.ToCar(aim);                 // (x left, z forward)
+    const float     speed = car.vehicle.Telemetry().speed;
+    const float     angle = std::atan2(local.x, std::max(local.z, 0.01f)) + (local.z < 0.0f ? (local.x >= 0.0f ? 1.2f : -1.2f) : 0.0f);
+    d.steer = std::clamp(angle * 1.6f, -1.0f, 1.0f);
+    if (want < 0.3f) {
+        // To a stand: the brake while it rolls, then held.
+        if (speed > 0.8f) d.backward = std::clamp(speed * 0.4f, 0.3f, 1.0f);
+        else if (speed < -0.8f) d.forward = std::clamp(-speed * 0.4f, 0.3f, 1.0f);
+        else d.handbrake = 1.0f;
+        return d;
+    }
+    if (speed < want - 0.4f) d.forward = std::clamp((want - speed) * 0.3f, 0.2f, 1.0f);
+    else if (speed > want + 1.2f) d.backward = std::clamp((speed - want) * 0.25f, 0.0f, 1.0f);
+    return d;
+}
+
+// The officer and its car, from the walk to it until it is out of it again.
+void PoliceSquad::Ride(Cop& cop, Character& c, CharacterInput& in, float dt) {
+    Car* car = sim_.GetCar(cop.car);
+    cop.carFor += dt;
+    static const bool trace = std::getenv("LOCO_POLICE_TRACE") != nullptr;
+    auto quit = [&](const char* why) {
+        if (trace) std::printf("## car: officer %d leaves car %d after %.1f s: %s%c", cop.character, cop.car, cop.carFor, why, 10);
+        cop.path.clear();
+        Enter(cop, Cop::State::Idle);
+        cop.thinkIn = 0.0f;
+    };
+    in.dropAim = true;
+    const CarPhase phase = c.VehiclePhase();
+    if (!car) return quit("no such car");
+    if (phase == CarPhase::None) {
+        // On foot: out of it again, or not yet in.
+        if (cop.leaving) return quit("out of it");
+        if (c.State() != BodyState::Locomotion) return quit("knocked off its feet");
+        if (!Usable(*car)) return quit("the car is no use, or taken");
+        if (cop.carFor > 16.0f) return quit("too long getting to it");
+        // (Whoever it was going after is on foot a few steps off: legs will do.)
+        if (!sim_.Player().InVehicle() && sinceSeen_ < 2.0f && Flat(c.Position(), lastKnown_) < 25.0f) return quit("the player is on foot and near");
+        const glm::vec3 door = car->StandWorld(DriversDoor(*car));
+        if (Flat(c.Position(), door) < 4.5f) {
+            // (The last steps, the door and the seat are the character's own.)
+            cop.path.clear();
+            if (!c.StartEnterCar(7.0f, cop.car)) return quit("no door to it");
+            return;
+        }
+        if (cop.path.empty() || cop.leg >= cop.path.size()) {
+            glm::vec3 at;
+            if (!nav_.Nearest(door, at, 3.0f) || !GoTo(cop, c, at)) return quit("no way to its door");
+        }
+        Follow(cop, c, in, true, dt);
+        if (cop.state != Cop::State::Drive) return;
+        in.sprint = Flat(c.Position(), door) > 7.0f;
+        return;
+    }
+    if (phase != CarPhase::Seated) return;  // (getting in, getting out)
+    if (!c.Driving()) {
+        in.vehicle = true, cop.leaving = true;
+        return;
+    }
+    Drive(cop, c, *car, in, dt);
+}
+
+void PoliceSquad::Drive(Cop& cop, Character& c, Car& car, CharacterInput& in, float dt) {
+    (void)c;
+    const Character& player = sim_.Player();
+    const Car*       theirs = player.InVehicle() ? sim_.GetCar(player.CarIndex()) : nullptr;
+    const Xform      origin = car.vehicle.Origin();
+    const glm::vec3  pos    = origin.pos;
+    const float      speed  = car.vehicle.Telemetry().speed;
+    const float      dist   = Flat(pos, lastKnown_);
+    cop.driven += std::abs(speed) * dt;
+    cop.fastest = std::max(cop.fastest, std::abs(speed));
+    cop.sinceStuck += dt;
+    if (cop.sinceStuck > 8.0f) cop.timesStuckDriving = 0;
+    // Out: near enough to someone on foot; beside a car that has stopped; or when the car is no
+    // more use (on its roof, its engine gone, stuck for good), or there is nobody to go after.
+    const bool theirStopped = theirs && glm::length(theirs->vehicle.Velocity()) < 1.5f;
+    cop.stoppedFor = theirStopped ? cop.stoppedFor + dt : 0.0f;
+    bool out = !player.Alive() || car.vehicle.Telemetry().upsideDown || car.vehicle.EngineHealth() <= 0.05f || cop.timesStuckDriving >= 4 || sinceSeen_ > 20.0f;
+    if (!theirs) out = out || dist < (cop.sees ? 17.0f : 9.0f);
+    else out = out || (cop.stoppedFor > 1.2f && dist < 12.0f);
+    if (out || cop.leaving) {
+        if (static const bool trace = std::getenv("LOCO_POLICE_TRACE") != nullptr; trace && !cop.leaving && std::abs(speed) < 1.0f) {
+            std::printf("## car: officer %d stops car %d: alive %d roof %d engine %.2f stuck %d unseen %.1f s, player in car %d (stopped %.1f s), %.1f m off, sees %d%c", cop.character, cop.car, player.Alive() ? 1 : 0,
+                        car.vehicle.Telemetry().upsideDown ? 1 : 0, car.vehicle.EngineHealth(), cop.timesStuckDriving, sinceSeen_, theirs ? 1 : 0, cop.stoppedFor, dist, cop.sees ? 1 : 0, 10);
+        }
+        car.vehicle.SetInput(SteerAt(car, pos + origin.rot * kFwd * 5.0f, 0.0f));
+        if (std::abs(speed) < 1.0f) in.vehicle = true, cop.leaving = true;
+        return;
+    }
+    // Where to: them; in a car, where they will be when it gets there.
+    glm::vec3 to = lastKnown_;
+    if (theirs) to += Flatten(lastVel_) * std::min(dist / std::max(std::abs(speed), 8.0f), 1.2f);
+    cop.replanIn -= dt;
+    if (cop.replanIn <= 0.0f) {
+        cop.replanIn = 0.4f;
+        cop.leg      = 0;
+        cop.path.clear();
+        glm::vec3 a, b;
+        if (carNav_.Nearest(pos, a, 5.0f) && carNav_.Nearest(to, b, 10.0f)) carNav_.FindPath(a, b, cop.path);
+    }
+    const float     ahead = std::clamp(4.5f + 0.55f * std::abs(speed), 5.0f, 11.0f);
+    const glm::vec3 aim   = cop.path.empty() ? to : Along(cop.path, cop.leg, pos, ahead);
+    const glm::vec3 local = car.vehicle.ToCar(aim);
+    const float     angle = std::abs(std::atan2(local.x, std::max(local.z, 0.01f)));
+    // As fast as the bend allows; slowing for where it will stop.
+    float want = std::clamp(13.0f - 11.0f * angle, 4.0f, 13.0f);
+    if (!theirs) want = std::min(want, 3.0f + std::sqrt(2.0f * 4.0f * std::max(dist - 15.0f, 0.0f)));
+    else if (theirStopped) want = std::min(want, 2.0f + std::sqrt(2.0f * 4.0f * std::max(dist - 9.0f, 0.0f)));
+    // Behind a car that is going, it sits a few lengths off at the car's own pace (it is there to
+    // stay with it until it stops, not to be in its boot at the first bend).
+    if (theirs && !theirStopped) want = std::clamp(glm::length(theirs->vehicle.Velocity()) + (dist - 11.0f) * 0.6f, 0.0f, want);
+    // What is ahead of its nose: a wall, a car, a crate; and anybody on foot.
+    const float     nose  = car.model->boundsMax.z, half = 0.5f * (car.model->boundsMax.x - car.model->boundsMin.x);
+    const float     look  = std::clamp(2.0f + std::abs(speed) * 0.8f, 3.0f, 13.0f);
+    const glm::vec3 fwd   = origin.rot * kFwd, left = origin.rot * glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 turn  = glm::normalize(fwd + left * (car.vehicle.Input().steer * 0.35f));
+    float           room  = look;
+    for (float side : {0.0f, 0.75f, -0.75f}) {
+        const glm::vec3 from = car.vehicle.ToWorld({side * half, 0.55f, nose + 0.12f});
+        RayHit          hit;
+        if (sim_.Physics().Raycast(from, from + turn * look, hit, Layer::Static | Layer::Vehicle | Layer::Prop) && hit.body != car.vehicle.Body()) room = std::min(room, hit.fraction * look);
+    }
+    // (Anybody: where they are and where they will be in half a second, straight ahead and on the
+    // way the wheel is turned.)
+    const glm::vec3 noseAt = car.vehicle.ToWorld({0.0f, 0.0f, nose}), turnLeft = glm::cross(kUp, turn);
+    bool            behind = false;
+    for (const auto& other : sim_.Characters()) {
+        if (!other || other.get() == &c || !other->Alive() || other->InVehicle()) continue;
+        for (const glm::vec3& where : {other->Position(), other->Position() + Flatten(other->Velocity()) * 0.5f}) {
+            const glm::vec3 at = car.vehicle.ToCar(where);
+            if (at.z > nose - 0.6f && at.z < nose + look && std::abs(at.x) < half + 0.8f) room = std::min(room, std::max(at.z - nose, 0.0f));
+            const glm::vec3 rel = Flatten(where - noseAt);
+            const float     on  = glm::dot(rel, turn);
+            if (on > -0.6f && on < look && std::abs(glm::dot(rel, turnLeft)) < half + 0.8f) room = std::min(room, std::max(on, 0.0f));
+            behind = behind || (at.z < car.model->boundsMin.z + 0.6f && at.z > car.model->boundsMin.z - 3.5f && std::abs(at.x) < half + 0.8f);
+        }
+    }
+    if (room < look) want = std::min(want, std::max(room - 1.4f, 0.0f) * 1.6f);
+    // Other cars: one ahead that it would meet in the next second or so is given way to.
+    const glm::vec3 mine = car.vehicle.Velocity();
+    for (int k = 0; k < sim_.CarCount(); ++k) {
+        const Car* o = sim_.GetCar(k);
+        if (!o || o == &car) continue;
+        const glm::vec3 at = car.vehicle.ToCar(o->vehicle.Origin().pos);
+        if (at.z < 0.0f || glm::length(at) > 26.0f) continue;
+        for (float t : {0.4f, 0.8f, 1.2f}) {
+            if (glm::length(Flatten(pos + mine * t - (o->vehicle.Origin().pos + o->vehicle.Velocity() * t))) > 3.6f) continue;
+            want = std::min(want, std::max(glm::dot(o->vehicle.Velocity(), fwd) - 1.0f, 0.0f));
+            break;
+        }
+    }
+    // Feelers out to each side of the way ahead: it keeps off what it would brush past, and takes
+    // the bend slower.
+    float feel[2] = {look, look};
+    for (int k = 0; k < 2; ++k) {
+        const float     side = k == 0 ? 1.0f : -1.0f;
+        const glm::vec3 from = car.vehicle.ToWorld({side * half, 0.55f, nose - 0.2f});
+        const glm::vec3 dir  = glm::normalize(turn + turnLeft * (side * 0.5f));
+        RayHit          hit;
+        if (sim_.Physics().Raycast(from, from + dir * (look * 0.6f), hit, Layer::Static | Layer::Vehicle | Layer::Prop) && hit.body != car.vehicle.Body()) feel[k] = hit.fraction * look * 0.6f;
+    }
+    DriveInput d = SteerAt(car, aim, std::min(want, 3.0f + 1.4f * std::min(feel[0], feel[1])));
+    if (std::min(feel[0], feel[1]) < look * 0.6f) d.steer = std::clamp(d.steer + (feel[0] - feel[1]) / (look * 0.6f) * 0.9f, -1.0f, 1.0f);
+    // Got nowhere: back out of it, the wheel the other way, and try again.
+    if (cop.reverseFor > 0.0f) {
+        cop.reverseFor -= dt;
+        d           = DriveInput{};
+        d.backward  = 0.75f;
+        d.steer     = -cop.reverseSteer;
+        // (Nor backwards into anything.)
+        RayHit          hit;
+        const glm::vec3 from = car.vehicle.ToWorld({0.0f, 0.55f, car.model->boundsMin.z - 0.12f});
+        if (sim_.Physics().Raycast(from, from - fwd * 2.0f, hit, Layer::Static | Layer::Vehicle | Layer::Prop) && hit.body != car.vehicle.Body()) cop.reverseFor = 0.0f;
+        if (behind) cop.reverseFor = 0.0f, d = SteerAt(car, aim, 0.0f);  // (nor over anybody)
+    } else {
+        cop.stuckFor = std::abs(speed) < 0.5f ? cop.stuckFor + dt : 0.0f;
+        if (cop.stuckFor > (room < 1.8f ? 0.35f : 1.3f)) {
+            cop.stuckFor     = 0.0f;
+            cop.reverseFor   = 1.6f;
+            // (The nose is to come round to the side with more room; with as much on both, to where it is going.)
+            cop.reverseSteer = std::abs(feel[0] - feel[1]) > 0.5f ? (feel[0] > feel[1] ? 1.0f : -1.0f) : std::abs(d.steer) > 0.2f ? (d.steer > 0.0f ? 1.0f : -1.0f) : (Rand() < 0.5f ? 1.0f : -1.0f);
+            cop.sinceStuck   = 0.0f;
+            ++cop.timesStuckDriving;
+            if (static const bool trace = std::getenv("LOCO_POLICE_TRACE") != nullptr; trace) {
+                std::printf("## car: officer %d stuck in car %d at %.1f %.1f (time %d), room %.1f of %.1f, want %.1f, way of %zu%c", cop.character, cop.car, pos.x, pos.z, cop.timesStuckDriving, room, look, want, cop.path.size(), 10);
+            }
+        }
+    }
+    car.vehicle.SetInput(d);
+}
+
+// ---- grenades ---------------------------------------------------------------------------------
+// Somewhere out of a blast's reach: behind something that stands between, if there is any within
+// a short run; else straight away from it.
+bool PoliceSquad::FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger, float radius, float until) {
+    const glm::vec3 pos = c.Position(), eye = danger + kUp * 0.3f;
+    const auto&     points = covers_.Points();
+    glm::vec3       goal = pos;
+    float           best = 1e30f;
+    int             cover = -1;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const CoverPoint& p = points[i];
+        const float       run = Flat(p.pos, pos), off = Flat(p.pos, danger);
+        if (run > 12.0f || off < radius * 0.7f || off < Flat(pos, danger) - 1.0f) continue;
+        // (Not one it would still be running to when it goes off.)
+        if (run * 1.25f / 5.0f + 0.35f > until) continue;
+        // (Run towards it and past it is no way to get clear of it.)
+        if (glm::dot(SafeNormalize(Flatten(p.pos - pos), kFwd), SafeNormalize(Flatten(danger - pos), kFwd)) > 0.3f) continue;
+        bool taken = false;
+        for (const Cop& o : cops_) taken = taken || (&o != &cop && o.cover == static_cast<int>(i));
+        if (taken || run >= best || !CoverMap::Hides(p, eye, sim_.Physics())) continue;
+        best = run, goal = p.pos, cover = static_cast<int>(i);
+    }
+    if (cover < 0) {
+        const glm::vec3 away = SafeNormalize(Flatten(pos - danger), -c.Forward());
+        for (float turn : {0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 1.5f, -1.5f}) {
+            const glm::vec3 dir = glm::angleAxis(turn, kUp) * away;
+            glm::vec3       at;
+            if (!nav_.Nearest(danger + dir * (radius + 4.0f), at, 2.5f) || !nav_.LineClear(pos, at)) continue;
+            goal = at;
+            break;
+        }
+    }
+    if (Flat(goal, pos) < 0.5f || !GoTo(cop, c, goal)) return false;
+    cop.cover    = cover;
+    cop.fleeFrom = danger;
+    cop.fleeFor  = until;
+    cop.blind    = false;
+    ++cop.fled;
+    Enter(cop, Cop::State::Flee);
+    Frighten(cop, 0.28f);
+    return true;
+}
+
+// Every grenade there is: where it will burst (where it lies, or where its flight ends), and who
+// is within its reach and knows of it.
+void PoliceSquad::WatchGrenades() {
+    for (const Grenade& g : sim_.Grenades()) {
+        const float radius = g.weapon.blastRadius;
+        if (radius <= 0.0f) continue;
+        // Where: a dud lies where it is until its fuse runs out; one in flight goes on to the ground.
+        glm::vec3 at = g.pos, vel = g.vel;
+        float     until = std::max(g.weapon.fuse - g.age, 0.0f);
+        if (!g.dud && glm::length(vel) > 3.0f) {
+            float t = 0.0f;
+            for (; t < 1.6f && at.y > nav_.Ground() + 0.1f; t += 0.04f) vel.y -= 9.81f * 0.04f, at += vel * 0.04f;
+            until = std::min(until, t);
+        }
+        if (until < 0.15f) continue;  // (no time to do anything about it)
+        for (Cop& cop : cops_) {
+            Character* c = sim_.GetCharacter(cop.character);
+            if (!c || !c->Alive() || c->State() != BodyState::Locomotion) continue;
+            if (cop.state == Cop::State::Flee && Flat(cop.fleeFrom, at) < 3.0f) {
+                // Running from it already. It rolls: is where it runs to still out of its reach?
+                const bool hidden = cop.cover >= 0 && CoverMap::Hides(covers_.Points()[static_cast<size_t>(cop.cover)], at + kUp * 0.3f, sim_.Physics());
+                if (hidden || Flat(cop.goal, at) > radius + 0.8f || Flat(cop.fleeFrom, at) < 0.5f) continue;
+            }
+            const float d = Flat(c->Position(), at);
+            if (d > radius + 2.5f) continue;
+            // It knows of it: it is near enough to hear it land, or sees it.
+            if (d > 9.0f && !CoverMap::Clear(c->HeadWorld(), g.pos, sim_.Physics())) continue;
+            FleeFrom(cop, *c, at, radius, until + 0.6f);
+        }
+    }
+}
+
 // ---- where to go ------------------------------------------------------------------------------
 bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal) {
     cop.leg = 0;
@@ -527,6 +1025,7 @@ bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal) {
     ++cop.repaths;
     if (!nav_.FindPath(c.Position(), goal, cop.path)) return false;
     cop.goal         = cop.path.back();
+    cop.longWay      = NavGrid::Length(cop.path, c.Position()) > 14.0f;
     cop.progressFrom = c.Position();
     cop.progressIn   = 1.2f;
     return true;
@@ -538,7 +1037,7 @@ bool PoliceSquad::ChooseCover(Cop& cop, const Character& c, bool mustSee, bool c
     const auto&     points = covers_.Points();
     const glm::vec3 pos    = c.Position(), eye = ThreatEye(), chest = lastKnown_ + kUp * 1.2f;
     const float     mine   = Flat(pos, lastKnown_);
-    const float     ideal  = tuning.idealRange + (Hurt(c) ? 10.0f : 0.0f);  // hurt: from further back
+    const float     ideal  = tuning.idealRange + (Hurt(c) ? 10.0f : 0.0f) + 12.0f * cop.fearHeld;  // hurt, or afraid: from further back
     // Where the others are, as seen from the player: to come at them from another side.
     glm::vec3 others(0.0f);
     int       n = 0;
@@ -647,13 +1146,26 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
         // (Its place: the way out it was given to shut, or, with none, ahead of them on its own side.)
         if (cop.block) at = cop.focus;
         else if (!nav_.Nearest(cop.focus + cop.sector * (tuning.idealRange * 0.6f), at, 4.0f)) at = cop.focus;
-        if (cop.state != Cop::State::Advance || Flat(cop.goal, at) > 4.0f || cop.leg >= cop.path.size()) {
+        // (The place moves as the runner does; the way to it is not thrown away for every metre it moves.)
+        cop.retargetIn -= 0.35f;
+        if (cop.state != Cop::State::Advance || cop.leg >= cop.path.size() || (Flat(cop.goal, at) > 6.0f && cop.retargetIn <= 0.0f)) {
+            cop.retargetIn = 0.9f;
             if (GoTo(cop, c, at)) {
                 if (cop.state != Cop::State::Advance) ++cop.vantages, Enter(cop, Cop::State::Advance);
                 cop.cover = -1;
             }
         }
         if (cop.state == Cop::State::Advance) {
+            done();
+            return;
+        }
+    }
+    // Gone up out of cover on someone who was not shooting back: on, and then out there standing
+    // to shoot, for as long as that holds. Shot at, hurt or afraid, it is back to thinking of cover.
+    if (cop.pushing) {
+        if (sinceHeard_ < 2.0f || cop.fear >= 0.5f || c.SinceHurt() < 1.5f || (cop.state != Cop::State::Advance && cop.state != Cop::State::Open)) {
+            cop.pushing = false;
+        } else {
             done();
             return;
         }
@@ -685,11 +1197,47 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
         // (By turns: while it goes, someone stays with a weapon up, if anyone has a sight at all.)
         if (moving * 2 < alive && (GunsUp(&cop) >= 1 || sinceSeen_ > 2.5f)) closer = true, keep = false;
     }
+    // Behind cover a long shot off, with the player in the open and not shooting back: the calm
+    // ones leave it and go up to a fair range, a few at a time, the rest firing from where they
+    // are. (Six officers who sit forty metres off with pistols have the player pinned and are
+    // never going to hit them.)
+    // (Only then: from further than a pistol is any use at, or with their rounds going wide of
+    // them for a while. A squad that is hitting someone from behind cover stays behind it.)
+    const bool wasted = firedLately_ >= 8.0f && struckLately_ < 0.12f * firedLately_;
+    if (keep && !tuning.holdFire && cop.cover >= 0 && cop.state == Cop::State::Hide && cop.fear < 0.5f && sinceHeard_ > 3.5f && sinceSeen_ < 1.0f &&
+        Flat(points[static_cast<size_t>(cop.cover)].pos, lastKnown_) > tuning.idealRange + 11.0f && (wasted || Flat(points[static_cast<size_t>(cop.cover)].pos, lastKnown_) > 32.0f) && GunsUp(&cop) >= 1) {
+        int out = 0;
+        for (const Cop& o : cops_) out += &o != &cop && (o.state == Cop::State::Open || o.state == Cop::State::Advance) ? 1 : 0;
+        glm::vec3 at;
+        if (out < 3 && ChooseVantage(cop, c, at) && GoTo(cop, c, at)) {
+            ++cop.pushes;
+            cop.cover   = -1;
+            cop.storm   = false;
+            cop.pushing = true;
+            Enter(cop, Cop::State::Advance);
+            CallCover(cop);
+            done();
+            return;
+        }
+    }
     // They are running and getting away: no sitting behind a wall a long shot off. On, to the
     // next place nearer where they are going.
     if (keep && chasing_ && cop.cover >= 0 && cop.state != Cop::State::ToCover &&
         Flat(points[static_cast<size_t>(cop.cover)].pos, cop.focus) > tuning.idealRange + 9.0f) {
-        closer = true, keep = false;
+        // Shot at as they go, it is by bounds: half of them on the move at a time, the rest behind
+        // what they have, shooting. (All six running after someone who turns and fires were all
+        // six in the open at once.)
+        bool go = true;
+        if (sinceHeard_ < 3.0f) {
+            int moving = 0, alive = 0;
+            for (const Cop& o : cops_) {
+                if (o.state == Cop::State::Down) continue;
+                ++alive;
+                moving += o.state == Cop::State::ToCover || o.state == Cop::State::Advance || o.state == Cop::State::Open ? 1 : 0;
+            }
+            go = moving * 2 < alive;
+        }
+        if (go) closer = true, keep = false;
     }
     if (keep) {
         done();
@@ -697,7 +1245,9 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     }
     const int had = cop.cover;
     // (On its way to a line of fire, or with one in the open: only cover that keeps it is worth leaving for.)
-    const bool mustSee = cop.blindPeeks >= 2 || closer || cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees);
+    // (Shot at, out there: behind anything that hides it, now; the line of fire is found after.)
+    const bool underFire = sinceHeard_ < 3.0f && !chasing_;
+    const bool mustSee   = cop.blindPeeks >= 2 || closer || (!underFire && (cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees)));
     if (ChooseCover(cop, c, mustSee, closer) || (closer && ChooseCover(cop, c, false, false))) {
         cop.blindPeeks = 0;
         if (cop.cover != had || cop.state == Cop::State::Open || cop.state == Cop::State::Idle || cop.state == Cop::State::Chase || cop.state == Cop::State::Search) {
@@ -737,9 +1287,14 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
         }
         // Nowhere out here has a line of fire: they are in a room, round a corner. In, then, after
         // them: two at a time (a doorway takes no more), the rest hold what they have.
-        int in = 0;
-        for (const Cop& o : cops_) in += &o != &cop && o.state == Cop::State::Advance && o.storm ? 1 : 0;
-        if (in < 2 && nav_.Nearest(lastKnown_, at, 3.0f) && Flat(at, pos) > 2.5f && GoTo(cop, c, at)) {
+        int in = 0, calmer = 0;
+        for (const Cop& o : cops_) {
+            in += &o != &cop && o.state == Cop::State::Advance && o.storm ? 1 : 0;
+            calmer += &o != &cop && o.state != Cop::State::Down && o.fear < cop.fear ? 1 : 0;
+        }
+        // (The calm ones go: someone frightened goes in only when nobody steadier is left to.)
+        const bool willing = cop.fear < 0.6f || calmer < 2;
+        if (willing && in < 2 && nav_.Nearest(lastKnown_, at, 3.0f) && Flat(at, pos) > 2.5f && GoTo(cop, c, at)) {
             ++cop.storms;
             cop.blindPeeks = 0;
             cop.storm      = true;
@@ -766,9 +1321,15 @@ bool PoliceSquad::Follow(Cop& cop, const Character& c, CharacterInput& in, bool 
     const glm::vec3 pos = c.Position();
     while (cop.leg < cop.path.size() && Flat(pos, cop.path[cop.leg]) < (cop.leg + 1 == cop.path.size() ? kArrive : 0.7f)) ++cop.leg;
     if (cop.leg >= cop.path.size()) return true;
-    const glm::vec3 dir = SafeNormalize(Flatten(cop.path[cop.leg] - pos), c.Forward());
+    glm::vec3 dir = SafeNormalize(Flatten(cop.path[cop.leg] - pos), c.Forward());
+    // A corner is rounded, not turned on: within a stride of it the way begins to bend to the next leg.
+    if (cop.leg + 1 < cop.path.size()) {
+        const float d = Flat(pos, cop.path[cop.leg]);
+        if (d < 1.4f) dir = SafeNormalize(glm::mix(SafeNormalize(Flatten(cop.path[cop.leg + 1] - cop.path[cop.leg]), dir), dir, d / 1.4f), dir);
+    }
     in.move   = dir;
-    in.sprint = sprint && Flat(pos, cop.goal) > 4.0f;
+    // (A run is for a long way: over a few steps it would be a second of sprint and then a jog.)
+    in.sprint = sprint && (cop.longWay || sinceHeard_ < 3.0f) && Flat(pos, cop.goal) > 3.5f;
     // Is it getting anywhere?
     cop.progressIn -= dt;
     if (cop.progressIn <= 0.0f) {
@@ -799,6 +1360,9 @@ bool PoliceSquad::LaneClear(const Cop& cop, const glm::vec3& from, const glm::ve
     const float     len = glm::length(d);
     if (len < 1e-3f) return true;
     const glm::vec3 dir = d / len;
+    // (By what the hand is off by: an aimed shot's own error is in the margins below already, and
+    // what a moving mark adds is allowed for up to a point; one fired without looking, all of it.)
+    const float wide = cop.blind ? 1.5f * cop.sigma : std::min(cop.sigma, 0.05f) * 0.5f;
     for (const Cop& o : cops_) {
         if (&o == &cop || o.state == Cop::State::Down) continue;
         const Character* oc = sim_.GetCharacter(o.character);
@@ -810,12 +1374,12 @@ bool PoliceSquad::LaneClear(const Cop& cop, const glm::vec3& from, const glm::ve
         // Beyond the mark: a round that misses, a pellet of a load, goes on to whoever is behind
         // it (the squad comes at the player from several sides: someone often is).
         if (along > len) {
-            if (off < 0.3f + (0.03f + cop.scatter) * along) return false;
+            if (off < 0.3f + (0.03f + cop.scatter + wide) * along) return false;
             continue;
         }
         // (Wider the further off: by what the weapon scatters, what the hand is off by, and a
         // colleague a long way down the line may step into it.)
-        if (off < 0.5f + (0.035f + cop.scatter) * along) return false;
+        if (off < 0.5f + (0.035f + cop.scatter + wide) * along) return false;
     }
     return true;
 }
@@ -823,8 +1387,14 @@ bool PoliceSquad::LaneClear(const Cop& cop, const glm::vec3& from, const glm::ve
 // Nothing solid between the weapon and the mark. A round leaves the muzzle, not the eyes: what
 // the eyes have over the top of a wall, the muzzle a hand lower may not; and it goes where the
 // barrel points, which is not yet at the mark while the weapon still comes round.
-bool PoliceSquad::MuzzleClear(const Character& c, const glm::vec3& mark) const {
+bool PoliceSquad::MuzzleClear(const Character& c, const glm::vec3& at) const {
     glm::vec3 muzzle = c.Debug().muzzleWorld;
+    // (At someone in a car: clear as far as the car. Its body is what the rounds are for.)
+    glm::vec3 mark = at;
+    if (sim_.Player().InVehicle() && glm::distance(at, sim_.Player().ChestWorld()) < 2.5f) {
+        const float d = glm::distance(at, muzzle);
+        mark          = muzzle + (at - muzzle) * (std::max(d - 3.2f, 0.5f) / std::max(d, 0.5f));
+    }
     if (glm::distance(muzzle, c.HeadWorld()) > 2.0f) muzzle = c.ChestWorld() + kUp * 0.2f;  // (not out yet: as it will be held)
     // The barrel itself in something (the corner it is shooting round): no.
     if (c.Metrics().muzzleInWall > 0.005f || c.Metrics().wallBlock > 0.35f) return false;
@@ -854,16 +1424,18 @@ bool PoliceSquad::MuzzleClear(const Character& c, const glm::vec3& mark) const {
 // Aims at the player and, when it may, fires. `settle`: s since it brought the weapon up.
 void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, float settle) {
     const Character& player = sim_.Player();
+    const bool       blind  = cop.blind && cop.state == Cop::State::Hide;
     const glm::vec3  head   = c.HeadWorld();
     // The mark: the middle of them; with only their head showing over what they are behind, that.
     const bool       headOnly = tuning.mindWalls && cop.sees && cop.seesHead && !cop.seesChest;
-    const glm::vec3  chest  = !cop.sees ? lastKnown_ + kUp * 1.2f : headOnly ? player.HeadWorld() - kUp * 0.04f : player.ChestWorld();
+    const glm::vec3  chest  = !cop.sees || blind ? lastKnown_ + kUp * 1.2f : headOnly ? player.HeadWorld() - kUp * 0.04f : player.ChestWorld();
     const float      dist   = glm::distance(head, chest);
     // The aim wanders about the mark: more at a moving target, more just after the weapon comes up.
     cop.noiseIn -= dt;
     if (cop.noiseIn <= 0.0f) {
         cop.noiseIn = Rand(0.18f, 0.32f);
-        const float sigma = dist * (tuning.aimError + tuning.movingError * glm::length(lastVel_) / 5.0f) * (1.0f + 1.6f * std::exp(-settle / 0.45f));
+        cop.sigma         = Sigma(cop, c, dist, settle, blind);
+        const float sigma = dist * cop.sigma;
         // (Three uniform numbers summed: near enough the bell curve a hand's error has.)
         auto bell = [&] { return (Rand() + Rand() + Rand() - 1.5f) * 2.0f; };
         cop.noiseGoal = glm::vec3(bell(), bell() * 0.7f, bell()) * sigma;
@@ -871,17 +1443,22 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
     cop.noise += (cop.noiseGoal - cop.noise) * Damp(9.0f, dt);
     // Where they will be when the round gets there, not where they are.
     const glm::vec3 lead = cop.sees ? lastVel_ * std::min(dist / 320.0f, 0.2f) : glm::vec3(0.0f);
+    cop.aimAt   = chest;
     in.aim      = true;
     in.aimPoint = chest + lead + cop.noise * (headOnly ? 0.5f : 1.0f);
     in.aimDir   = SafeNormalize(in.aimPoint - head, c.Forward());
     in.hasLookPoint = true, in.lookPoint = chest;
+    // Over the top without looking: the weapon up at arm's length, and no head. (For the whole of
+    // it, not only as each round goes: an arm that went up and down with every shot would hit the
+    // cover with half of them.)
+    if (blind) in.blindFire = true, in.crouch = true, in.hasLookPoint = false;
     cop.fireIn -= dt;
     // With no sight of them, a weapon is not held up at a wall a few steps off: it stays at the
     // ready and the eyes stay on where they were. (Up at a far wall is waiting for them to show.)
     // (Not so behind its own cover: there the weapon comes up at the top of it on purpose, and the
     // character rises over it by its own rule.)
     const bool rising = cop.state == Cop::State::Peek && cop.cover >= 0 && covers_.Points()[static_cast<size_t>(cop.cover)].low && !cop.stand;
-    if (tuning.mindWalls && !cop.sees && !rising) {
+    if (tuning.mindWalls && !cop.sees && !rising && !blind) {
         RayHit hit;
         if (sim_.Physics().Raycast(head, head + in.aimDir * 4.5f, hit, Layer::Static | Layer::Vehicle | Layer::Prop)) {
             in.aim     = false;
@@ -895,7 +1472,19 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
         if (!c.Reloading()) in.reload = true;
         return;
     }
-    if (tuning.holdFire || !player.Alive() || !cop.sees || cop.seenFor < tuning.reaction || c.Reloading() || settle < 0.25f) return;
+    if (tuning.holdFire || !player.Alive() || c.Reloading() || settle < 0.25f) return;
+    if (!blind && (!cop.sees || cop.seenFor < tuning.reaction)) return;
+    // Standing. On the move only when it has to: at someone a few steps off.
+    const float going = glm::length(Flatten(c.Velocity()));
+    if (going > 1.1f && glm::distance(c.Position(), player.Position()) > tuning.closeFire) return;
+    // ... and then, knowing how wide it shoots at a run: when that is wider than the mark is, or
+    // the last rounds hit nobody, it stops for a moment and shoots standing. Unless it is being
+    // shot at with something to get behind a few steps off: then it runs.
+    if (going > 1.1f && (cop.sigma * dist > 0.32f || cop.missed >= 2)) {
+        const bool running = cop.state == Cop::State::ToCover && (sinceHeard_ < 2.0f || cop.fear > 0.55f) && Flat(c.Position(), cop.goal) < 8.0f;
+        if (!running && cop.steadyFor <= 0.0f && cop.haltIn <= 0.0f) cop.steadyFor = Rand(1.1f, 1.6f), cop.haltIn = cop.steadyFor + 2.5f, ++cop.steadies;
+        return;
+    }
     if (dist > cop.reach) return;  // too far for what it carries
     if (cop.fireIn > 0.0f) return;
     // Facing them: the weapon is not on the mark while the body still turns.
@@ -907,7 +1496,9 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
     // Nor into a wall.
     // (Neither where the weapon is pointed nor where the mark itself is: the hand's error may put
     // the first in the clear with the second behind a wall.)
-    if (tuning.mindWalls && (!MuzzleClear(c, in.aimPoint) || !MuzzleClear(c, chest))) {
+    if (blind && (sinceSeen_ > 2.5f || !CoverMap::Clear(head + kUp * 0.55f, chest, sim_.Physics()))) return;
+    const glm::vec3 pointed = blind ? head + in.aimDir * std::min(dist, 9.0f) : in.aimPoint;
+    if (tuning.mindWalls && (!MuzzleClear(c, pointed) || !MuzzleClear(c, chest))) {
         ++cop.heldShots;
         cop.walled += std::max(cop.fireIn, 0.0f) <= 0.0f ? 0.12f : 0.0f;
         cop.fireIn  = 0.12f;  // (looked at again in a moment: the weapon is still coming round, or the player moves)
@@ -916,13 +1507,23 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
     cop.walled = 0.0f;
     in.fire = true;
     ++cop.shots;
+    ++missedSince_;
+    firedLately_ += 1.0f;
+    ++(blind ? cop.blindShots : cop.aimedShots);
+    // Did the last one hurt anybody? A string of misses makes it take its time.
+    if (cop.sinceShot < 4.0f) cop.missed = cop.struck ? 0 : cop.missed + 1;
+    cop.struck = false;
+    cop.care += ((cop.missed >= 2 ? Saturate(static_cast<float>(cop.missed) / 4.0f) : 0.0f) - cop.care) * 0.5f;
+    cop.sinceShot = 0.0f;
+    cop.heat += 1.0f;
     // Short bursts with a long gun, single aimed shots with a pistol.
     if (kind == WeaponKind::Rifle) {
         if (cop.burst <= 0) cop.burst = 2 + static_cast<int>(Rand() * 3.0f);
-        cop.fireIn = --cop.burst > 0 ? 0.11f : Rand(0.45f, 0.9f);
+        cop.fireIn = --cop.burst > 0 ? 0.11f : Rand(0.45f, 0.9f) * (1.0f + 0.8f * cop.care);
     } else {
-        cop.fireIn = Rand(0.30f, 0.55f);
+        cop.fireIn = Rand(0.30f, 0.55f) * (1.0f + 0.8f * cop.care);
     }
+    if (blind) cop.fireIn *= 1.4f;
 }
 
 CharacterInput PoliceSquad::Input(int character, float dt) {
@@ -936,6 +1537,11 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
     in.aimPoint = c.HeadWorld() + c.Forward() * 10.0f;
     if (cop.state == Cop::State::Down || !c.Alive()) return in;
     cop.shunFor = std::max(0.0f, cop.shunFor - dt);
+    if (cop.state != Cop::State::ToCover) cop.haltIn -= dt;
+    if (cop.state == Cop::State::Drive && (c.VehiclePhase() != CarPhase::None || c.State() != BodyState::Locomotion)) {
+        Ride(cop, c, in, dt);
+        return in;
+    }
     // On the ground, or getting up: nothing to decide until it is on its feet.
     if (c.State() != BodyState::Locomotion) {
         cop.thinkIn = 0.0f;
@@ -953,7 +1559,7 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
     // Hit out in the open: no waiting for the next thought.
     if (c.SinceHurt() < dt * 1.5f && cop.state != Cop::State::Hide) cop.thinkIn = 0.0f, cop.blindPeeks = 0;
     cop.thinkIn -= dt;
-    if (cop.thinkIn <= 0.0f || cop.state == Cop::State::Idle) Think(cop, c);
+    if (cop.state != Cop::State::Flee && cop.state != Cop::State::Drive && (cop.thinkIn <= 0.0f || cop.state == Cop::State::Idle)) Think(cop, c);
 
     in.hasLookPoint = true;
     in.lookPoint    = (cop.sees ? player.HeadWorld() : lastKnown_ + kUp * 1.5f);
@@ -963,8 +1569,20 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
         case Cop::State::ToCover: {
             const bool there = Follow(cop, c, in, !close, dt);
             if (cop.state != Cop::State::ToCover) break;  // (it gave the place up)
+            // After someone who runs and does not shoot back, with a sight of them in range and a
+            // way still to go: whoever is not sent round or ahead halts where it is, shoots for a
+            // couple of seconds, and goes on. (Six officers running from wall to wall behind a
+            // runner never fired a round at them.)
+            cop.haltIn -= dt;
+            if (chasing_ && cop.role == Cop::Role::Base && !there && cop.haltIn <= 0.0f && cop.steadyFor <= 0.0f && cop.sees && cop.seenFor > 0.5f && sinceHeard_ > 3.0f &&
+                Flat(pos, lastKnown_) < std::min(cop.reach * 0.7f, 38.0f) && Flat(pos, cop.goal) > 6.0f && cop.fear < 0.5f) {
+                cop.steadyLen = cop.steadyFor = Rand(1.8f, 2.8f);
+                cop.haltIn    = cop.steadyFor + Rand(3.0f, 5.0f);
+                ++cop.halts;
+            }
             // Close enough to be shot at point blank: it shoots back as it goes.
             if (close) Shoot(cop, c, in, dt, cop.stateTime);
+            else if (cop.steadyFor > 0.0f && cop.steadyLen > 0.0f) Shoot(cop, c, in, dt, cop.steadyLen - cop.steadyFor);
             if (there) {
                 Enter(cop, Cop::State::Hide);
                 cop.timer = Rand(tuning.hideMin, tuning.hideMax) * 0.6f;
@@ -985,12 +1603,35 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             in.aimPoint = c.HeadWorld() + in.aimDir * 10.0f;
             if (c.Ammo() <= 0 && !c.Reloading() && c.Equipped() != WeaponKind::None) in.reload = true;
             if (c.SinceHurt() < 0.6f) cop.timer = std::max(cop.timer, 0.5f);
+            // Too frightened to put its head up, behind something low, and it knows about where they
+            // are: the weapon goes up over the top and it fires without looking. It will not hit
+            // much; it keeps their head down, and its own.
+            if (tuning.blindFire && !cop.blind && p.low && p.height <= 1.3f && cop.stateTime > 0.5f && cop.blindFor <= 0.0f && sinceSeen_ < 5.0f && c.Ammo() > 0 && !c.Reloading() &&
+                player.Alive() && cop.fear > 0.45f && Flat(pos, p.pos) < 0.3f && Rand() < (cop.fear - 0.3f) * dt * 2.5f &&
+                CoverMap::Clear(p.pos + p.wall * 0.5f + kUp * (p.height + 0.2f), lastKnown_ + kUp * 1.2f, sim_.Physics())) {
+                cop.blind    = true;
+                cop.blindFor = Rand(1.4f, 2.4f);
+                cop.fireIn   = 0.45f;
+                cop.burst    = 0;
+            }
+            if (cop.blind) {
+                cop.blindFor -= dt;
+                in.dropAim = false;
+                Shoot(cop, c, in, dt, cop.blindFor > 0.0f ? 2.4f - cop.blindFor : 0.0f);
+                if (cop.blindFor <= 0.0f || c.Ammo() <= 0) {
+                    cop.blind    = false;
+                    cop.blindFor = Rand(2.0f, 4.0f);  // (not again for a while)
+                    cop.timer    = std::max(cop.timer, Rand(0.6f, 1.2f));
+                }
+                break;
+            }
+            cop.blindFor = std::max(cop.blindFor - dt, 0.0f);
             cop.timer -= dt;
             if (cop.timer <= 0.0f && !c.Reloading() && c.Ammo() > 0 && player.Alive()) {
                 Enter(cop, Cop::State::Peek);
                 cop.stand = false;
                 cop.held  = 0.0f;
-                cop.timer = Rand(tuning.peekMin, tuning.peekMax);
+                cop.timer = Rand(tuning.peekMin, tuning.peekMax) * (1.0f - 0.45f * cop.fear);
                 cop.burst = 0;
                 cop.fireIn = 0.0f;
             }
@@ -1033,54 +1674,76 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             if (cop.timer <= 0.0f || empty || c.SinceHurt() < dt * 1.5f) {
                 cop.blindPeeks = cop.unseenFor > cop.stateTime * 0.8f && cop.stateTime > 0.6f ? cop.blindPeeks + 1 : 0;
                 Enter(cop, Cop::State::Hide);
-                cop.timer = Rand(tuning.hideMin, tuning.hideMax) * (Hurt(c) ? 1.8f : 1.0f) + (empty ? 0.6f : 0.0f);
+                cop.timer = Rand(tuning.hideMin, tuning.hideMax) * (Hurt(c) ? 1.8f : 1.0f) * (1.0f + 1.6f * cop.fear) + (empty ? 0.6f : 0.0f);
                 if (cop.blindPeeks >= 2) cop.thinkIn = 0.0f;
             }
             break;
         }
         case Cop::State::Open: {
-            // No cover: at a fair range, moving sideways, never the same way for long.
-            const float     d       = Flat(pos, lastKnown_);
-            const glm::vec3 to      = SafeNormalize(Flatten(lastKnown_ - pos), c.Forward());
-            const glm::vec3 across  = glm::cross(kUp, to);
-            cop.strafeIn -= dt;
-            if (cop.strafeIn <= 0.0f) cop.strafeIn = Rand(1.0f, 2.2f), cop.strafe = Rand() < 0.5f ? -1.0f : 1.0f;
-            glm::vec3 move = across * cop.strafe;
-            const float range = std::min(tuning.idealRange + 6.0f, cop.reach * 0.8f);
-            if (d > range) move += to * 1.2f;
-            else if (d < tuning.nearest + 2.0f) move -= to * 1.2f;
-            move = SafeNormalize(move, across);
-            // Its own place in the squad's arc: its side of the player, at a fair range. Off it, it
-            // goes there (a squad in the open is a line round the player, not a huddle); on it, it
-            // steps from side to side as above.
-            bool      far_ = false;
-            glm::vec3 place;
-            if (nav_.Nearest(cop.focus + cop.sector * std::clamp(d, tuning.nearest + 3.0f, range), place, 3.0f) &&
-                (!tuning.mindWalls || CoverMap::Clear(place + kUp * 1.3f, lastKnown_ + kUp * 1.2f, sim_.Physics()))) {
-                const glm::vec3 gap = Flatten(place - pos);
-                if (glm::length(gap) > 2.5f) move = glm::normalize(gap), far_ = glm::length(gap) > 7.0f;
+            // No cover. It stands to shoot: feet planted, a few seconds of fire, then a few steps to
+            // another spot (its own place in the squad's arc if it is off it, else to one side:
+            // nobody stands still for long in the open), and planted again. It fires on the way
+            // only at someone a few steps off.
+            const float     d      = Flat(pos, lastKnown_);
+            const glm::vec3 to     = SafeNormalize(Flatten(lastKnown_ - pos), c.Forward());
+            const glm::vec3 across = glm::cross(kUp, to);
+            const float     range  = std::min(tuning.idealRange + 6.0f, cop.reach * 0.8f);
+            const bool      crowded = d < tuning.nearest + 1.0f, outOfReach = cop.sees && d > cop.reach * 0.95f;
+            cop.timer -= dt;
+            if (cop.plant) {
+                Shoot(cop, c, in, dt, cop.stateTime);
+                const bool blind = !cop.sees && cop.unseenFor > 0.8f;
+                if (cop.timer <= 0.0f || crowded || outOfReach || blind) {
+                    // Where to: back from someone on top of it, up to someone out of reach, to its own
+                    // place in the arc, or a few steps to one side.
+                    glm::vec3 spot = pos, place;
+                    bool      go   = false;
+                    if (crowded) spot = pos - to * 3.5f, go = true;
+                    else if (outOfReach) spot = pos + to * std::min(d - cop.reach * 0.7f, 7.0f), go = true;
+                    else if (nav_.Nearest(cop.focus + cop.sector * std::clamp(d, tuning.nearest + 3.0f, range), place, 3.0f) && Flat(place, pos) > 2.5f &&
+                             (!tuning.mindWalls || CoverMap::Clear(place + kUp * 1.3f, lastKnown_ + kUp * 1.2f, sim_.Physics()))) {
+                        spot = place, go = true;
+                    } else if (!blind) {
+                        cop.strafe = Rand() < 0.5f ? -1.0f : 1.0f;
+                        for (int tries = 0; tries < 2 && !go; ++tries, cop.strafe = -cop.strafe) {
+                            const glm::vec3 side = pos + across * (cop.strafe * Rand(2.0f, 3.4f));
+                            if (nav_.Walkable(side) && nav_.LineClear(pos, side) && (!tuning.mindWalls || CoverMap::Clear(side + kUp * 1.3f, lastKnown_ + kUp * 1.2f, sim_.Physics()))) spot = side, go = true;
+                        }
+                    }
+                    glm::vec3 open;
+                    if (go && nav_.Nearest(spot, open, 2.0f) && nav_.LineClear(pos, open)) {
+                        cop.plant   = false;
+                        cop.shiftTo = open;
+                        cop.timer   = 0.6f + Flat(open, pos) / 2.6f;  // (time enough to get there at a jog, and no more)
+                    } else {
+                        cop.timer = Rand(1.2f, 2.2f);  // (nowhere to go: it stays, and fires on)
+                    }
+                }
+            } else {
+                const glm::vec3 gap = Flatten(cop.shiftTo - pos);
+                if (glm::length(gap) < 0.45f || cop.timer <= 0.0f) {
+                    cop.plant = true;
+                    cop.timer = Rand(1.8f, 3.2f) * (cop.pushing ? 2.5f : 1.0f);
+                } else {
+                    in.move = glm::normalize(gap);
+                    if (close) Shoot(cop, c, in, dt, cop.stateTime);
+                }
             }
-            // Not into a wall: the other way, and if that is shut too, stand.
-            if (!nav_.Walkable(pos + move * 0.9f)) {
-                cop.strafe = -cop.strafe;
-                move       = SafeNormalize(across * cop.strafe, across);
-                if (!nav_.Walkable(pos + move * 0.9f)) move = glm::vec3(0.0f);
-            }
-            in.move = move;
-            in.walk = !far_;
-            Shoot(cop, c, in, dt, cop.stateTime);
             break;
         }
         case Cop::State::Advance: {
             // To a place with a line of fire; once it has one, it fights from where it is.
             const bool there = Follow(cop, c, in, !close, dt);
             if (cop.state != Cop::State::Advance) break;
-            if (cop.sees) Shoot(cop, c, in, dt, cop.seenFor);
+            if (close) Shoot(cop, c, in, dt, cop.seenFor);  // (someone a few steps off: it has to)
             // (Ahead of a runner it keeps going with them in sight: it stops when it is there.)
             const bool cutting = chasing_ && cop.role == Cop::Role::Cut;
-            // (Going in after them it keeps on until it has had a shot at them, or is on top of them:
-            // a sight of them round the door frame is not yet a line of fire.)
-            const bool stop = cop.storm ? cop.shots > cop.stormShots || Flat(pos, cop.goal) < 2.2f : cop.seenFor > 0.6f && !cutting;
+            // Going in after them it keeps on until its weapon has a line to them (a sight of them
+            // round a door frame is not that yet), or it is on top of them. There it stops, and
+            // shoots standing.
+            const bool lined = cop.sees && cop.seenFor > 0.35f && (MuzzleClear(c, player.ChestWorld()) || MuzzleClear(c, player.HeadWorld()));
+            // (Gone up out of cover it already has a sight of them: it is the range it goes for.)
+            const bool stop  = cop.storm ? lined || Flat(pos, cop.goal) < 2.2f : cop.seenFor > 0.6f && !cutting && !cop.pushing;
             if (there || stop) {
                 cop.storm = false;
                 cop.path.clear();
@@ -1127,12 +1790,68 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             else in.lookPoint = spots_[static_cast<size_t>(going)].pos + kUp * 1.3f;
             break;
         }
+        case Cop::State::Flee: {
+            // Out of its reach, at a run, and down behind whatever there is until it has burst.
+            cop.fleeFor -= dt;
+            const bool there = Follow(cop, c, in, true, dt);
+            if (cop.state != Cop::State::Flee) break;
+            in.sprint       = !there;
+            in.dropAim      = true;
+            in.hasLookPoint = false;
+            if (there) in.crouch = true, in.move = glm::vec3(0.0f);
+            if (cop.fleeFor <= 0.0f) {
+                cop.path.clear();
+                if (cop.cover >= 0 && there) Enter(cop, Cop::State::Hide), cop.timer = Rand(tuning.hideMin, tuning.hideMax);
+                else Enter(cop, Cop::State::Idle), cop.cover = -1;
+                cop.thinkIn = 0.0f;
+            }
+            break;
+        }
+        case Cop::State::Drive:
+            Ride(cop, c, in, dt);
+            in.hasLookPoint = false;
+            if (c.VehiclePhase() != CarPhase::None) return in;  // (it has gone to the door: the rest is the character's own)
+            break;
         case Cop::State::Idle:
         case Cop::State::Down: break;
     }
-    // Not aiming: the weapon comes down now, not a second after its last shot (it would be held up
-    // at whatever is in front of it meanwhile: a wall, a colleague's back).
-    if (!in.aim) in.dropAim = true;
+    // Standing still to shoot straight (it was firing at a run, and wide).
+    if (cop.steadyFor > 0.0f) {
+        cop.steadyFor -= dt;
+        if (cop.state != Cop::State::Flee) in.move = glm::vec3(0.0f);
+        // (Standing on purpose is not getting nowhere.)
+        cop.progressFrom = pos, cop.progressIn = 1.2f;
+        if (cop.steadyFor <= 0.0f) cop.steadyLen = 0.0f;
+    }
+    // ---- The hand between the mind and the body ------------------------------------------------
+    // The weapon is not flicked up and down: up, it stays up most of a second; down, it stays
+    // down a moment. (Unless it is told to come down at once: ducking, a wall in front of it.)
+    cop.aimHold -= dt;
+    if (in.aim != cop.aimOn) {
+        if (cop.aimHold <= 0.0f || in.dropAim) {
+            cop.aimOn   = in.aim;
+            cop.aimHold = in.aim ? 0.8f : 0.45f;
+        } else if (cop.aimOn) {
+            in.aim      = true;  // (held on what it was last on)
+            in.aimPoint = cop.aimAt;
+            in.aimDir   = SafeNormalize(cop.aimAt - c.HeadWorld(), c.Forward());
+        } else {
+            in.aim = false;
+        }
+    }
+    // Down with nothing in sight: now, not a second after its last shot (it would be held up at
+    // whatever is in front of it meanwhile: a wall, a colleague's back).
+    if (!in.aim && !cop.sees) in.dropAim = true;
+    // The gait is held a moment before it changes: a walk, a jog or a run, not a flutter of the three.
+    {
+        const int want = in.sprint ? 2 : in.walk ? 0 : 1;
+        cop.gaitHold -= dt;
+        if (want != cop.gait && (cop.gaitHold <= 0.0f || cop.state == Cop::State::Flee) && glm::length(in.move) > 0.05f) cop.gait = want, cop.gaitHold = 1.6f;
+        in.sprint = cop.gait == 2;
+        in.walk   = cop.gait == 0;
+    }
+    // The weapon comes out standing: nobody draws at a dead run.
+    if (c.Drawing() && cop.alertedFor < 2.0f) in.move = glm::vec3(0.0f);
     // Never through a colleague, whatever it is doing: a step away from whoever is at its elbow,
     // and a little to the right of them (two coming at each other pass, they do not dance). One
     // settled behind cover holds its place: it is for the one going by to go round.
@@ -1149,14 +1868,39 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             if (d >= kApart) continue;
             if (d < 1e-3f) away = (&cop < &o ? 1.0f : -1.0f) * glm::cross(kUp, c.Forward()), d = 1e-3f;
             const glm::vec3 n = SafeNormalize(away, c.Forward());
-            push += (n + glm::cross(kUp, n) * 0.35f) * ((kApart - d) / kApart);
+            push += (n + glm::cross(kUp, n) * 0.35f) * ((kApart - d) / kApart) * (d < 0.75f ? 2.5f : 1.0f);
         }
         const float p = glm::length(push);
         if (p > 1e-3f) {
             const glm::vec3 move = in.move + push * 2.2f;
-            in.move   = glm::length(move) > 1.0f ? glm::normalize(move) : move;
-            in.sprint = false;
+            in.move = glm::length(move) > 1.0f ? glm::normalize(move) : move;
+            if (cop.gait == 2) in.sprint = false;  // (at a colleague's elbow it does not sprint)
         }
+    }
+    // The way it goes turns at the rate a body turns, and it sets off and stops over a step, not
+    // in a tick: what was asked for a moment ago is not thrown away for what is asked for now.
+    {
+        const float want = glm::length(Flatten(in.move));
+        float       mag  = std::min(want, 1.0f);
+        if (want > 0.05f) {
+            const float yaw = std::atan2(in.move.x, in.move.z);
+            if (cop.moveMag < 0.05f) {
+                cop.moveYaw = yaw;  // (from standing: whichever way)
+            } else {
+                const float off = WrapAngle(yaw - cop.moveYaw);
+                // At a walk it turns almost on the spot; at speed, round an arc (a right angle in a
+                // quarter of a second is not something legs at a run do).
+                const float speed = glm::length(Flatten(c.Velocity()));
+                const float turn  = speed < 1.2f ? 3.7f : std::clamp(8.0f / speed, 2.4f, 3.3f);
+                cop.moveYaw += std::clamp(off, -turn * dt, turn * dt);
+                // Off its line, it slows, the further off the more: a tight corner is taken slowly, and
+                // it never goes round and round a place it is too fast to turn into.
+                if (std::abs(off) > 1.9f) mag *= 0.25f;  // (about to go back the way it came: it slows through the turn)
+                else if (std::abs(off) > 0.45f) mag *= std::clamp(std::cos(std::abs(off)), 0.3f, 1.0f);
+            }
+        }
+        cop.moveMag += (mag - cop.moveMag) * (1.0f - std::exp(-dt / (mag > cop.moveMag ? 0.14f : 0.09f)));
+        in.move = cop.moveMag > 0.03f ? glm::vec3(std::sin(cop.moveYaw), 0.0f, std::cos(cop.moveYaw)) * cop.moveMag : glm::vec3(0.0f);
     }
     return in;
 }

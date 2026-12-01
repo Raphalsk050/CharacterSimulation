@@ -126,6 +126,11 @@ struct SimOptions {
     bool        spawnCars  = true;
     bool        vehicleLevel = false;  // the proving ground alone, without the gym
     std::string level;                 // "city": the city; "police": the police yard (Level.h); empty: the test level
+    // The player's CharacterTuning::bulletShock: 0, a round takes them off their animation as it
+    // does anyone; the game itself asks for more (GameLayer), so that being shot at can be played.
+    float       playerBulletShock = 0.0f;
+    // ... and everyone else's (officers, people in the street).
+    float       npcBulletShock = 0.0f;
 };
 
 class Simulation : public ICharacterHost {
@@ -198,6 +203,9 @@ class Simulation : public ICharacterHost {
     // Trips through the pads since the last Reset, and the name of the last pad used.
     int                                            PortalTrips() const { return portalTrips_; }
     const std::string&                             LastPortal() const { return lastPortal_; }
+    // The player stood on a pad to another level: "level:<name>" (empty: no). For whoever runs the
+    // game to act on; the simulation itself goes on where it is.
+    const std::string&                             LevelAsked() const { return levelAsked_; }
 
     // --- Things to interact with ---------------------------------------------------------------
     // Fixtures (Level.h): how far each is open (a door, 0..1) or how long it still works (a dispenser).
@@ -241,7 +249,7 @@ class Simulation : public ICharacterHost {
     void ProcessRunOver(float dt);
     void UsePortals();
     int         portalTrips_ = 0;
-    std::string lastPortal_;
+    std::string lastPortal_, levelAsked_;
     void                      BuildFixtures();
     void                      UpdateFixtures(float dt);
     void                      Log(const std::string& what, const std::string& name, int value = 0);

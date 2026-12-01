@@ -73,6 +73,23 @@ void Places(Simulation& sim, Report& r) {
         int pads = 0;
         for (const LevelPortal& p : L.portals) pads += L.FindMarker(p.to) ? 1 : 0;
         r.Near("pads, each leading to a marker", static_cast<float>(pads), 4.0f, 0.0f);
+        // ... and one to another level: the police yard. Stood on, it moves nobody: it says which
+        // level is asked for, once, for the game to start again there.
+        int other = 0;
+        for (const LevelPortal& p : L.portals) other += p.to == "level:police" ? 1 : 0;
+        r.Near("pads to the police yard", static_cast<float>(other), 1.0f, 0.0f);
+        if (const auto* m = L.FindMarker("to_police_pad")) {
+            sim.Reset();
+            r.True("no level asked for to begin with", sim.LevelAsked().empty());
+            sim.TeleportPlayer(m->pos, 0.0f);
+            Run(sim, 0.5f, nullptr);
+            r.True("standing on it asks for the police yard", sim.LevelAsked() == "level:police");
+            r.Max("... and takes the player nowhere", glm::distance(sim.Player().Position(), m->pos), 0.3f, "m");
+            sim.Reset();
+            r.True("a reset forgets it", sim.LevelAsked().empty());
+        } else {
+            r.True("the pad to the police yard has a marker on it", false);
+        }
         // The two places and the gym must not overlap: each zone is clear of the other and of the
         // gym's spawn.
         r.True("the zones are apart", flat && yard && !flat->Contains(yard->min) && !yard->Contains(flat->min));

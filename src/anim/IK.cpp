@@ -12,6 +12,24 @@ glm::vec3 CurrentPole(const std::vector<Xform>& g, int upper, int mid, int end, 
     return glm::length(pole) > 1e-4f ? glm::normalize(pole) : fallback;
 }
 
+glm::vec3 LimbPole(const Skeleton& sk, const std::vector<Xform>& g, int upper, int mid, int end, const glm::vec3& front) {
+    const glm::vec3 a = g[upper].pos, b = g[mid].pos, c = g[end].pos;
+    const glm::vec3 ac   = c - a;
+    const float     len2 = glm::dot(ac, ac);
+    // The upper bone's own front, across the limb's line.
+    glm::vec3 own = g[upper].rot * (glm::conjugate(sk[upper].bindGlobal.rot) * front);
+    if (len2 > 1e-8f) own -= ac * (glm::dot(own, ac) / len2);
+    own = glm::length(own) > 1e-4f ? glm::normalize(own) : front;
+    if (len2 < 1e-8f) return own;
+    const glm::vec3 off = b - (a + ac * (glm::dot(b - a, ac) / len2));
+    const float     d   = glm::length(off);
+    if (d < 1e-5f) return own;
+    // (All the pose's from four centimetres off the line, none of it under one.)
+    const float     t = std::clamp((d - 0.01f) / 0.03f, 0.0f, 1.0f), w = t * t * (3.0f - 2.0f * t);
+    const glm::vec3 pole = own * (1.0f - w) + (off / d) * w;
+    return glm::length(pole) > 1e-4f ? glm::normalize(pole) : own;
+}
+
 TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& g, int upper, int mid, int end, const glm::vec3& target,
                            const glm::vec3& poleDir, float weight, const glm::quat* endRotation, float maxStretch) {
     TwoBoneResult res;

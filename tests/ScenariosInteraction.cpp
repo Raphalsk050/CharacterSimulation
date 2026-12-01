@@ -1,5 +1,7 @@
 // Scenarios for hands and physics: picking up, carrying, throwing, shooting (standing, moving,
 // crouched, with an object in the other hand), ragdolls and how bystanders react.
+#include <cstdio>
+#include <cstdlib>
 #include "TestKit.h"
 #include "world/Marks.h"
 
@@ -600,8 +602,15 @@ void GrenadeLauncher(Simulation& sim, Report& r) {
             return c;
         }, nullptr, [&](float t) {
             for (const SimEvent& e : sim.Events()) {
-                if (e.type == SimEvent::Shot && pulled < 0.0f) pulled = t;
-                if (e.type == SimEvent::Explosion && at < 0.0f) at = t - pulled, where = e.a;
+                if (e.type == SimEvent::Shot && pulled < 0.0f) {
+                    pulled = t;
+                    if (std::getenv("LOCO_SHOT_TRACE")) std::printf("## shot at t %.3f from %.4f %.4f %.4f dir %.4f %.4f %.4f feet %.4f %.4f %.4f%c", t, e.a.x, e.a.y, e.a.z, e.normal.x, e.normal.y, e.normal.z,
+                                                                    sim.Player().Position().x, sim.Player().Position().y, sim.Player().Position().z, 10);
+                }
+                if (e.type == SimEvent::Explosion && at < 0.0f) {
+                    at = t - pulled, where = e.a;
+                    if (std::getenv("LOCO_SHOT_TRACE")) std::printf("## burst at %.3f %.3f %.3f%c", e.a.x, e.a.y, e.a.z, 10);
+                }
             }
         });
         return at;
@@ -679,7 +688,25 @@ void GrenadeLauncher(Simulation& sim, Report& r) {
         r.True("the round bursts in the end", took >= 0.0f);
         r.Min("... not as it meets the wall: when its fuse runs out", took, launcher.weapon.fuse - 0.1f, "s");
         r.Max("... and no later", took, launcher.weapon.fuse + 0.1f, "s");
+        r.Info("where it burst: from the one who fired", glm::distance(where, sim.Player().Position()), "m");
+        r.Min("where it burst: over the ground, not under it", where.y - wall->stand.y, -0.05f, "m");
         r.Max("the one who fired, beside it, is hurt", sim.Player().Health(), 95.0f);
+        // The same from a little to one side and the other, higher and lower (the round once went
+        // down the seam between two tiles of the ground and burst under the level).
+        float lowest = 1e9f;
+        int   bursts = 0;
+        for (int k = 0; k < 10; ++k) {
+            sim.Reset();
+            const glm::vec3 side = glm::cross(kUp, wall->normal) * (0.07f * static_cast<float>(k - 5));
+            sim.TeleportPlayer(glm::vec3(mid.x, wall->stand.y, mid.z) + wall->normal * (2.2f + 0.15f * static_cast<float>(k % 4)) + side, YawOf(-wall->normal));
+            Run(sim, 0.4f, nullptr);
+            sim.GiveWeapon(sim.Player(), WeaponModel::GrenadeLauncher, true);
+            Run(sim, 0.8f, nullptr);
+            glm::vec3 at(0.0f);
+            if (fireAt(glm::vec3(mid.x, wall->stand.y + 0.9f + 0.1f * static_cast<float>(k), mid.z) + side, 3.5f, at) >= 0.0f) ++bursts, lowest = std::min(lowest, at.y - wall->stand.y);
+        }
+        r.Near("ten more rounds at the wall: bursts", static_cast<float>(bursts), 10.0f, 0.0f);
+        r.Min("... the lowest of them, over the ground", lowest, -0.05f, "m");
     }
     r.prefix.clear();
 }

@@ -87,6 +87,7 @@ void Simulation::Reset() {
     events_.clear();
     time_        = 0.0;
     portalTrips_ = 0;
+    levelAsked_.clear();
     lastPortal_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
@@ -118,6 +119,7 @@ void Simulation::Reset() {
     }
     auto player = std::make_unique<Character>();
     player->Init(0, this, &skeleton_, &anims_, level_.playerSpawn, level_.playerYaw);
+    player->tuning.bulletShock = options_.playerBulletShock;
     characters_.push_back(std::move(player));
     if (options_.spawnNpcs) {
         for (const auto& n : level_.npcs) SpawnNpc(n);
@@ -210,6 +212,7 @@ int Simulation::SpawnNpc(const NpcSpawn& spawn) {
     auto npc = std::make_unique<Character>();
     npc->tuning.immortal = spawn.immortal;
     npc->Init(id, this, &skeleton_, &anims_, spawn.pos, spawn.yaw);
+    npc->tuning.bulletShock = options_.npcBulletShock;
     // Bystanders do not all stand the same way.
     const char* idles[] = {"fold_arms", "phone", "idle", "talk"};
     npc->SetIdleSlot(spawn.behaviour == NpcBehaviour::Talk ? "talk" : idles[id % 4]);
@@ -250,6 +253,10 @@ void Simulation::UsePortals() {
     for (const LevelPortal& portal : level_.portals) {
         const glm::vec3 d = p.Position() - portal.pos;
         if (glm::length(Flatten(d)) > portal.radius || std::abs(d.y) > 0.4f) continue;
+        if (portal.to.rfind("level:", 0) == 0) {
+            if (levelAsked_.empty()) levelAsked_ = portal.to, lastPortal_ = portal.name, Log("pad", portal.name);
+            return;
+        }
         if (TeleportPlayerTo(portal.to)) {
             ++portalTrips_;
             lastPortal_ = portal.name;
@@ -467,6 +474,7 @@ void Simulation::Fire(const BulletShot& shot) {
         }
         characters_[hit.tag.owner]->OnHit(h);
         events_.push_back({SimEvent::Hit, hit.point, exit, shot.dir, hit.tag.owner, h.damage});
+        if (police_ && hit.tag.owner == 0 && shot.shooter > 0) police_->Struck(shot.shooter);
         if (hit.tag.owner > 0) brains_[hit.tag.owner - 1].alarm = 5.0f;
     }
 }
@@ -517,6 +525,9 @@ void Simulation::UpdateGrenades(float dt) {
                 // (5 cm past the step still counts: met a hair beyond it, the next step would start under
                 // the surface, where no ray finds it.)
                 if (!any || glm::distance(from, hit.point) > len + 0.05f) break;
+                // (Met from behind: the side of the next floor tile, seen from inside the seam between
+                // two. Not a thing in its way; taking it for one put the round inside the tile.)
+                if (glm::dot(hit.normal, along) > 0.0f) break;
                 // The one who fired it is not in its way as it leaves the barrel.
                 if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner == g.shooter && g.age < 0.3f) {
                     from = hit.point + SafeNormalize(next - from, kUp) * 0.08f;
@@ -525,6 +536,16 @@ void Simulation::UpdateGrenades(float dt) {
                 }
                 met = true;
                 break;
+            }
+            if (!met && g.vel.y < 0.0f) {
+                // Never through a floor it is over. A ray along its way can go down the hairline
+                // between two tiles of the ground, or start a hair under a surface it has just come
+                // off, and be told of nothing: the round then fell out of the world, and burst
+                // eight metres under the feet of whoever it should have hurt. So, straight down
+                // as well: a floor between where it is and where it would be is met.
+                const glm::vec3 above(next.x, std::max(g.pos.y, next.y) + 0.05f, next.z);
+                RayHit          floor;
+                if (physics_->Raycast(above, {next.x, next.y - 0.02f, next.z}, floor, Layer::Static) && floor.normal.y > 0.5f) hit = floor, met = true;
             }
             if (!met) {
                 g.flown += glm::distance(g.pos, next);
@@ -561,7 +582,7 @@ void Simulation::UpdateGrenades(float dt) {
 void Simulation::Explode(const glm::vec3& at, float radius, float damage, float impulse, int shooter) {
     if (radius <= 0.0f) return;
     events_.push_back({SimEvent::Explosion, at, at + kUp, kUp, shooter, radius});
-    if (police_) police_->Hear(at);
+    if (police_) police_->Blast(at, radius);
     Blast b;
     b.serial = ++grenadeSerial_, b.pos = at, b.radius = radius;
     blasts_.push_back(b);

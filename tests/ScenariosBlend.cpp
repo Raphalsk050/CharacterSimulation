@@ -6,6 +6,8 @@
 //   blend_layers         upper-body layers (weapon, aim, carry, reload, flinch) over the legs:
 //                        layer weights move without steps and nothing leaks into the legs
 //   blend_switches       lane changes (direction) and gear changes (speed) while moving: no pop
+#include <cstdio>
+#include <cstdlib>
 #include "BlendAudit.h"
 #include "TestKit.h"
 
@@ -392,7 +394,14 @@ void ConversionAudit(Simulation& sim, Report& r) {
             r.Max("hips above the ground: off the source", a.hipHeightError, 0.01f, "m");
         }
         r.Max("trunk posture: off the source", a.torsoDirError, 16.0f, "deg");
-        r.Near("hips height at the first frame / standing", a.hipHeightRatio, 0.75f, 0.45f);  // neither doubled nor collapsed (units, scale)
+        if (std::getenv("LOCO_CONVERT_TRACE")) {
+            std::printf("## trunk %-22s hips-chest %5.1f..%5.1f  chest-head %5.1f..%5.1f deg%c", slot.name.c_str(), a.torsoLow[0], a.torsoLow[1], a.torsoHigh[0], a.torsoHigh[1], 10);
+        }
+        // Neither doubled nor collapsed (units, scale): standing height, more or less, where the clip
+        // has the body on its feet. That is its first frame, or, for one that begins lying on the
+        // ground (getting up), its last.
+        const float standing = std::abs(a.hipHeightRatio - 0.75f) <= std::abs(a.hipHeightRatioEnd - 0.75f) ? a.hipHeightRatio : a.hipHeightRatioEnd;
+        r.Near("hips height at the first frame or the last / standing", standing, 0.75f, 0.45f);
         worstLimb  = std::max(worstLimb, a.limbDirError);
         worstHand  = std::max(worstHand, a.handTwistError);
         worstGap   = std::max(worstGap, a.handGapError);

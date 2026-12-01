@@ -42,6 +42,10 @@ struct CharacterInput {
     // The weapon comes down from the aim now, not a moment after the last shot (someone getting
     // back down behind cover does not stay up to keep the sights on).
     bool      dropAim = false;
+    // Crouched behind something and told to aim: the body stays down and the weapon is held up
+    // over the top of it, at arm's length, to fire without showing a head. (Whoever does it is not
+    // looking down the sights: where the rounds go is for the one who asks to make worse.)
+    bool      blindFire = false;
 };
 
 struct HitInfo {
@@ -111,6 +115,12 @@ struct CharacterTuning {
     // The muscles of the body once it is knocked off its animation (keeping its feet, falling,
     // getting up): each one's strongest pull, times this. 1 as tuned; less, it gives way sooner.
     float muscleStrength = 1.0f;
+    // Bullets, for someone who is to be played: 0, every round that is not in the head takes the
+    // body off its animation (it staggers, and often goes down); more than 0, a round is taken
+    // standing (the flinch, the springs) and it is the rounds one after another that take it off
+    // its feet: their impulses (N s) are added up, a leg's counting for more and an arm's for less,
+    // the sum fading in about a second, and at this much the body goes physical.
+    float bulletShock = 0.0f;
     // A push this strong (N s) makes the body stagger physically instead of flinching.
     float staggerImpulse = 28.0f;
     // N*s of an object flying in from which the body goes physical just before it lands, so that
@@ -264,7 +274,9 @@ class Character {
     int                       SeatIndex() const { return carSeat_; }
     bool                      InVehicle() const { return state_ == BodyState::Vehicle; }
     bool                      Driving() const;                 // seated at the wheel
-    bool                      StartEnterCar(float reach = 7.0f);  // walk to the nearest usable door and get in
+    // Walk to the nearest usable door and get in. `only`: that car and no other, and to drive it
+    // (nobody is pulled out of it).
+    bool                      StartEnterCar(float reach = 7.0f, int only = -1);
     void                      EnterCarNow(int car, int seat);  // already seated (tests, people who start in a car)
     void                      EjectFromCar(const glm::vec3& impulse);  // thrown out, rag doll
     const Pose&               FinalPose() const { return pose_; }
@@ -286,6 +298,7 @@ class Character {
     void                      SetHealth(float h) { Hurt(health_ - h); }
     static constexpr float    kImmortalFloor = 1.0f;  // hp an immortal is never brought below
     float                     SinceHurt() const { return sinceHurt_; }  // s since health was last taken
+    float                     Shock() const { return shock_; }          // N s of bullets taken lately (tuning.bulletShock)
     bool                      Crouched() const { return crouched_; }
     float                     CarStepIn() const { return stepIn_; }
     glm::vec3                 CarStepFoot(int side) const { return stepFeet_[side]; }
@@ -620,9 +633,10 @@ class Character {
         float     lockYaw = 0.0f, blend = 0.0f;
         glm::vec3 offset{0.0f};      // world XZ offset from the animated foot (decays when free)
         float     yawOffset = 0.0f, ground = 0.0f;
+        float     sinceLock = 1.0f;    // s since it was let go (the pull back to the animation eases in)
         bool      released = false;    // lock given up during the current contact
         glm::vec3 prevWorld{0.0f};
-        float     groundY = 0.0f;
+        float     groundY = 0.0f, groundVel = 0.0f;
         glm::vec3 lastAnkle{0.0f};     // where the ankle was a tick ago (world): which way the foot itself is going
         glm::vec3 normal{0.0f, 1.0f, 0.0f};
         // idle re-step
@@ -661,6 +675,9 @@ class Character {
     glm::quat supportRotNow_ = kQuatIdentity;
     float     jumpTakeoff_ = 0.25f, landContact_ = 0.0f, reachDuration_ = 0.7f, reachWeight_ = 0.0f, footIKWeight_ = 0.0f;
     bool      fromJump_ = false, airLoop_ = false, shotQueued_ = false;
+    bool      blindFire_ = false;  // this tick's input asks for it (CharacterInput::blindFire)
+    float     shock_ = 0.0f;       // bullets taken lately, N s (tuning.bulletShock)
+    bool      jumpContact_[2] = {true, true};  // which feet were on the ground when the jump was asked for
     float     strafeAlpha_ = 0.0f;
     // Draw / holster: the hand goes to the holster and comes back with (or without) the weapon.
     WeaponKind  equipGoal_ = WeaponKind::None, drawKind_ = WeaponKind::None;
@@ -672,6 +689,7 @@ class Character {
     glm::vec3   lastAimPoint_{0.0f, 1.5f, 50.0f};
     float       prePelvis_ = 0.0f;
     glm::vec3   wallCorr_{0.0f}, wallRot_{0.0f};  // character space: palm offset, barrel swing (axis * angle)
+    glm::vec3   wallRotVel_{0.0f};                // ... and the swing's rate (on a spring)
     glm::vec3   wallPush_{0.0f}, wallCorrVel_{0.0f};  // the palm offset bar the lift over a top, and its rate (on a spring)
     float       coverRaise_ = 0.0f, coverRaiseVel_ = 0.0f;  // m the weapon is lifted to pass over a top, and its rate
     float       coverLiftVel_ = 0.0f;
@@ -697,6 +715,7 @@ class Character {
     // (it is raised or lowered past it): none if there is none, or its top is out of the eyes' sight.
     CoverAhead  FindFaceUnder(float y) const;
     static constexpr float kCoverLift  = 0.16f;  // m the hold lifts a weapon at most
+    static constexpr float kBlindLift  = 0.62f;  // ... held up over cover to fire blind: as far as crouched arms reach up
     static constexpr float kCoverClear = 0.05f;  // m the line passes over a top
     static constexpr float kFist       = 0.04f;  // m of closed hand under a grip
     float       coverLift_ = 0.0f;
@@ -722,6 +741,10 @@ class Character {
     float       aimTilt_[3][2]{};  // the pitch the up and the down aim poses point at, per WeaponKind (rad)
     bool        reachApproach_ = false;  // still walking up to the thing being picked up
     float       reachApproachT_ = 0.0f, reachLean_ = 0.0f, reachHold_ = 0.0f, reachShift_ = 0.0f;
+    float       gradeAhead_ = 0.0f;  // rise over run of the ground just ahead, the way it is going (stairs: about 0.6 to 0.9)
+    float       reachNeed_ = 0.0f;  // rad of lean the reach has been found to need (it is felt for, not worked out in one go)
+    float       reachLeanCap_ = 0.92f, reachSinkCap_ = 0.0f;  // what the pose it starts from leaves of each (crouched, the back is bent already and the hips are low)
+    float       reachSink_ = 0.0f, reachSinkNeed_ = 0.0f;  // m the hips go down for it once the back is bent as far as a back bends (the knees take the rest)
     std::string idleSlot_ = "idle";
     const Clip* previewClip_ = nullptr;
     const Clip* previewShown_ = nullptr;

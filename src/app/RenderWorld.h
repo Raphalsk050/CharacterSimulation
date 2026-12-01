@@ -86,6 +86,9 @@ class RenderWorld {
     // A bullet's hole where it struck the scenery. The marks (these, tyres' skids, the level's
     // stains) are kept here; the two dozen nearest the eye are drawn (SceneRenderer::SetDecals).
     void AddBulletHole(const glm::vec3& point, const glm::vec3& normal);
+    void AddBloodSpatter(Simulation& sim, const glm::vec3& from, const glm::vec3& dir);
+    // The eye the picture is drawn from (the marks nearest it are the ones drawn).
+    void SetEye(const glm::vec3& eye) { eye_ = eye, eyeSet_ = true; }
     // What a burst leaves on the ground under it: a ring of holes burnt into it.
     void AddScorch(const glm::vec3& point, float radius);
     // Smoke, fire, sparks, chips, blood, glass (Particles.h): effects are added from the events,
@@ -194,6 +197,8 @@ class RenderWorld {
     std::string                           bakeFile_;
     void SyncMarks(Simulation& sim);
     MarkLayer marks_;
+    glm::vec3 eye_{0.0f};
+    bool      eyeSet_ = false;
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it
     bool                         night_ = false, nightVision_ = false, nightKnown_ = false;
     int                          lampsLit_ = 0, appliedLook_ = -1;  // the zone, night and night vision as last applied

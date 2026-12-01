@@ -112,10 +112,23 @@ std::vector<Mark> MarkLayer::Nearest(const Level& level, const glm::vec3& eye, s
         d.roughness = l.roughness;
         all.push_back({glm::distance(eye, l.pos), d});
     }
-    const size_t keep = std::min(all.size(), count);
-    std::partial_sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(keep), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // Which of them: the nearest, a large one counting as nearer than a speck at the same distance
+    // (a pool under a body is seen from across a street, a drop is not). Ranked by distance alone,
+    // a wall's stain went out as soon as sixty-four specks lay nearer the eye.
+    auto rank = [](const std::pair<float, Mark>& m) { return m.first / (0.35f + 6.0f * std::max(m.second.half.x, m.second.half.y)); };
+    const size_t keep = std::min(all.size(), count), ranked = std::min(all.size(), count + 1);
+    std::partial_sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(ranked), all.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+    // None goes out at a stroke: those nearest in rank to the first one left out are faint (as is
+    // anything near the end of the reach), so that one giving its place to another does it unseen.
+    const float last = all.size() > count ? rank(all[count]) : 1e30f;
     std::vector<Mark> shown;
-    for (size_t i = 0; i < keep && all[i].first < reach; ++i) shown.push_back(all[i].second);
+    for (size_t i = 0; i < keep; ++i) {
+        if (all[i].first >= reach) continue;
+        Mark m = all[i].second;
+        m.color.a *= glm::clamp((reach - all[i].first) / (0.2f * reach), 0.0f, 1.0f);
+        if (last < 1e29f) m.color.a *= glm::clamp((last - rank(all[i])) / (0.25f * last), 0.0f, 1.0f);
+        shown.push_back(m);
+    }
     return shown;
 }
 

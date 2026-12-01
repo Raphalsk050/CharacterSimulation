@@ -64,12 +64,13 @@ void Character::SetCarPhase(CarPhase p) {
 }
 
 // Looks for a car to get into and starts walking to its door. False when there is none in reach.
-bool Character::StartEnterCar(float reach) {
+bool Character::StartEnterCar(float reach, int only) {
     int   bestCar = -1, bestDoor = -1;
     float best    = reach;
     for (int i = 0; i < host_->CarCount(); ++i) {
         Car* car = host_->GetCar(i);
         if (!car || !car->model) continue;
+        if (only >= 0 && (i != only || car->occupant[0] >= 0)) continue;
         for (int d = 0; d < car->model->doorCount; ++d) {
             if (car->DoorPart(d) < 0) continue;
             // A seat this door leads to: an empty one, or the driver's (who can be pulled out).

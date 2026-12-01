@@ -66,7 +66,7 @@ struct LevelPortal {
     std::string name;
     glm::vec3   pos{0.0f};  // centre, on the floor
     float       radius = 0.55f;
-    std::string to;
+    std::string to;         // a marker of this level; or "level:<name>": another level altogether ("level:" the test level)
 };
 
 // A part of the level with its own light: day or night, and whether its climbable edges carry a

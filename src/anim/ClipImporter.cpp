@@ -740,7 +740,39 @@ bool RetargetFill(const aiScene* scene, const aiScene* rigScene, const aiAnimati
             } else {
                 g[b] = glm::normalize(pg * sk[b].bindLocal.rot);
             }
-            r[b] = glm::normalize(glm::conjugate(pg) * g[b]);
+        }
+        // The chest where the source has it. Each bone of the spine replays what the source's did,
+        // but the two rigs cut a spine into different pieces (three bones there, five here, of
+        // other lengths), so the same bends add up to another line from hips to chest: on a back
+        // bent double (crouched, knocked back, getting up) the chest came out some twenty degrees
+        // from where the source holds it, and the shoulders and the head with it. The bones under
+        // the chest are turned, the lower the more, until that line is the source's; the chest
+        // itself keeps the way the source's faces, and so do the arms hung on it.
+        if (tm.spineChain.size() >= 2 && tm.chest >= 0 && sm.chest >= 0 && tm.spineChain.back() == tm.chest) {
+            const glm::vec3 bindT = sk[tm.chest].bindGlobal.pos - sk[hips].bindGlobal.pos, bindS = rmat * (sp(sm.chest) - sp(sm.hips));
+            if (glm::length(bindT) > 1e-5f && glm::length(bindS) > 1e-5f) {
+                const glm::vec3 want  = FromTo(bindS, bindT) * (rmat * (glm::vec3(src[sm.chest].global[3]) - glm::vec3(src[sm.hips].global[3])));
+                const size_t    lower = tm.spineChain.size() - 1;  // the bones under the chest
+                for (int pass = 0; pass < 8 && glm::length(want) > 1e-5f; ++pass) {
+                    glm::vec3 line(0.0f);
+                    for (int b = tm.chest; b != hips && b >= 0; b = sk[b].parent) line += g[sk[b].parent] * sk[b].bindLocal.pos;
+                    const float cosine = glm::dot(glm::normalize(line), glm::normalize(want));
+                    if (cosine > 0.999999f) break;
+                    const glm::quat turn = FromTo(line, want);
+                    for (size_t k = 0; k < lower; ++k) {
+                        const float w = lower > 1 ? 1.0f - 0.4f * static_cast<float>(k) / static_cast<float>(lower - 1) : 1.0f;
+                        g[tm.spineChain[k]] = glm::normalize(glm::slerp(kQuatIdentity, turn, w) * g[tm.spineChain[k]]);
+                    }
+                }
+                // (What hangs off those bones without a bone of the source's to follow goes with them.)
+                for (int b : sk.Order()) {
+                    if (pairOf[b] < 0 && sk[b].parent >= 0) g[b] = glm::normalize(g[sk[b].parent] * sk[b].bindLocal.rot);
+                }
+            }
+        }
+        for (int b : sk.Order()) {
+            const int p = sk[b].parent;
+            r[b]        = glm::normalize(glm::conjugate(p < 0 ? kQuatIdentity : g[p]) * g[b]);
         }
         // Hips: replay the displacement from the source bind position, scaled to our leg length.
         glm::vec3 disp     = rmat * (glm::vec3(src[sm.hips].global[3]) - sp(sm.hips)) * posScale;
@@ -760,6 +792,11 @@ bool RetargetFill(const aiScene* scene, const aiScene* rigScene, const aiAnimati
             };
             rep.torsoDirError = std::max(rep.torsoDirError, moved(tm.hips, tm.chest, sm.hips, sm.chest));
             rep.torsoDirError = std::max(rep.torsoDirError, moved(tm.chest, tm.head, sm.chest, sm.head));
+            {
+                const float lo = moved(tm.hips, tm.chest, sm.hips, sm.chest), hi = moved(tm.chest, tm.head, sm.chest, sm.head);
+                rep.torsoLow[0] = std::min(rep.torsoLow[0], lo), rep.torsoLow[1] = std::max(rep.torsoLow[1], lo);
+                rep.torsoHigh[0] = std::min(rep.torsoHigh[0], hi), rep.torsoHigh[1] = std::max(rep.torsoHigh[1], hi);
+            }
         }
         rep.hipHeightError = std::max(rep.hipHeightError, std::abs((tp[tm.hips].y - sk.AnkleHeight(kLeft)) - (srcPos(sm.hips).y - 0.5f * (srcAnkle[0] + srcAnkle[1])) * srcUnit));
         for (int side = 0; side < 2; ++side) {
@@ -1019,6 +1056,43 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
         }
     }
 
+    // A loop that does not come back to where it began. Some packs write a cycle with its first
+    // pose again at the end; others stop one frame short of it, and leave the step from the last
+    // frame back to the first to whoever plays it. Played as the first kind, such a clip made
+    // that step in no time at all: a frame's worth of motion at once, every cycle (the fingers
+    // and the hips most of all). Where the last pose is as far from the first as one frame is from
+    // the next, the cycle is closed: the first pose is put again at the end, a frame's travel on.
+    const int takeFrames = c.frames;  // the frames the take itself has (a closed loop gets one more)
+    if (settings.loop && !retarget && c.frames > 6) {
+        auto apart = [&](int fa, int fb) {
+            float sum = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                if (b == root) continue;
+                const float d = std::abs(glm::dot(c.rot[static_cast<size_t>(fa) * nb + b], c.rot[static_cast<size_t>(fb) * nb + b]));
+                sum += 2.0f * std::acos(std::min(d, 1.0f));
+            }
+            return sum;
+        };
+        std::vector<float> steps;
+        for (int f = 0; f + 1 < c.frames; ++f) steps.push_back(apart(f, f + 1));
+        std::sort(steps.begin(), steps.end());
+        const float usual = steps[steps.size() / 2];
+        if (usual > 1e-4f && apart(c.frames - 1, 0) > 0.5f * usual) {
+            const int last = c.frames - 1;
+            c.rot.resize(static_cast<size_t>(c.frames + 1) * nb);
+            c.pos.resize(static_cast<size_t>(c.frames + 1) * np);
+            for (int b = 0; b < nb; ++b) c.rot[static_cast<size_t>(c.frames) * nb + b] = c.rot[static_cast<size_t>(b)];
+            // (The root goes on as it was going: its turn as the last frame has it, its place one
+            // more step along. What else has a position, the hips on their parent, as in the first.)
+            c.rot[static_cast<size_t>(c.frames) * nb + root] = c.rot[static_cast<size_t>(last) * nb + root];
+            c.pos[static_cast<size_t>(c.frames) * np]        = c.pos[static_cast<size_t>(last) * np] + (c.pos[static_cast<size_t>(last) * np] - c.pos[static_cast<size_t>(last - 1) * np]);
+            for (size_t k = 1; k < np; ++k) c.pos[static_cast<size_t>(c.frames) * np + k] = c.pos[k];
+            ++c.frames;
+            c.duration += 1.0f / c.sampleRate;
+            rep.loopClosed = true;
+        }
+    }
+
     // A sibling of this rig: the same bones and frames, but some joints sit elsewhere on their
     // parent at rest (UE5's mannequin against this one: the shoulder on the clavicle by 17 degrees,
     // some 5 cm; the knuckles on the metacarpals by 20 to 30). Each such bone is turned so that its
@@ -1069,6 +1143,7 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
             facing[f] = yaw;
             prevYaw   = yaw;
             if (f == 0) rep.hipHeightRatio = g[hips].pos.y / std::max(sk.HipHeight(), 1e-3f);
+            if (f == c.frames - 1) rep.hipHeightRatioEnd = g[hips].pos.y / std::max(sk.HipHeight(), 1e-3f);
         }
     }
 
@@ -1123,7 +1198,7 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
     if (NodeRelative("weapon_r", "hand_r", 0.0f, held)) {
         c.socket.resize(static_cast<size_t>(c.frames), held.rot);
         for (int f = 0; f < c.frames; ++f) {
-            const double t = t0 + (t1 - t0) * (static_cast<double>(f) / (c.frames - 1));
+            const double t = t0 + (t1 - t0) * (static_cast<double>(f < takeFrames ? f : 0) / (takeFrames - 1));
             if (NodeRelative("weapon_r", "hand_r", static_cast<float>(t / tps), held)) c.socket[static_cast<size_t>(f)] = held.rot;
         }
     }

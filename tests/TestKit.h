@@ -1,6 +1,7 @@
 #pragma once
 // TestKit - tiny headless test harness: run the Simulation with scripted controls, collect
 // distributions of the character's quality metrics, assert on them, print one line per check.
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -59,6 +60,15 @@ struct Recorder {
         }
         poseSpeed.Add(m.poseSpeed);
         poseAccel.Add(m.poseAccel);
+        // LOCO_ACCEL_TRACE=<rad/s2>: every tick the pose turns faster than that, said: when, which
+        // bone, what the body was doing (the feet's locks and steps, the height over the ground).
+        if (static const float over = std::getenv("LOCO_ACCEL_TRACE") ? static_cast<float>(std::atof(std::getenv("LOCO_ACCEL_TRACE"))) : 0.0f; over > 0.0f && m.poseAccel > over) {
+            const auto& d = c.Debug();
+            const glm::vec3 fl = d.footTarget[0] - c.Position(), fr = d.footTarget[1] - c.Position();
+            std::printf("## accel t %5.2f %6.0f rad/s2 %-9s state %d v %.1f y %.2f lock %d%d contact %.0f%.0f pelvis %.3f | L %.2f %.2f %.2f R %.2f %.2f %.2f stretch %.3f %.3f%c", static_cast<float>(frames) / 60.0f,
+                        m.poseAccel, d.accelBone >= 0 ? c.Skel()[d.accelBone].name.c_str() : "-", static_cast<int>(c.State()), glm::length(c.Velocity()), c.Position().y, d.locked[0] ? 1 : 0, d.locked[1] ? 1 : 0,
+                        d.contact[0], d.contact[1], m.pelvisOffset, fl.x, fl.y, fl.z, fr.x, fr.y, fr.z, m.legStretch[0], m.legStretch[1], 10);
+        }
         if (c.Aiming()) aimError.Add(m.aimErrorDeg);
         gripError.Add(m.gripError);
         muzzleInWall.Add(m.muzzleInWall);

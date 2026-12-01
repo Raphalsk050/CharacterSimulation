@@ -262,7 +262,9 @@ void Character::EvaluateBase(float dt, Pose& out) {
             } else {
                 out.SetBind(*sk_);
             }
-            contact_[0] = contact_[1] = 1.0f;
+            // (Not both feet put down, whatever they were doing: a foot half-way through its swing
+            // was pulled a hand's width down to the ground in a tenth of a second.)
+            contact_[0] = jumpContact_[0] ? 1.0f : 0.0f, contact_[1] = jumpContact_[1] ? 1.0f : 0.0f;
             return;
         }
         case BodyState::Air: {
@@ -551,13 +553,15 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     }
     // Raised with something to get it over or round (a wall top under the way up, a face it would
     // meet), the weapon comes up carefully: the corrections keep up with it.
-    aimAlpha_    = Approach(aimAlpha_, (armed && wantAim_) ? 1.0f : 0.0f, careful_ && wantAim_ ? 3.0f : 7.5f, dt);
+    // (With a top to get over, a little slower than in the clear, not half as slow: the lift that
+    // takes the weapon over it keeps up now.)
+    aimAlpha_    = Approach(aimAlpha_, (armed && wantAim_) ? 1.0f : 0.0f, careful_ && wantAim_ ? 5.5f : 7.5f, dt);
     carryAlpha_  = Approach(carryAlpha_, (twoHand_ >= 0 && mobile) ? 1.0f : 0.0f, 5.0f, dt);
     const bool lowPistol = !wantAim_ && !crouched_ && reloadTime_ < 0.0f;
     if (equipped_ != WeaponKind::Pistol) pistolLow_ = lowPistol ? 1.0f : 0.0f;  // drawn, it comes out as it will be held
     // Up in a bit over a quarter of a second (a fast hand), down more gently; being put away or taken out,
     // the hand goes from where it is.
-    else if (drawT_ < 0.0f) pistolLow_ = Approach(pistolLow_, lowPistol ? 1.0f : 0.0f, lowPistol ? 3.0f : (careful_ ? 2.0f : 3.6f), dt);
+    else if (drawT_ < 0.0f) pistolLow_ = Approach(pistolLow_, lowPistol ? 1.0f : 0.0f, lowPistol ? 3.0f : (careful_ ? 3.0f : 3.6f), dt);
     const float low = equipped_ == WeaponKind::Pistol ? SmoothStep01(pistolLow_) : 0.0f;
     debug_.carriedLow = low;
     debug_.careful    = careful_;

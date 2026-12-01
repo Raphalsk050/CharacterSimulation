@@ -25,6 +25,40 @@
  *     the side the others are not on;
  *   - a round that passes close by its head puts it down behind what it has, or sends it looking
  *     for something to get behind; hurt badly, it stays hidden longer and keeps its distance.
+ * No two are alike, and none is the same from one minute to the next. Each has its own nerve
+ * (how much it takes to frighten it) and its own skill with a weapon, given when it is made;
+ * and each has its fear, which is what is happening to it: a round past its head, a round in
+ * it, a colleague going down beside it, a blast, the squad down to two. Fear ebbs when nothing
+ * happens, faster behind cover. A frightened officer stays down longer and shows itself for
+ * less, keeps further off, shoots worse, does not volunteer to go in after anyone, and fires
+ * over its cover without looking rather than put its head up. A calm, bold one closes in.
+ *
+ * Nobody shoots like a machine. Where a round goes is the mark plus an error that is the hand's
+ * own (its skill), and grows with everything that makes a hand worse: the distance, the mark
+ * moving, the shooter moving, the weapon only just brought up, a string of shots without a
+ * pause, being afraid, being hurt, not looking (fired blind over cover: four times as wide).
+ * An officer knows how wide it is shooting: firing on the move at someone close and missing, it
+ * slows to a stand for a moment to shoot straight, unless it is being shot at with cover a few
+ * steps off, when it keeps running; missing from a stand, it takes longer over each shot.
+ *
+ * A grenade is run from: one that lies near it, or is on its way to land there, sends an officer
+ * off at a run to somewhere out of its reach, behind something if there is anything.
+ *
+ * They drive. Someone who gets away in a car, or is a long way off, is not caught on foot: the
+ * officers nearest the cars that stand about go to them, get in at the driver's door and go after.
+ * A car is driven along a way found for something its width (a grid of its own, shut further from
+ * every wall), steered at a point some metres along that way, slowed for the bend and for whatever
+ * is ahead of its nose (a wall, another car, anybody on foot: nobody is run down), backed out when
+ * it has got itself stuck. Near someone on foot, or beside a car that has stopped, it is stopped
+ * and they get out and fight on their feet.
+ *
+ * It stands to shoot. Nobody fires on the run who does not have to: in the open it plants its
+ * feet, fires, then shifts a few steps and plants again; on its way somewhere it fires only at
+ * a player within a few steps of it. And it moves as a person does, not as a pointer is dragged:
+ * what the mind asks for (a way to go, a gait, the weapon up or down) goes to the body through a
+ * hand that does not jerk: the way turns at a body's rate, the gait is held for a moment before
+ * it changes, a corner of a path is rounded, the weapon is not flicked up and down.
+ *
  * Together (PoliceSquad::Plan, a few times a second):
  *   - the squad stands round the player in an arc, each officer with a side of its own (its
  *     sector): wide enough to come at them from two sides, never so wide that two officers face
@@ -50,9 +84,12 @@
 #include "character/Character.h"
 #include "sim/Cover.h"
 #include "sim/Nav.h"
+#include "vehicle/Vehicle.h"
 #include "world/Props.h"
 
 namespace loco {
+
+class Car;
 
 class Simulation;
 
@@ -74,7 +111,7 @@ struct PoliceTuning {
     float searchRadius = 75.0f;    // m round where they were last seen: the sweep goes no further
     float spotSight  = 22.0f;      // m: a spot of the sweep is looked at from no further
     float hurtBelow  = 0.45f;      // of its health: under this it is careful
-    float closeFire  = 11.0f;      // m: nearer than this it fires on the move
+    float closeFire  = 7.0f;       // m: nearer than this it fires on the move (it has to); further, it stands to shoot
     float arc        = 150.0f;     // degrees the squad stands round a player who stays
     float arcChasing = 250.0f;     // ... and round one who runs (its ends get ahead of them)
     float lead       = 1.6f;       // s ahead of a running player the squad plans for
@@ -84,15 +121,22 @@ struct PoliceTuning {
     // no weapon is held up at one, and a place with no line of fire is left. (Off: as it was
     // before this was written, for the tests to show what it is worth.)
     bool  mindWalls  = true;
+    bool  feelFear      = true;   // (tests) off: every officer as calm as a post
+    bool  fleeGrenades  = true;   // (tests) off: a grenade is nothing to them
+    bool  blindFire     = true;   // (tests) off: nobody fires over cover without looking
+    float blindWorse    = 6.0f;   // times as wide as an aimed shot, fired blind
 };
 
 struct Cop {
-    enum class State { Idle, ToCover, Hide, Peek, Open, Advance, Chase, Search, Down };
+    enum class State { Idle, ToCover, Hide, Peek, Open, Advance, Chase, Search, Flee, Drive, Down };
     enum class Role { Base, Flank, Cut };  // the base of fire; an end of the arc; ahead of a running player
     Role      role = Role::Base;
     glm::vec3 sector{0.0f, 0.0f, 1.0f};  // its side of the player: the way from them to where it should be
     glm::vec3 focus{0.0f};               // where it takes the player to be (ahead of them, if they run)
     bool      block = false;             // sent ahead of a runner: `focus` is the way out it goes to shut
+    float     cutFor = 0.0f;             // s it stays the one sent ahead (a part is not handed from one to another at every plan)
+    float     retargetIn = 0.0f;         // s before the place it runs to may be moved again
+    bool      longWay = false;           // the way it is on is long enough to run (a few steps are jogged, not sprinted)
     int   character = -1;  // id of its Character in the simulation
     State state     = State::Idle;
     int   cover     = -1;  // index into CoverMap::Points; -1: none
@@ -128,6 +172,49 @@ struct Cop {
     float walled = 0.0f;     // s it has had the player in sight and a wall in the way of its weapon
     float out = 0.0f;        // m further out past a high cover's end than usual (its corner was in the weapon's way)
     int   outAt = -1;        // ... at which place of cover
+    // Who it is, and how it is.
+    float nerve = 0.5f;      // 0 timid .. 1 bold: its own
+    float skill = 0.5f;      // 0 a poor shot .. 1 a marksman: its own
+    float fear  = 0.0f;      // 0 calm .. 1 beside itself: what is happening to it
+    float fearHeld = 0.0f;   // ... as it was when it last chose where to be (a place is not changed for every flutter of it)
+    // Its shooting.
+    float sigma = 0.0f;      // rad: how wide of the mark it is shooting just now (one standard deviation)
+    float heat  = 0.0f;      // shots just fired, cooling: a string of them walks off the mark
+    float care  = 0.0f;      // 0..1: how much longer it takes over each shot (it has been missing)
+    int   missed = 0;        // shots in a row that hurt nobody
+    float sinceShot = 1e9f;  // s since its last shot
+    bool  struck = false;    // its last round hurt the player
+    float healthWas = -1.0f; // its own, a step ago
+    float steadyFor = 0.0f;  // s it stands still to shoot straight (it was firing on the move, and wide)
+    float steadyLen = 0.0f;  // ... of how long
+    float haltIn    = 0.0f;  // s before it may halt on the way to shoot at someone running again
+    int   halts     = 0;
+    bool  blind = false;     // this stretch behind cover: firing over it without looking
+    float blindFor = 0.0f;
+    int   steadies = 0, blindShots = 0, aimedShots = 0, fled = 0, pushes = 0;
+    bool  pushing = false;   // out from behind cover and up to a fair range, while nobody shoots at it
+    // A car: the one it is going to, getting into, driving, getting out of (-1: none).
+    int   car = -1;
+    bool  leaving = false;      // told to get out
+    float carFor = 0.0f;        // s since it set off for it
+    float replanIn = 0.0f, stuckFor = 0.0f, reverseFor = 0.0f, reverseSteer = 0.0f, sinceStuck = 0.0f, stoppedFor = 0.0f;
+    int   timesStuckDriving = 0;
+    int   drives = 0;           // cars it has taken
+    float driven = 0.0f;        // m at the wheel
+    float fastest = 0.0f;       // m/s, the most it drove at
+    // Running from a grenade.
+    glm::vec3 fleeFrom{0.0f};
+    float     fleeFor = 0.0f;
+    // In the open: standing to shoot, or shifting to another spot.
+    bool      plant = true;
+    glm::vec3 shiftTo{0.0f};
+    // The hand between the mind and the body (see above).
+    int       gait = 1;           // 0 walk, 1 jog, 2 sprint: what it is going at
+    float     gaitHold = 0.0f;    // s before the gait may change again
+    float     moveYaw = 0.0f, moveMag = 0.0f;  // the way it is being sent, and how hard
+    bool      aimOn = false;
+    float     aimHold = 0.0f;     // s before the weapon may come up or go down again
+    glm::vec3 aimAt{0.0f};        // the last point it aimed at
     bool  storm = false;     // going in after them (no place outside has a line of fire); until it has fired or is on them
     int   stormShots = 0;    // its shots when it set off
     int   storms = 0;        // times it went in
@@ -153,6 +240,22 @@ class PoliceSquad {
     void Hear(const glm::vec3& where);
     // A round the player fired, from there and that way: heard, and ducked from where it passes close.
     void ShotFired(const glm::vec3& from, const glm::vec3& dir);
+    // Something burst there.
+    void Blast(const glm::vec3& at, float radius);
+    // A round fired by this one has hit the player.
+    void Struck(int shooter);
+    // (Tests.) The squad is told where the player is and how they are going.
+    void Know(const glm::vec3& at, const glm::vec3& going) { lastKnown_ = at, lastVel_ = going; }
+    // This officer to that car: on foot to its driver's door, in, and after the player. False: it cannot.
+    bool TakeCar(int cop, int car);
+    // Where something a car's width can go.
+    const NavGrid& CarNav() const { return carNav_; }
+    // The pedals and the wheel that take this car towards a point at about a speed (m/s).
+    static DriveInput SteerAt(const Car& car, const glm::vec3& aim, float speed);
+    // The point `ahead` metres along a way, from where the car is.
+    static glm::vec3 Along(const std::vector<glm::vec3>& path, size_t& leg, const glm::vec3& from, float ahead);
+    // How wide of a mark that far off this officer shoots now (rad, one standard deviation).
+    float Sigma(const Cop& cop, const Character& c, float dist, float settle, bool blind) const;
 
     // A spot of the sweep: a place on the floor to have looked at.
     struct Spot {
@@ -176,6 +279,7 @@ class PoliceSquad {
 
     bool                    Has(int character) const { return Find(character) != nullptr; }
     const std::vector<Cop>& Cops() const { return cops_; }
+    std::vector<Cop>&       Edit() { return cops_; }  // (tests: an officer made bold, or frightened, by hand)
     const NavGrid&          Nav() const { return nav_; }
     const CoverMap&         Covers() const { return covers_; }
     bool                    Alerted() const { return alerted_; }
@@ -205,16 +309,26 @@ class PoliceSquad {
     void       Enter(Cop& cop, Cop::State state);
     void       Release(Cop& cop);
     bool       LaneClear(const Cop& cop, const glm::vec3& from, const glm::vec3& to) const;
-    bool       MuzzleClear(const Character& c, const glm::vec3& mark) const;
+    bool       MuzzleClear(const Character& c, const glm::vec3& at) const;
+    void       Frighten(Cop& cop, float by);
+    void       WatchGrenades();
+    void       Mount(float dt);
+    void       Ride(Cop& cop, Character& c, CharacterInput& in, float dt);
+    void       Drive(Cop& cop, Character& c, Car& car, CharacterInput& in, float dt);
+    bool       FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger, float radius, float until);
     void       Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, float settle);
     glm::vec3  ThreatEye() const;
 
     Simulation&      sim_;
     NavGrid          nav_;
+    NavGrid    carNav_;       // ... and where a car fits
+    float      awayFor_ = 0.0f, mountIn_ = 0.0f;  // s the player has been getting away; s to the next look at the cars
     CoverMap         covers_;
     std::vector<Cop> cops_;
     bool             alerted_ = false;
     float            sinceSeen_ = 1e9f, sinceHeard_ = 1e9f;
+    int              missedSince_ = 0;  // rounds the squad has fired since one last hit the player
+    float            firedLately_ = 0.0f, struckLately_ = 0.0f;  // rounds fired and rounds that hit, fading over a quarter of a minute
     glm::vec3        lastKnown_{0.0f}, lastVel_{0.0f};
     uint32_t         seed_ = 0x51ed270bu;
     float            thinkMs_ = 0.0f;

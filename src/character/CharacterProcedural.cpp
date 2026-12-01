@@ -150,9 +150,14 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         if (weaponProp >= 0 && (aimAlpha_ > 0.02f || weaponAlpha_ > 0.5f)) {
             const PropDef& def = host_->Props()[weaponProp].def;
             glm::vec3 origin = mover_.Feet() + kUp * (mover_.CurrentHeight() * 0.78f);
-            glm::vec3 dir    = SafeNormalize(lastAimPoint_ - origin, Forward());
+            // Where the weapon points: aimed (or about to be), at what the crosshair is on; only
+            // carried, the way the body faces, and not as far out. (It was probed along the camera
+            // whatever the hands were doing: someone standing with their back to a wall had the
+            // weapon swung up to the sky for looking at that wall over their shoulder.)
+            const float held  = wantAim_ ? 1.0f : SmoothStep01(aimAlpha_);
+            glm::vec3   dir   = SafeNormalize(glm::mix(Forward(), SafeNormalize(lastAimPoint_ - origin, Forward()), held), Forward());
             float     closing = std::max(glm::dot(Flatten(mover_.Velocity()), dir), 0.0f);
-            float     reach   = aimReach_[static_cast<int>(equipped_)] + 0.16f + closing * 0.14f;
+            float     reach   = (aimReach_[static_cast<int>(equipped_)] + 0.16f) * glm::mix(0.8f, 1.0f, held) + closing * 0.14f;
             RayHit    hit;
             if (host_->Physics().SweepSphere(origin, origin + dir * reach, 0.05f, hit, Layer::Static | Layer::Prop, mover_.BodyId())) {
                 block = Saturate((reach - hit.fraction * reach) / (reach * 0.42f));
@@ -176,7 +181,15 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                 float aimedBlock        = 0.0f;
                 if (c.wall || onLine.wall) {
                     // Lifting already, it keeps on a little past where it would start.
-                    if (c.Clears(coverLift_ > 0.03f ? 0.03f : 0.0f)) {
+                    // Held up over it to fire blind: the eyes stay under the top, and the weapon goes up
+                    // by as much as it takes (to arm's length), not by a hand's width.
+                    const CoverAhead& over  = c.wall && c.topKnown ? c : onLine;
+                    const bool        blind = blindFire_ && crouched_ && over.wall && over.topKnown && std::max(c.wall ? c.need : 0.0f, onLine.wall ? onLine.need : 0.0f) <= kBlindLift;
+                    if (blind) {
+                        lift       = std::clamp(std::max(c.wall ? c.need : 0.0f, onLine.wall ? onLine.need : 0.0f) + 0.03f, 0.0f, kBlindLift);
+                        top        = over.top;
+                        coverFace_ = {true, over.at, over.normal, over.top};
+                    } else if (c.Clears(coverLift_ > 0.03f ? 0.03f : 0.0f)) {
                         lift = onLine.wall ? std::clamp(onLine.need, 0.0f, kCoverLift + 0.04f) : 0.0f;
                         const CoverAhead& face = c.wall && c.topKnown ? c : onLine;
                         if (face.wall && face.topKnown) {
@@ -202,6 +215,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                     debug_.coverLowDist         = asCrouched.wall ? (asCrouched.topKnown ? asCrouched.dist : -2.0f) : -1.0f;
                     if (!coverRise_) rise = crouched_ && !asCrouched.Clears() && asStanding.Clears() && mover_.CanStand();
                     else rise = !asCrouched.Clears(-0.03f) && asStanding.Clears(0.03f);
+                    if (blindFire_) rise = false;  // (it stays down: that is the point of it)
                 }
                 block = glm::mix(block, aimedBlock, SmoothStep01(aimAlpha_));
             }
@@ -214,13 +228,13 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             }
         }
         coverRise_ = rise;
-        SpringTo(coverLift_, coverLiftVel_, lift, lift > coverLift_ ? 22.0f : 12.0f, dt);
+        SpringTo(coverLift_, coverLiftVel_, lift, lift > coverLift_ ? 30.0f : 18.0f, dt);
         if (coverLift_ < 1e-4f && std::abs(coverLiftVel_) < 1e-3f) coverLift_ = coverLiftVel_ = 0.0f;
         coverLift_ = std::max(coverLift_, 0.0f);
         metrics_.coverLift = coverLift_;
         metrics_.coverTop  = top;
         metrics_.coverRise = coverRise_;
-        wallBlock_ += (block - wallBlock_) * Damp(block > wallBlock_ ? 26.0f : 6.0f, dt);
+        wallBlock_ += (block - wallBlock_) * Damp(block > wallBlock_ ? 26.0f : 12.0f, dt);
         if (wallBlock_ < 1e-3f) wallBlock_ = 0.0f;
         metrics_.wallBlock = wallBlock_;
     }
@@ -421,18 +435,22 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         } else {
             prevWeaponKnown_ = false;
         }
-        // In quickly, out slowly, each on its own (pulling the hand back must not drop the swing).
-        // The lift over a top at about the pace a hand comes up (some 3 m/s at most), down as gently.
-        SpringTo(wallPush_, wallCorrVel_, wantCorr, glm::length(wantCorr) > glm::length(wallPush_) ? 34.0f : 9.0f, dt);
-        SpringTo(coverRaise_, coverRaiseVel_, raiseWant, raiseWant > coverRaise_ ? 14.0f : 9.0f, dt);
+        // In quickly, out a little less so, each on its own (pulling the hand back must not drop
+        // the swing), and each on a spring: a hand sets off and arrives gently, it does not jump
+        // off and then creep the last of the way. The lift over a top in about a quarter of a
+        // second (a hand brings a weapon up over a wall as fast as it brings it up anywhere).
+        SpringTo(wallPush_, wallCorrVel_, wantCorr, glm::length(wantCorr) > glm::length(wallPush_) ? 34.0f : 16.0f, dt);
+        SpringTo(coverRaise_, coverRaiseVel_, raiseWant, raiseWant > coverRaise_ ? 24.0f : 16.0f, dt);
         if (glm::length(wallPush_) < 1e-4f && glm::length(wallCorrVel_) < 1e-3f) wallPush_ = wallCorrVel_ = glm::vec3(0.0f);
         if (std::abs(coverRaise_) < 1e-4f && std::abs(coverRaiseVel_) < 1e-3f) coverRaise_ = coverRaiseVel_ = 0.0f;
         wallCorr_ = wallPush_ + kUp * coverRaise_;
         // Known before it starts: with a top to get over, the weapon comes up deliberately from the
         // first moment, not only once the corrections are already chasing it.
         careful_       = underTop || raiseWant > 0.02f || glm::length(wantCorr) > 0.02f || glm::length(wantRot) > 0.1f;
-        wallRot_ += (wantRot - wallRot_) * Damp(glm::length(wantRot) > glm::length(wallRot_) ? 32.0f : 3.0f, dt);
-        if (glm::length(wallRot_) < 1e-4f) wallRot_ = glm::vec3(0.0f);
+        // The swing: up at once, and back down in a third of a second (it took over a second: the
+        // weapon hung up at the sky long after the wall was gone from in front of it).
+        SpringTo(wallRot_, wallRotVel_, wantRot, glm::length(wantRot) > glm::length(wallRot_) ? 40.0f : 14.0f, dt);
+        if (glm::length(wallRot_) < 1e-4f && glm::length(wallRotVel_) < 1e-3f) wallRot_ = wallRotVel_ = glm::vec3(0.0f);
         debug_.wallPull = glm::length(wallCorr_);
         debug_.wallLift = glm::length(wallRot_);
         // The swing happens at the wrist; SolveHands then moves the hand itself.
@@ -891,10 +909,16 @@ void Character::CheekToStock() {
 }
 
 // ------------------------------------------------------------------------------------------
+constexpr float kReachLeanMost  = 0.92f;  // rad: as far as the trunk leans to reach something
+constexpr float kReachTrunkMost = 1.08f;  // rad off upright: as far over as the trunk is in all, with what the pose has already
+constexpr float kReachHipsLeast = 0.34f;  // m over the feet: the hips of a deep squat
+
 void Character::SolveHands(const CharacterInput& in, float dt) {
     (void)in;
     if (reachWeight_ <= 0.01f) {
         reachLean_ += (0.0f - reachLean_) * Damp(11.0f, dt);
+        reachSink_ += (0.0f - reachSink_) * Damp(10.0f, dt);
+        reachNeed_ = reachSinkNeed_ = 0.0f;
         reachShift_ += (0.0f - reachShift_) * Damp(9.0f, dt);
     }
     const auto&     m      = sk_->Map();
@@ -992,6 +1016,23 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             pose_.local[sk_->Root()].pos += glm::normalize(flat) * reachShift_ - kUp * (reachShift_ * (0.3f + 0.5f * reachLow_));
             ComputeGlobals(*sk_, pose_, globals_);
         }
+        // What the pose it reaches from leaves to bend: a trunk no further over than a person's
+        // goes to pick something up (some sixty degrees off upright, however much of that the pose
+        // has already), and hips no lower than a squat's.
+        {
+            const glm::vec3 trunk = globals_[m.chest].pos - globals_[m.hips].pos;
+            const float     over  = std::acos(std::clamp(trunk.y / std::max(glm::length(trunk), 1e-4f), -1.0f, 1.0f));
+            reachLeanCap_ = std::clamp(kReachTrunkMost - over, 0.0f, kReachLeanMost);
+            reachSinkCap_ = std::clamp(globals_[m.hips].pos.y - kReachHipsLeast, 0.0f, 0.42f);
+        }
+        // Lower still for what a bent back does not get to: the knees bend (the feet stay where
+        // they are, the foot IK folds the legs under the hips).
+        reachSinkNeed_ = std::min(reachSinkNeed_, reachSinkCap_);
+        reachSink_ += (reachSinkNeed_ * reachWeight_ - reachSink_) * Damp(10.0f, dt);
+        if (reachSink_ > 1e-3f) {
+            pose_.local[sk_->Root()].pos -= kUp * reachSink_;
+            ComputeGlobals(*sk_, pose_, globals_);
+        }
         float shiftNeed = 0.0f;
         if (glm::length(flat) > 0.05f) {
             int   sh     = m.upperArm[reachHand_];
@@ -1002,14 +1043,35 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             need          = std::clamp(shortBy / lever, 0.0f, 1.05f);
             shiftNeed     = std::clamp((shortBy + reachShift_) * 0.6f, 0.0f, 0.28f);
         }
+        // What the arm is short by, over the lever from hips to shoulder, is only a first guess at
+        // the lean: bent far over (something on the floor) the shoulder goes down more than it goes
+        // forward, and the guess leaves the hand a hand's width short. So the lean is felt for:
+        // each step it grows by what the reach still lacks with the lean it already has (measured
+        // below, after the trunk is bent), until the arm is long enough.
+        reachNeed_ = std::clamp(std::max(reachNeed_, need * 0.6f), 0.0f, reachLeanCap_);
         reachShift_ += (shiftNeed * reachWeight_ - reachShift_) * Damp(9.0f, dt);
-        reachLean_ += (need * reachWeight_ - reachLean_) * Damp(14.0f, dt);
+        reachLean_ += (reachNeed_ * reachWeight_ - reachLean_) * Damp(14.0f, dt);
         if (reachLean_ > 1e-3f && glm::length(flat) > 0.05f) {
             glm::vec3 axis = glm::normalize(glm::cross(kUp, glm::normalize(flat)));
             RotateGlobal(*sk_, pose_, globals_, m.hips, glm::angleAxis(reachLean_ * 0.55f, axis));
             for (int b : m.spineChain) RotateGlobal(*sk_, pose_, globals_, b, glm::angleAxis(reachLean_ * 0.45f / static_cast<float>(m.spineChain.size()), axis));
             // Keep the eyes on the object, not on the floor.
             RotateGlobal(*sk_, pose_, globals_, m.head, glm::angleAxis(-reachLean_ * 0.5f, axis));
+        }
+        if (glm::length(flat) > 0.05f) {
+            // As bent as it now is: how much further (or less far) the shoulder has to go.
+            const int   sh     = m.upperArm[reachHand_];
+            const float armLen = glm::length((*sk_)[m.lowerArm[reachHand_]].bindGlobal.pos - (*sk_)[sh].bindGlobal.pos) +
+                                 glm::length((*sk_)[m.hand[reachHand_]].bindGlobal.pos - (*sk_)[m.lowerArm[reachHand_]].bindGlobal.pos);
+            const float rest   = glm::length(target - globals_[sh].pos) - armLen * 0.90f;
+            const float lever  = std::max(glm::distance(globals_[sh].pos, globals_[m.hips].pos), 0.25f);
+            const float step = std::min(1.0f, 8.0f * dt);
+            // The back first; bent as far as a person bends it to pick something up (the head does
+            // not go down to the knees), the rest is the knees'. And back the same way: up off the
+            // knees before the back straightens.
+            if (rest > 0.0f && reachNeed_ >= reachLeanCap_ - 1e-3f) reachSinkNeed_ = std::clamp(reachSinkNeed_ + rest * step, 0.0f, reachSinkCap_);
+            else if (rest < 0.0f && reachSinkNeed_ > 0.0f) reachSinkNeed_ = std::max(reachSinkNeed_ + rest * step, 0.0f);
+            else reachNeed_ = std::clamp(reachNeed_ + std::clamp(rest / lever, -0.5f, 0.5f) * step, 0.0f, reachLeanCap_);
         }
         bool both = reachProp_ >= 0 && host_->Props()[reachProp_].def.carry == CarryKind::TwoHand;
         if (both) {
@@ -1223,10 +1285,13 @@ void Character::SolveFeet(float dt) {
         }
         // Ground samples jump at step edges; smooth them so the foot glides up instead of popping.
         if (footIKWeight_ <= 0.01f) {
-            f.groundY = groundY;
-            f.normal  = normal;
+            f.groundY   = groundY;
+            f.groundVel = 0.0f;
+            f.normal    = normal;
         } else {
-            f.groundY += (groundY - f.groundY) * Damp(24.0f, dt);
+            // (Eased in as well as out: followed at a rate that was full from the first tick, the
+            // ground's jump at a step's edge was a jump in the foot's speed, and the thigh's.)
+            SpringDamper(f.groundY, f.groundVel, groundY, 0.035f, dt);
             f.normal = glm::normalize(glm::mix(f.normal, normal, Damp(14.0f, dt)));
         }
         offset[s] = f.groundY - (feetY + visualOffsetY_);  // (from where the body is drawn)
@@ -1339,8 +1404,13 @@ void Character::SolveFeet(float dt) {
         if (f.locked) {
             f.offset    = Flatten(f.lockPos - animWorld);
             f.yawOffset = std::clamp(AngleDiff(f.lockYaw, animYaw), -Radians(55.0f), Radians(55.0f));
+            f.sinceLock = 0.0f;
         } else {
-            float decay = std::exp(-dt * 12.0f);
+            // Let go, the foot goes back to where the animation has it: gently at first (it was
+            // held still a moment ago; sent off at once at the full rate, the leg jerked at every
+            // take-off and every lifted foot), then as fast as before.
+            f.sinceLock += dt;
+            float decay = std::exp(-dt * 12.0f * SmoothStep01(f.sinceLock / 0.10f));
             f.offset *= decay;
             f.yawOffset *= decay;
         }
@@ -1394,18 +1464,48 @@ void Character::SolveFeet(float dt) {
             // its own height (and for nothing just beyond the edge). Such a foot is about to let
             // go; it gets less and less of a say.
             float say = Saturate((reach - h) / (0.3f * reach));
-            need      = std::max(need, (-d.y - maxDown) * say);
+            // (And only a foot that is on the ground, or coming down to it: the hips do not follow a
+            // foot that has left the step behind and is swinging through the air. They used to,
+            // down a hand's width at every stride up a steep flight, with the leg in front folded
+            // under them.)
+            need      = std::max(need, (-d.y - maxDown) * say * foot_[s].ground);
         }
     }
+    // ... and no lower than the other leg has room for. On a steep flight of stairs the foot behind
+    // is a step or two down and the foot ahead a step or two up: hips brought down until the one
+    // behind reached left the one ahead with a fifth of its length to fold into (thigh against
+    // shin, and out again with a snap). A leg folds to a little over half its length and no
+    // further; the foot behind is then short of its step, straightens and comes off it, which is
+    // what a foot behind does on stairs.
+    // Pushing off for a jump the legs straighten and the heels come up: the hips are not held down
+    // so that the soles may stay flat on the ground until the last tick.
+    if (state_ == BodyState::JumpStart) need = std::min(need, 0.03f);
+    float legRoom = 0.5f;
+    if (onFeet) {
+        float room = 0.5f;
+        for (int s = 0; s < 2; ++s) {
+            const glm::vec3 hip   = globals_[m.thigh[s]].pos - kUp * prePelvis_;
+            const glm::vec3 d     = target[s] - hip;
+            const float     least = sk_->LegLength(static_cast<Side>(s)) * 0.56f, h = glm::length(Flatten(d));
+            if (h >= least) continue;  // (far enough out sideways: it cannot be folded shut from above)
+            room = std::min(room, std::max(-d.y - std::sqrt(least * least - h * h), 0.0f));
+        }
+        need    = std::min(need, room);
+        legRoom = room;
+    }
     // Down quickly (a foot must reach), up slowly: on a slope the need comes and goes with every
-    // stride, and following it both ways would make the hips bob.
-    float pelvisTarget = -std::min(need, 0.5f);
-    SpringDamper(pelvisOffset_, pelvisVel_, pelvisTarget, pelvisTarget < pelvisOffset_ ? tuning.pelvisHalflife * 1.15f : 0.28f, dt);
+    // stride, and following it both ways would make the hips bob. (Up quickly too where they are
+    // lower than a leg has room for: a foot just put down on a step above them.)
+    float       pelvisTarget = -std::min(need, 0.5f);
+    const float pelvisBefore = pelvisOffset_;
+    SpringDamper(pelvisOffset_, pelvisVel_, pelvisTarget, pelvisTarget < pelvisOffset_ ? tuning.pelvisHalflife * 1.15f : -pelvisOffset_ > legRoom + 0.02f ? 0.09f : 0.28f, dt);
     // The spring gives the feel; reach is a hard limit on top of it (still continuous, since
     // the need itself changes smoothly).
+    // (Held to it at a body's pace, not put there: where the need itself jumps, a foot locking on a
+    // step far below, the hips went down a hand's width in one tick.)
     if (pelvisOffset_ > pelvisTarget + 0.03f) {
-        pelvisOffset_ = pelvisTarget + 0.03f;
-        pelvisVel_    = std::min(pelvisVel_, 0.0f);
+        pelvisOffset_ = std::max(pelvisTarget + 0.03f, std::min(pelvisOffset_, pelvisBefore - 2.2f * dt));
+        pelvisVel_    = std::min((pelvisOffset_ - pelvisBefore) / std::max(dt, 1e-4f), 0.0f);  // (the speed they are in fact going down at)
     }
     pelvisOffset_         = std::min(pelvisOffset_, 0.0f);
     metrics_.pelvisOffset = pelvisOffset_;
@@ -1424,7 +1524,30 @@ void Character::SolveFeet(float dt) {
         debug_.contact[s]     = contact_[s];
         metrics_.legStretch[s] = 0.0f;
         if (footIKWeight_ <= 0.0f) continue;
-        glm::vec3 pole = CurrentPole(globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
+        glm::vec3 pole = LimbPole(*sk_, globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
+        // A leg is never asked for more than its length. A foot left behind at the end of a fast
+        // stride (a sprint's push-off, with the hips a little late coming down) used to be asked
+        // for two or three per cent more: the knee snapped straight and stayed locked until the
+        // foot let go. The last three per cent of the leg's reach are taken ever more slowly
+        // instead (the distance asked for nears the leg's length and never gets there), so the
+        // knee straightens smoothly and the foot comes off the ground the last few millimetres.
+        {
+            const glm::vec3 hipAt = globals_[m.thigh[s]].pos;
+            const glm::vec3 d     = target[s] - hipAt;
+            const float     len   = sk_->LegLength(static_cast<Side>(s)), soft = 0.03f * len, free = len - soft, dist = glm::length(d);
+            if (dist > free) {
+                // What it is short by is taken off the height, not off the way there: the foot stays
+                // over the place it was going to and is that much higher (a heel that lifts at the
+                // end of a push, a foot still on its way down to a step). Drawn in along the line
+                // to the hip instead, a foot reaching down for a step was pulled back into the
+                // nose of the step above.
+                const float     may  = free + soft * (1.0f - std::exp(-(dist - free) / soft));
+                const glm::vec3 flat = Flatten(d);
+                const float     h    = glm::length(flat);
+                if (d.y < 0.0f && h < may * 0.98f) target[s] = hipAt + flat - kUp * std::sqrt(may * may - h * h);
+                else target[s] = hipAt + d * (may / dist);
+            }
+        }
         auto      res  = SolveTwoBone(*sk_, pose_, globals_, m.thigh[s], m.calf[s], m.foot[s], target[s], pole, footIKWeight_, &targetRot[s]);
         metrics_.legStretch[s] = res.stretch;
     }

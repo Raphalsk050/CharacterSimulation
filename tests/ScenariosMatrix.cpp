@@ -1012,6 +1012,29 @@ void WallRetract(Simulation& sim, Report& r) {
         }, &after);
         r.Max("free again after backing off", p.Metrics().wallBlock, 0.02f);
         r.Max("aim error after backing off p95", after.aimError.Pct(0.95f), 3.0f, "deg");
+        // Back to the wall, half a metre from it, the weapon in the hand and not aimed, and the
+        // camera turned to look at the wall: the wall is behind the weapon, and none of its business.
+        {
+            r.prefix = std::string(Name(l)) + " back to the wall";
+            sim.TeleportPlayer({4.8f, 0.0f, wallZ + 0.55f}, 0.0f);
+            Run(sim, 0.6f, [&](float) {
+                sim.Camera().SetAngles(kPi, 0.0f);
+                return PlayerControls{};
+            });
+            Recorder turned;
+            float    up = -1.0f, swing = 0.0f;
+            Run(sim, 1.2f, [&](float) {
+                sim.Camera().SetAngles(kPi, 0.0f);
+                return PlayerControls{};
+            }, &turned, [&](float) {
+                up    = std::max(up, p.Debug().muzzleDirWorld.y);
+                swing = std::max(swing, p.Debug().wallLift);
+            });
+            r.Min("it stands with its back to the wall (facing away from it)", p.Forward().z, 0.7f);
+            r.Max("looking at the wall behind it, not aiming: weapon pulled in", turned.wallBlock.Max(), 0.05f);
+            r.Max("... swung up off it", swing, 0.05f, "rad");
+            r.Max("... the barrel's up", up, 0.35f);
+        }
         char line[160];
         std::snprintf(line, sizeof(line), "in: barrel %.3fm accel99 %4.0f   out: block %.2f aim95 %.1fdeg", in.muzzleInWall.Max(), in.poseAccel.Pct(0.99f),
                       p.Metrics().wallBlock, after.aimError.Pct(0.95f));
@@ -1067,7 +1090,18 @@ void OverCover(Simulation& sim, Report& r) {
                 int      shots = 0, intoWall = 0, toBoard = 0;
                 float    muzzleOverTop = 9.0f, muzzleUp = 0.0f, stoodFor = 0.0f, liftMax = 0.0f;
                 int      ticks = 0;
+                // How long the weapon takes to be where it is going, from the moment the aim is asked
+                // for: on the board over the top (for three ticks running), or up at high ready.
+                float    onLineAt = -1.0f, readyAt = -1.0f;
+                int      onLineFor = 0;
                 Run(sim, 2.4f, [&](float t) { return aimAt(t > 1.0f && std::fmod(t, 0.35f) < 0.1f, true); }, &rec, [&](float t) {
+                    {
+                        const glm::vec3 muzzle = p.Debug().muzzleWorld;
+                        const float     off    = Degrees(std::acos(std::clamp(glm::dot(p.Debug().muzzleDirWorld, SafeNormalize(board - muzzle, kFwd)), -1.0f, 1.0f)));
+                        onLineFor = off < 4.0f && muzzle.y > w.height + 0.01f && p.Metrics().wallBlock < 0.1f ? onLineFor + 1 : 0;
+                        if (onLineAt < 0.0f && onLineFor >= 3) onLineAt = t;
+                        if (readyAt < 0.0f && p.Debug().muzzleDirWorld.y > 0.3f && p.Metrics().wallBlock > 0.5f) readyAt = t;
+                    }
                     if (t > 1.0f) firing.Sample(p);
                     if (t > 1.0f && p.Metrics().recoil < 0.003f) {  // between the kicks of the shots (the flip is the shot's, not the hold's)
                         // The line up to the board, raised by the recoil's climb (meant: the round has left).
@@ -1103,10 +1137,22 @@ void OverCover(Simulation& sim, Report& r) {
                     r.Max("aim error p95, firing", firing.aimError.Pct(0.95f), 3.0f, "deg");
                     // The barrel as it is, every correction on it: on the board, not tipped up over the top.
                     r.Max("barrel off the board p95, firing", barrelOff.Pct(0.95f), 3.0f, "deg");
+                    // (0.62 to 0.88 s, when the corrections for a top were on slow springs and the aim
+                    // itself came up at half its pace beside one.)
+                    r.Max("on the board over the top after", onLineAt < 0.0f ? 9.0f : onLineAt, mustRise ? 0.7f : 0.4f, "s");
                 } else {
+                    r.Max("up at high ready after", readyAt < 0.0f ? 9.0f : readyAt, 0.3f, "s");
                     r.Max("does not fire into it", static_cast<float>(shots), 0.0f, "shots");
                     r.Min("high ready: muzzle up (mean of the barrel's up)", muzzleUp, 0.35f, "");
                     r.Min("pulled in p50", rec.wallBlock.Pct(0.5f), 0.5f);
+                }
+                // Aim let go: the corrections let go of the weapon, and it is as it is carried.
+                float freeAfter = -1.0f;
+                if (!crouched) {
+                    Run(sim, 1.5f, [&](float) { return aimAt(false, false); }, nullptr, [&](float t) {
+                        if (freeAfter < 0.0f && p.Debug().wallPull < 0.01f && p.Metrics().coverLift < 0.01f && !p.Aiming()) freeAfter = t;
+                    });
+                    r.Info("let go: the weapon free of the wall's corrections after", freeAfter < 0.0f ? 9.0f : freeAfter, "s");
                 }
                 if (crouched) {
                     if (mustRise) r.Min("stood up to aim over it", stoodFor, 0.8f, "of the time");
@@ -1122,6 +1168,8 @@ void OverCover(Simulation& sim, Report& r) {
                 std::snprintf(line, sizeof(line), "%d shots (%d wall, %d board) | muzzle %+.2f m over the top | lift %.2f m | block %.2f | up %.2f | barrel off %.1f deg | in wall %.3f m | stood %.0f%%",
                               shots, intoWall, toBoard, muzzleOverTop > 8.0f ? 0.0f : muzzleOverTop, liftMax, rec.wallBlock.Pct(0.5f), muzzleUp, barrelOff.Pct(0.95f),
                               rec.muzzleInWall.Max(), stoodFor * 100.0f);
+                r.Summary(line);
+                std::snprintf(line, sizeof(line), "times: on the board %.2f s | high ready %.2f s | free after letting go %.2f s", onLineAt, readyAt, freeAfter);
                 r.Summary(line);
             }
         }

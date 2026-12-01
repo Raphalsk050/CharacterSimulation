@@ -217,7 +217,7 @@ void Particles::Blood(const glm::vec3& at, const glm::vec3& dir, float damage, c
         const float fast = R(0.0f, 1.0f);
         P&          b    = drop(out, InCone(d, 0.34f) * (5.0f + 10.0f * fast * fast), R(0.0028f, 0.0052f), R(0.4f, 0.9f), 3.0f);
         b.streak         = 0.035f;
-        b.stain          = R(0.0f, 1.0f) < 0.3f;
+        b.stain          = R(0.0f, 1.0f) < 0.08f;  // (a few specks; what the spray leaves on a wall is one spatter, laid where it lands)
     }
     // Heavier drops, slower and wider: they keep their speed, arc and fall, and splash where they land.
     const int heavy = static_cast<int>(9.0f * k);

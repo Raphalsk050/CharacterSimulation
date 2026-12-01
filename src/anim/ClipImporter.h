@@ -25,6 +25,8 @@ struct ClipImportReport {
     int         channels = 0, matchedBones = 0;
     float       sourceDuration = 0.0f;
     float       hipHeightRatio = 1.0f;  // clip hips height at frame 0 / skeleton bind hips height
+    bool        loopClosed = false;  // a loop that stopped a frame short of its first pose: that pose was put again at the end
+    float       hipHeightRatioEnd = 1.0f;  // ... at its last frame (a clip that begins on the ground ends standing)
 
     // Conversion audit (clips that come from another rig). The converted pose is compared with the
     // source pose, evaluated on the source rig itself, on every frame; these are the worst frames.
@@ -32,6 +34,9 @@ struct ClipImportReport {
     float hingeRoll      = 0.0f;  // rad: largest roll HingeClean gave an upper arm or thigh (0 = not cleaned)
     float limbDirError   = 0.0f;  // degrees: direction of an arm or leg segment
     float torsoDirError  = 0.0f;  // degrees: hips to chest and chest to head
+    // ... each of the two lines apart: the least and the most it is off over the clip. (A line off
+    // by the same angle in every frame is the two rigs standing differently, not a posture lost.)
+    float torsoLow[2] = {1e9f, 0.0f}, torsoHigh[2] = {1e9f, 0.0f};
     float hipHeightError = 0.0f;  // m: hips above the ground against the source's, scaled to our legs (worst)
     float referenceTime  = -1.0f; // seconds: the frame of the take used as reference pose (auto reference)
     float referenceScore = 0.0f;  // how far from "standing straight and still" that frame is (degrees, summed)

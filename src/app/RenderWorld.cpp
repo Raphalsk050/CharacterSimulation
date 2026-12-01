@@ -1553,6 +1553,15 @@ void RenderWorld::SyncLights(Simulation& sim) {
 
 void RenderWorld::AddBulletHole(const glm::vec3& point, const glm::vec3& normal) { marks_.AddBulletHole(point, normal); }
 
+// What a round that went through a body throws on the wall behind it: one spatter where its line
+// meets the wall, larger and fainter the further the wall is (the spray has spread, and thinned).
+void RenderWorld::AddBloodSpatter(Simulation& sim, const glm::vec3& from, const glm::vec3& dir) {
+    RayHit hit;
+    if (!sim.Physics().Raycast(from + dir * 0.05f, from + dir * 3.6f, hit, Layer::Static)) return;
+    const float far_ = glm::distance(from, hit.point);
+    marks_.AddBlood(hit.point, hit.normal, 0.09f + 0.07f * far_);
+}
+
 // The marks on the scenery (world/Marks.h): the tyres' skids laid as the cars slide, then the two
 // dozen nearest the eye given to the renderer. LOCO_DECALS=0: none drawn.
 void RenderWorld::SyncMarks(Simulation& sim) {
@@ -1563,7 +1572,10 @@ void RenderWorld::SyncMarks(Simulation& sim) {
     }();
     std::vector<se::SceneRenderer::Decal> shown;
     if (!off) {
-        for (const Mark& m : marks_.Nearest(sim.GetLevel(), sim.Camera().Position(), se::SceneRenderer::kMaxDecals)) {
+        // (From the eye the picture is drawn from. From the player's own camera, a picture taken
+        // from anywhere else had the marks near the player and none near itself: they went with
+        // the player as the player went.)
+        for (const Mark& m : marks_.Nearest(sim.GetLevel(), eyeSet_ ? eye_ : sim.Camera().Position(), se::SceneRenderer::kMaxDecals)) {
             se::SceneRenderer::Decal d;
             d.Position  = m.pos;
             d.Rotation  = m.rot;
@@ -1584,7 +1596,7 @@ void RenderWorld::UpdateFx(Simulation& sim, float dt) {
     for (const Particles::Landed& l : fx_.Landings()) {
         const float h = BlastHash(static_cast<uint32_t>(l.pos.x * 977.0f) ^ static_cast<uint32_t>(l.pos.z * 613.0f + l.pos.y * 211.0f));
         // (The fine spray out of an exit wound leaves specks, not splashes.)
-        if (l.size < 0.0055f) marks_.AddBlood(l.pos, l.normal, 0.010f + 0.022f * h + l.size);
+        if (l.size < 0.0055f) marks_.AddBlood(l.pos, l.normal, 0.014f + 0.03f * h + l.size);
         else if (h < 0.55f) marks_.AddBlood(l.pos, l.normal, 0.03f + 0.10f * h + l.size * 2.0f);
     }
     fx_.Landings().clear();

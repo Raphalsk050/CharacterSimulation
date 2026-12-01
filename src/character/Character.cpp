@@ -241,6 +241,18 @@ void Character::SetState(BodyState s) {
     if (state_ == s) return;
     state_     = s;
     stateTime_ = 0.0f;
+    // The dead hold nothing: what was in a hand, across the back or at the hip is let go of,
+    // however they came to die. (It was let go of only by someone killed on their feet: knocked
+    // down first and finished on the ground, or killed by the fall, they lay there with the
+    // weapon still stuck to the hand.)
+    if (s == BodyState::Dead && host_) {
+        if (twoHand_ >= 0) ReleaseProp(twoHand_, glm::vec3(0.0f), glm::vec3(0.0f));
+        for (int k = 0; k < 2; ++k) {
+            if (item_[k] >= 0) ReleaseProp(item_[k], glm::vec3(0.0f), glm::vec3(0.0f));
+        }
+        if (pistolProp_ >= 0) ReleaseProp(pistolProp_, glm::vec3(0.0f), glm::vec3(0.0f));
+        if (rifleProp_ >= 0) ReleaseProp(rifleProp_, glm::vec3(0.0f), glm::vec3(0.0f));
+    }
 }
 
 void Character::StartAction(ActionKind kind, const Clip* clip, float halflife) {
@@ -673,6 +685,7 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
     bool canAct = state_ == BodyState::Locomotion || state_ == BodyState::Land;
     // Stance. Crouched behind something only standing aims over, the body stands while it aims
     // (coverRise_, from the weapon's obstacle check) and goes down again after.
+    blindFire_        = in.blindFire && in.crouch;
     const bool crouch = in.crouch && !(coverRise_ && wantAim_);
     if (canAct && crouch != crouched_) {
         if (crouch || mover_.CanStand()) crouched_ = crouch;
@@ -698,8 +711,12 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
             if (crouched_) {
                 if (mover_.CanStand()) crouched_ = false;
             } else if (twoHand_ < 0 && !TryTraverse(true)) {
+                // The feet as they are when the jump is asked for: the one on the ground pushes off,
+                // the one in the air goes on swinging (a jump off a run is off one leg).
+                jumpContact_[0] = contact_[0] > 0.5f, jumpContact_[1] = contact_[1] > 0.5f;
+                if (glm::length(simVel_) < 1.0f) jumpContact_[0] = jumpContact_[1] = true;  // standing: off both
                 SetState(BodyState::JumpStart);
-                TransitionNow(0.06f);
+                TransitionNow(0.085f);
             }
         }
         if (in.roll && state_ == BodyState::Locomotion && twoHand_ < 0 && glm::length(in.move) > 0.3f) {
@@ -742,6 +759,36 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
         dir   = SafeNormalize(to, Forward());
         mag   = 1.0f;
         speed = std::min(tuning.walkSpeed, 0.6f + glm::length(to) * 1.6f);
+    }
+    // Steep ground ahead (a flight of stairs, a ramp): nobody takes it at a run. Down a steep
+    // flight a body let run goes faster than feet can be put on the steps: they were left two and
+    // three steps behind, up by the hips, and the legs folded and snapped out again. The steeper,
+    // the nearer a walk: down more than up (one can run up stairs, not down them).
+    {
+        float grade = 0.0f;
+        if (mag > 0.1f && mover_.Grounded() && state_ == BodyState::Locomotion) {
+            // The ground a stride ahead, and half a stride: a flight or a ramp rises (or falls) by
+            // about half as much in half the way. A drop that is all in one place is an edge, not
+            // a slope: one walks off it, or is pushed off it, at whatever speed one has.
+            const glm::vec3 feet = mover_.Feet();
+            auto            at   = [&](float ahead, float& h) {
+                const glm::vec3 p = feet + dir * ahead;
+                RayHit          hit;
+                if (!host_->Physics().Raycast({p.x, feet.y + 1.1f, p.z}, {p.x, feet.y - 1.3f, p.z}, hit, Layer::Static) || hit.normal.y <= 0.5f) return false;
+                h = hit.point.y - feet.y;
+                return true;
+            };
+            float far_ = 0.0f, mid = 0.0f;
+            if (at(0.9f, far_) && at(0.45f, mid) && std::abs(far_) <= 0.95f && std::abs(mid - 0.5f * far_) <= 0.22f) grade = far_ / 0.9f;
+        }
+        gradeAhead_ += (grade - gradeAhead_) * Damp(8.0f, dt);
+        const float steep = Saturate((std::abs(gradeAhead_) - 0.42f) / 0.38f);  // from some 23 degrees, all of it by 39
+        if (steep > 0.0f) {
+            // (A step of a steep flight is a foot's length deep: at two or three of them a second,
+            // which is as fast as feet find steps, that is under a metre a second.)
+            const float most = gradeAhead_ < 0.0f ? 0.8f : 1.05f;
+            speed            = std::min(speed, glm::mix(speed, most, steep));
+        }
     }
     if (state_ == BodyState::Land) speed *= Remap(mover_.LandingSpeed(), 5.0f, 11.0f, 0.85f, 0.25f);
     if (state_ == BodyState::JumpStart) speed *= 0.9f;
@@ -923,7 +970,19 @@ void Character::OnHit(const HitInfo& hit) {
     // A bullet does not push anyone over, it wounds: a leg that is shot stops carrying the body, a
     // shot in the trunk staggers it. The body goes physical and deals with that (the wounded
     // part's muscles give, see ActiveBody::OnHit). So does an arm: it is thrown back and then held.
-    else if (hit.bullet && hit.part != Ragdoll::Head) EnterRagdoll(&hit, severity);
+    else if (hit.bullet && hit.part != Ragdoll::Head) {
+        if (tuning.bulletShock <= 0.0f) {
+            EnterRagdoll(&hit, severity);
+        } else {
+            // (Someone who is played: one round is flinched at and run on from; a string of them, or
+            // a couple in the legs, is what takes the feet from under them.)
+            shock_ += hit.impulse * (Ragdoll::IsLeg(hit.part) ? 1.6f : Ragdoll::IsArm(hit.part) ? 0.5f : 1.0f);
+            if (shock_ >= tuning.bulletShock) {
+                shock_ = 0.0f;
+                EnterRagdoll(&hit, severity);
+            }
+        }
+    }
 }
 
 void Character::Push(int part, const glm::vec3& impulse, const glm::vec3& point) {
@@ -1086,6 +1145,7 @@ void Character::Hurt(float amount) {
 // An immortal on its feet heals back to full, a while after the last hit.
 void Character::Heal(float dt) {
     sinceHurt_ += dt;
+    shock_ *= std::exp(-dt / 1.0f);
     if (!tuning.immortal || health_ >= tuning.maxHealth || sinceHurt_ < tuning.healDelay) return;
     if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead || state_ == BodyState::GetUp) return;
     health_ = std::min(health_ + tuning.healRate * dt, tuning.maxHealth);
@@ -1174,6 +1234,9 @@ void Character::Update(const CharacterInput& inRaw, float dt) {
     stateTime_ += dt;
     prevGlobals_ = globals_;
     Heal(dt);
+    // Dead on its feet (its health taken by something that was not a blow: a rule of the game, a
+    // test): it falls. Nobody stands there dead.
+    if (health_ <= 0.0f && state_ != BodyState::Ragdoll && state_ != BodyState::Dead) EnterRagdoll(nullptr, 1.0f);
 
     if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) {
         UpdateRagdoll(dt);

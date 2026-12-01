@@ -331,6 +331,11 @@ glm::vec2 BlendSpace2D::Evaluate(const glm::vec2& vel) {
         while (k + 1 < last && speed > mag(k + 1)) ++k;
         if (lanes_[static_cast<size_t>(lane_)].mixes[k]) {
             float t       = (speed - mag(k)) / std::max(mag(k + 1) - mag(k), 1e-4f);
+            // Near a clip's own speed that clip plays alone, a little faster or slower than it was
+            // made: a tenth of the next gait mixed into it shortens no stride, it only softens the
+            // feet of the one that is playing. The mix is for the speeds between the two.
+            constexpr float kAlone = 0.14f;
+            t             = Saturate((t - kAlone) / (1.0f - 2.0f * kAlone));
             weight(k)     = 1.0f - t;
             weight(k + 1) = t;
             gear_         = members[t < 0.5f ? k : k + 1];

@@ -489,6 +489,46 @@ void MarksLaid(Simulation& sim, Report& r) {
     float worst = 0.0f;
     for (const Mark& m : near_) worst = std::max(worst, glm::distance(m.pos, eye));
     r.Max("... the furthest of them from the eye", worst, 20.0f, "m");
+    // A splash on a wall, and an eye that walks past it down a street strewn with specks: the splash
+    // stays where it is and stays drawn, however many specks lie nearer the eye than it does; and
+    // nothing drawn goes out at a stroke as the eye goes by (it used to: the sixty-four nearest
+    // were drawn, whatever their size, and a stain left the wall when the sixty-fifth speck came
+    // nearer).
+    MarkLayer street;
+    const glm::vec3 wallAt{6.0f, 1.4f, 20.0f};
+    street.AddBlood(wallAt, {-1.0f, 0.0f, 0.0f}, 0.22f);
+    for (int i = 0; i < 300; ++i) street.AddBlood({static_cast<float>(i % 5) * 0.3f, 0.0f, static_cast<float>(i) * 0.12f}, {0.0f, 1.0f, 0.0f}, 0.012f);
+    float least = 1.0f, jump = 0.0f, moved = 0.0f;
+    std::vector<std::pair<glm::vec3, float>> before;
+    for (int step = 0; step <= 160; ++step) {
+        const glm::vec3 walker{1.0f, 1.7f, 0.25f * static_cast<float>(step)};  // 40 m down the street, past the wall
+        const auto      shown = street.Nearest(none, walker, 64);
+        r.Max("marks given to the renderer, walking", static_cast<float>(shown.size()), 64.0f);
+        float           splash = 0.0f;
+        std::vector<std::pair<glm::vec3, float>> now;
+        for (const Mark& m : shown) {
+            now.push_back({m.pos, m.color.a});
+            // (Laid on a wall it hangs half its size below where it struck: it runs down.)
+            if (m.half.x > 0.1f) splash = m.color.a / 0.92f, moved = std::max(moved, glm::distance(m.pos, wallAt - glm::vec3(0.0f, 0.11f, 0.0f)));
+        }
+        if (std::abs(walker.z - wallAt.z) < 12.0f) least = std::min(least, splash);
+        // How much any mark's strength changed in a quarter of a metre of walking (one that was
+        // drawn and is not any more went from what it had to nothing).
+        for (const auto& was : before) {
+            float is = 0.0f;
+            for (const auto& n : now) is = glm::distance(n.first, was.first) < 1e-4f ? n.second : is;
+            jump = std::max(jump, std::abs(is - was.second));
+        }
+        for (const auto& n : now) {
+            bool had = false;
+            for (const auto& was : before) had = had || glm::distance(n.first, was.first) < 1e-4f;
+            if (!had && step > 0) jump = std::max(jump, n.second);
+        }
+        before = now;
+    }
+    r.Min("the splash on the wall, within 12 m of the eye: how much of it is drawn, at the least", least, 0.6f);
+    r.Max("... how far it is from where it was laid", moved, 0.001f, "m");
+    r.Max("the most any mark changes in a quarter of a metre of walking (0: none, 1: there and gone)", jump, 0.45f);
     (void)sim;
 }
 

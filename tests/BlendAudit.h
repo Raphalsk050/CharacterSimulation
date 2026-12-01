@@ -2,6 +2,7 @@
 // BlendAudit - measures a locomotion blend space on its own, with no simulation around it: for a
 // query velocity, what the weights are, what cadence the blend needs, and what the blended cycle
 // looks like at the feet. Everything the foot lock and the IK would otherwise hide shows up here.
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -131,13 +132,36 @@ inline BlendRow AuditBlend(BlendSpace2D space, const Skeleton& sk, const glm::ve
 
     std::vector<float> steps(N);
     const int          legs[4] = {m.thigh[0], m.calf[0], m.thigh[1], m.calf[1]};
+    // After the last pose of a stride comes the first of the next one, as the game plays it: a clip
+    // holds two to four strides and is played through them all (BlendSpace2D::Sample, `stride`).
+    // (Measured against the first pose of the same stride, as this used to be, every clip showed a
+    // jump there that nobody ever sees: two strides of a recording are not alike to the finger.)
+    Pose next;
+    {
+        float c[2];
+        space.Sample(0.0f, 0.0f, sk, next, c, nullptr, 1);
+    }
     for (int i = 0; i < N; ++i) {
-        steps[i] = PoseDistance(sk, poses[i], poses[(i + 1) % N]);
-        for (int b : legs) row.legSpeedMax = std::max(row.legSpeedMax, BoneAngle(poses[i].local[b].rot, poses[(i + 1) % N].local[b].rot) / dtp);
+        const Pose& after = i + 1 < N ? poses[i + 1] : next;
+        steps[i]          = PoseDistance(sk, poses[i], after);
+        for (int b : legs) row.legSpeedMax = std::max(row.legSpeedMax, BoneAngle(poses[i].local[b].rot, after.local[b].rot) / dtp);
     }
     std::vector<float> sorted = steps;
     std::sort(sorted.begin(), sorted.end());
     row.wrapRatio = sorted[N - 1] / std::max(sorted[N / 2], 1e-5f);
+    if (std::getenv("LOCO_SPIKE_TRACE") && row.wrapRatio > 4.0f) {
+        int worst = 0;
+        for (int i = 1; i < N; ++i) worst = steps[i] > steps[worst] ? i : worst;
+        int   bone = -1;
+        float most = 0.0f;
+        for (int b = 0; b < sk.Count(); ++b) {
+            const float a2 = BoneAngle(poses[worst].local[b].rot, poses[(worst + 1) % N].local[b].rot);
+            if (a2 > most) most = a2, bone = b;
+        }
+        std::printf("## spike %.1f x at phase %d/%d (%s): step %.4f, before %.4f %.4f, after %.4f %.4f, median %.4f; bone %s turned %.1f deg; hips moved %.3f m%c", row.wrapRatio, worst, N, row.mix.c_str(), steps[worst],
+                    steps[(worst + N - 2) % N], steps[(worst + N - 1) % N], steps[(worst + 1) % N], steps[(worst + 2) % N], sorted[N / 2], bone >= 0 ? sk[bone].name.c_str() : "-", Degrees(most),
+                    glm::distance(poses[worst].local[sk.Map().hips].pos, poses[(worst + 1) % N].local[sk.Map().hips].pos), 10);
+    }
     return row;
 }
 
