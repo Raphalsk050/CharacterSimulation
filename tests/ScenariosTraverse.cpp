@@ -627,6 +627,19 @@ void ClimbEdges(Simulation& sim, Report& r) {
         r.Max("... short of its far side (z)", c.Position().z, 12.95f, "m");
     }
 
+    // A stand of steps (the validation lab's spheres, 0.45, 0.80 and 1.15 m, 0.55 m deep each):
+    // from the floor in front, or from its first step, the move is onto the step ahead or none,
+    // never past it onto the next (the run-up would run into the step between).
+    for (int from = 0; from < 2; ++from) {
+        const glm::vec3 feet(kPbrLabX + 2.7f, from ? 0.45f : 0.0f, kPbrLabZ - (from ? 0.55f : 1.5f));
+        const float     ahead = kPbrLabZ + (from ? -0.275f : -0.825f);  // the face of the step ahead
+        glm::vec3       face{0.0f};
+        std::string     why;
+        const int       k = Character::ProbeEdge(sim.Physics(), feet, glm::vec3(0.0f, 0.0f, 1.0f), nullptr, &face, &why);
+        r.prefix          = from ? "stand of steps, from its first" : "stand of steps, from the floor";
+        r.Max("a move planned past the step ahead", k >= 0 ? face.z - ahead : 0.0f, 0.05f, "m");
+    }
+
     // Climbed in play.
     // Every one in the station and in the two places (furniture, containers: each is its own
     // case); one in four elsewhere in the gym.
@@ -701,6 +714,84 @@ void ClimbEdges(Simulation& sim, Report& r) {
     r.Near("edges tried that were climbed as marked", static_cast<float>(climbed), static_cast<float>(tried), 0.0f);
 }
 
+// Pressed against a wall and standing still (walked into it, then let go): the body stays where
+// it is, and a jump there climbs the wall as a jump from a step back does.
+void TraverseGlued(Simulation& sim, Report& r) {
+    const std::vector<ClimbEdge>& es = sim.ClimbEdges();
+    int tried = 0;
+    // One edge of each kind and height in the station, each met square on and at 35 degrees to
+    // either side (nobody walks into a wall square on).
+    std::vector<int> seen;
+    for (size_t i = 0; i < es.size(); ++i) {
+        const ClimbEdge& e = es[i];
+        const glm::vec3  m = 0.5f * (e.a + e.b);
+        if (!(m.x > 30.0f && m.x < 44.5f && m.z > 10.5f && m.z < 26.5f)) continue;  // the CLIMB EDGES station
+        if (glm::distance(e.a, e.b) < 1.6f) continue;
+        const int key = e.kind * 100 + static_cast<int>(std::round(e.height * 10.0f));
+        if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+        seen.push_back(key);
+      for (int side = -1; side <= 1; ++side) {
+        ++tried;
+        char label[96];
+        std::snprintf(label, sizeof(label), "edge %zu %s %.2f m, %s", i, ClimbKindName(e.kind), e.height, side == 0 ? "square on" : side < 0 ? "from the left" : "from the right");
+        r.prefix = label;
+        sim.Reset();
+        Character&      c     = sim.Player();
+        const glm::vec3 along = SafeNormalize(e.b - e.a, glm::vec3(1.0f, 0.0f, 0.0f));
+        sim.TeleportPlayer(e.stand + along * glm::dot(m - e.stand, along), YawOf(-e.normal) + Radians(35.0f) * static_cast<float>(side));
+        Run(sim, 0.4f, nullptr);
+        // Into the wall, then hands off.
+        // (Not for long: met at an angle the body slides along the wall, and off its end.)
+        Run(sim, 0.9f, [](float) {
+            PlayerControls in;
+            in.move = {0.0f, 1.0f};
+            return in;
+        });
+        float drift = 0.0f, fastest = 0.0f;
+        glm::vec3 from = c.Position();
+        Run(sim, 1.0f, nullptr);
+        from = c.Position();
+        Run(sim, 2.0f, nullptr, nullptr, [&](float) { fastest = std::max(fastest, glm::length(Flatten(c.Velocity()))); });
+        drift = glm::length(Flatten(c.Position() - from));
+        // (Met at an angle the body may have slid off the end of a short face, or round a block
+        // that stands askew: then it is not against this face, and there is nothing to ask.)
+        const float out = glm::dot(c.Position() - m, e.normal), aside = std::abs(glm::dot(c.Position() - m, along));
+        if (side != 0 && (out < 0.2f || aside > 0.5f * glm::distance(e.a, e.b) - 0.35f)) {
+            r.Info("slid off this face: not asked", aside, "m");
+            --tried;
+            continue;
+        }
+        r.Max("to the face (feet)", out, 0.5f, "m");
+        r.Max("standing still: speed (most)", fastest, 0.05f, "m/s");
+        r.Max("standing still: moved in 2 s", drift, 0.03f, "m");
+        r.Info("facing the wall (1: square on)", glm::dot(c.Forward(), -e.normal));
+        const int before = c.Traversal().started;
+        bool      started = false, finished = false, wasActive = false;
+        glm::vec3 end{0.0f};
+        for (float t = 0.0f; t < 7.0f; t += kDt) {
+            PlayerControls in;
+            in.jump = Once(t, 0.25f);
+            sim.Step(in, kDt);
+            const TraverseStatus& ts = c.Traversal();
+            started = started || (ts.started > before && ts.active);
+            if (wasActive && !ts.active) {
+                finished = true;
+                Run(sim, 0.8f, nullptr);
+                end = c.Position();
+                break;
+            }
+            wasActive = ts.active;
+        }
+        r.True("the jump starts a move", started);
+        if (!started) r.Summary((std::string(label) + ": not started | " + c.Traversal().why).c_str());
+        r.True("... and it is completed", finished);
+        if (finished && e.kind != static_cast<int>(TraverseKind::Hurdle)) r.Near("on top (feet)", end.y, m.y, 0.15f, "m");
+      }
+    }
+    r.prefix.clear();
+    r.Min("walls tried", static_cast<float>(tried), 9.0f);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> TraverseScenarios() {
@@ -712,5 +803,6 @@ std::vector<kit::Scenario> TraverseScenarios() {
         {"traverse_bounds", TraverseBounds},
         {"traverse_exit_feet", TraverseExitFeet},
         {"climb_edges", ClimbEdges},
+        {"traverse_glued", TraverseGlued},
     };
 }

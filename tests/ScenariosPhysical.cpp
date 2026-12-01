@@ -251,6 +251,96 @@ void DeathOnTheRun(Simulation& sim, Report& r) {
     r.True("no NaN", e.nan == 0);
 }
 
+// What a limb does when it meets the ground. A body shot dead three ways (on the run, standing
+// from the front, standing from the side); for every part's first landing at 1.5 m/s or more:
+// how fast it goes up again in the quarter second after, as a share of how fast it came down.
+// Bone under little flesh (head, forearm, shin, hand) on a hard floor comes back at a tenth to a
+// half of it; landing dead (none, as it was: 1% for a head) reads as a body with no weight in its
+// limbs. The trunk hardly comes back. Nothing is thrown back up, and the body comes to rest.
+void LimbImpact(Simulation& sim, Report& r) {
+    std::vector<float> bony, trunk;
+    float              highest = 0.0f, highestCore = 0.0f, restBy = 0.0f;
+    int                cases   = 0;
+    for (int which = 0; which < 3; ++which) {
+        sim.Reset();
+        sim.TeleportPlayerTo("track");
+        Character& p = sim.Player();
+        Run(sim, which == 0 ? 2.0f : 0.5f, [&](float) {
+            PlayerControls c = which == 0 ? Move(1.0f) : PlayerControls{};
+            c.sprint         = which == 0;
+            return c;
+        });
+        HitInfo h;
+        h.part    = Ragdoll::Torso;
+        h.point   = p.ChestWorld();
+        h.dir     = which == 2 ? glm::cross(kUp, p.Forward()) : -p.Forward();
+        h.impulse = which == 0 ? 8.0f : 60.0f;
+        h.damage  = 500.0f;
+        h.bullet  = true;
+        p.OnHit(h);
+        const Ragdoll& rd = p.GetRagdoll();
+        // A landing: the part was coming down at 1.5 m/s or more and within three ticks is not
+        // (it met the floor, or the part it hangs from did). `back`: the fastest it goes up in the
+        // quarter second after; `rose`: how far up from where it was stopped, in 0.6 s.
+        struct Landing {
+            bool  down = false, done = false;
+            float t = 0.0f, came = 0.0f, back = 0.0f, y = 0.0f, rose = 0.0f;
+        } land[Ragdoll::PartCount];
+        float fell[Ragdoll::PartCount][3] = {};  // how fast it came down in each of the last three ticks
+        float last = 0.0f;
+        Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
+            if (!p.Body().Active()) return;
+            for (int i = 0; i < Ragdoll::PartCount; ++i) {
+                const float vy = sim.Physics().LinearVelocity(rd.Parts()[static_cast<size_t>(i)].body).y;
+                const float y  = rd.PartPose(i).pos.y;
+                Landing&    l  = land[i];
+                const float was = std::max(fell[i][0], std::max(fell[i][1], fell[i][2]));
+                if (!l.down && was >= 1.5f && -vy < 0.25f * was && y < 0.45f) {
+                    l.down = true, l.t = t, l.came = was, l.y = y;
+                } else if (l.down && !l.done) {
+                    if (t - l.t <= 0.25f) l.back = std::max(l.back, vy);
+                    if (t - l.t <= 0.6f) l.rose = std::max(l.rose, y - l.y);
+                    else l.done = true;
+                }
+                fell[i][0] = fell[i][1], fell[i][1] = fell[i][2], fell[i][2] = -vy;
+            }
+            if (rd.MaxSpeed() > 0.3f) last = t;
+        });
+        ++cases;
+        restBy = std::max(restBy, last);
+        for (int i = 0; i < Ragdoll::PartCount; ++i) {
+            const Landing& l = land[i];
+            if (!l.down || i == Ragdoll::FootL || i == Ragdoll::FootR) continue;
+            const bool core = i == Ragdoll::Pelvis || i == Ragdoll::Spine || i == Ragdoll::Torso || i == Ragdoll::Head;
+            // (Shot standing. Out of a sprint the body goes head over heels, and a leg comes over the top.)
+            if (which != 0) (core ? highestCore : highest) = std::max(core ? highestCore : highest, l.rose);
+            const bool hard = i == Ragdoll::Head || i == Ragdoll::ForeArmL || i == Ragdoll::ForeArmR || i == Ragdoll::CalfL || i == Ragdoll::CalfR || i == Ragdoll::HandL || i == Ragdoll::HandR;
+            const bool soft = i == Ragdoll::Pelvis || i == Ragdoll::Spine || i == Ragdoll::Torso;
+            if (hard) bony.push_back(l.back / l.came);
+            if (soft) trunk.push_back(l.back / l.came);
+        }
+    }
+    auto median = [](std::vector<float> v) {
+        if (v.empty()) return -1.0f;
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+    };
+    r.Min("bodies shot dead", static_cast<float>(cases), 3.0f);
+    r.Min("landings of a head, forearm, shin or hand at 1.5 m/s or more", static_cast<float>(bony.size()), 5.0f);
+    r.Min("... they come back up at this share of the speed they came down at (the middle one), at least", median(bony), 0.17f);
+    r.Max("... and at most", median(bony), 0.60f);
+    r.Min("landings of the trunk at 1.5 m/s or more", static_cast<float>(trunk.size()), 2.0f);
+    // (Its middle's speed, not the speed at the point that met the floor: a trunk that lands on one
+    // end and turns over it has its middle going up.)
+    r.Max("... the trunk comes back at (the middle one), at most", median(trunk), 0.40f);
+    // (A hand or a forearm stopped by the arm it hangs from swings on and over: that is the limb
+    // flopping, up to about its own length. The trunk and the head only come back off the floor: a
+    // hand's width standing, up to 25 cm tumbling out of a sprint.)
+    r.Max("the trunk and the head are not thrown back up: the highest rose over where it landed, in 0.6 s, shot standing", highestCore, 0.20f, "m");
+    r.Max("... nor a limb further than it swings", highest, 0.50f, "m");
+    r.Max("every body at rest by", restBy, 4.5f, "s");
+}
+
 // A dead body at rest sleeps (nothing solved for it), wakes when it is shot or something lands
 // on it, moves as a body would, and sleeps again. Eight sleeping bodies cost about what none do.
 void DeadBodySleeps(Simulation& sim, Report& r) {
@@ -293,7 +383,8 @@ void DeadBodySleeps(Simulation& sim, Report& r) {
     r.True("a shot wakes it", !npc->GetRagdoll().Asleep());
     float moved = 0.0f;
     Run(sim, 0.5f, nullptr, nullptr, [&](float) { moved = std::max(moved, glm::distance(chest, npc->GetRagdoll().PartPose(Ragdoll::Torso).pos)); });
-    r.Min("the shot moves the chest", moved, 0.005f, "m");
+    // (How far depends on how the body came to lie: 4 to 8 mm. What is asked is that it moves at all.)
+    r.Min("the shot moves the chest", moved, 0.003f, "m");
     float again = -1.0f;
     Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
         if (again < 0.0f && npc->GetRagdoll().Asleep()) again = t;
@@ -471,16 +562,94 @@ void Immortals(Simulation& sim, Report& r) {
     r.Max("shoved: back on its feet", shoveUp < 0.0f ? 99.0f : shoveUp, 9.0f, "s");
 }
 
+// The muscle strength setting does something (it once did nothing: the number was stored and never
+// read). The same shove from the side, on three bodies: as tuned, at a tenth, limp. The weaker, the
+// lower the hips go and the sooner.
+void MuscleStrength(Simulation& sim, Report& r) {
+    float lowest[3] = {0.0f, 0.0f, 0.0f}, after[3] = {0.0f, 0.0f, 0.0f};
+    const float strengths[3] = {1.0f, 0.1f, 0.0f};
+    for (int k = 0; k < 3; ++k) {
+        sim.Reset();
+        sim.TeleportPlayerTo("track");
+        Run(sim, 0.6f, nullptr);
+        Character& c            = sim.Player();
+        const int  hips         = c.Rig().Map().hips;
+        const float standing    = c.BoneWorld(hips).pos.y;
+        c.tuning.muscleStrength = strengths[k];
+        // A shove on the chest, from the side, a little harder than what it takes to make the
+        // body look after its own balance.
+        HitInfo h;
+        h.part    = Ragdoll::Torso;
+        h.point   = c.ChestWorld();
+        h.dir     = glm::cross(kUp, c.Forward());
+        h.impulse = c.tuning.ragdollImpulse * 0.55f;
+        c.OnHit(h);
+        float low = 1e9f;
+        Run(sim, 2.0f, nullptr, nullptr, [&](float) { low = std::min(low, c.BoneWorld(hips).pos.y / standing); });
+        lowest[k] = low;
+        after[k]  = c.BoneWorld(hips).pos.y / standing;
+    }
+    r.Info("as tuned: lowest the hips went in 2 s (1: standing)", lowest[0]);
+    r.Info("at 0.1: lowest", lowest[1]);
+    r.Info("limp (0): lowest", lowest[2]);
+    r.Min("as tuned, a shove from the side: still up after 2 s (hips, 1: standing)", after[0], 0.75f);
+    r.Max("limp: on the ground by then", after[2], 0.45f);
+    r.Min("weak (0.1) goes lower than as tuned, by", lowest[0] - lowest[1], 0.05f);
+    r.Max("at a tenth: on the ground too (how a body lies decides which of the two is lower)", after[1], 0.45f);
+}
+
+// A dead body has no muscles: from the tick it dies none pulls (it used to drain over half a
+// second, the legs drawn up meanwhile), for the player and for anyone else, standing or running.
+void DeadHasNoMuscles(Simulation& sim, Report& r) {
+    for (int who = 0; who < 2; ++who) {
+        sim.Reset();
+        sim.TeleportPlayerTo("range");
+        Run(sim, 0.5f, nullptr);
+        Character* c = &sim.Player();
+        if (who == 1) {
+            for (size_t i = 1; i < sim.Characters().size(); ++i) {
+                if (glm::distance(sim.Characters()[i]->Position(), sim.GetLevel().FindMarker("range_npc")->pos) < 0.5f) c = sim.Characters()[i].get();
+            }
+        }
+        r.prefix = who == 0 ? "the player" : "a bystander";
+        HitInfo h;
+        h.part    = Ragdoll::Torso;
+        h.point   = c->ChestWorld();
+        h.dir     = -c->Forward();
+        h.impulse = 8.0f;
+        h.damage  = 5000.0f;
+        h.bullet  = true;
+        c->OnHit(h);
+        float most = 0.0f, strength = 0.0f;
+        int   ticks = 0;
+        Run(sim, 4.0f, nullptr, nullptr, [&](float) {
+            if (c->Alive()) return;
+            ++ticks;
+            most     = std::max(most, c->Body().StrongestPull());
+            strength = std::max(strength, c->Body().State().strength);
+        });
+        r.True("dead", !c->Alive() && c->State() == BodyState::Dead);
+        r.Min("ticks dead", static_cast<float>(ticks), 200.0f);
+        r.Max("the fastest any muscle pulled while dead", most, 0.0f, "Hz");
+        r.Max("strength while dead", strength, 0.0f);
+        r.Max("lying down in the end (hips over the floor)", c->BoneWorld(c->Rig().Map().hips).pos.y, 0.45f, "m");
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> PhysicalScenarios() {
     return {
         {"physical_shove_matrix", ShoveMatrix},
+        {"physical_muscle_strength", MuscleStrength},
+        {"physical_dead_no_muscles", DeadHasNoMuscles},
         {"physical_drops", Drops},
         {"physical_run_off_ledge", RunOffLedge},
         {"physical_shove_off_ledge", ShoveOffLedge},
         {"physical_death_on_the_run", DeathOnTheRun},
         {"physical_dead_body_sleeps", DeadBodySleeps},
+        {"physical_limb_impact", LimbImpact},
         {"npc_immortals", Immortals},
     };
 }

@@ -32,6 +32,11 @@ struct RagdollPart {
     float       mass   = 1.0f;
     ShapeDesc   shape;
     float       friction = 0.7f;
+    // The share of the speed it lands at that comes back (PhysicsWorld's BodyRestitution): by what
+    // the part is made of. Bone under little flesh comes back most (a head dropped on a hard floor
+    // at about 0.3, a forearm, a shin, a hand much the same); a thigh or an upper arm less; the
+    // trunk, soft and heavy, hardly; a foot none (it is what the body stands and steps on).
+    float       restitution = 0.05f;
     int         constraint = -1;  // joint to the parent
     JointDesc   joint;
     Xform       frameA, frameB;   // joint frames in the parent's and this body's space

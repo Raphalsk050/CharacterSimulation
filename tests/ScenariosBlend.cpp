@@ -320,7 +320,7 @@ void Switches(Simulation& sim, Report& r) {
             return c;
         }, &rec, [&](float) { warp = std::max(warp, std::abs(p.Debug().warpDeg)); });
         int   switches = p.Debug().switches - before;
-        float target   = cs.crouch ? p.tuning.crouchSpeed : cs.fast ? p.tuning.aimJogSpeed : p.tuning.aimSpeed;
+        float target   = cs.crouch ? (cs.fast ? p.tuning.crouchRunSpeed : p.tuning.crouchSpeed) : cs.fast ? p.tuning.aimJogSpeed : p.tuning.aimSpeed;
         // Standing: four lanes, so four changes in a turn. Crouched there is one clip, which runs
         // backwards for the rear half: two changes.
         r.Near("clip switches in the turn", static_cast<float>(switches), cs.crouch ? 2.0f : 4.0f, cs.crouch ? 0.01f : 1.01f);

@@ -9,6 +9,7 @@ param(
     [string]$Out = "C:\dev\_build\gta-loco\cap\scenes",
     [string]$Scale = "2",
     [string]$Seconds = "4",
+    [switch]$NoNightVision,   # the night as it is lit, without the goggles
     [string]$Config = "RelWithDebInfo",
     [string]$BuildDir = "C:\dev\_build\gta-loco"
 )
@@ -16,6 +17,9 @@ param(
 $apartment = @(-140.0, 30.0, 0.0)
 $yard      = @(-320.0, 0.0, -80.0)
 $gym       = @(0.0, 0.0, 0.0)
+$lab       = @(-140.0, 0.0, -300.0)   # the validation lab (Level.cpp, AddPbrLab)
+$furnace   = @(-140.0, 0.0, -240.0)
+$bake      = @(-140.0, 0.0, -340.0)   # the bake's test rooms (Level.cpp, AddBakeLab)
 $views = [ordered]@{
     "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
     "apartment_kitchen"  = @("apartment",   $apartment, @(4.3, 1.6, 4.5),    @(0.6, 1.0, 2.6))
@@ -26,17 +30,39 @@ $views = [ordered]@{
     "yard_pipe"          = @("night_yard",  $yard,      @(0.4, 1.2, -2.6),   @(0.0, 0.7, 6.0))
     "yard_containers"    = @("night_yard_out", $yard,   @(2.5, 1.7, 13.6),   @(-8.0, 1.6, 26.0))
     "yard_hangar"        = @("night_hangar", $yard,     @(-4.0, 1.7, 30.0),  @(1.0, 2.5, 44.0))
+    "lab_spheres"        = @("pbr_spheres",  $lab,      @(2.7, 1.55, -2.5),  @(2.7, 0.85, 0.2))
+    "lab_cornell"        = @("pbr_cornell",  $lab,      @(12.0, 2.0, -1.88), @(12.0, 1.9, 2.0))
+    "lab_emissive"       = @("pbr_emissive", $lab,      @(23.0, 1.6, -1.88), @(23.0, 1.3, 2.0))
+    "lab_materials"      = @("pbr_materials", $lab,     @(36.5, 1.45, -2.4), @(36.5, 1.35, 1.0))
+    "lab_shadows"        = @("pbr_shadows",  $lab,      @(50.0, 2.4, -5.5),  @(50.4, 0.8, 0.4))
+    "lab_marks"          = @("pbr_shadows",  $lab,      @(50.3, 1.0, -3.6),  @(50.3, 0.0, -2.1))
+    "lab_player"         = @("pbr_shadows",  $lab,      @(51.6, 1.35, -5.6), @(50.0, 1.05, -4.5))
+    "lab_spin"           = @("pbr_shadows",  $lab,      @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the player's own camera (for LOCO_SPIN: it swings)
+    "gym_player"         = @("",            $gym,       @(0.3, 0.45, -3.4),  @(0.0, 2.1, 0.6))    # from low behind the player at the spawn, against the sky
+    "gym_track"          = @("track",       $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # behind the player on the running track
+    "gym_walk"           = @("",            $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the game's own camera at the spawn (with LOCO_WALK_AT: walking away)
+    "lab_furnace"        = @("pbr_furnace",  $furnace,  @(0.0, 4.9, -4.6),   @(0.0, 4.9, 0.0))
+    "bake_noise"         = @("bake_noise",     $bake,   @(0.45, 2.5, -1.55),  @(3.0, 0.9, 1.4))
+    "bake_dark"          = @("bake_dark",      $bake,   @(7.45, 2.5, -1.55),  @(10.0, 0.9, 1.4))
+    "bake_window"        = @("bake_window",    $bake,   @(14.45, 2.5, -1.55), @(17.0, 0.9, 1.4))
+    "bake_partition_lit" = @("bake_partition_lit", $bake, @(21.45, 2.5, -1.55), @(22.6, 0.9, 1.4))
+    "bake_partition"     = @("bake_partition", $bake,   @(23.45, 2.5, -1.55), @(24.6, 0.9, 1.4))
+    "bake_lamps"         = @("bake_lamps",     $bake,   @(28.45, 2.5, -1.55), @(31.0, 0.9, 1.4))
+    "bake_ladder"        = @("bake_ladder",    $bake,   @(35.45, 2.5, -1.55), @(38.0, 1.2, 1.8))
+    "bake_mirror"        = @("bake_mirror",    $bake,   @(42.45, 2.2, -1.55), @(45.0, 0.5, 1.4))
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
 New-Item -ItemType Directory -Force $Out | Out-Null
-$vars = "LOCO_UI", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_STATS", "LOCO_VSYNC"
+$vars = "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_STATS", "LOCO_VSYNC"
 foreach ($name in $views.Keys) {
     if ($Only -and $name -notmatch $Only) { continue }
     $marker, $o, $eye, $at = $views[$name]
     foreach ($v in $vars) { Set-Item "env:$v" "" }
     $env:LOCO_UI = "0"
+    $env:LOCO_HUD = "0"     # the picture alone: the crosshair's dot would read as a burnt-out pixel
     $env:LOCO_STATS = "1"
+    if ($NoNightVision) { $env:LOCO_NIGHT_VISION = "0" }
     $env:LOCO_VSYNC = "0"   # the frame time is then what the frame costs, not the monitor's rate
     if ($marker) { $env:LOCO_TELEPORT = $marker }
     if ($eye[0] -ne 0 -or $eye[1] -ne 0 -or $eye[2] -ne 0) {

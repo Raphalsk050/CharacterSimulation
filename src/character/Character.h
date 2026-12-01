@@ -76,6 +76,7 @@ class ICharacterHost {
     virtual PhysicsWorld&      Physics()            = 0;
     virtual std::vector<Prop>& Props()              = 0;
     virtual void               Fire(const BulletShot& shot) = 0;
+    virtual void               Launch(const BulletShot&) {}  // a grenade, not a bullet (WeaponDef::launchSpeed)
     virtual void               Drop(const WeaponDrop&) {}
     // Cars (none by default, so a host without vehicles needs nothing).
     virtual int        CarCount() { return 0; }
@@ -91,7 +92,7 @@ struct CharacterTuning {
     // The locomotion clips are placed at these speeds (BuildBlendSpaces), within a playback rate
     // of 0.85 to 1.2: keep them near what the clips do, or the steady gaits become blends. (Set for
     // the Epic locomotion: walk 1.94 m/s, relaxed run 3.64, sprint 6.79, strafing run 3.40, back 2.91.)
-    float walkSpeed = 1.7f, jogSpeed = 3.2f, sprintSpeed = 6.0f, crouchSpeed = 0.85f, aimSpeed = 1.6f, aimJogSpeed = 3.0f, carrySpeed = 1.5f;
+    float walkSpeed = 1.7f, jogSpeed = 3.2f, sprintSpeed = 6.0f, crouchSpeed = 0.85f, crouchRunSpeed = 2.25f, aimSpeed = 1.6f, aimJogSpeed = 3.0f, carrySpeed = 1.5f;
     // Response
     float accelHalflife = 0.17f, decelHalflife = 0.13f, turnHalflife = 0.11f, aimTurnHalflife = 0.06f;
     float jumpHeight = 1.05f, jumpDelay = 0.09f, airControl = 0.35f;
@@ -103,7 +104,10 @@ struct CharacterTuning {
     float leanAmount = 1.0f, pelvisHalflife = 0.07f, footLockMaxDist = 0.22f;
     // Physical reactions
     float ragdollImpulse = 60.0f;  // N*s in one hit that knocks a character down
-    float flinchScale = 1.0f, getUpDelay = 1.1f, muscleStrength = 0.6f;
+    float flinchScale = 1.0f, getUpDelay = 1.1f;
+    // The muscles of the body once it is knocked off its animation (keeping its feet, falling,
+    // getting up): each one's strongest pull, times this. 1 as tuned; less, it gives way sooner.
+    float muscleStrength = 1.0f;
     // A push this strong (N s) makes the body stagger physically instead of flinching.
     float staggerImpulse = 28.0f;
     // N*s of an object flying in from which the body goes physical just before it lands, so that
@@ -122,6 +126,12 @@ struct CharacterTuning {
     // Never dies: hits, falls and cars hurt and knock down as they do anyone, but the health stops
     // at kImmortalFloor, so the body always fights back and gets up; on its feet it heals.
     bool  immortal = false;
+    // God mode (the player's, F3): nothing takes any health. The body is still pushed, thrown and
+    // knocked down by what hits it; it is only never hurt.
+    bool  god = false;
+    // Endless rounds (the player's, F4): a shot takes nothing from the magazine, so it never runs
+    // dry and never needs a reload.
+    bool  endlessAmmo = false;
     float healRate = 25.0f, healDelay = 3.0f;  // hp/s, after s without a hit (immortal only)
 };
 
@@ -274,9 +284,14 @@ class Character {
     static constexpr float    kImmortalFloor = 1.0f;  // hp an immortal is never brought below
     float                     SinceHurt() const { return sinceHurt_; }  // s since health was last taken
     bool                      Crouched() const { return crouched_; }
+    float                     CarStepIn() const { return stepIn_; }
+    glm::vec3                 CarStepFoot(int side) const { return stepFeet_[side]; }
     bool                      Aiming() const { return aimAlpha_ > 0.5f; }
     WeaponKind                Equipped() const { return equipped_; }
     bool                      Drawing() const { return drawT_ >= 0.0f; }  // drawing or holstering right now
+    // The share of a draw spent getting the hand to the weapon (the rest brings it up): less for a
+    // rifle off the back, which has further to come round.
+    float                     DrawSplit() const { return drawKind_ == WeaponKind::Rifle ? 0.39f : 0.5f; }
     int                       WeaponProp(WeaponKind k) const { return k == WeaponKind::Pistol ? pistolProp_ : k == WeaponKind::Rifle ? rifleProp_ : -1; }
     int                       ItemInHand(Side s) const { return item_[s]; }
     int                       TwoHandItem() const { return twoHand_; }
@@ -300,6 +315,14 @@ class Character {
     // Starts a reload of the weapon in hand if it can (not full, spare rounds, hands free).
     bool                      StartReload();
     int                       PickupCandidate() const { return FindPickup(); }  // prop "interact" would take, or -1
+    // Where the player looks from and along (the camera), and how far from the middle of the
+    // picture a thing may be and still be what is looked at (the tangent of that angle: a share
+    // of the screen). Of the things in reach, the one nearest the crosshair is the one "interact"
+    // takes; with nothing there, the nearest in front of the body, as for someone with no camera.
+    void                      SetView(const glm::vec3& from, const glm::vec3& along, float tanRadius) { viewFrom_ = from, viewAlong_ = along, viewTan_ = tanRadius; }
+    // How far from the crosshair a point is, as the tangent of the angle (1e9: behind the camera, or no view).
+    float                     OffCrosshair(const glm::vec3& point) const;
+    float                     CrosshairRadius() const { return viewTan_; }
     // A hand reaches to a point in the world and touches it (a handle, a button): the reach of a
     // pick-up, with nothing taken. Refused (false) while the body cannot act or is reaching already.
     // TookTouch() is true once, when the hand got there.
@@ -329,6 +352,10 @@ class Character {
     bool                      Staggering() const { return state_ == BodyState::Ragdoll && body_.Mode() == BodyMode::Balance; }
     float                     ShotsFired() const { return static_cast<float>(shots_); }
     float                     RecoilPitch() const { return recoilAngle_; }  // radians, for the camera
+    // How far off the crosshair a round may go now, radians: none standing still (a round goes
+    // where the crosshair is), the weapon's own spread and more the faster the body moves. It
+    // opens and closes over a moment; the crosshair is drawn as wide.
+    float                     AimSpread() const { return aimSpread_; }
     const TraverseStatus&     Traversal() const { return travStatus_; }
     // The obstacle a character standing at `feet` facing `fwd` would meet, the way it would judge it
     // on a jump (no character needed: the level's climbable edges are surveyed with it). Returns the
@@ -446,7 +473,11 @@ class Character {
     // Takes this much health (negative heals); an immortal stops at kImmortalFloor.
     void       Hurt(float amount);
     void       Heal(float dt);
-    float      yaw_ = 0.0f, yawVel_ = 0.0f, visualOffsetY_ = 0.0f;
+    // visualOffsetY_: how far the body as drawn is from the capsule, up or down. The capsule goes up a
+    // step in one tick (it is a collision shape: it is on the step or it is not); the body takes a
+    // moment over it, as a body does, the leg reaching the step first (SolveFeet).
+    float      yaw_ = 0.0f, yawVel_ = 0.0f, visualOffsetY_ = 0.0f, visualOffsetVel_ = 0.0f, lastFeetY_ = 0.0f;
+    bool       lastOnFeet_ = false;
     bool       crouched_ = false, wantAim_ = false, jumpQueued_ = false;
     glm::vec3  simVel_{0.0f}, simAcc_{0.0f};  // spring-smoothed desired velocity (world)
     glm::vec3  airVel_{0.0f};
@@ -476,7 +507,10 @@ class Character {
     } aimGrid_[3];
     glm::vec2 gaitVel_{0.0f};  // what the legs are playing: local (x, z), m/s
     float     swayAlpha_ = 0.0f, carryRun_ = 0.0f;
-    float        builtFor_[6] = {};  // the tuned speeds the blend spaces were laid out for
+    float        builtFor_[7] = {};
+    // Getting into a car and out of it: where each foot stands on the ground beside it (car space).
+    glm::vec3    stepFeet_[2]{};
+    float        stepIn_ = 0.0f;  // 0 standing outside .. 1 in the seat (for whoever checks it)  // the tuned speeds the blend spaces were laid out for
     std::vector<Xform> warpGlobals_;
     float        phase_ = 0.0f, idleTime_ = 0.0f, crouchAlpha_ = 0.0f, playRate_ = 1.0f, warp_ = 0.0f;
     float        crouchVel_ = 0.0f;  // how fast the crouch is going down or up (per s)
@@ -583,6 +617,7 @@ class Character {
         bool      released = false;    // lock given up during the current contact
         glm::vec3 prevWorld{0.0f};
         float     groundY = 0.0f;
+        glm::vec3 lastAnkle{0.0f};     // where the ankle was a tick ago (world): which way the foot itself is going
         glm::vec3 normal{0.0f, 1.0f, 0.0f};
         // idle re-step
         bool      stepping = false, stepRelative = false;
@@ -597,7 +632,10 @@ class Character {
     const Clip* flinchClip_ = nullptr;
     float       flinchTime_ = -1.0f;
     // Ragdoll
-    float ragdollTime_ = 0.0f, settleTime_ = 0.0f, muscle_ = 0.0f;
+    float ragdollTime_ = 0.0f, settleTime_ = 0.0f;
+    float aimSpread_ = 0.0f;
+    glm::vec3 viewFrom_{0.0f}, viewAlong_{0.0f, 0.0f, 1.0f};
+    float     viewTan_ = 0.0f;  // 0: no view (not the player)
     bool  bodyAsleep_ = false;  // dead and at rest: the physics has put the body to sleep
     // Getting ready to get up (see ActiveBody::MatchPose): s spent at it (< 0: not yet), the first pose
     // of the get-up clip and the yaw it is turned by.
@@ -697,6 +735,7 @@ class Character {
     float                     travDh_ = 0.0f, travExtra_ = 0.0f, travLandDy_ = 0.0f, travY0_ = 0.0f;
     glm::vec3                 travPrevRoot_{0.0f};
     bool                      travSteer_ = false;    // squaring up to a face met at an angle
+    bool                      travBack_  = false;    // a step back from a face too near for a climb to begin
     float                     travSteerYaw_ = 0.0f;
     float                     travExit_ = 0.0f;      // clip time locomotion takes over (sooner on a short top)
 

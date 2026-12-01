@@ -1,0 +1,372 @@
+// The city (BuildCityLevel), and what flies and what is left behind there as anywhere: particles
+// and marks. Checked without drawing:
+//   - city_level: the level loads, stands still, is closed all round, and can be walked and driven.
+//   - particles: sparks fall and come to rest on the ground, smoke rises, nothing goes through the
+//     floor, the count and the ray casts stay inside their limits whatever is asked of them.
+//   - marks: blood and soot are laid facing the surface, the nearest are the ones drawn.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "TestKit.h"
+#include "world/Marks.h"
+#include "world/Particles.h"
+#include "engine/renderer/MeshLod.h"
+
+using namespace kit;
+using namespace loco;
+
+namespace {
+
+void CityLevel(Simulation&, Report& r) {
+    Simulation  city;
+    SimOptions  opt;
+    std::string err;
+    opt.level = "city";
+    if (!city.Init(opt, &err)) {
+        r.True(("the city loads: " + err).c_str(), false);
+        return;
+    }
+    const Level& L = city.GetLevel();
+    r.True("it is a finished place (every finish drawn with its maps)", L.finished);
+    for (const char* name : {"spawn", "city_cross", "city_drive", "city_crash", "city_shoot", "city_park", "city_lot"}) {
+        r.True((std::string("marker ") + name).c_str(), L.FindMarker(name) != nullptr);
+    }
+    r.Min("buildings, pavements and street things (boxes)", static_cast<float>(L.boxes.size()), 3000.0f);
+    r.Min("parked cars", static_cast<float>(city.Cars().size()), 10.0f);
+    r.Min("people", static_cast<float>(city.Characters().size()), 7.0f);
+    r.True("it has clouds", !L.clouds.empty() && !L.clouds[0].bank);
+    // No box so long that a ray or a body loses its footing on it (the proving ground's lesson).
+    float longest = 0.0f;
+    for (const LevelBox& b : L.boxes) {
+        if (b.collide && !b.walkway) longest = std::max(longest, 2.0f * std::max(b.half.x, b.half.z));
+    }
+    r.Max("the longest solid box", longest, 48.0f, "m");
+
+    // Left alone for three seconds: nobody falls through, no car slides or sinks.
+    Character&  p     = city.Player();
+    const float spawnY = p.Position().y;
+    double      stepMs = 0.0;
+    int         steps  = 0;
+    Run(city, 3.0f, {}, nullptr, [&](float) {});
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 120; ++i) city.Step(PlayerControls{}, kDt), ++steps;
+        stepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / steps;
+    }
+    r.Near("the player stands on the pavement", p.Position().y, spawnY, 0.05f, "m");
+    float carSpeed = 0.0f, carLow = 1.0f;
+    for (const auto& car : city.Cars()) {
+        carSpeed = std::max(carSpeed, glm::length(car->vehicle.Velocity()));
+        carLow   = std::min(carLow, car->vehicle.BodyPose().pos.y);
+    }
+    r.Max("parked cars: the fastest", carSpeed, 0.15f, "m/s");
+    r.Min("parked cars: the lowest body", carLow, 0.25f, "m");
+    float low = 1.0f;
+    for (const auto& ch : city.Characters()) low = std::min(low, ch->Position().y);
+    r.Min("people: the lowest feet", low, -0.05f, "m");
+    r.Max("a step of the city's simulation", static_cast<float>(stepMs), 8.0f, "ms");
+
+    // Closed all round: from the middle crossing, a ray every 5 degrees meets something solid.
+    int   open = 0;
+    float furthest = 0.0f;
+    for (int a = 0; a < 72; ++a) {
+        const float     ang = Radians(5.0f * static_cast<float>(a));
+        const glm::vec3 from{0.0f, 1.2f, 0.0f}, dir{std::sin(ang), 0.0f, std::cos(ang)};
+        RayHit          hit;
+        if (!city.Physics().Raycast(from, from + dir * 140.0f, hit, Layer::Static)) ++open;
+        else furthest = std::max(furthest, glm::distance(from, hit.point));
+    }
+    r.Max("ways out of the map at eye height", static_cast<float>(open), 0.0f);
+    r.Max("the furthest wall from the middle", furthest, 125.0f, "m");
+
+    // Walking: along the pavement for 6 s (no kerb or lamp post stops the walk for good).
+    {
+        const glm::vec3 from = p.Position();
+        city.Camera().SetAngles(p.Yaw(), -0.1f);
+        Run(city, 6.0f, [](float) { return Move(1.0f); });
+        r.Min("walked along the pavement in 6 s", glm::distance(from, p.Position()), 6.0f, "m");
+        r.True("still on his feet", p.State() == BodyState::Locomotion);
+    }
+    // Onto the road and back: the kerb is stepped down and up.
+    {
+        if (const auto* m = L.FindMarker("city_shoot")) city.TeleportPlayer(m->pos, Radians(90.0f));  // facing +x: the street
+        city.Camera().SetAngles(Radians(90.0f), -0.1f);
+        Run(city, 0.5f, {});
+        const float x0 = p.Position().x;
+        Run(city, 3.5f, [](float) { return Move(1.0f); });
+        r.Min("stepped off the kerb and across", p.Position().x - x0, 4.0f, "m");
+        r.Near("on the road", p.Position().y, 0.0f, 0.06f, "m");
+    }
+    // Driving: a car put on the street reaches 50 km/h on it and stops.
+    if (const auto* m = L.FindMarker("city_drive")) {
+        city.PutPlayerInCar("hatchback", m->pos, m->yaw);
+        Run(city, 1.0f, {});
+        Car*  car  = city.PlayerCar();
+        r.True("in the car", car != nullptr && city.Player().Driving());
+        if (car) {
+            float top = 0.0f, sink = 1.0f;
+            Run(city, 5.0f, [](float) {
+                PlayerControls c;
+                c.throttle = 1.0f;
+                return c;
+            }, nullptr, [&](float) {
+                top  = std::max(top, car->vehicle.Telemetry().speedKmh);
+                sink = std::min(sink, car->vehicle.BodyPose().pos.y);
+            });
+            r.Min("top speed in 5 s down the street", top, 50.0f, "km/h");
+            r.Min("the car's body never sinks into the road", sink, 0.25f, "m");
+            r.Near("it kept to its lane", car->vehicle.BodyPose().pos.x, m->pos.x, 1.2f, "m");
+        }
+    }
+}
+
+// The test level stays the test level: plain surfaces, the cloud bank's sample, 100 m of view.
+void TestLevelUntouched(Simulation& sim, Report& r) {
+    const Level& L = sim.GetLevel();
+    r.True("not a finished place: its floors keep the checker", !L.finished);
+    r.True("a bank of cloud to go into", !L.clouds.empty() && L.clouds[0].bank);
+    const Level::Marker* m = L.FindMarker("clouds");
+    r.True("marker clouds", m != nullptr);
+    if (m && !L.clouds.empty()) {
+        const LevelClouds& c = L.clouds[0];
+        r.Max("from the marker to the bank", std::max(c.min.x - m->pos.x, 0.0f), 40.0f, "m");
+        r.Max("the bank's base above the ground", c.min.y, 3.0f, "m");
+        r.Min("the bank's height", c.max.y - c.min.y, 20.0f, "m");
+    }
+}
+
+void ParticleMotion(Simulation&, Report& r) {
+    using se::SceneRenderer;
+    PhysicsWorld world;
+    ShapeDesc    ground;
+    ground.type = ShapeDesc::Box;
+    ground.half = {20.0f, 0.5f, 20.0f};
+    // (In tiles, as every ground here: 200 m of it, further than a blast throws anything.)
+    for (int ix = -2; ix <= 2; ++ix) {
+        for (int iz = -2; iz <= 2; ++iz) world.AddBody(ground, {glm::vec3(40.0f * static_cast<float>(ix), -0.5f, 40.0f * static_cast<float>(iz)), kQuatIdentity}, 0.0f, Layer::Static, Layer::All, {}, 0.9f, 0.05f);
+    }
+    {
+        RayHit down;
+        r.True("the ground is there for a ray", world.Raycast({0.0f, 1.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, down, Layer::Static) && std::abs(down.point.y) < 0.01f);
+    }
+    std::vector<SceneRenderer::ParticleData> out;
+    auto lowest = [&](Particles& fx, int kind) {
+        out.clear();
+        fx.Fill(out);
+        float low = 10.0f;
+        for (const auto& d : out) {
+            if (static_cast<int>(d.Kind + 0.5f) == kind) low = std::min(low, d.Position.y);
+        }
+        return low;
+    };
+    {
+        // A blast on the ground.
+        Particles fx;
+        fx.wind = glm::vec3(0.0f);
+        fx.Explosion({0.0f, 0.0f, 0.0f}, 6.5f);
+        r.Min("blast: particles", static_cast<float>(fx.Count()), 150.0f);
+        r.Min("blast: fire", static_cast<float>(fx.CountKind(SceneRenderer::kParticleFire)), 20.0f);
+        r.Min("blast: smoke", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 40.0f);
+        r.Min("blast: sparks", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSpark)), 40.0f);
+        float sparkLow = 10.0f, chipLow = 10.0f, smokeTop = 0.0f;
+        int   rays = 0;
+        for (int i = 0; i < 180; ++i) {  // 3 s
+            fx.Update(kDt, world);
+            rays     = std::max(rays, fx.RaysLastStep());
+            sparkLow = std::min(sparkLow, lowest(fx, SceneRenderer::kParticleSpark));
+            chipLow  = std::min(chipLow, lowest(fx, SceneRenderer::kParticleChip));
+        }
+        out.clear();
+        fx.Fill(out);
+        int   chips = 0, moving = 0;
+        for (const auto& d : out) {
+            const int kind = static_cast<int>(d.Kind + 0.5f);
+            if (kind == SceneRenderer::kParticleSmoke) smokeTop = std::max(smokeTop, d.Position.y);
+            if (kind == SceneRenderer::kParticleChip) {
+                ++chips;
+                if (glm::length(d.Velocity) > 0.5f) ++moving;
+            }
+        }
+        r.Min("sparks: the lowest one ever was (the ground is at 0)", sparkLow, -0.02f, "m");
+        r.Min("chips: the lowest one ever was", chipLow, -0.02f, "m");
+        r.Min("smoke: how high it has risen in 3 s", smokeTop, 4.0f, "m");
+        r.Max("fire left after 3 s", static_cast<float>(fx.CountKind(SceneRenderer::kParticleFire)), 0.0f);
+        r.Min("chips lying about after 3 s", static_cast<float>(chips), 10.0f);
+        r.Max("... of them still moving", static_cast<float>(moving), 3.0f);
+        r.Max("ray casts in a step, the most", static_cast<float>(rays), 700.0f);
+        r.Min("... and some were cast", static_cast<float>(rays), 20.0f);
+        for (int i = 0; i < 600; ++i) fx.Update(kDt, world);  // 10 s more
+        r.Max("anything left 13 s after the blast", static_cast<float>(fx.Count()), 0.0f);
+    }
+    {
+        // Blood: drops that reach the ground are told of (the marks they leave) and are gone.
+        Particles fx;
+        fx.Blood({0.0f, 1.3f, 0.0f}, {0.0f, 0.0f, 1.0f}, 35.0f);
+        const size_t drops = fx.CountKind(SceneRenderer::kParticleDrop);
+        r.Min("blood: drops", static_cast<float>(drops), 6.0f);
+        size_t landed = 0;
+        float  off    = 0.0f;
+        for (int i = 0; i < 120; ++i) {
+            fx.Update(kDt, world);
+            for (const auto& l : fx.Landings()) {
+                ++landed;
+                off = std::max(off, std::abs(l.pos.y));
+                r.True("a drop lands on what faces up", l.normal.y > 0.9f);
+            }
+            fx.Landings().clear();
+        }
+        r.Min("blood: drops that reached the ground", static_cast<float>(landed), static_cast<float>(drops) * 0.5f);
+        r.Max("... how far off the ground they were told to be", off, 0.01f, "m");
+        r.Max("drops left after 2 s", static_cast<float>(fx.CountKind(SceneRenderer::kParticleDrop)), 0.0f);
+    }
+    {
+        // Asked for far more than it holds: it stays inside its limit, and a step stays cheap.
+        Particles fx;
+        for (int i = 0; i < 60; ++i) fx.Explosion({static_cast<float>(i % 8) * 3.0f - 10.0f, 0.0f, static_cast<float>(i / 8) * 3.0f - 10.0f}, 6.5f);
+        r.Max("sixty blasts at once: particles kept", static_cast<float>(fx.Count()), 7000.0f);
+        const auto t0 = std::chrono::steady_clock::now();
+        int        rays = 0;
+        for (int i = 0; i < 60; ++i) {
+            fx.Update(kDt, world);
+            rays = std::max(rays, fx.RaysLastStep());
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 60.0;
+        r.Max("... ray casts in a step", static_cast<float>(rays), 700.0f);
+        r.Max("... a step of them", static_cast<float>(ms), 3.0f, "ms");
+        std::vector<SceneRenderer::ParticleData> all;
+        fx.Fill(all);
+        bool finite = true;
+        for (const auto& d : all) finite = finite && std::isfinite(d.Position.x + d.Position.y + d.Position.z + d.Size + d.Color.a) && d.Size > 0.0f && d.Color.a >= 0.0f && d.Color.a <= 1.0f;
+        r.True("every particle given to the renderer is a number, with a size and an opacity of 0 to 1", finite);
+    }
+    {
+        // Tyre smoke: none from a tyre that grips, a stream from one that slides.
+        Particles fx;
+        for (int i = 0; i < 60; ++i) fx.TyreSmoke({0.0f, 0.0f, 0.0f}, {8.0f, 0.0f, 0.0f}, 1.0f, kDt), fx.Update(kDt, world);
+        r.Min("a second of a sliding tyre: puffs", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 20.0f);
+        r.Max("... and no more than a stream of them", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 45.0f);
+    }
+}
+
+void MarksLaid(Simulation& sim, Report& r) {
+    MarkLayer marks;
+    marks.AddBlood({1.0f, 0.0f, 2.0f}, {0.0f, 1.0f, 0.0f}, 0.08f);
+    marks.AddBlood({3.0f, 1.2f, 2.0f}, {1.0f, 0.0f, 0.0f}, 0.10f);
+    marks.AddScorch({6.0f, 0.0f, 2.0f}, {0.0f, 1.0f, 0.0f}, 2.0f);
+    r.Near("marks kept", static_cast<float>(marks.Kept().size()), 3.0f, 0.0f);
+    const Mark& floor = marks.Kept()[0];
+    const Mark& wall  = marks.Kept()[1];
+    const Mark& soot  = marks.Kept()[2];
+    r.True("blood is blood (kind 3), soot is soot (kind 4)", floor.kind == 3 && wall.kind == 3 && soot.kind == 4);
+    r.Min("blood on the floor faces up", (floor.rot * glm::vec3(0.0f, 0.0f, 1.0f)).y, 0.99f);
+    r.Min("blood on a wall faces out of it", (wall.rot * glm::vec3(0.0f, 0.0f, 1.0f)).x, 0.99f);
+    r.Min("... and its length is up and down (it runs)", std::abs((wall.rot * glm::vec3(0.0f, 1.0f, 0.0f)).y), 0.99f);
+    r.Min("... longer than it is wide", wall.half.y / wall.half.x, 1.3f);
+    r.Near("soot as wide as asked", soot.half.x, 2.0f, 0.01f, "m");
+    r.Max("blood is wet (roughness)", floor.roughness, 0.35f);
+    r.Min("soot is dull (roughness)", soot.roughness, 0.9f);
+    // A thousand more: the oldest give way, and the ones drawn are the nearest the eye.
+    for (int i = 0; i < 1000; ++i) marks.AddBlood({static_cast<float>(i) * 0.5f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 0.05f);
+    r.Max("marks kept, at most", static_cast<float>(marks.Kept().size()), static_cast<float>(MarkLayer::kKept));
+    Level           none;
+    const glm::vec3 eye{400.0f, 1.7f, 0.0f};
+    const auto      near_ = marks.Nearest(none, eye, 64);
+    r.Max("marks given to the renderer", static_cast<float>(near_.size()), 64.0f);
+    r.Min("... some are", static_cast<float>(near_.size()), 32.0f);
+    float worst = 0.0f;
+    for (const Mark& m : near_) worst = std::max(worst, glm::distance(m.pos, eye));
+    r.Max("... the furthest of them from the eye", worst, 20.0f, "m");
+    (void)sim;
+}
+
+
+// The engine's levels of detail (se::MeshLod), on a ball of 4000 triangles: each level a good deal
+// smaller than the one before and straying further from the ball, none of them far; and the
+// choice of level by distance: finer near, coarser far, never back and forth at a boundary.
+void MeshLodLevels(Simulation&, Report& r) {
+    constexpr int          kAround = 64, kUpDown = 32;
+    std::vector<glm::vec3> pos, nrm;
+    std::vector<uint32_t>  idx;
+    for (int y = 0; y <= kUpDown; ++y) {
+        for (int x = 0; x <= kAround; ++x) {
+            const float     a = kTwoPi * static_cast<float>(x) / kAround, b = kPi * static_cast<float>(y) / kUpDown;
+            const glm::vec3 p{std::sin(b) * std::cos(a), std::cos(b), std::sin(b) * std::sin(a)};
+            pos.push_back(p), nrm.push_back(p);
+        }
+    }
+    for (int y = 0; y < kUpDown; ++y) {
+        for (int x = 0; x < kAround; ++x) {
+            const uint32_t a = static_cast<uint32_t>(y * (kAround + 1) + x), b = a + 1, c = a + kAround + 1, d = c + 1;
+            idx.insert(idx.end(), {a, c, b, b, c, d});
+        }
+    }
+    se::MeshLodOptions options;
+    options.Normals      = &nrm[0].x;
+    options.NormalStride = sizeof(glm::vec3);
+    const auto levels = se::MeshLod::Build(&pos[0].x, pos.size(), sizeof(glm::vec3), idx.data(), idx.size(), options);
+    r.Min("levels made", static_cast<float>(levels.size()), 3.0f);
+    std::vector<float> errors{0.0f};
+    size_t             before  = idx.size();
+    float              shrink  = 0.0f, lastError = 0.0f, stray = 0.0f;
+    bool               inRange = true, growing = true;
+    for (const se::MeshLodLevel& level : levels) {
+        shrink  = std::max(shrink, static_cast<float>(level.Indices.size()) / static_cast<float>(before));
+        growing = growing && level.Error >= lastError;
+        before = level.Indices.size(), lastError = level.Error;
+        errors.push_back(level.Error);
+        for (size_t i = 0; i + 2 < level.Indices.size(); i += 3) {
+            inRange = inRange && level.Indices[i] < pos.size() && level.Indices[i + 1] < pos.size() && level.Indices[i + 2] < pos.size();
+            if (!inRange) break;
+            const glm::vec3 mid = (pos[level.Indices[i]] + pos[level.Indices[i + 1]] + pos[level.Indices[i + 2]]) / 3.0f;
+            stray = std::max(stray, std::abs(glm::length(mid) - 1.0f));
+        }
+    }
+    r.True("every level is of the ball's own vertices", inRange);
+    r.Max("a level, of the one before it (the most)", shrink, 0.85f);
+    r.True("each level strays further than the one before", growing);
+    if (!levels.empty()) {
+        r.Max("the first level strays from the ball", levels.front().Error, 0.01f, "m");
+        r.Max("the coarsest level's triangles, of the ball's", static_cast<float>(levels.back().Indices.size()) / static_cast<float>(idx.size()), 0.12f);
+    }
+    r.Max("the furthest a level's face is inside the ball", stray, 0.2f, "m");
+    // Which level, by distance (a lens of 60 degrees, a picture 1080 pixels tall, one pixel of error).
+    const float fov = Radians(60.0f);
+    r.Near("beside it: the ball itself", static_cast<float>(se::MeshLod::Select(errors, 0.3f, fov, 1080.0f)), 0.0f, 0.0f);
+    r.Near("a kilometre off: the coarsest", static_cast<float>(se::MeshLod::Select(errors, 1000.0f, fov, 1080.0f)), static_cast<float>(errors.size() - 1), 0.0f);
+    bool  ordered = true, underPixel = true;
+    int   last    = 0;
+    for (float d = 0.3f; d < 1000.0f; d *= 1.05f) {
+        const int level = se::MeshLod::Select(errors, d, fov, 1080.0f);
+        ordered    = ordered && level >= last;
+        underPixel = underPixel && se::MeshLod::Pixels(errors[static_cast<size_t>(level)], d, fov, 1080.0f) <= 1.0f + 1e-4f;
+        last       = level;
+    }
+    r.True("further away, never a finer level", ordered);
+    r.True("the level chosen is always under a pixel off", underPixel);
+    // At a boundary, the distance wavering by 5 percent either way: the level changes once at most.
+    if (errors.size() > 1) {
+        const float edge = se::MeshLod::Distance(errors[1], fov, 1080.0f);
+        int         level = se::MeshLod::Select(errors, edge * 0.9f, fov, 1080.0f), changes = 0;
+        for (int i = 0; i < 200; ++i) {
+            const int now = se::MeshLod::Select(errors, edge * (1.0f + 0.05f * std::sin(static_cast<float>(i) * 1.7f)), fov, 1080.0f, 1.0f, level);
+            changes += now != level ? 1 : 0;
+            level = now;
+        }
+        r.Max("wavering at a boundary: changes of level", static_cast<float>(changes), 1.0f);
+    }
+}
+
+}  // namespace
+
+std::vector<kit::Scenario> CityScenarios() {
+    return {
+        {"city_level", CityLevel},
+        {"test_level_untouched", TestLevelUntouched},
+        {"particles", ParticleMotion},
+        {"marks", MarksLaid},
+        {"mesh_lod", MeshLodLevels},
+    };
+}

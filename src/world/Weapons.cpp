@@ -588,6 +588,63 @@ ModelData MakeShotgun() {
     return m;
 }
 
+// A 40 mm launcher fed from a box under it: a short fat barrel, a shotgun's stock and grip.
+ModelData MakeGrenadeLauncher() {
+    ModelData m;
+    m.def                     = BaseDef("grenade_launcher", WeaponKind::Rifle, WeaponModel::GrenadeLauncher);
+    m.def.mass                = 5.3f;
+    m.def.color               = {0.16f, 0.19f, 0.12f};
+    m.def.weapon.automatic    = false;
+    m.def.weapon.fireInterval = 0.75f;
+    m.def.weapon.damage       = 260.0f;  // at the middle of the burst
+    m.def.weapon.impulse      = 620.0f;  // N s on a person standing at the middle of it
+    m.def.weapon.range        = 100.0f;
+    m.def.weapon.spreadDeg    = 0.5f;
+    m.def.weapon.recoilKick   = 0.16f;
+    m.def.weapon.recoilBack   = 0.06f;
+    m.def.weapon.magazine     = 6;
+    m.def.weapon.reserve      = 18;
+    m.def.weapon.launchSpeed  = 30.0f;
+    m.def.weapon.blastRadius  = 6.5f;
+    m.def.weapon.fuse         = 2.5f;
+    m.def.weapon.muzzle       = {0.0f, 0.034f, 0.42f};
+    m.def.weapon.sight        = 0.088f;
+    const WeaponPart guard{{0.0f, 0.0f, 0.23f}, {0.0255f, 0.0300f, 0.095f}};
+    m.def.weapon.foregrip = {0.0f, guard.centre.y - guard.half.y, guard.centre.z - 0.02f};
+    Builder b{m.look};
+    b.Block({{0.070f, 0.060f}, {0.070f, -0.006f}, {0.016f, -0.012f}, {-0.140f, -0.012f}, {-0.165f, 0.000f}, {-0.205f, 0.006f}, {-0.205f, 0.048f}, {-0.190f, 0.060f}}, 0.0f, 0.0200f,
+            WeaponMat::Steel, WeaponPiece::Body, 0.004f);
+    b.Box(-0.070f, 0.008f, -0.034f, -0.010f, 0.0f, 0.0215f, WeaponMat::Steel, WeaponPiece::Body, 0.002f);  // magazine well
+    RifleGripTrigger(b, WeaponMat::Polymer, WeaponMat::Steel);
+    // The barrel: as wide as the round, a band at the muzzle, the bore.
+    b.Tube(0.0f, 0.034f, 0.070f, 0.415f, 0.0265f, 0.0265f, WeaponMat::Steel, WeaponPiece::Body, 28);
+    b.Tube(0.0f, 0.034f, 0.395f, 0.420f, 0.0290f, 0.0290f, WeaponMat::Bright, WeaponPiece::Body, 28, 0.0015f);
+    b.Tube(0.0f, 0.034f, 0.070f, 0.095f, 0.0300f, 0.0300f, WeaponMat::Steel, WeaponPiece::Body, 28, 0.002f);
+    b.CutTube(0.0f, 0.034f, 0.340f, 0.421f, 0.0205f, WeaponMat::Bore);
+    b.Part(guard, WeaponMat::Polymer, WeaponPiece::Body, 0.008f);
+    for (int i = 0; i < 6; ++i) {
+        const float z = 0.160f + 0.026f * static_cast<float>(i);
+        for (float side : {guard.half.x, -guard.half.x}) b.SideCut(z, z + 0.003f, -0.016f, 0.012f, side, 0.002f, WeaponMat::Polymer, WeaponPiece::Body, 0.0004f);
+    }
+    // A leaf sight standing at the back (the round drops: it is aimed over the barrel), a post in front.
+    b.Box(-0.150f, -0.142f, 0.060f, 0.094f, 0.0f, 0.0110f, WeaponMat::Steel, WeaponPiece::Body, 0.001f);
+    b.Box(-0.151f, -0.141f, 0.076f, 0.090f, 0.0f, 0.0045f, WeaponMat::Bore, WeaponPiece::Body, 0.0005f);
+    b.Block({{0.360f, 0.0605f}, {0.392f, 0.0605f}, {0.392f, 0.0900f}}, 0.0f, 0.0035f, WeaponMat::Steel, WeaponPiece::Body, 0.0006f);
+    // The bolt handle and its port, as the reload works them.
+    b.SideCut(-0.100f, -0.020f, 0.020f, 0.050f, -0.0200f, 0.008f, WeaponMat::Bore);
+    b.Box(-0.050f, -0.035f, 0.024f, 0.044f, -0.0150f, 0.0030f, WeaponMat::Bright, WeaponPiece::Slide, 0.0008f);
+    b.Box(-0.058f, -0.046f, 0.028f, 0.040f, -0.030f, 0.0080f, WeaponMat::Steel, WeaponPiece::Slide, 0.002f);
+    BoxMagazine(b, -0.031f, -0.006f, -0.135f, 0.036f, 0.0200f, 0.0f, WeaponMat::Steel, WeaponMat::Brass);
+    b.Block({{-0.205f, 0.050f}, {-0.300f, 0.058f}, {-0.404f, 0.062f}, {-0.404f, -0.062f}, {-0.380f, -0.062f}, {-0.300f, -0.030f}, {-0.230f, -0.010f}, {-0.205f, -0.004f}}, 0.0f, 0.0190f,
+            WeaponMat::Polymer, WeaponPiece::Body, 0.005f);
+    ButtPad(b, 0.000f, 0.062f, 0.019f);
+    m.look.ejectPort   = {-0.022f, 0.036f, -0.060f};
+    m.look.slideTravel = 0.040f;
+    m.parts = {kRifleGrip, {{0.0f, 0.024f, -0.0675f}, {0.0200f, 0.036f, 0.1375f}}, guard, {{0.0f, -0.070f, -0.031f}, {0.0200f, 0.065f, 0.036f}}, {{0.0f, 0.0f, -0.305f}, {0.0190f, 0.06f, 0.10f}}};
+    m.reload = ShotgunReload();
+    return m;
+}
+
 ModelData MakeMarksman() {
     ModelData m;
     m.def                     = BaseDef("marksman", WeaponKind::Rifle, WeaponModel::Marksman);
@@ -675,6 +732,7 @@ const std::vector<ModelData>& Data() {
         v[static_cast<size_t>(WeaponModel::Rifle)]         = MakeRifle();
         v[static_cast<size_t>(WeaponModel::Shotgun)]       = MakeShotgun();
         v[static_cast<size_t>(WeaponModel::Marksman)]      = MakeMarksman();
+        v[static_cast<size_t>(WeaponModel::GrenadeLauncher)] = MakeGrenadeLauncher();
         for (auto& m : v) {
             if (m.def.weapon.model != WeaponModel::None) FitShape(m);
         }
@@ -703,6 +761,7 @@ const char*           Name(WeaponModel model) {
         case WeaponModel::Rifle: return "Fuzil";
         case WeaponModel::Shotgun: return "Escopeta";
         case WeaponModel::Marksman: return "Fuzil de precisão";
+        case WeaponModel::GrenadeLauncher: return "Lança-granadas";
         default: return "Nenhuma";
     }
 }
@@ -715,6 +774,7 @@ const char* Id(WeaponModel model) {
         case WeaponModel::Rifle: return "rifle";
         case WeaponModel::Shotgun: return "shotgun";
         case WeaponModel::Marksman: return "marksman";
+        case WeaponModel::GrenadeLauncher: return "grenade_launcher";
         default: return "none";
     }
 }
@@ -725,7 +785,7 @@ WeaponModel FromId(const std::string& id) {
     return WeaponModel::None;
 }
 std::vector<WeaponModel> All() {
-    return {WeaponModel::Pistol, WeaponModel::HeavyPistol, WeaponModel::MachinePistol, WeaponModel::Smg, WeaponModel::Rifle, WeaponModel::Shotgun, WeaponModel::Marksman};
+    return {WeaponModel::Pistol, WeaponModel::HeavyPistol, WeaponModel::MachinePistol, WeaponModel::Smg, WeaponModel::Rifle, WeaponModel::Shotgun, WeaponModel::Marksman, WeaponModel::GrenadeLauncher};
 }
 
 namespace {

@@ -1,9 +1,12 @@
 // TextureMaterial is the per-object PBR path the engine's RenderSystem consumes for meshes built in code.
 #pragma warning(disable : 4996)
 
+#include "engine/renderer/MeshLod.h"
 #include "app/RenderWorld.h"
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -27,6 +30,7 @@
 #include "engine/renderer/ColorGradingPass.h"
 #include "engine/renderer/IBLProcessor.h"
 #include "engine/renderer/PostProcessPipeline.h"
+#include "engine/renderer/TonemappingPass.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Material.h"
 #include "engine/renderer/VertexArray.h"
@@ -35,9 +39,138 @@
 #include "engine/renderer/TextureMaterial.h"
 #include "engine/resources/MaterialManager.h"
 
+// (The engine's image reader, for the sky's picture as numbers.)
+extern "C" {
+float* stbi_loadf(char const* filename, int* x, int* y, int* channels_in_file, int desired_channels);
+void   stbi_image_free(void* retval_from_stbi_load);
+void   stbi_set_flip_vertically_on_load(int flag_true_if_should_flip);
+}
+
 namespace loco {
 
 namespace {
+// --- The bake, kept on disk ------------------------------------------------------------------
+// Baking takes seconds and its answer only changes when the level, the sun or the program does:
+// it is written under cache\ (beside the program) and read back the next time. The file's name
+// carries a number worked out from everything the bake reads and from the program's own date.
+uint64_t Mix(uint64_t h, const void* data, size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i) h = (h ^ bytes[i]) * 1099511628211ULL;
+    return h;
+}
+template <typename T>
+uint64_t Mix(uint64_t h, const T& value) {
+    return Mix(h, &value, sizeof value);
+}
+uint64_t BakeKey(const Level& level, const glm::vec3& toSun, const RenderSettings& s) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const LevelBox& b : level.boxes) {
+        h = Mix(h, b.center), h = Mix(h, b.half), h = Mix(h, b.rot), h = Mix(h, b.color), h = Mix(h, b.glow);
+        const int flags = (b.visible ? 1 : 0) | (b.walkway ? 2 : 0) | (b.collide ? 4 : 0) | (static_cast<int>(b.shape) << 4) | (static_cast<int>(b.surface) << 8);
+        h = Mix(h, flags);
+    }
+    for (const LevelLight& l : level.lights) h = Mix(h, l.pos), h = Mix(h, l.color), h = Mix(h, l.intensity), h = Mix(h, l.range), h = Mix(h, l.dir), h = Mix(h, l.cone);
+    for (const LevelZone& z : level.zones) {
+        h = Mix(h, z.probeMin), h = Mix(h, z.probeMax), h = Mix(h, z.probeSpacing), h = Mix(h, z.lightTexel), h = Mix(h, z.skyLight), h = Mix(h, z.sun);
+        h = Mix(h, z.skyZenith), h = Mix(h, z.skyHorizon), h = Mix(h, z.skyBelow);
+        const int physical = z.skyPhysical ? 1 : 0;
+        h = Mix(h, physical);
+        const int night = z.night ? 1 : 0;
+        h = Mix(h, night);
+        for (const LevelReflection& r : z.reflections) h = Mix(h, r.min), h = Mix(h, r.max), h = Mix(h, r.pos);
+        for (const LevelOpening& o : z.openings) h = Mix(h, o.min), h = Mix(h, o.max);
+    }
+    h = Mix(h, toSun), h = Mix(h, s.sunColor), h = Mix(h, s.sunIntensity), h = Mix(h, s.moonColor), h = Mix(h, s.moonIntensity);
+    // The bake's own version (LightBake.h), not the program's date: the light is baked once and the
+    // file is used again by every build, until the level, the sun or the bake's code changes.
+    h = Mix(h, kBakeVersion);
+    h = Mix(h, s.bakeQuality);
+    return h;
+}
+template <typename T>
+void Put(std::FILE* f, const T& value) {
+    std::fwrite(&value, sizeof value, 1, f);
+}
+template <typename T>
+void PutAll(std::FILE* f, const std::vector<T>& values) {
+    const uint64_t n = values.size();
+    Put(f, n);
+    if (n) std::fwrite(values.data(), sizeof(T), n, f);
+}
+template <typename T>
+bool Get(std::FILE* f, T& value) {
+    return std::fread(&value, sizeof value, 1, f) == 1;
+}
+template <typename T>
+bool GetAll(std::FILE* f, std::vector<T>& values) {
+    uint64_t n = 0;
+    if (!Get(f, n) || n > (1ULL << 28)) return false;
+    values.resize(n);
+    return n == 0 || std::fread(values.data(), sizeof(T), n, f) == n;
+}
+bool SaveBake(const std::filesystem::path& file, const std::vector<ProbeVolume>& probes, const Lightmap& lm) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    // (Every bake is kept, each under its own key: one quality's file is not thrown away when
+    // another is made. It used to keep the last only, and a draft made to look at a change took
+    // the ultra that had cost a minute and a half with it.)
+    std::FILE* f = nullptr;
+    if (fopen_s(&f, file.string().c_str(), "wb") != 0 || !f) return false;
+    const uint64_t count = probes.size();
+    Put(f, count);
+    for (const ProbeVolume& v : probes) {
+        Put(f, v.min), Put(f, v.max), Put(f, v.nx), Put(f, v.ny), Put(f, v.nz), Put(f, v.skyRef), Put(f, v.reachTile), Put(f, v.reachMax), Put(f, v.open), Put(f, v.buried);
+        PutAll(f, v.r), PutAll(f, v.g), PutAll(f, v.b), PutAll(f, v.reach);
+    }
+    Put(f, lm.width), Put(f, lm.height), Put(f, lm.texels), Put(f, lm.unseen);
+    PutAll(f, lm.rgb), PutAll(f, lm.charts);
+    const bool ok = std::ferror(f) == 0;
+    std::fclose(f);
+    return ok;
+}
+// The rooms' pictures of themselves (what their reflections are made from), kept beside the bake:
+// how many, then each one's floats.
+bool SaveRooms(const std::filesystem::path& file, const std::vector<std::vector<float>>& rooms) {
+    std::FILE* f = nullptr;
+    if (fopen_s(&f, file.string().c_str(), "wb") != 0 || !f) return false;
+    const uint64_t count = rooms.size();
+    Put(f, count);
+    for (const auto& r : rooms) PutAll(f, r);
+    const bool ok = std::ferror(f) == 0;
+    std::fclose(f);
+    return ok;
+}
+bool LoadRooms(const std::filesystem::path& file, size_t expected, size_t floatsEach, std::vector<std::vector<float>>& rooms) {
+    std::FILE* f = nullptr;
+    if (fopen_s(&f, file.string().c_str(), "rb") != 0 || !f) return false;
+    uint64_t count = 0;
+    bool     ok    = Get(f, count) && count == expected;
+    rooms.assign(ok ? static_cast<size_t>(count) : 0, {});
+    for (size_t i = 0; ok && i < rooms.size(); ++i) ok = GetAll(f, rooms[i]) && rooms[i].size() == floatsEach;
+    std::fclose(f);
+    if (!ok) rooms.clear();
+    return ok;
+}
+bool LoadBake(const std::filesystem::path& file, size_t zones, std::vector<ProbeVolume>& probes, Lightmap& lm) {
+    std::FILE* f = nullptr;
+    if (fopen_s(&f, file.string().c_str(), "rb") != 0 || !f) return false;
+    uint64_t count = 0;
+    bool     ok    = Get(f, count) && count == zones;
+    std::vector<ProbeVolume> read(ok ? zones : 0);
+    for (ProbeVolume& v : read) {
+        ok = ok && Get(f, v.min) && Get(f, v.max) && Get(f, v.nx) && Get(f, v.ny) && Get(f, v.nz) && Get(f, v.skyRef) && Get(f, v.reachTile) && Get(f, v.reachMax) && Get(f, v.open) && Get(f, v.buried);
+        ok = ok && GetAll(f, v.r) && GetAll(f, v.g) && GetAll(f, v.b) && GetAll(f, v.reach);
+        ok = ok && v.r.size() == v.Count() * 4 && v.g.size() == v.r.size() && v.b.size() == v.r.size();
+    }
+    Lightmap map;
+    ok = ok && Get(f, map.width) && Get(f, map.height) && Get(f, map.texels) && Get(f, map.unseen) && GetAll(f, map.rgb) && GetAll(f, map.charts);
+    ok = ok && map.rgb.size() == static_cast<size_t>(std::max(map.width, 0)) * static_cast<size_t>(std::max(map.height, 0)) * 3;
+    std::fclose(f);
+    if (!ok) return false;
+    probes = std::move(read);
+    lm     = std::move(map);
+    return true;
+}
 
 constexpr const char* kSkyHdr = "assets/textures/ibl/lilienstein_4k.hdr";
 
@@ -70,6 +203,50 @@ void SetWorld(se::Entity e, const glm::mat4& m) {
     if (e.IsValid()) e.GetComponent<se::TransformComponent>().WorldMatrix = m;
 }
 
+// The baked light itself, worked out (no drawing: it runs on any thread): the probes of each zone
+// that asks for them, then the light on the surfaces. How finely is RenderSettings::bakeQuality.
+void ComputeBake(const Level& level, const glm::vec3& toSun, const RenderSettings& settings, std::vector<ProbeVolume>& probes, Lightmap& lightmap) {
+    const int   quality       = std::clamp(settings.bakeQuality, 0, 3);
+    const float kProbeRays[4] = {0.5f, 1.0f, 2.0f, 4.0f}, kTexel[4] = {1.5f, 1.0f, 1.0f, 0.75f};
+    const int   kMapRays[4]   = {16, 48, 160, 512};
+    probes.assign(level.zones.size(), ProbeVolume{});
+    std::vector<BakeSky> zoneSky;
+    for (const LevelZone& z : level.zones) zoneSky.push_back(SkyOfZone(z, toSun, z.skyLight));
+    const auto sunOf = [&](const LevelZone& z) {
+        BakeSun sun;
+        sun.toSun     = toSun;
+        sun.color     = z.night ? settings.moonColor : settings.sunColor;
+        sun.intensity = (z.night ? settings.moonIntensity : settings.sunIntensity) * z.sun;
+        return sun;
+    };
+    for (size_t i = 0; i < level.zones.size(); ++i) {
+        const LevelZone& z = level.zones[i];
+        if (z.probeSpacing.x <= 0.0f || z.probeSpacing.y <= 0.0f || z.probeSpacing.z <= 0.0f) continue;
+        BakeOptions options;
+        options.spacing = z.probeSpacing;
+        options.rays    = std::max(8, static_cast<int>(static_cast<float>(z.probeSpacing.x > 1.0f ? 64 : 128) * kProbeRays[quality]));
+        probes[i]       = BakeProbes(level, z.probeMin, z.probeMax, sunOf(z), zoneSky[i], options);
+        const ProbeVolume& v = probes[i];
+        std::printf("## bake %s: %dx%dx%d probes, %d open, %d buried, %zuk rays, %.3f s, sky ref %.3f\n", z.name.c_str(), v.nx, v.ny, v.nz, v.open, v.buried, v.rays / 1000, v.seconds,
+                    v.skyRef);
+    }
+    // Baked light on the surfaces themselves, in the places that ask for it.
+    std::vector<LightmapPlace> places;
+    for (size_t i = 0; i < level.zones.size(); ++i) {
+        const LevelZone& z = level.zones[i];
+        if (z.lightTexel <= 0.0f || probes[i].Empty()) continue;
+        LightmapPlace place;
+        place.lo = z.probeMin, place.hi = z.probeMax;
+        place.texel  = z.lightTexel * kTexel[quality];
+        place.sun    = sunOf(z);
+        place.sky    = zoneSky[i];
+        place.probes = &probes[i];
+        for (const LevelReflection& r : z.reflections) place.rooms.push_back({r.min, r.max});
+        places.push_back(place);
+    }
+    lightmap = BakeLightmap(level, places, kMapRays[quality]);
+    std::fflush(stdout);
+}
 }  // namespace
 
 std::shared_ptr<se::Texture> RenderWorld::Grid(const glm::vec3& color, float line, float checker) {
@@ -132,7 +309,7 @@ std::shared_ptr<se::TextureMaterial> RenderWorld::Finish(Surface surface, const 
     tm->Normal          = relief.normal;
     tm->Roughness       = relief.rough;
     tm->BaseColor       = glm::vec4(color, 1.0f);
-    tm->MetallicFactor  = 0.0f;
+    tm->MetallicFactor  = SurfaceMetallic(surface);
     tm->RoughnessFactor = 1.0f;  // the map holds the roughness itself
     tm->EmissiveColor   = emissive;
     return tm;
@@ -232,6 +409,8 @@ std::shared_ptr<se::VertexArray> RenderWorld::PropMesh(const PropDef& def) {
 }
 
 void RenderWorld::BuildLevel(Simulation& sim) {
+    // (A street is seen further along than a room: the city's shadows reach twice as far.)
+    se::Application::Get().GetRenderer().GetSceneRenderer().SetShadowDistance(sim.GetLevel().finished ? 140.0f : 70.0f);
     // Boxes of one look (colour, surface, glow, shadow) are drawn as one mesh: the interiors are
     // made of many small parts (slats, ribs, shelves), and one draw call each made the frame slow.
     struct Group {
@@ -240,21 +419,37 @@ void RenderWorld::BuildLevel(Simulation& sim) {
         bool        shadows = true;
     };
     std::map<std::string, Group> groups;
-    for (const auto& box : sim.GetLevel().boxes) {
+    for (size_t bi = 0; bi < sim.GetLevel().boxes.size(); ++bi) {
+        const LevelBox& box = sim.GetLevel().boxes[bi];
         if (!box.visible) continue;  // glass and other colliders that are not drawn
         const bool shadows = (box.collide || box.shade) && !box.walkway && glm::length(box.glow) <= 0.0f;
-        char       key[160];
-        std::snprintf(key, sizeof key, "%d|%d|%d|%.3f,%.3f,%.3f|%.3f,%.3f,%.3f", static_cast<int>(box.surface), box.walkway ? 1 : 0, shadows ? 1 : 0, box.color.r, box.color.g,
-                      box.color.b, box.glow.r, box.glow.g, box.glow.b);
+        char       key[288];
+        std::snprintf(key, sizeof key, "%d|%d|%d|%.3f,%.3f,%.3f|%.3f,%.3f,%.3f|%.3f,%.3f,%.2f,%.2f,%.2f|%.2f,%.2f,%.2f", static_cast<int>(box.surface), box.walkway ? 1 : 0,
+                      shadows ? 1 : 0, box.color.r, box.color.g, box.color.b, box.glow.r, box.glow.g, box.glow.b, box.metallic, box.roughness, box.clearCoat, box.clearCoatRoughness,
+                      box.anisotropy, box.sheen.r, box.sheen.g, box.sheen.b);
         Group& g = groups[key];
         g.look    = box;
         g.shadows = shadows;
-        const size_t from = g.mesh.VertexCount();
-        const float uv = SurfaceUvPerMetre(box.surface);  // the pattern keeps its real size whatever the box's
+        const size_t from = g.mesh.VertexCount(), fromIndex = g.mesh.IndexCount();
+        // (The test level's plain surfaces keep their 2 m checker; a finished level draws every finish with its maps.)
+        const bool  mapped = SurfaceHasMaps(box.surface) && (sim.GetLevel().finished || box.surface >= Surface::Stone);
+        const float uv     = mapped ? SurfaceUvPerMetre(box.surface) : 0.5f;  // the pattern keeps its real size whatever the box's
         switch (box.shape) {
-            case BoxShape::Cylinder: g.mesh.Cylinder(glm::vec3(0.0f), box.half.x, box.half.y, box.half.x > 0.2f ? 40 : 24, box.surface >= Surface::Stone ? uv : 0.0f); break;
-            case BoxShape::Sphere: g.mesh.Sphere(glm::vec3(0.0f), box.half.x, 28, 16); break;
-            default: g.mesh.Box(glm::vec3(0.0f), box.half, uv, box.bevel); break;
+            case BoxShape::Cylinder: g.mesh.Cylinder(glm::vec3(0.0f), box.half.x, box.half.y, box.half.x > 0.2f ? 40 : 24, mapped ? uv : 0.0f); break;
+            case BoxShape::Sphere: g.mesh.Sphere(glm::vec3(0.0f), box.half.x, box.half.x > 0.15f ? 56 : 28, box.half.x > 0.15f ? 28 : 16); break;
+            default:
+                g.mesh.Box(glm::vec3(0.0f), box.half, uv, box.bevel);
+                // Its place in the baked light, where it has one (in the box's own frame still).
+                if (!lightmap_.Empty()) {
+                    bool any = false;
+                    for (int face = 0; face < 6; ++face) any = any || lightmap_.charts[bi * 6 + static_cast<size_t>(face)].w > 0;
+                    if (any) {
+                        g.mesh.LightUv(from, fromIndex, [&](const glm::vec3& p, const glm::vec3& normal, const glm::vec3& middle) {
+                            return lightmap_.Uv(bi, lightmap_.FaceFor(bi, normal, middle, box.half), p, box.half);
+                        });
+                    }
+                }
+                break;
         }
         g.mesh.Transform({box.center, box.rot}, from);
     }
@@ -272,14 +467,55 @@ void RenderWorld::BuildLevel(Simulation& sim) {
             case Surface::Water: roughness = 0.08f; break;
             default: break;  // the finishes with maps of their own (Finish, below)
         }
+        // The box's own material where it names one (the validation lab's spheres).
+        if (box.metallic >= 0.0f) metallic = box.metallic;
+        if (box.roughness >= 0.0f) roughness = box.roughness;
         glm::vec3  color = box.walkway ? glm::vec3(0.1f, 0.8f, 0.9f) : box.color;
-        auto       look  = box.surface >= Surface::Stone && !box.walkway ? Finish(box.surface, color, box.glow) : Material(color, metallic, roughness, line, checker, box.glow);
+        // Every finish has maps of its own (Surfaces.h). Left plain: what names its own metal and
+        // roughness (the validation lab's samples), balls, what glows, and the unseen ramps.
+        const bool finished = sim.GetLevel().finished;
+        const bool own      = box.metallic >= 0.0f || box.roughness >= 0.0f || box.shape == BoxShape::Sphere || glm::length(box.glow) > 0.0f;
+        const bool maps     = !box.walkway && SurfaceHasMaps(box.surface) && (finished ? !own : box.surface >= Surface::Stone);
+        if (finished) line = checker = 0.0f;
+        auto       look     = maps ? Finish(box.surface, color, box.glow) : Material(color, metallic, roughness, line, checker, box.glow);
+        look->ClearCoat          = box.clearCoat;
+        look->ClearCoatRoughness = box.clearCoatRoughness;
+        look->Anisotropy         = box.anisotropy;
+        look->SheenColor         = box.sheen;
+        look->SheenRoughness     = glm::length(box.sheen) > 0.0f ? 0.5f : 0.0f;
+        if (g.mesh.HasLightUv() && lightmapTexture_ != 0) {  // a material of its own: the same look on a prop has no baked light
+            look           = std::make_shared<se::TextureMaterial>(*look);
+            look->Lightmap = lightmapTexture_;
+        }
         se::Entity e     = Spawn("level_" + std::to_string(i++), g.mesh.Build(), look, g.shadows);
         if (box.walkway) {
             e.GetComponent<se::MeshRenderComponent>().IsVisible = settings.showWalkways;
             walkwayEntities_.push_back(e);
         } else {
             levelEntities_.push_back(e);
+        }
+    }
+    // Glass: all of it one mesh, drawn clear after everything else (SceneRenderer's glass pass:
+    // what it mirrors over what is behind it, 90% of that let through), no shadow. LOCO_GLASS=0:
+    // not drawn (as before the panes were: to compare).
+    if (const char* v = std::getenv("LOCO_GLASS"); !(v && v[0] == '0')) {
+        MeshBuilder glass;
+        for (const LevelBox& box : sim.GetLevel().boxes) {
+            if (!box.glass) continue;
+            // Drawn as thick as a pane is (8 mm), whatever its collider: a 5 cm edge seen at a slant
+            // is a dark band where the glass ends, mirroring the room at a grazing angle.
+            glm::vec3 half = box.half;
+            const int thin = half.x <= half.y && half.x <= half.z ? 0 : (half.y <= half.z ? 1 : 2);
+            half[thin]     = std::min(half[thin], 0.004f);
+            const size_t from = glass.VertexCount();
+            glass.Box(glm::vec3(0.0f), half);
+            glass.Transform({box.center, box.rot}, from);
+        }
+        if (glass.VertexCount() > 0) {
+            auto look   = Material(glm::vec3(0.02f), 0.0f, 0.02f, 0.0f, 0.0f, glm::vec3(0.0f));
+            look->Glass = 0.9f;
+            look->GlassDirt = 0.5f;  // lived-in: dust and the cloth's streaks, seen where the light catches them
+            levelEntities_.push_back(Spawn("level_glass", glass.Build(), look, false));
         }
     }
     // Fixtures: each moving part its own mesh, placed every frame.
@@ -289,17 +525,40 @@ void RenderWorld::BuildLevel(Simulation& sim) {
         for (const FixturePart& part : fx.parts) {
             MeshBuilder mesh;
             mesh.Box(glm::vec3(0.0f), part.half, SurfaceUvPerMetre(part.surface), part.bevel);
-            auto look = part.surface >= Surface::Stone ? Finish(part.surface, part.color, part.glow)
+            auto look = SurfaceHasMaps(part.surface) && (sim.GetLevel().finished || part.surface >= Surface::Stone) ? Finish(part.surface, part.color, part.glow)
                                                        : Material(part.color, part.surface == Surface::Metal ? 0.85f : 0.0f, part.surface == Surface::Metal ? 0.38f : 0.55f, 0.0f, 0.0f, part.glow);
             parts.push_back(Spawn("fixture_" + fx.name + "_" + std::to_string(parts.size()), mesh.Build(), look, glm::length(part.glow) <= 0.0f));
         }
         fixtureEntities_.push_back(parts);
     }
     SE_LOG_INFO("[loco] level: {} boxes drawn as {} meshes", sim.GetLevel().boxes.size(), groups.size());
+
+    // The lamps' shadows of the level where their shadow maps cannot tell (a thin wall's foot, a
+    // corner, a shadow's edge): followed as rays to the lamp through the boxes that cast one (the
+    // same as are drawn into the maps), each a little inside what is drawn of it (a bevel cuts its
+    // edges). LOCO_TRACED_SHADOWS=0: the maps alone, as before.
+    std::vector<se::SceneRenderer::Occluder> shapes;
+    const char* traced = std::getenv("LOCO_TRACED_SHADOWS");
+    if (!traced || std::string(traced) != "0") {
+        for (const LevelBox& box : sim.GetLevel().boxes) {
+            const bool shadows = box.visible && (box.collide || box.shade) && !box.walkway && glm::length(box.glow) <= 0.0f;
+            if (!shadows) continue;
+            se::SceneRenderer::Occluder o;
+            o.Center   = box.center;
+            o.Rotation = box.rot;
+            o.Half     = glm::max(box.half - glm::vec3(box.bevel), glm::vec3(0.0005f));
+            o.Kind     = box.shape == BoxShape::Sphere ? 1 : box.shape == BoxShape::Cylinder ? 2 : 0;
+            if (o.Kind != 0) o.Half.x *= 0.995f;  // a ball's or a cylinder's facets lie up to 0.3% inside its round
+            shapes.push_back(o);
+        }
+    }
+    se::Application::Get().GetRenderer().GetSceneRenderer().SetStaticOccluders(shapes);
 }
 
 void RenderWorld::SetupLighting() {
     auto& renderer = se::Application::Get().GetRenderer().GetSceneRenderer();
+    const char* ssr = std::getenv("LOCO_SSR");  // 0: no reflections of what is on the screen (to compare)
+    renderer.SetScreenReflections(!ssr || std::string(ssr) != "0");
     se::IBLData ibl;
     ibl.SetDefaultOutdoor();
     if (std::filesystem::exists(kSkyHdr)) {
@@ -312,6 +571,22 @@ void RenderWorld::SetupLighting() {
             ibl.DfgLut                 = result.DfgLut;
             ibl.PrefilteredMipLevels   = result.PrefilteredMipLevels;
         }
+        // What the same sky gives the characters (their shader has no maps: it adds up nine numbers,
+        // IBLData::SphericalHarmonics). Those were the engine's sample values, for a sky whose "up"
+        // is z: here z lies level, and a body got three times the sky's light facing one way along
+        // it and next to none facing the other (a back turned north went black). Worked out from
+        // this sky's own picture now, as the level's surfaces have it.
+        stbi_set_flip_vertically_on_load(1);
+        int    w = 0, h = 0, channels = 0;
+        float* sky = stbi_loadf(kSkyHdr, &w, &h, &channels, 0);
+        if (sky && w > 8 && h > 4 && channels >= 3) {
+            glm::vec3 nine[9];
+            SkyIrradiance(sky, w, h, channels, std::max(w / 512, 1), 8.0f, nine);
+            for (int i = 0; i < 9; ++i) ibl.SphericalHarmonics[i] = nine[i];
+            std::printf("## sky light on a body: up %.2f, level %.2f, down %.2f\n", SkyIrradianceAt(nine, {0.0f, 1.0f, 0.0f}).g, SkyIrradianceAt(nine, {1.0f, 0.0f, 0.0f}).g,
+                        SkyIrradianceAt(nine, {0.0f, -1.0f, 0.0f}).g);
+        }
+        if (sky) stbi_image_free(sky);
     } else {
         SE_LOG_WARN("[loco] sky HDR not found at '{}': using the default ambient", kSkyHdr);
     }
@@ -346,12 +621,15 @@ void RenderWorld::ApplySettings() {
     if (dayIbl_) {
         // The shaders also add light from the sky's first SH term and colour that the intensity
         // does not scale (a fill for deep shadows, a rim): at night those go down with it.
-        se::IBLData ibl = *dayIbl_;
-        ibl.Intensity   = settings.iblIntensity * zoneAmbient_;
+        // A zone with an open sky is lit by that sky (made in code, and its light worked out from
+        // it), not by the test level's panorama.
+        const bool  own = zoneIndex_ >= 0 && static_cast<size_t>(zoneIndex_) < zoneIbl_.size() && zoneIbl_[static_cast<size_t>(zoneIndex_)];
+        se::IBLData ibl = own ? *zoneIbl_[static_cast<size_t>(zoneIndex_)] : *dayIbl_;
+        ibl.Intensity   = (own ? zoneSkyLight_ : settings.iblIntensity) * zoneAmbient_;
         // Only light that is there: none of the shaders' fills (a floor under the ambient, an
         // all-round ambient, a rim light), and a shadow is a shadow.
         ibl.AmbientFloorCut = settings.fills ? 0.0f : 1.0f;
-        ibl.SkyOpen         = zoneOpenSky_ ? 1.0f : 0.0f;
+        ibl.SkyOpen         = zoneOpenSky_ ? (own && ibl.SkyOpen > 1.5f ? 2.0f : 1.0f) : 0.0f;
         if (night_) {
             const float k = settings.nightIbl / std::max(settings.iblIntensity, 1e-3f);
             for (auto& sh : ibl.SphericalHarmonics) sh *= k;
@@ -381,6 +659,7 @@ void RenderWorld::ApplySettings() {
         return out;
     };
     if (int v = env("LOCO_RENDER_DEBUG"); v >= 0) renderer.SetDebugMode(v);
+    if (int v = env("LOCO_AO"); v >= 0) renderer.SetAOStrength(static_cast<float>(v) * 0.01f);  // LOCO_AO=0: no ambient occlusion (percent)
     if (int v = env("LOCO_CSM"); v >= 0) renderer.SetCSMEnabled(v != 0);
     if (int v = env("LOCO_SSGI"); v >= 0) renderer.SetSSGIEnabled(v != 0);
     if (int v = env("LOCO_POST"); v >= 0) renderer.SetPostProcessEnabled(v != 0);
@@ -389,7 +668,7 @@ void RenderWorld::ApplySettings() {
     t.SetRotation(settings.sunAngles);
     auto& light       = sun_.GetComponent<se::DirectionalLightComponent>();
     light.Color       = night_ ? settings.moonColor : settings.sunColor;
-    light.Intensity   = night_ ? settings.moonIntensity : settings.sunIntensity;
+    light.Intensity   = (night_ ? settings.moonIntensity : settings.sunIntensity) * zoneSun_;
     light.CastShadows = settings.shadows;
     for (auto& e : walkwayEntities_) {
         if (e.IsValid()) e.GetComponent<se::MeshRenderComponent>().IsVisible = settings.showWalkways;
@@ -399,6 +678,70 @@ void RenderWorld::ApplySettings() {
 void RenderWorld::BakeLight(Simulation& sim) {
     const Level& level = sim.GetLevel();
     probes_.assign(level.zones.size(), ProbeVolume{});
+    const glm::vec3 toSun = sun_.GetComponent<se::TransformComponent>().GetForward();
+    // The light of each open sky: a small panorama of it drawn here, turned by the engine into
+    // the maps its shaders light with (what a surface under it receives, what a mirror shows).
+    zoneIbl_.assign(level.zones.size(), nullptr);
+    // Each zone's sky once (the air's is a table that takes a moment to fill): every use below is a
+    // copy of it at its own scale.
+    std::vector<BakeSky> zoneSky;
+    zoneSky.reserve(level.zones.size());
+    for (const LevelZone& z : level.zones) zoneSky.push_back(SkyOfZone(z, toSun, 1.0f));
+    const auto skyOf = [&](const LevelZone& z, float scale) {
+        BakeSky sky = zoneSky[static_cast<size_t>(&z - level.zones.data())];
+        sky.scale   = scale;
+        return sky;
+    };
+    reflections_.assign(level.zones.size(), {});
+    for (size_t i = 0; i < level.zones.size(); ++i) {
+        const LevelZone& z = level.zones[i];
+        if (!z.openSky || z.night || !dayIbl_) continue;
+        BakeSky sky = skyOf(z, 1.0f);
+        const int          w = 512, h = 256;
+        std::vector<float> rgb(static_cast<size_t>(w) * h * 3);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const glm::vec3 c = sky.Radiance(PanoramaDirection(x, y, w, h));
+                rgb[(static_cast<size_t>(y) * w + x) * 3] = c.r, rgb[(static_cast<size_t>(y) * w + x) * 3 + 1] = c.g, rgb[(static_cast<size_t>(y) * w + x) * 3 + 2] = c.b;
+            }
+        }
+        const auto made = se::IBLProcessor::ProcessEquirect(rgb.data(), w, h, 256);
+        if (!made.Valid) continue;
+        auto ibl = std::make_shared<se::IBLData>(*dayIbl_);
+        ibl->EnvironmentCubemap     = made.EnvironmentCubemap;
+        ibl->EnvironmentCubemapSize = made.CubemapSize;
+        ibl->IrradianceCubemap      = made.IrradianceCubemap;
+        ibl->PrefilteredCubemap     = made.PrefilteredCubemap;
+        ibl->DfgLut                 = made.DfgLut;
+        ibl->PrefilteredMipLevels   = made.PrefilteredMipLevels;
+        ibl->SkyZenith              = z.skyZenith;
+        ibl->SkyHorizon             = z.skyHorizon;
+        ibl->SkyBelow               = z.skyBelow;
+        // For what is lit without the maps (the characters' shader): the sky's mean, evenly.
+        glm::vec3 mean = (z.skyZenith + z.skyHorizon * 2.0f + z.skyBelow) * 0.25f * 3.14159265f;
+        if (sky.table) {
+            // The air's sky: its mean over the sphere (the panorama's rows weighed by their share of it).
+            glm::dvec3 sum(0.0);
+            double     weight = 0.0;
+            for (int y = 0; y < h; ++y) {
+                const double ring = std::sin((static_cast<double>(y) + 0.5) / h * 3.14159265358979);
+                for (int x = 0; x < w; ++x) sum += glm::dvec3(rgb[(static_cast<size_t>(y) * w + x) * 3], rgb[(static_cast<size_t>(y) * w + x) * 3 + 1], rgb[(static_cast<size_t>(y) * w + x) * 3 + 2]) * ring;
+                weight += ring * w;
+            }
+            mean = glm::vec3(sum / weight) * 3.14159265f;
+            ibl->SkyOpen = 2.0f;  // the skybox draws the panorama made here, not the three colours
+        }
+        // (The nine numbers of this sky's light, from the panorama just made of it.)
+        {
+            glm::vec3 nine[9];
+            SkyIrradiance(rgb.data(), w, h, 3, 2, 8.0f, nine);
+            for (int k = 0; k < 9; ++k) ibl->SphericalHarmonics[k] = nine[k];
+        }
+        (void)mean;
+        ibl->SkyColor              = z.skyHorizon;
+        ibl->GroundColor           = z.skyBelow;
+        zoneIbl_[i]                = ibl;
+    }
     char*  off = nullptr;
     size_t len = 0;
     if (_dupenv_s(&off, &len, "LOCO_BAKE") == 0 && off) {  // LOCO_BAKE=0: no baked light (to compare with and without)
@@ -407,36 +750,187 @@ void RenderWorld::BakeLight(Simulation& sim) {
         if (skip) return;
     }
     // The way to the sun, as the engine takes it from the light's transform.
-    const glm::vec3 toSun = sun_.GetComponent<se::TransformComponent>().GetForward();
+    std::printf("## sun: towards %.3f %.3f %.3f\n", toSun.x, toSun.y, toSun.z);
+    // The bake kept from the last run, where nothing it reads has changed (LOCO_BAKE_CACHE=0: bake anyway).
+    char buffer[32];
+    // How finely (RenderSettings::bakeQuality): rays from each probe, rays from each texel, texel size.
+    {
+        const char* q = std::getenv("LOCO_BAKE_QUALITY");
+        if (q && q[0]) {
+            const std::string name(q);
+            settings.bakeQuality = name == "draft" || name == "0" ? 0 : name == "high" || name == "2" ? 2 : name == "ultra" || name == "3" ? 3 : 1;
+        } else if (!bakeChosen_) {
+            // Not said: the finest bake that is kept (scripts\bake.ps1 -Quality ultra made one: the game
+            // then starts from it without being told), else normal.
+            RenderSettings probe = settings;
+            for (int best = 3; best > settings.bakeQuality; --best) {
+                probe.bakeQuality = best;
+                char name[32];
+                std::snprintf(name, sizeof name, "light_%016llx.bin", static_cast<unsigned long long>(BakeKey(level, toSun, probe)));
+                if (std::filesystem::exists(std::filesystem::path("cache") / name)) {
+                    settings.bakeQuality = best;
+                    break;
+                }
+            }
+        }
+    }
+    const int   quality       = std::clamp(settings.bakeQuality, 0, 3);
+    std::printf("## bake quality: %s\n", quality == 0 ? "draft" : quality == 1 ? "normal" : quality == 2 ? "high" : "ultra");
+    std::snprintf(buffer, sizeof buffer, "light_%016llx.bin", static_cast<unsigned long long>(BakeKey(level, toSun, settings)));
+    const std::filesystem::path kept = std::filesystem::path("cache") / buffer;
+    bool                        read = false;
+    {
+        char*  cache = nullptr;
+        size_t n     = 0;
+        const bool off = _dupenv_s(&cache, &n, "LOCO_BAKE_CACHE") == 0 && cache && cache[0] == '0';
+        std::free(cache);
+        const auto started = std::chrono::steady_clock::now();
+        read = !off && LoadBake(kept, level.zones.size(), probes_, lightmap_);
+        if (read) std::printf("## bake: read from %s in %.3f s\n", kept.string().c_str(), std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count());
+    }
+    if (!read) {
+        ComputeBake(level, toSun, settings, probes_, lightmap_);
+        const bool saved = SaveBake(kept, probes_, lightmap_);
+        std::printf("## bake: %s %s\n", saved ? "kept in" : "could not be written to", kept.string().c_str());
+    }
+    bakeFile_ = kept.string();
+    if (!lightmap_.Empty()) {
+        lightmapTexture_ = se::SceneRenderer::CreateLightmapTexture(lightmap_.rgb.data(), lightmap_.width, lightmap_.height);
+        std::printf("## lightmap: %dx%d, %d texels (%d unseen), %zuk rays, %.3f s\n", lightmap_.width, lightmap_.height, lightmap_.texels, lightmap_.unseen, lightmap_.rays / 1000,
+                    lightmap_.seconds);
+    }
+    // Each room's reflection of itself: a panorama traced from a point of it (lit by the sun, the
+    // lamps, what glows and the probes just baked), blurred by the engine into a cubemap.
+    // (Kept in a file beside the bake's: tracing them again took half a second at every start, and
+    // ten with the machine busy.)
+    const int roomW = 384, roomH = 192;
+    size_t    roomCount = 0;
+    for (const LevelZone& z : level.zones) roomCount += std::min(z.reflections.size(), static_cast<size_t>(se::SceneRenderer::kMaxReflectionProbes));
+    std::filesystem::path roomsFile = kept;
+    roomsFile.replace_filename("rooms_" + kept.filename().string().substr(6));
+    std::vector<std::vector<float>> roomPictures;
+    const bool roomsRead = read && LoadRooms(roomsFile, roomCount, static_cast<size_t>(roomW) * roomH * 3, roomPictures);
+    if (!roomsRead) roomPictures.clear();
+    size_t roomIndex = 0;
     for (size_t i = 0; i < level.zones.size(); ++i) {
         const LevelZone& z = level.zones[i];
-        if (z.probeSpacing.x <= 0.0f || z.probeSpacing.y <= 0.0f || z.probeSpacing.z <= 0.0f) continue;
-        BakeSun sun;
-        sun.toSun     = toSun;
-        sun.color     = z.night ? settings.moonColor : settings.sunColor;
-        sun.intensity = z.night ? settings.moonIntensity : settings.sunIntensity;
-        BakeSky sky;  // the colours the skybox draws for an open sky (se::IBLData's own)
-        sky.scale = z.skyLight;
-        BakeOptions options;
-        options.spacing = z.probeSpacing;
-        options.rays    = z.probeSpacing.x > 1.0f ? 64 : 128;
-        probes_[i]      = BakeProbes(level, z.probeMin, z.probeMax, sun, sky, options);
-        const ProbeVolume& v = probes_[i];
-        SE_LOG_INFO("[loco] light probes '{}': {} x {} x {}, {} in the open, {} buried, {}k rays in {:.3f} s", z.name, v.nx, v.ny, v.nz, v.open, v.buried, v.rays / 1000, v.seconds);
-        std::printf("## bake %s: %dx%dx%d probes, %d open, %d buried, %zuk rays, %.3f s, sky ref %.3f\n", z.name.c_str(), v.nx, v.ny, v.nz, v.open, v.buried, v.rays / 1000, v.seconds,
-                    v.skyRef);
+        for (const LevelReflection& room : z.reflections) {
+            if (reflections_[i].size() >= static_cast<size_t>(se::SceneRenderer::kMaxReflectionProbes)) break;
+            BakeSun sun;
+            sun.toSun     = toSun;
+            sun.color     = z.night ? settings.moonColor : settings.sunColor;
+            sun.intensity = (z.night ? settings.moonIntensity : settings.sunIntensity) * z.sun;
+            BakeSky sky = skyOf(z, z.skyLight);
+            const auto               started = std::chrono::steady_clock::now();
+            const int                w = roomW, h = roomH;
+            if (!roomsRead) roomPictures.push_back(BakePanorama(level, room.pos, sun, sky, probes_[i].Empty() ? nullptr : &probes_[i], w, h));
+            const std::vector<float>& rgb = roomPictures[roomIndex++];
+            auto                     made = se::IBLProcessor::ProcessEquirect(rgb.data(), w, h, 128);
+            if (!made.Valid) continue;
+            RoomReflection out;
+            out.min = room.min, out.max = room.max, out.pos = room.pos;
+            out.cubemap = made.PrefilteredCubemap;
+            out.mips    = made.PrefilteredMipLevels;
+            if (probes_[i].Covers(room.pos)) {
+                const glm::vec3 a = probes_[i].Ambient(room.pos);
+                out.ambient       = glm::dot(a, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+            }
+            made.PrefilteredCubemap = 0;  // kept; the rest of what the engine made is not needed
+            se::IBLProcessor::Cleanup(made);
+            reflections_[i].push_back(out);
+            double mean = 0.0;
+            for (float c : rgb) mean += c;
+            std::printf("## reflection %s #%zu: %dx%d rays in %.3f s, mean %.3f, ambient there %.3f\n", z.name.c_str(), reflections_[i].size(), w, h,
+                        std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count(), mean / static_cast<double>(rgb.size()), out.ambient);
+        }
     }
+    if (!roomsRead && roomPictures.size() == roomCount) SaveRooms(roomsFile, roomPictures);
     std::fflush(stdout);
 }
 
-bool RenderWorld::Init(se::Scene& scene, Simulation& sim) {
-    scene_    = &scene;
-    material_ = se::MaterialManager::GetDefaultMaterial();
-    BuildLevel(sim);
-    SetupLighting();
+// The light baked again while the game runs (the bake window): worked out on a thread of its own
+// and kept in its file; then, on this one, the level is drawn again from that file.
+void RenderWorld::StartBake(Simulation& sim, int quality) {
+    if (bakeBusy_) return;
+    settings.bakeQuality = std::clamp(quality, 0, 3);
+    bakeChosen_          = true;
+    const Level*          level = &sim.GetLevel();
+    const glm::vec3       toSun = sun_.GetComponent<se::TransformComponent>().GetForward();
+    const RenderSettings  now   = settings;
+    char                  name[32];
+    std::snprintf(name, sizeof name, "light_%016llx.bin", static_cast<unsigned long long>(BakeKey(*level, toSun, now)));
+    const std::filesystem::path kept = std::filesystem::path("cache") / name;
+    bakeStarted_ = std::chrono::steady_clock::now();
+    bakeBusy_    = true;
+    bakeJob_     = std::async(std::launch::async, [level, toSun, now, kept] {
+        std::vector<ProbeVolume> probes;
+        Lightmap                 lightmap;
+        ComputeBake(*level, toSun, now, probes, lightmap);
+        return SaveBake(kept, probes, lightmap);
+    });
+}
+
+float RenderWorld::BakeElapsed() const { return bakeBusy_ ? std::chrono::duration<float>(std::chrono::steady_clock::now() - bakeStarted_).count() : bakeLastSeconds_; }
+
+void RenderWorld::PollBake(Simulation& sim) {
+    if (!bakeBusy_ || bakeJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    const bool saved = bakeJob_.get();
+    bakeLastSeconds_ = std::chrono::duration<float>(std::chrono::steady_clock::now() - bakeStarted_).count();
+    bakeBusy_        = false;
+    std::printf("## bake: again in %.1f s, %s\n", bakeLastSeconds_, saved ? "kept" : "could not be written");
+    if (!saved) return;
+    // What was drawn from the old bake goes; the level is made again from the new file. (The old
+    // textures of light and of the rooms' reflections are left to the end of the program: a few
+    // megabytes each time, in a tool.)
+    for (auto& e : levelEntities_) {
+        if (e.IsValid()) scene_->DestroyEntity(e);
+    }
+    for (auto& e : walkwayEntities_) {
+        if (e.IsValid()) scene_->DestroyEntity(e);
+    }
+    for (auto& parts : fixtureEntities_) {
+        for (auto& e : parts) {
+            if (e.IsValid()) scene_->DestroyEntity(e);
+        }
+    }
+    levelEntities_.clear();
+    walkwayEntities_.clear();
+    fixtureEntities_.clear();
+    lightmapTexture_ = 0;
     BakeLight(sim);
-    Rebuild(sim);
+    BuildLevel(sim);
+    appliedLook_ = -1;  // the zone's light is given to the renderer again
+}
+
+bool RenderWorld::Init(se::Scene& scene, Simulation& sim) {
+    for (int step = 0; step < kInitSteps; ++step) InitStep(scene, sim, step);
     return true;
+}
+
+// The same in four steps, for a caller that draws a frame between them (the loading screen).
+const char* RenderWorld::InitStepName(int step) {
+    switch (step) {
+        case 0: return "the sky";
+        case 1: return "the baked light";
+        case 2: return "the level";
+        default: return "people, props and cars";
+    }
+}
+
+void RenderWorld::InitStep(se::Scene& scene, Simulation& sim, int step) {
+    const auto started = std::chrono::steady_clock::now();
+    switch (step) {
+        case 0:
+            scene_    = &scene;
+            material_ = se::MaterialManager::GetDefaultMaterial();
+            SetupLighting();
+            break;
+        case 1: BakeLight(sim); break;   // before the level's meshes: they carry their places in the baked light
+        case 2: BuildLevel(sim); break;
+        default: Rebuild(sim); break;
+    }
+    std::printf("## start:   %-26s %6.2f s%c", InitStepName(step), std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count(), 10);
+    std::fflush(stdout);
 }
 
 void RenderWorld::RebuildProps(Simulation& sim) {
@@ -496,6 +990,17 @@ void RenderWorld::Rebuild(Simulation& sim) {
             tm->BaseColor       = glm::vec4(eyes ? glm::vec3(0.03f) : index == 0 ? body : trim, 1.0f);
             tm->RoughnessFactor = eyes ? 0.25f : 0.58f;
             tm->MetallicFactor  = 0.04f;
+            // The body: light goes a little way into it (a warm red under the surface, as under
+            // skin), thin at the fingers and ears. The trim is cloth: a soft glow at grazing angles.
+            // LOCO_SKIN=0: neither.
+            static const bool skinOff = [] {
+                const char* v = std::getenv("LOCO_SKIN");
+                return v && v[0] == '0';
+            }();
+            tm->SubsurfaceColor = !skinOff && !eyes && index == 0 ? glm::vec3(0.95f, 0.42f, 0.30f) : glm::vec3(0.0f);
+            tm->SubsurfaceThin  = 0.5f;
+            tm->SheenColor      = !skinOff && !eyes && index != 0 ? glm::vec3(0.10f) : glm::vec3(0.0f);
+            tm->SheenRoughness  = 0.5f;
             ++index;
         }
         CharacterVisual v;
@@ -537,8 +1042,72 @@ void RenderWorld::SyncArrow() {
     SetWorld(arrow_, m);
 }
 
+namespace {
+// 0..1 from a number, the same every time (where a burst's smoke goes).
+float BlastHash(uint32_t x) {
+    x ^= x >> 16, x *= 0x7feb352du, x ^= x >> 15, x *= 0x846ca68bu, x ^= x >> 16;
+    return static_cast<float>(x & 0xFFFFFFu) / 16777215.0f;
+}
+}  // namespace
+
+void RenderWorld::AddScorch(const glm::vec3& point, float radius) {
+    // Soot on the ground under it, and pits where its pieces dug in.
+    marks_.AddScorch(point, kUp, std::clamp(radius * 0.33f, 0.6f, 2.6f));
+    const float r = std::min(radius * 0.12f, 0.9f);
+    for (int i = 0; i < 5; ++i) {
+        const float a = kTwoPi * static_cast<float>(i) / 5.0f, d = r * (0.45f + 0.55f * BlastHash(static_cast<uint32_t>(i) * 7u + 3u));
+        AddBulletHole(point + glm::vec3(std::cos(a) * d, 0.0f, std::sin(a) * d), kUp);
+    }
+}
+
+void RenderWorld::SyncBlasts(Simulation& sim) {
+    if (!scene_) return;
+    constexpr size_t kGrenades = 8, kFire = 4, kSmoke = 5;
+    if (grenadeBalls_.empty()) {
+        MeshBuilder ball;
+        ball.Sphere(glm::vec3(0.0f), 1.0f, 16, 10);
+        const auto mesh = ball.Build();
+        for (size_t i = 0; i < kGrenades; ++i) grenadeBalls_.push_back(Spawn("grenade", mesh, Material({0.20f, 0.22f, 0.14f}, 0.6f, 0.45f), true));
+        // (Brighter than anything a lamp lights: the bloom takes it for what it is.)
+        for (size_t i = 0; i < kFire; ++i) fireBalls_.push_back(Spawn("fireball", mesh, Material({1.0f, 0.55f, 0.15f}, 0.0f, 1.0f, 0.0f, 0.0f, {26.0f, 9.0f, 1.6f}), false));
+        for (size_t i = 0; i < kFire * kSmoke; ++i) smokeBalls_.push_back(Spawn("smoke", mesh, Material({0.07f, 0.065f, 0.06f}, 0.0f, 1.0f), false));
+    }
+    const auto place = [&](se::Entity& e, bool on, const glm::vec3& at, float size) {
+        e.GetComponent<se::MeshRenderComponent>().IsVisible = on && size > 1e-3f;
+        if (on && size > 1e-3f) SetWorld(e, glm::translate(glm::mat4(1.0f), at) * glm::scale(glm::mat4(1.0f), glm::vec3(size)));
+    };
+    const auto& grenades = sim.Grenades();
+    for (size_t i = 0; i < grenadeBalls_.size(); ++i) place(grenadeBalls_[i], i < grenades.size(), i < grenades.size() ? grenades[i].pos : glm::vec3(0.0f), 0.022f);
+    const auto& blasts = sim.Blasts();
+    for (size_t i = 0; i < kFire; ++i) {
+        // The newest ones, when there are more than can be drawn.
+        // (The fire and the smoke are particles now, Particles::Explosion: these stay hidden.)
+        const bool   on = false && i < blasts.size();
+        const Blast* b  = on ? &blasts[blasts.size() - 1 - i] : nullptr;
+        // The fire: out to a third of the burst's reach in a twentieth of a second, gone in a third.
+        const float t    = on ? b->age : 0.0f;
+        const float fire = on ? b->radius * 0.34f * glm::smoothstep(0.0f, 0.05f, t) * (1.0f - glm::smoothstep(0.10f, 0.34f, t)) : 0.0f;
+        place(fireBalls_[i], on, on ? b->pos + kUp * (0.2f + 1.5f * t) : glm::vec3(0.0f), fire);
+        // The smoke: puffs that come out of where the fire was, rise, spread and thin away.
+        for (size_t k = 0; k < kSmoke; ++k) {
+            se::Entity& puff = smokeBalls_[i * kSmoke + k];
+            if (!on) {
+                place(puff, false, glm::vec3(0.0f), 0.0f);
+                continue;
+            }
+            const uint32_t  seed = static_cast<uint32_t>(b->serial) * 31u + static_cast<uint32_t>(k) * 7u;
+            const float     a    = kTwoPi * BlastHash(seed), out = 0.25f + 0.5f * BlastHash(seed + 1u), up = 0.9f + 0.9f * BlastHash(seed + 2u);
+            const float     u    = Saturate((t - 0.06f) / (kBlastShown - 0.06f));
+            const float     size = b->radius * 0.20f * (0.55f + 0.45f * BlastHash(seed + 3u)) * glm::smoothstep(0.0f, 0.12f, u) * (1.0f - glm::smoothstep(0.45f, 1.0f, u));
+            const glm::vec3 at   = b->pos + glm::vec3(std::cos(a) * out, 0.0f, std::sin(a) * out) * (b->radius * 0.22f * std::sqrt(u)) + kUp * (0.3f + up * 2.4f * u);
+            place(puff, true, at, size);
+        }
+    }
+}
+
 void RenderWorld::Shutdown() {
     arrow_ = se::Entity{};
+    grenadeBalls_.clear(), fireBalls_.clear(), smokeBalls_.clear();
     characters_.clear();
     props_.clear();
     debris_.clear();
@@ -566,9 +1135,62 @@ void RenderWorld::UploadCarMesh(Car& car, CarMeshVisual& v, bool indices) {
         bool any = !live.indices.empty();
         if (any) v.array->SetIndexBuffer(std::make_shared<se::IndexBuffer>(live.indices.data(), static_cast<uint32_t>(live.indices.size())));
         v.entity.GetComponent<se::MeshRenderComponent>().IsVisible = any;
+        BuildCarLods(v, live);  // (its triangles changed: the levels are of the old list)
     }
     live.verticesDirty = live.indicesDirty = false;
     ++carUploads_;
+}
+
+// The levels of detail of one mesh of a car. Glass has none (its panes break one by one), nor
+// has anything too small to gain from it.
+void RenderWorld::BuildCarLods(CarMeshVisual& v, const LiveMesh& live) {
+    v.lods.assign(1, v.array);
+    v.errors.assign(1, 0.0f);
+    v.triangles.assign(1, static_cast<int>(live.indices.size() / 3));
+    v.level = 0;
+    if (v.entity.IsValid()) v.entity.GetComponent<se::MeshRenderComponent>().vertex_array = v.array;
+    static const bool off = [] {
+        const char* e = std::getenv("LOCO_LOD");
+        return e && e[0] == '0';
+    }();
+    if (off || live.glass || live.indices.size() < 900 || live.positions.empty()) return;
+    se::MeshLodOptions options;
+    options.Normals      = &live.normals[0].x;
+    options.NormalStride = sizeof(glm::vec3);
+    for (se::MeshLodLevel& level : se::MeshLod::Build(&live.positions[0].x, live.positions.size(), sizeof(glm::vec3), live.indices.data(), live.indices.size(), options)) {
+        auto array = std::make_shared<se::VertexArray>();
+        array->AddVertexBuffer(v.vertices);
+        array->SetIndexBuffer(std::make_shared<se::IndexBuffer>(level.Indices.data(), static_cast<uint32_t>(level.Indices.size())));
+        v.lods.push_back(array);
+        v.errors.push_back(level.Error);
+        v.triangles.push_back(static_cast<int>(level.Indices.size() / 3));
+    }
+}
+
+// Each car's meshes at the coarsest level whose error is under a pixel from where the eye is: a
+// car far down the street is a few hundred triangles, and no one can tell.
+void RenderWorld::SelectCarLods(Simulation& sim) {
+    GLint viewport[4] = {0, 0, 1920, 1080};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    const float     height = static_cast<float>(std::max(viewport[3], 240));
+    const float     fov    = Radians(sim.Camera().Fov());
+    const glm::vec3 eye    = sim.Camera().Position();
+    carDrawn_ = carFull_ = 0;
+    for (size_t i = 0; i < cars_.size() && i < sim.Cars().size(); ++i) {
+        const Car&  car  = *sim.Cars()[i];
+        // (From the nearest point of the car, not its middle: a car one stands beside is near.)
+        const float dist = std::max(glm::distance(eye, car.vehicle.BodyPose().pos) - 0.5f * glm::length(car.def.spec.size), 0.5f);
+        for (CarMeshVisual& v : cars_[i].meshes) {
+            if (v.lods.empty()) continue;
+            const int level = se::MeshLod::Select(v.errors, dist, fov, height, 0.75f, v.level);
+            if (level != v.level && v.entity.IsValid()) {
+                v.level = level;
+                v.entity.GetComponent<se::MeshRenderComponent>().vertex_array = v.lods[static_cast<size_t>(level)];
+            }
+            carDrawn_ += v.triangles[static_cast<size_t>(v.level)];
+            carFull_  += v.triangles[0];
+        }
+    }
 }
 
 void RenderWorld::BuildCars(Simulation& sim) {
@@ -600,17 +1222,62 @@ void RenderWorld::BuildCars(Simulation& sim) {
                 v.array = std::make_shared<se::VertexArray>();
                 v.array->AddVertexBuffer(v.vertices);
                 v.array->SetIndexBuffer(std::make_shared<se::IndexBuffer>(mesh.indices.data(), static_cast<uint32_t>(mesh.indices.size())));
-                // Paint takes the car's colours; the clear coat shows as a smooth, slightly metallic surface.
-                glm::vec3 color = cm.paint ? car.def.paint : cm.paint2 ? car.def.paint2 : cm.color;
-                float     metal = cm.paint || cm.paint2 ? std::max(cm.metallic, 0.45f) : cm.metallic;
-                float     rough = cm.paint || cm.paint2 ? std::min(cm.roughness, 0.30f) : cm.roughness;
-                auto      tm    = Material(color, metal, rough, 0.0f, 0.0f, cm.emissive);
+                // What each thing on a car is made of. (The models came without textures: one colour a
+                // material, so what tells paint from rubber from glass is how each takes the light.)
+                const bool      painted = cm.paint || cm.paint2;
+                const glm::vec3 color   = cm.paint ? car.def.paint : cm.paint2 ? car.def.paint2 : cm.color;
+                float           metal = cm.metallic, rough = cm.roughness, coat = 0.0f, coatRough = 0.0f, reflect = 0.5f, glass = 0.0f;
+                if (painted) {
+                    // Car paint is two layers: the colour, matt-ish by itself, under a clear lacquer
+                    // that gives the sharp reflections. (As one smooth half-metal layer, as it was, a
+                    // car looked like anodised foil.) A grey or a silver is a metallic paint, flakes of
+                    // aluminium in it; a strong colour is a solid or a pearl, hardly metallic at all.
+                    const float high = std::max(color.r, std::max(color.g, color.b)), low = std::min(color.r, std::min(color.g, color.b));
+                    const float vivid = high > 1e-3f ? (high - low) / high : 0.0f;
+                    metal     = glm::mix(0.70f, 0.20f, glm::smoothstep(0.15f, 0.55f, vivid));
+                    rough     = glm::mix(0.38f, 0.46f, glm::smoothstep(0.15f, 0.55f, vivid));
+                    coat      = 1.0f;
+                    coatRough = 0.045f;
+                } else if (cm.glass) {
+                    // Tinted glass: what is inside the car shows through, darkened.
+                    glass = 0.45f, rough = 0.03f;
+                } else if (cm.name == "rim") {
+                    // Polished alloy under lacquer.
+                    metal = 1.0f, rough = 0.22f, coat = 0.6f, coatRough = 0.08f;
+                } else if (cm.name == "tyre") {
+                    // Rubber: matt, and it mirrors less than most things.
+                    rough = 0.93f, reflect = 0.30f;
+                } else if (cm.name == "caliper") {
+                    rough = 0.40f, coat = 0.5f, coatRough = 0.1f;
+                } else if (cm.name == "headlight") {
+                    // A lamp: the mirror of its reflector behind a clear lens.
+                    metal = 0.92f, rough = 0.10f, coat = 1.0f, coatRough = 0.02f;
+                } else if (cm.name == "taillight") {
+                    // Red plastic, smooth as glass on the outside.
+                    rough = 0.30f, coat = 1.0f, coatRough = 0.03f;
+                } else if (cm.name == "chrome") {
+                    metal = 1.0f, rough = 0.07f;
+                } else if (cm.name == "grille") {
+                    metal = 0.6f, rough = 0.36f;
+                } else if (cm.name == "trim") {
+                    rough = 0.55f, reflect = 0.40f;  // black plastic, grained
+                } else if (cm.name.find("Under") != std::string::npos || cm.name.find("Chassis") != std::string::npos) {
+                    rough = 0.85f, reflect = 0.35f;  // dirty steel and black plastic under the car
+                } else if (cm.name.find("Interior") != std::string::npos) {
+                    rough = 0.90f, reflect = 0.40f;  // cloth and grained plastic
+                }
+                auto tm = Material(color, metal, rough, 0.0f, 0.0f, cm.emissive);
+                tm->ClearCoat          = coat;
+                tm->ClearCoatRoughness = coatRough;
+                tm->Reflectance        = reflect;
+                tm->Glass              = glass;
                 if (!cm.albedo.empty() && !cm.paint && !cm.paint2) {
                     auto& tex = files[folder + cm.albedo];
                     if (!tex && std::filesystem::exists(folder + cm.albedo)) tex = se::Texture::Create(folder + cm.albedo);
                     if (tex) tm->Albedo = tex;
                 }
                 v.entity = Spawn("car" + std::to_string(index) + "_" + part.name + "_" + std::to_string(mi), v.array, tm);
+                BuildCarLods(v, car.body.Parts()[pi].meshes[mi]);
                 carTriangles_ += static_cast<int>(mesh.indices.size() / 3);
                 vis.meshes.push_back(v);
                 UploadCarMesh(car, vis.meshes.back(), true);
@@ -674,7 +1341,12 @@ void RenderWorld::SyncLights(Simulation& sim) {
     const LevelZone* zone  = sim.GetLevel().ZoneAt(sim.Player().Position());
     const bool       night = zone && zone->night;
     if (night != night_ || !nightKnown_) {
-        if (nightKnown_ || night) nightVision_ = night;
+        // LOCO_NIGHT_VISION=0: the night as it is, for looking at its light (scripts\scene.ps1 -NoNightVision).
+        char*  off = nullptr;
+        size_t len = 0;
+        const bool never = _dupenv_s(&off, &len, "LOCO_NIGHT_VISION") == 0 && off && off[0] == '0';
+        std::free(off);
+        if (nightKnown_ || night) nightVision_ = night && !never;
         night_      = night;
         nightKnown_ = true;
     }
@@ -682,10 +1354,17 @@ void RenderWorld::SyncLights(Simulation& sim) {
     for (size_t i = 0; i < sim.GetLevel().zones.size(); ++i) {
         if (&sim.GetLevel().zones[i] == zone) zoneIndex = static_cast<int>(i);
     }
+    zoneIndex_    = zoneIndex;
+    zoneSkyLight_ = zone ? zone->skyLight : 1.0f;
+    zoneSun_      = zone ? zone->sun : 1.0f;
     zoneOpenSky_  = zone && zone->openSky;
     zoneAmbient_  = zone ? zone->ambient : 1.0f;
     zoneExposure_ = zone ? zone->exposure : 0.0f;
     zoneHaze_     = zone ? zone->haze : 0.0f;
+    zoneFog_[0]   = zone ? zone->fogDensity : settings.outdoorFog;
+    zoneFog_[1]   = zone ? zone->fogFalloff : settings.outdoorFogFalloff;
+    zoneFog_[2]   = zone ? zone->fogBase : 0.0f;
+    zoneDust_     = zone ? zone->dust : 0.0f;
     if (zoneIndex != probeZone_) {
         probeZone_ = zoneIndex;
         auto& sceneRenderer = se::Application::Get().GetRenderer().GetSceneRenderer();
@@ -695,13 +1374,40 @@ void RenderWorld::SyncLights(Simulation& sim) {
             out.Min    = v.min;
             out.Max    = v.max;
             out.CountX = v.nx, out.CountY = v.ny, out.CountZ = v.nz;
-            out.NormalOffset = 0.3f;
+            out.NormalOffset = kProbeSurfaceOffset;
             out.SkyRef       = v.skyRef;
             out.Red = v.r, out.Green = v.g, out.Blue = v.b;
+            // How far each probe sees, tile by tile, into one picture.
+            if (!v.reach.empty()) {
+                const int    T = v.reachTile, perRow = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(v.Count()))));
+                const int    rows = static_cast<int>((v.Count() + static_cast<size_t>(perRow) - 1) / static_cast<size_t>(perRow));
+                out.ReachTile = T, out.ReachPerRow = perRow, out.ReachWidth = perRow * T, out.ReachHeight = rows * T;
+                out.ReachMax  = v.reachMax;
+                out.Reach.assign(static_cast<size_t>(out.ReachWidth) * static_cast<size_t>(out.ReachHeight) * 2, -1.0f);
+                for (size_t probe = 0; probe < v.Count(); ++probe) {
+                    const size_t ox = (probe % static_cast<size_t>(perRow)) * static_cast<size_t>(T), oy = (probe / static_cast<size_t>(perRow)) * static_cast<size_t>(T);
+                    for (int ty = 0; ty < T; ++ty) {
+                        const float* from = &v.reach[(probe * static_cast<size_t>(T * T) + static_cast<size_t>(ty * T)) * 2];
+                        std::copy(from, from + T * 2, out.Reach.begin() + static_cast<std::ptrdiff_t>(((oy + static_cast<size_t>(ty)) * static_cast<size_t>(out.ReachWidth) + ox) * 2));
+                    }
+                }
+            }
             sceneRenderer.SetLightProbes(out);
         } else {
             sceneRenderer.ClearLightProbes();
         }
+        std::vector<se::SceneRenderer::ReflectionProbe> rooms;
+        if (zoneIndex >= 0 && static_cast<size_t>(zoneIndex) < reflections_.size()) {
+            for (const RoomReflection& r : reflections_[static_cast<size_t>(zoneIndex)]) {
+                se::SceneRenderer::ReflectionProbe p;
+                p.Min = r.min, p.Max = r.max, p.Position = r.pos;
+                p.Cubemap   = r.cubemap;
+                p.MipLevels = r.mips;
+                p.Ambient   = r.ambient;
+                rooms.push_back(p);
+            }
+        }
+        sceneRenderer.SetReflectionProbes(rooms);
     }
     if (const int look = (zoneIndex + 1) * 4 + (night_ ? 2 : 0) + (nightVision_ ? 1 : 0); look != appliedLook_) {
         appliedLook_ = look;
@@ -718,6 +1424,16 @@ void RenderWorld::SyncLights(Simulation& sim) {
         ir.Color     = glm::vec3(1.0f);
         ir.Intensity = settings.irLamp;
         lights.push_back(ir);
+    }
+    // A burst's flash: a lamp where it went off, bright for a few hundredths of a second.
+    for (const Blast& b : sim.Blasts()) {
+        if (b.age > 0.30f || static_cast<int>(lights.size()) >= 6) continue;
+        se::SceneRenderer::PointLightData flash;
+        flash.Position  = b.pos + glm::vec3(0.0f, 0.6f, 0.0f);
+        flash.Range     = b.radius * 3.0f;
+        flash.Color     = glm::vec3(1.0f, 0.62f, 0.28f);
+        flash.Intensity = 60.0f * (1.0f - glm::smoothstep(0.03f, 0.30f, b.age));
+        lights.push_back(flash);
     }
     const glm::vec3                                    eye = sim.Camera().Position();
     std::vector<std::pair<float, const LevelLight*>>   nearby;
@@ -749,14 +1465,213 @@ void RenderWorld::SyncLights(Simulation& sim) {
             grade->NightVision()     = nightVision_ ? 1.0f : 0.0f;
             grade->NightVisionGain() = settings.nightVisionGain;
         }
+        // The exposure follows the picture, as an eye does: indoors it opens up and the view out
+        // of the window goes bright. By night it opens less: a night stays a night.
+        if (auto* tone = post->GetPass<se::TonemappingPass>()) {
+            // (LOCO_AUTOEXPOSURE=0: a fixed exposure, so that two pictures can be compared.)
+            static const bool fixedExposure = [] {
+                const char* v = std::getenv("LOCO_AUTOEXPOSURE");
+                return v && v[0] == '0';
+            }();
+            tone->SetAutoExposure(settings.autoExposure && !fixedExposure, night_ ? 0.10f : 0.22f, night_ ? 0.8f : 0.45f, night_ ? 7.0f : 2.8f);
+            tone->SetExposure(0.898f * (zoneExposure_ > 0.0f ? zoneExposure_ : 1.0f));
+        }
     }
     // The air of the place: what it scatters of the sun and the lamps (mist round a street lamp).
-    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, night_ ? glm::vec3(0.002f, 0.003f, 0.005f) : glm::vec3(0.35f, 0.42f, 0.55f));
+    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : glm::vec3(0.30f, 0.38f, 0.50f));
+    renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] : 0.0f, zoneFog_[1], zoneFog_[2], 600.0f);
+    // And the dust hanging in it, seen where a sunbeam or a lamp's cone crosses it (LOCO_DUST=0: none).
+    static const bool dustOff = [] {
+        const char* v = std::getenv("LOCO_DUST");
+        return v && v[0] == '0';
+    }();
+    renderer.SetDust(settings.volumetric && !dustOff ? zoneDust_ : 0.0f);
+    renderer.SetSpotShadowsEnabled(settings.lampShadows);
+    // The shadow of what touches, through the picture's depth (LOCO_CONTACT=0: none).
+    static const bool contactOff = [] {
+        const char* v = std::getenv("LOCO_CONTACT");
+        return v && v[0] == '0';
+    }();
+    renderer.SetContactShadows(contactOff ? 0.0f : 0.25f);
+    // Light bounced off what moves (LOCO_BOUNCE=0: none).
+    static const bool bounceOff = [] {
+        const char* v = std::getenv("LOCO_BOUNCE");
+        return v && v[0] == '0';
+    }();
+    renderer.SetScreenBounce(bounceOff ? 0.0f : 2.0f);
+    // The light the level's ground sends back up under an open sky: the sun's on level ground,
+    // times a ground's colour (concrete, tarmac: 0.4). The sky's picture does not hold it (the
+    // test level's is a forest, dark below the horizon), and a body with its back to the sun was
+    // near black. Only where nothing is baked (the shader sees to that). LOCO_GROUND_BOUNCE=0: none.
+    static const bool groundOff = [] {
+        const char* v = std::getenv("LOCO_GROUND_BOUNCE");
+        return v && v[0] == '0';
+    }();
+    {
+        const glm::vec3 toSun = sun_.IsValid() ? sun_.GetComponent<se::TransformComponent>().GetForward() : glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 sun   = (night_ ? settings.moonColor * settings.moonIntensity : settings.sunColor * settings.sunIntensity) * zoneSun_;
+        renderer.SetGroundBounce(groundOff ? glm::vec3(0.0f) : sun * (0.4f * std::max(toSun.y, 0.0f)));
+    }
+    // A rough surface's reflection of the screen blurred by its roughness (LOCO_SSR_BLUR=0: sharp, as it was).
+    static const bool blurOff = [] {
+        const char* v = std::getenv("LOCO_SSR_BLUR");
+        return v && v[0] == '0';
+    }();
+    renderer.SetReflectionBlur(!blurOff);
+    // The lamps sorted by where in the view they reach (LOCO_CLUSTERS=0: every lamp for every pixel).
+    // LOCO_CLUSTERS=1: sorted whatever their number (it pays from two dozen lamps on, and is on
+    // by itself from there).
+    static const int clusters = [] {
+        const char* v = std::getenv("LOCO_CLUSTERS");
+        return !v || !v[0] ? -1 : v[0] == '0' ? 0 : 1;
+    }();
+    renderer.SetLightClusters(clusters != 0, clusters == 1 ? 1 : 24);
+    // The lens and the shutter, for filmed scenes (off in play). LOCO_DOF="focus,range" in metres
+    // ("4,1": sharp from 3 to 5 m); LOCO_MOTION_BLUR=0.5: the shutter open half the frame.
+    static const glm::vec3 lens = [] {
+        glm::vec3   v(0.0f);
+        const char* dof = std::getenv("LOCO_DOF");
+        if (dof && dof[0]) {
+            char* end = nullptr;
+            v.x       = std::strtof(dof, &end);
+            v.y       = end && *end == ',' ? std::strtof(end + 1, nullptr) : 1.0f;
+        }
+        const char* blur = std::getenv("LOCO_MOTION_BLUR");
+        if (blur && blur[0]) v.z = std::strtof(blur, nullptr);
+        return v;
+    }();
+    renderer.SetDepthOfField(lens.x, lens.y, lens.x > 0.0f ? 0.012f : 0.0f);
+    // Behind a car at speed the sides of the picture streak a little (the middle, where the car and
+    // the road ahead are, stays sharp): from 70 km/h, a fifth of a film camera's shutter at 250.
+    if (const Car* car = sim.PlayerCar(); car && lens.z <= 0.0f) {
+        const float fast = Saturate((car->vehicle.Telemetry().speedKmh - 70.0f) / 180.0f);
+        renderer.SetMotionBlur(0.22f * fast, 1.0f);
+    } else {
+        renderer.SetMotionBlur(lens.z);
+    }
+}
+
+void RenderWorld::AddBulletHole(const glm::vec3& point, const glm::vec3& normal) { marks_.AddBulletHole(point, normal); }
+
+// The marks on the scenery (world/Marks.h): the tyres' skids laid as the cars slide, then the two
+// dozen nearest the eye given to the renderer. LOCO_DECALS=0: none drawn.
+void RenderWorld::SyncMarks(Simulation& sim) {
+    marks_.UpdateSkids(sim.Cars());
+    static const bool off = [] {
+        const char* v = std::getenv("LOCO_DECALS");
+        return v && v[0] == '0';
+    }();
+    std::vector<se::SceneRenderer::Decal> shown;
+    if (!off) {
+        for (const Mark& m : marks_.Nearest(sim.GetLevel(), sim.Camera().Position(), se::SceneRenderer::kMaxDecals)) {
+            se::SceneRenderer::Decal d;
+            d.Position  = m.pos;
+            d.Rotation  = m.rot;
+            d.Half      = m.half;
+            d.Color     = m.color;
+            d.Kind      = m.kind;
+            d.Roughness = m.roughness;
+            shown.push_back(d);
+        }
+    }
+    se::Application::Get().GetRenderer().GetSceneRenderer().SetDecals(shown);
+}
+
+void RenderWorld::UpdateFx(Simulation& sim, float dt) {
+    fx_.Update(dt, sim.Physics());
+    if (dt <= 0.0f) return;
+    // Blood where its drops fell: one drop in two leaves a mark, each its own size.
+    for (const Particles::Landed& l : fx_.Landings()) {
+        const float h = BlastHash(static_cast<uint32_t>(l.pos.x * 977.0f) ^ static_cast<uint32_t>(l.pos.z * 613.0f + l.pos.y * 211.0f));
+        if (h < 0.55f) marks_.AddBlood(l.pos, l.normal, 0.03f + 0.10f * h + l.size * 2.0f);
+    }
+    fx_.Landings().clear();
+    // And the pool under someone who lies dead: once they lie still.
+    bled_.resize(sim.Characters().size(), 0.0f);
+    for (size_t i = 0; i < sim.Characters().size(); ++i) {
+        const Character& ch = *sim.Characters()[i];
+        if (ch.State() != BodyState::Dead) {
+            bled_[i] = 0.0f;
+            continue;
+        }
+        if (bled_[i] < 0.0f) continue;
+        bled_[i] += dt;
+        if (bled_[i] < 2.5f) continue;
+        RayHit          hit;
+        const glm::vec3 chest = ch.ChestWorld();
+        if (sim.Physics().Raycast(chest + kUp * 0.1f, chest - kUp * 1.2f, hit, Layer::Static)) marks_.AddBlood(hit.point, hit.normal, 0.34f + 0.12f * BlastHash(static_cast<uint32_t>(i) * 31u + 5u));
+        bled_[i] = -1.0f;
+    }
+    for (const auto& carPtr : sim.Cars()) {
+        const Car&      car  = *carPtr;
+        const Vehicle&  v    = car.vehicle;
+        const auto&     spec = car.def.spec;
+        const glm::vec3 vel  = v.Velocity();
+        for (int w = 0; w < 4; ++w) {
+            const WheelState& ws = v.Wheel(w);
+            if (ws.detached || ws.load <= 0.0f) continue;
+            // Smoke where the tyre slides fast over the road (a burnout, a drift, a locked wheel).
+            const float slideSpeed = std::abs(ws.slipRatio) * std::max(glm::length(vel), 1.0f) + std::abs(std::sin(ws.slipAngle)) * glm::length(vel);
+            const float amount     = Saturate((ws.slide - 0.3f) / 0.5f) * Saturate((slideSpeed - 3.0f) / 8.0f);
+            if (amount > 0.01f) fx_.TyreSmoke(ws.contact, vel, amount, dt);
+        }
+        if (v.EngineOn()) {
+            const glm::vec3 back = v.ToWorld({0.0f, 0.0f, -1.0f}) - v.ToWorld(glm::vec3(0.0f));
+            const glm::vec3 pipe = v.ToWorld({-0.32f * spec.size.x, spec.groundClearance + 0.12f, -0.5f * spec.size.z + 0.05f});
+            fx_.Exhaust(pipe, back, vel, v.Telemetry().throttle, dt);
+            fx_.EngineSmoke(v.ToWorld({0.0f, spec.size.y * 0.62f, spec.size.z * 0.33f}), vel, v.EngineHealth(), dt);
+        }
+    }
 }
 
 void RenderWorld::Sync(Simulation& sim) {
+    PollBake(sim);
+    fxData_.clear();
+    fx_.Fill(fxData_);
+    se::Application::Get().GetRenderer().GetSceneRenderer().SetParticles(fxData_);
+    {
+        // The level's clouds (the nearest, where it has more than one).
+        static const bool off = [] {
+            const char* v = std::getenv("LOCO_CLOUDS");
+            return v && v[0] == '0';
+        }();
+        se::CloudSettings  cs;
+        const LevelClouds* best = nullptr;
+        float              least = 1e30f;
+        const glm::vec3    eye = sim.Camera().Position();
+        for (const LevelClouds& c : sim.GetLevel().clouds) {
+            const glm::vec3 mid = 0.5f * (c.min + c.max);
+            const float     d   = c.bank ? glm::length(mid - eye) : 1e9f;
+            if (d < least) least = d, best = &c;
+        }
+        if (best && !off) {
+            cs.Enabled  = true;
+            cs.Bounded  = best->bank;
+            cs.Min      = best->min, cs.Max = best->max;
+            cs.Coverage = best->coverage;
+            cs.Density  = best->density;
+            cs.Scale    = 1.0f / std::max(best->billow, 1.0f);
+            cs.Wind     = best->wind;
+            cs.Time     = static_cast<float>(sim.Time());
+            // LOCO_CLOUD_SHADE=0: the clouds drawn, the shade they cast left out (to compare).
+            static const bool noShade = [] {
+                const char* v = std::getenv("LOCO_CLOUD_SHADE");
+                return v && v[0] == '0';
+            }();
+            cs.Shadows = !noShade;
+            if (best->bank) {
+                cs.MaxDistance = glm::length(best->max - best->min);
+                cs.Fade        = 0.0f;
+                cs.DetailScale = 7.0f;
+            } else {
+                cs.DetailScale = 14.0f;
+            }
+        }
+        se::Application::Get().GetRenderer().GetSceneRenderer().SetClouds(cs);
+    }
     SyncArrow();
     SyncLights(sim);
+    SyncMarks(sim);
     for (size_t f = 0; f < fixtureEntities_.size() && f < sim.Fixtures().size(); ++f) {
         for (size_t p = 0; p < fixtureEntities_[f].size(); ++p) SetWorld(fixtureEntities_[f][p], sim.FixturePartPose(static_cast<int>(f), static_cast<int>(p)).ToMat4());
     }
@@ -765,6 +1680,8 @@ void RenderWorld::Sync(Simulation& sim) {
     for (size_t i = 0; i < props_.size() && !propsChanged; ++i) propsChanged = props_[i].name != sim.Props()[i].def.name;
     if (propsChanged) RebuildProps(sim);
     SyncDebris(sim);
+    SyncBlasts(sim);
+    SelectCarLods(sim);
     bool carsChanged = cars_.size() != sim.Cars().size();
     for (size_t i = 0; i < cars_.size() && !carsChanged; ++i) carsChanged = cars_[i].model != sim.Cars()[i]->model.get();
     if (carsChanged) BuildCars(sim);

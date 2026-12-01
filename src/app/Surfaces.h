@@ -27,6 +27,9 @@ struct SurfaceMaps {
 SurfaceMaps MakeSurface(Surface surface, const glm::vec3& color, bool relief = true);
 // One repeat of a finish's pattern every 1 / this metres (0.5 for the surfaces without maps).
 float SurfaceUvPerMetre(Surface surface);
+// Whether the finish has maps drawn here (water has none), and how much of a metal it is.
+bool  SurfaceHasMaps(Surface surface);
+float SurfaceMetallic(Surface surface);
 
 // Mean and spread of a map's first channel, 0..1 (the tests read the maps by numbers).
 void MapStats(const std::vector<uint8_t>& rgba, float& mean, float& spread);

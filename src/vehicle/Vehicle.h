@@ -136,6 +136,10 @@ class Vehicle {
     float            shiftTimer_ = 0.0f, shiftCooldown_ = 0.0f;
     float            steer_      = 0.0f;    // -1..1 after rate limiting
     float            throttle_ = 0.0f, brake_ = 0.0f;
+    float            aidBrake_[4] = {};   // N m the stability helper puts on each wheel's brake
+    float            aidCut_      = 0.0f;  // 0..1 of the throttle it takes away
+    float            aidRearBrake_ = 1.0f; // share of the pedal's braking the rear wheels are left with
+    float            aidOn_       = 1.0f;  // 0 while the handbrake is on, back over half a second
     bool             clutchLocked_ = false;
     glm::vec3        lastVelocity_{0.0f};
     bool             hasLastVelocity_ = false;

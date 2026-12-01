@@ -104,6 +104,25 @@
    "paint2": false
   },
   {
+   "name": "headlight",
+   "color": [
+    0.82,
+    0.84,
+    0.86
+   ],
+   "metallic": 0.9,
+   "roughness": 0.12,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
    "name": "Mi_SUV_Glass",
    "color": [
     0.05,
@@ -119,6 +138,25 @@
    ],
    "albedo": "",
    "glass": true,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "grille",
+   "color": [
+    0.05,
+    0.05,
+    0.055
+   ],
+   "metallic": 0.6,
+   "roughness": 0.36,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
    "paint": false,
    "paint2": false
   },
@@ -595,16 +633,26 @@
     },
     {
      "material": 3,
-     "vertices": 1391,
-     "indices": 8574
+     "vertices": 1132,
+     "indices": 4800
     },
     {
      "material": 4,
-     "vertices": 27300,
-     "indices": 130920
+     "vertices": 1149,
+     "indices": 7374
     },
     {
      "material": 5,
+     "vertices": 2726,
+     "indices": 11850
+    },
+    {
+     "material": 6,
+     "vertices": 23684,
+     "indices": 115470
+    },
+    {
+     "material": 7,
      "vertices": 23622,
      "indices": 102096
     }
@@ -804,12 +852,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 4,
+     "material": 6,
      "vertices": 4062,
      "indices": 18900
     },
     {
-     "material": 5,
+     "material": 7,
      "vertices": 726,
      "indices": 2310
     }
@@ -845,12 +893,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 4,
+     "material": 6,
      "vertices": 4070,
      "indices": 18948
     },
     {
-     "material": 5,
+     "material": 7,
      "vertices": 726,
      "indices": 2310
     }
@@ -886,7 +934,7 @@
    "spins": true,
    "meshes": [
     {
-     "material": 5,
+     "material": 7,
      "vertices": 2275,
      "indices": 11982
     }

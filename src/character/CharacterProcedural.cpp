@@ -38,12 +38,19 @@ Xform Character::WeaponWorld() const {
 Xform Character::HolsterWorld(bool rifle) const {
     const auto& m = sk_->Map();
     if (rifle) {
-        // Across the back, muzzle up over the left shoulder.
+        // Across the back, the stock up behind the right shoulder, the muzzle down by the left
+        // hip: its grip lies just over and behind the top of the right shoulder, where a hand
+        // that goes up over the shoulder finds it with the elbow still open. (It rode muzzle
+        // up, its grip in the middle of the back: no arm gets there, and the one that tried
+        // bent every way it does not.)
         const Xform& chest = (*sk_)[m.chest].bindGlobal;
-        glm::vec3    z     = glm::normalize(glm::vec3(0.38f, 0.92f, 0.0f));
+        glm::vec3    z     = glm::normalize(glm::vec3(0.40f, -0.92f, 0.0f));
         glm::vec3    y     = -kFwd;
         glm::vec3    x     = glm::cross(y, z);
-        Xform        bind{chest.pos + glm::vec3(0.0f, 0.02f, -0.17f), glm::normalize(glm::quat_cast(glm::mat3(x, y, z)))};
+        const glm::quat rot  = glm::normalize(glm::quat_cast(glm::mat3(x, y, z)));
+        const glm::vec3 grip = rifleProp_ >= 0 ? host_->Props()[rifleProp_].def.grip : glm::vec3(0.0f);
+        const glm::vec3 shoulder = (*sk_)[m.upperArm[kRight]].bindGlobal.pos;
+        Xform           bind{shoulder + glm::vec3(0.03f, 0.12f, -0.11f) - rot * grip, rot};
         return World() * globals_[m.chest] * (chest.Inverse() * bind);
     }
     // On the right thigh, muzzle down.
@@ -897,10 +904,15 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     if (!tuning.handIK) return;
 
     // Wrist position that puts the palm centre on `palmTarget` (character space).
-    auto reach = [&](Side s, const glm::vec3& palmTarget, float weight, const glm::quat* handRot = nullptr) {
+    auto reach = [&](Side s, const glm::vec3& palmTarget, float weight, const glm::quat* handRot = nullptr, const glm::vec3* elbow = nullptr) {
         if (weight <= 0.005f) return;
         int       hand = m.hand[s];
         glm::vec3 pole = CurrentPole(globals_, m.upperArm[s], m.lowerArm[s], hand, -kUp);
+        // Told which way the elbow goes (a hand going over the shoulder: up and out), it goes there
+        // for the whole of the reach: the weight alone takes the arm to it and back. (Turned from
+        // the pose's own elbow to this one as the weight changed, the elbow went through the line
+        // from shoulder to hand on the way, and the arm span round in a tick.)
+        if (elbow) pole = *elbow;
         // Twice: the wrist offset depends on the hand's orientation, which the solve changes.
         for (int iter = 0; iter < 2; ++iter) {
             glm::vec3 wrist = palmTarget - (handRot ? NLerp(globals_[hand].rot, *handRot, weight) : globals_[hand].rot) * gripInHand_[s].pos;
@@ -938,7 +950,8 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         if (drawT_ >= 0.0f) {
             float t = Saturate(drawT_);
             // Draw: down to the holster in the first half, back up in the second. Holster: one way.
-            want          = drawOut_ ? (t < 0.5f ? SmoothStep01(t * 2.0f) : 1.0f - SmoothStep01((t - 0.5f) * 2.0f)) : SmoothStep01(t);
+            const float split = DrawSplit();
+            want          = drawOut_ ? (t < split ? SmoothStep01(t / split) : 1.0f - SmoothStep01((t - split) / (1.0f - split))) : SmoothStep01(t);
             drawHandKind_ = drawKind_;
             drawHandW_    = want;
         } else {
@@ -947,8 +960,22 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         }
         if (drawHandW_ > 0.005f && WeaponProp(drawHandKind_) >= 0) {
             const PropDef& def  = host_->Props()[WeaponProp(drawHandKind_)].def;
-            glm::vec3      grip = HolsterWorld(drawHandKind_ == WeaponKind::Rifle).Apply(def.grip);
-            reach(kRight, yawInv * (grip - W.pos), drawHandW_);
+            const bool     back = drawHandKind_ == WeaponKind::Rifle;
+            glm::vec3      grip = HolsterWorld(back).Apply(def.grip);
+            // To the back: over the shoulder, the elbow up, out to the side and a little forward.
+            // (Up, out and forward of the trunk as it leans, not of the upright: crouched, the trunk is bent over.)
+            const glm::quat lean    = glm::normalize(globals_[m.chest].rot * glm::conjugate((*sk_)[m.chest].bindGlobal.rot));
+            const glm::vec3 elbowUp = lean * glm::normalize(glm::vec3(-0.45f, 0.62f, 0.64f));
+            glm::vec3       to      = yawInv * (grip - W.pos);
+            if (back) {
+                // No nearer the shoulder than an arm folds without shutting (however the trunk is
+                // bent: crouched, the shoulder comes forward over the weapon's place).
+                const glm::vec3 sh  = globals_[m.upperArm[kRight]].pos;
+                const glm::vec3 d   = to - sh;
+                const float     len = glm::length(d), least = 0.275f;
+                if (len < least) to = sh + (len > 1e-4f ? d / len : kUp) * least;
+            }
+            reach(kRight, to, drawHandW_, nullptr, back ? &elbowUp : nullptr);
         }
     }
 
@@ -1025,7 +1052,10 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         int   k = static_cast<int>(equipped_);
         float w = equipped_ == WeaponKind::Rifle ? SmoothStep01(weaponAlpha_) : SmoothStep01(weaponAlpha_) * SmoothStep01(aimAlpha_) * (1.0f - CarriedLow());
         w *= 1.0f - reachWeight_;
-        if (drawT_ >= 0.0f) w *= drawOut_ ? Saturate((drawT_ - 0.6f) / 0.4f) : 1.0f - Saturate(drawT_ / 0.3f);
+        // (A rifle off the back is still swinging down at 0.6 of the draw: the other hand takes it
+        // once it has nearly arrived, and lets go of it at once when it is put away.)
+        const float joins = drawKind_ == WeaponKind::Rifle ? 0.84f : 0.6f, leaves = drawKind_ == WeaponKind::Rifle ? 0.16f : 0.3f;
+        if (drawT_ >= 0.0f) w *= drawOut_ ? SmoothStep01(Saturate((drawT_ - joins) / (1.0f - joins))) : 1.0f - Saturate(drawT_ / leaves);
         Xform     hand = globals_[m.hand[kRight]];
         glm::quat rot  = hand.rot * GunInHand();
         Xform     weapon{(hand * gripInHand_[kRight]).pos, rot};
@@ -1097,17 +1127,60 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
 // ------------------------------------------------------------------------------------------
 void Character::SolveFeet(float dt) {
     const auto&     m      = sk_->Map();
-    const Xform     W      = World();
-    const glm::quat yawInv = glm::conjugate(W.rot);
+    const glm::quat yawInv = glm::conjugate(YawQuat(yaw_));
     auto&           phys   = host_->Physics();
     const bool      onFeet = (state_ == BodyState::Locomotion || state_ == BodyState::Land || state_ == BodyState::JumpStart) && mover_.Grounded();
     footIKWeight_          = Approach(footIKWeight_, (onFeet && tuning.footIK) ? 1.0f : 0.0f, 7.0f, dt);
     const float speed      = glm::length(Flatten(mover_.Velocity()));
     const bool  standing   = speed < 0.2f && glm::length(Flatten(simVel_)) < 0.25f && state_ == BodyState::Locomotion;
 
+    // A step, taken by the capsule in one tick: the body as drawn stays where it was and comes up
+    // (or down) to the capsule over a moment. Only what is more than a slope gives in a tick (a
+    // ramp is followed as it is: held back on it, the body would sink into the ramp).
+    {
+        const float feetNow = mover_.Feet().y;
+        // (Walking, whether or not the capsule counts itself on the ground in the very tick it goes
+        // up a step: it is in that tick that it often does not.)
+        const bool walking = state_ == BodyState::Locomotion && !carWorldOn_;
+        if (walking && lastOnFeet_) {
+            // What the ground's own slope under the capsule accounts for is not a step: on a ramp
+            // the capsule rises by the ramp, and so does the body. All the rest is: a tile's edge
+            // ridden up over a few ticks as much as a kerb taken in one.
+            const glm::vec3 gn    = mover_.GroundNormal();
+            const float     ramp  = gn.y > 0.5f ? -glm::dot(Flatten(mover_.Velocity()), Flatten(gn)) / gn.y * dt : 0.0f;
+            const float     moved = feetNow - lastFeetY_;
+            const float     step  = std::abs(moved - ramp) > 0.0015f ? moved - ramp : 0.0f;
+            visualOffsetY_    = std::clamp(visualOffsetY_ - step, -0.4f, 0.4f);
+        }
+        if (!walking) visualOffsetY_ *= std::exp(-dt * 20.0f), visualOffsetVel_ = 0.0f;
+        SpringDamper(visualOffsetY_, visualOffsetVel_, 0.0f, 0.18f, dt);
+        lastFeetY_  = feetNow;
+        lastOnFeet_ = walking;
+    }
+    const Xform W = World();  // (with the body where it is drawn)
+
     glm::vec3 animAnkle[2], animToe[2], target[2];
     glm::quat animRot[2], targetRot[2];
     float     offset[2] = {0.0f, 0.0f};
+
+    // The ground is asked for under the whole sole, not under the ankle alone: with one ray there,
+    // a foot put down across the edge of a step had its toes inside the riser (or its heel in the
+    // step behind), and a foot swinging forwards went through a step before the ankle had come to
+    // it. How much higher than the plane under the ankle (its height `groundY` and its `normal`)
+    // the ground is `along` metres ahead of the ankle, the foot pointing along `heading`.
+    const float feetLevel = mover_.Feet().y;
+    const auto  rise      = [&](const glm::vec3& ankleWorld, const glm::vec3& heading, float along, float groundY, const glm::vec3& normal) {
+        const glm::vec3 p = ankleWorld + heading * along;
+        RayHit          hit;
+        if (!phys.Raycast({p.x, feetLevel + 0.55f, p.z}, {p.x, feetLevel - 0.75f, p.z}, hit, Layer::Static) || hit.normal.y <= 0.5f) return 0.0f;
+        // (On a slope the ground ahead is higher by the slope itself: that is the sole's tilt, not a step.)
+        const float plane = groundY - glm::dot(Flatten(normal), heading) / std::max(normal.y, 0.5f) * along;
+        const float up    = hit.point.y - plane;
+        return up > 0.015f && up < 0.5f ? up : 0.0f;
+    };
+    constexpr float kHeel = -0.07f, kTip = 0.07f;  // m behind the ankle the heel ends; m past the toe bone the toes do
+    glm::vec3       heading[2];
+    float           toeAlong[2];
 
     // --- Pass 1: ground under each foot ------------------------------------------------------
     for (int s = 0; s < 2; ++s) {
@@ -1125,6 +1198,29 @@ void Character::SolveFeet(float dt) {
             normal  = hit.normal;
         }
         FootState& f = foot_[s];
+        // ... and under the rest of the sole: the heel, the ball, the tip of the toes. Any of them
+        // over a step higher than the ankle's ground: the foot is on that step (the sole lies on
+        // the highest thing under it). A foot in the air also looks a stride's start ahead: it rises
+        // over a step before it reaches it, as a foot is lifted, not as one that kicks it.
+        {
+            const glm::vec3 fwdLocal = glm::conjugate((*sk_)[m.foot[s]].bindGlobal.rot) * kFwd;
+            heading[s]  = SafeNormalize(Flatten(glm::angleAxis(f.yawOffset, kUp) * (W.rot * (animRot[s] * fwdLocal))), Forward());
+            toeAlong[s] = m.toe[s] >= 0 ? glm::length(Flatten(animToe[s] - animAnkle[s])) : 0.12f;
+            float lift  = 0.0f;
+            for (float along : {kHeel, toeAlong[s], toeAlong[s] + kTip}) lift = std::max(lift, rise(world, heading[s], along, groundY, normal));
+            // (The way the foot itself goes, not the body: turning about, a foot swings round
+            // sideways while the body hardly moves.)
+            const glm::vec3 moved = Flatten(world - f.lastAnkle);
+            f.lastAnkle           = world;
+            if (onFeet && contact_[s] <= 0.5f && glm::length(moved) > 0.004f && glm::length(moved) < 0.5f) {
+                const glm::vec3 going = glm::normalize(moved);
+                // From whichever end of the foot leads (going backwards it is the heel), and from its middle.
+                for (float from : {kHeel, 0.5f * toeAlong[s], toeAlong[s] + kTip}) {
+                    for (float ahead : {0.08f, 0.16f, 0.24f}) lift = std::max(lift, rise(world + heading[s] * from, going, ahead, groundY, normal));
+                }
+            }
+            groundY += lift;
+        }
         // Ground samples jump at step edges; smooth them so the foot glides up instead of popping.
         if (footIKWeight_ <= 0.01f) {
             f.groundY = groundY;
@@ -1133,7 +1229,7 @@ void Character::SolveFeet(float dt) {
             f.groundY += (groundY - f.groundY) * Damp(24.0f, dt);
             f.normal = glm::normalize(glm::mix(f.normal, normal, Damp(14.0f, dt)));
         }
-        offset[s] = f.groundY - feetY;
+        offset[s] = f.groundY - (feetY + visualOffsetY_);  // (from where the body is drawn)
     }
 
     // --- Pass 2: where each foot should be -----------------------------------------------------
@@ -1160,6 +1256,25 @@ void Character::SolveFeet(float dt) {
             f.lockPos  = animWorld + f.offset;
             f.lockYaw  = animYaw + f.yawOffset;
             f.stepping = false;
+            // Put down across the edge of a step with only the toes' tip over it (or only the
+            // heel's end): nobody stands so. The foot comes down a few centimetres short of the
+            // step (or past it), whole on the one it is on.
+            {
+                const glm::vec3 h = DirFromYaw(f.lockYaw);
+                RayHit          hit;
+                glm::vec3       at = f.lockPos;
+                for (int i = 0; i < 6; ++i) {
+                    float           groundY = feetLevel;
+                    glm::vec3       normal  = kUp;
+                    if (phys.Raycast({at.x, feetLevel + 0.55f, at.z}, {at.x, feetLevel - 0.75f, at.z}, hit, Layer::Static) && hit.normal.y > 0.5f) groundY = hit.point.y, normal = hit.normal;
+                    const bool tip = rise(at, h, toeAlong[s] + kTip, groundY, normal) > 0.0f, ball = rise(at, h, toeAlong[s] - 0.02f, groundY, normal) > 0.0f;
+                    const bool heel = rise(at, h, kHeel, groundY, normal) > 0.0f;
+                    if (tip && !ball && !heel) at -= h * 0.03f;       // the toes' tip alone on the next step: short of it
+                    else if (heel && !tip && !ball) at += h * 0.03f;  // the heel's end alone on the step behind: past it
+                    else break;
+                }
+                f.lockPos = at;
+            }
         } else if (!wantLock) {
             f.locked   = false;
             f.released = false;  // the next contact may lock again
@@ -1285,11 +1400,11 @@ void Character::SolveFeet(float dt) {
     // Down quickly (a foot must reach), up slowly: on a slope the need comes and goes with every
     // stride, and following it both ways would make the hips bob.
     float pelvisTarget = -std::min(need, 0.5f);
-    SpringDamper(pelvisOffset_, pelvisVel_, pelvisTarget, pelvisTarget < pelvisOffset_ ? tuning.pelvisHalflife * 0.7f : 0.28f, dt);
+    SpringDamper(pelvisOffset_, pelvisVel_, pelvisTarget, pelvisTarget < pelvisOffset_ ? tuning.pelvisHalflife * 1.15f : 0.28f, dt);
     // The spring gives the feel; reach is a hard limit on top of it (still continuous, since
     // the need itself changes smoothly).
-    if (pelvisOffset_ > pelvisTarget + 0.012f) {
-        pelvisOffset_ = pelvisTarget + 0.012f;
+    if (pelvisOffset_ > pelvisTarget + 0.03f) {
+        pelvisOffset_ = pelvisTarget + 0.03f;
         pelvisVel_    = std::min(pelvisVel_, 0.0f);
     }
     pelvisOffset_         = std::min(pelvisOffset_, 0.0f);
@@ -1322,11 +1437,16 @@ void Character::UpdateAttachments(float dt) {
     const auto& m     = sk_->Map();
     const Xform W     = World();
     // A freshly grabbed prop travels the last few centimetres into the hand instead of jumping.
-    auto place = [&](int prop, const Xform& target) {
+    // It eases in the frame of where it is going (a hand, a holster: both move), along a path
+    // settled when the easing starts. (Eased between a fixed place and the moving one, a weapon
+    // that had to turn right over, hand to back, took now one way round and now the other as its
+    // goal moved: it jumped most of a metre in a tick.)
+    auto place = [&](int prop, const Xform& target, float seconds = 0.16f) {
         Prop& p = props[prop];
+        if (p.attachT <= 1e-6f) p.attachRel = target.Inverse() * p.attachFrom;
         p.attachT += dt;
-        float k = SmoothStep01(p.attachT / 0.16f);
-        phys.MoveKinematic(p.body, k >= 1.0f ? target : XformLerp(p.attachFrom, target, k));
+        float k = SmoothStep01(p.attachT / seconds);
+        phys.MoveKinematic(p.body, k >= 1.0f ? target : target * XformLerp(p.attachRel, Xform{}, k));
     };
 
     // The bag on the back: between the shoulder blades, hanging a little below them.
@@ -1334,14 +1454,14 @@ void Character::UpdateAttachments(float dt) {
 
     // Equipped weapon in the hand; the other one holstered on the body.
     auto holster = [&](int prop, bool rifle) {
-        if (prop >= 0) place(prop, HolsterWorld(rifle));
+        if (prop >= 0) place(prop, HolsterWorld(rifle), rifle ? 0.36f : 0.16f);  // (to the back it turns right over: given longer)
     };
     if (pistolProp_ >= 0) {
         if (equipped_ == WeaponKind::Pistol) place(pistolProp_, WeaponWorld());
         else holster(pistolProp_, false);
     }
     if (rifleProp_ >= 0) {
-        if (equipped_ == WeaponKind::Rifle) place(rifleProp_, WeaponWorld());
+        if (equipped_ == WeaponKind::Rifle) place(rifleProp_, WeaponWorld(), 0.32f);
         else holster(rifleProp_, true);
     }
     for (int s = 0; s < 2; ++s) {
@@ -1523,12 +1643,14 @@ void Character::UpdateMetrics(float dt) {
             const Prop& prop   = host_->Props()[w];
             Xform       weapon = phys.GetPose(prop.body);
             glm::vec3   palm   = HandGripWorld(kRight).pos;
-            if (prop.attachT > 0.2f) metrics_.gripError = glm::distance(weapon.Apply(prop.def.grip), palm);
+            // (Once it has eased into the hand: a rifle off the back is given longer, UpdateAttachments.)
+            const float eased = equipped_ == WeaponKind::Rifle ? 0.34f : 0.2f;
+            if (prop.attachT > eased) metrics_.gripError = glm::distance(weapon.Apply(prop.def.grip), palm);
             glm::vec3 muzzle = weapon.Apply(prop.def.weapon.muzzle), dir = weapon.rot * kAxisZ;
             RayHit    hit;
             float     len = glm::distance(palm, muzzle);
             if (len > 1e-3f && phys.Raycast(palm, muzzle, hit, Layer::Static)) metrics_.muzzleInWall = (1.0f - hit.fraction) * len;
-            bool steady = aimAlpha_ > 0.97f && weaponAlpha_ > 0.97f && wallBlock_ < 0.02f && drawT_ < 0.0f && prop.attachT > 0.3f;
+            bool steady = aimAlpha_ > 0.97f && weaponAlpha_ > 0.97f && wallBlock_ < 0.02f && drawT_ < 0.0f && prop.attachT > eased + 0.1f;
             if (steady) {
                 metrics_.weaponRollDeg = Degrees(std::asin(std::clamp(std::abs((weapon.rot * kAxisX).y), 0.0f, 1.0f)));
                 glm::vec3 to = lastAimPoint_ - muzzle;

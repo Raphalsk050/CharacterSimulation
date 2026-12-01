@@ -55,6 +55,15 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     // hides steps and landings.
     glm::vec3 goal = t.feet + kUp * height_;
     SpringDamper(pivot_, pivotVel_, goal, tuning.followHalflife, dt);
+    // A spring trails what it follows by a distance that grows with its speed, without end: behind
+    // a car at 200 km/h the camera was ten metres further back than at rest and still going. The
+    // trail stops at carMaxTrail: it eases up to it (the car pulls away a little as it gathers
+    // speed, which reads as speed) and no further.
+    if (t.vehicle) {
+        const glm::vec3 behind = pivot_ - goal;
+        const float     far_   = glm::length(behind);
+        if (far_ > 1e-4f) pivot_ = goal + behind * (tuning.carMaxTrail * std::tanh(far_ / tuning.carMaxTrail) / far_);
+    }
 
     glm::vec3 fwd   = Forward();
     glm::vec3 right = glm::normalize(glm::cross(fwd, kUp));
@@ -79,6 +88,13 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
         SpringDamper(currentDistance_, distanceVel_, allowed, 0.22f, dt);
     }
     position_ = side - fwd * currentDistance_;
+    // A car at speed: the camera trembles, by the square of the speed (nothing in town, a
+    // centimetre and a half at 200 km/h), up and down more than sideways.
+    if (t.vehicle) {
+        shakeTime_ += dt;
+        const float k = Saturate(std::abs(t.vehicleSpeed) / 55.0f), a = tuning.carShake * k * k, s = shakeTime_;
+        position_ += kUp * (a * (0.6f * std::sin(s * 47.0f) + 0.4f * std::sin(s * 71.3f + 1.3f))) + right * (a * 0.5f * (0.6f * std::sin(s * 39.1f + 0.7f) + 0.4f * std::sin(s * 63.7f)));
+    }
 }
 
 }  // namespace loco

@@ -70,6 +70,7 @@ void DebugUI::Draw(Simulation& sim, RenderWorld& render, GameState& state) {
         ImGui::Checkbox("Animation Set", &showAnimSet_);
         ImGui::Checkbox("Physics", &showPhysics_);
         ImGui::Checkbox("Camera / Render", &showCamera_);
+        ImGui::Checkbox("Light bake", &showBake_);
         ImGui::Checkbox("Performance", &showPerf_);
         ImGui::Separator();
         ImGui::SliderFloat("Time scale", &state.timeScale, 0.05f, 2.0f, "%.2f");
@@ -89,6 +90,7 @@ void DebugUI::Draw(Simulation& sim, RenderWorld& render, GameState& state) {
     if (showAnimSet_) AnimSetPanel(sim, state);
     if (showPhysics_) Physics(sim, state);
     if (showCamera_) CameraRender(sim, render, state);
+    if (showBake_) LightBake(sim, render);
     if (showPerf_) Performance(sim, render, state);
 }
 
@@ -112,6 +114,7 @@ void DebugUI::Character(Simulation& sim, GameState& state) {
         ImGui::SliderFloat("Jog", &t.jogSpeed, 1.5f, 4.5f, "%.2f m/s");
         ImGui::SliderFloat("Sprint", &t.sprintSpeed, 3.5f, 8.0f, "%.2f m/s");
         ImGui::SliderFloat("Crouch", &t.crouchSpeed, 0.5f, 2.0f, "%.2f m/s");
+        ImGui::SliderFloat("Crouch run", &t.crouchRunSpeed, 1.5f, 3.2f, "%.2f m/s");
         ImGui::SliderFloat("Aim walk", &t.aimSpeed, 0.8f, 2.5f, "%.2f m/s");
         ImGui::SliderFloat("Aim jog", &t.aimJogSpeed, 1.5f, 4.0f, "%.2f m/s");
         ImGui::SliderFloat("Carry", &t.carrySpeed, 0.8f, 2.5f, "%.2f m/s");
@@ -144,11 +147,15 @@ void DebugUI::Character(Simulation& sim, GameState& state) {
         ImGui::SliderFloat("Pelvis halflife", &t.pelvisHalflife, 0.02f, 0.3f, "%.3f s");
         ImGui::SliderFloat("Foot lock max dist", &t.footLockMaxDist, 0.05f, 0.5f, "%.2f m");
     }
+    ImGui::Checkbox("God mode (F3): nothing hurts the player", &t.god);
+    ImGui::Checkbox("Endless rounds (F4): a shot takes none from the magazine", &t.endlessAmmo);
     if (ImGui::Button("Copy tuning to NPCs")) {
         for (size_t i = 1; i < sim.Characters().size(); ++i) {
             const bool immortal               = sim.Characters()[i]->tuning.immortal;  // who they are, not a tuning
             sim.Characters()[i]->tuning          = t;
             sim.Characters()[i]->tuning.immortal = immortal;
+            sim.Characters()[i]->tuning.god      = false;  // (the player's alone)
+            sim.Characters()[i]->tuning.endlessAmmo = false;
         }
     }
     ImGui::End();
@@ -320,6 +327,46 @@ void DebugUI::AnimSetPanel(Simulation& sim, GameState& state) {
 }
 
 // ------------------------------------------------------------------------------------------
+// The light's bake, asked for by hand: how finely, a button, how it is going, what is kept.
+void DebugUI::LightBake(Simulation& sim, RenderWorld& render) {
+    ImGui::SetNextWindowPos(ImVec2(290.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Light bake", &showBake_)) {
+        ImGui::End();
+        return;
+    }
+    if (bakeQuality_ < 0) bakeQuality_ = render.settings.bakeQuality;
+    const char* names[4] = {"Draft", "Normal", "High", "Ultra"};
+    const char* what[4]  = {"half the probes' rays, 16 rays a texel, texels 1.5 times as wide: seconds, to see a change",
+                            "128 rays a probe, 48 rays a texel: the everyday one",
+                            "twice the probes' rays, 160 rays a texel: less grain",
+                            "four times the probes' rays, 512 rays a texel, texels three quarters as wide: the finest, the slowest"};
+    ImGui::Combo("Quality", &bakeQuality_, names, 4);
+    ImGui::TextWrapped("%s", what[bakeQuality_]);
+    ImGui::Separator();
+    const bool busy = render.BakeBusy();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("Bake the light now", ImVec2(200.0f, 0.0f))) render.StartBake(sim, bakeQuality_);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", "Works the light out again on another thread (the game goes on, slower), keeps it in its file\nand draws the level from it. The file is used again at every start, by every build, until the\nlevel or the sun changes.");
+    }
+    ImGui::SameLine();
+    if (busy) ImGui::Text("baking... %.0f s", render.BakeElapsed());
+    else if (render.BakeElapsed() > 0.0f) ImGui::Text("done in %.1f s", render.BakeElapsed());
+    ImGui::Separator();
+    const Lightmap& lm = render.BakedLightmap();
+    ImGui::Text("In use: %s", names[std::clamp(render.settings.bakeQuality, 0, 3)]);
+    ImGui::Text("File: %s", render.BakeFile().empty() ? "(none)" : render.BakeFile().c_str());
+    ImGui::Text("Lightmap: %d x %d, %d texels (%d unseen)", lm.width, lm.height, lm.texels, lm.unseen);
+    int probes = 0, open = 0;
+    for (const ProbeVolume& v : render.BakedProbes()) probes += static_cast<int>(v.Count()), open += v.open;
+    ImGui::Text("Probes: %d (%d in the open)", probes, open);
+    ImGui::TextDisabled("%s", "LOCO_BAKE_QUALITY=draft|normal|high|ultra at the start, or scripts\\bake.ps1 -Quality ultra.");
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
 void DebugUI::Physics(Simulation& sim, GameState& state) {
     (void)state;
     loco::Character& p = sim.Player();
@@ -333,10 +380,18 @@ void DebugUI::Physics(Simulation& sim, GameState& state) {
     ImGui::SameLine();
     if (ImGui::Button("Shove from the side")) p.ForceRagdoll(glm::cross(kUp, p.Forward()) * 140.0f);
     CharacterTuning& t = p.tuning;
+    // What each does, under the mouse.
+    const auto tip = [](const char* text) {
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+    };
     ImGui::SliderFloat("Knock-down impulse", &t.ragdollImpulse, 10.0f, 200.0f, "%.0f N s");
+    tip("How hard a hit must be to take the body off its animation.\nA bullet needs this much; a shove or a car, 42%% of it.\nLower: knocked over by less.");
     ImGui::SliderFloat("Flinch scale", &t.flinchScale, 0.0f, 3.0f);
-    ImGui::SliderFloat("Muscle strength", &t.muscleStrength, 0.0f, 1.0f);
+    tip("How far a hit that does NOT knock the body over pushes it:\nthe jerk of the chest and the hips, the twist. 0: no flinch at all.");
+    ImGui::SliderFloat("Muscle strength", &t.muscleStrength, 0.0f, 2.0f, "x %.2f");
+    tip("Every muscle's strongest pull once the body is off its animation\n(keeping its feet after a shove, falling, getting up).\n1: as tuned. 0.3: gives way and goes down. 0: limp, a rag doll.\nNo effect while walking normally: only after a hit. Try it: set 0.2, press K.");
     ImGui::SliderFloat("Get-up delay", &t.getUpDelay, 0.2f, 4.0f, "%.1f s");
+    tip("How long the body lies still on the ground before it starts to get up.");
     if (ImGui::Button("Apply to everyone")) {
         for (size_t i = 1; i < sim.Characters().size(); ++i) {
             auto& n          = sim.Characters()[i]->tuning;

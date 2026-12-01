@@ -161,7 +161,7 @@ void Vehicle::Drivetrain(float dt, float torque[4], float inertia[4]) {
         clutchLocked_ = false;
         return;
     }
-    float thr = throttle_;
+    float thr = throttle_ * (1.0f - aidCut_);
     if (spec_.tractionControl) {
         // Back off while a driven wheel spins.
         float worst = 0.0f;
@@ -301,7 +301,7 @@ void Vehicle::PreTick(float dt) {
         }
         // Spin the wheel as if it were off the ground: drive first, then the brakes, which can
         // stop it but never turn it backwards.
-        float brakeT = brake_ * ax.brakeTorque;
+        float brakeT = brake_ * ax.brakeTorque * (a == 1 ? aidRearBrake_ : 1.0f) + aidBrake_[i];
         if (spec_.abs && brake_ > 0.0f && ws.grounded && ws.slipRatio < -0.16f && std::abs(telemetry_.speed) > 3.0f) brakeT *= 0.25f;
         if (ax.handbrake) brakeT += handbrake * ax.brakeTorque * 1.3f;
         const bool braked = brakeT > 1.0f;  // a brake is on (rolling resistance alone never holds a car)
@@ -501,6 +501,56 @@ void Vehicle::Update(float dt) {
     {
         float speed  = glm::length(vel);
         float target = std::clamp(input_.steer, -1.0f, 1.0f) / (1.0f + (speed / spec_.steerFade) * (speed / spec_.steerFade));
+        // ---- The driver's helpers (VehicleSpec::stability) ----
+        const float aidWant = input_.handbrake > 0.3f || parked_ ? 0.0f : 1.0f;
+        aidOn_ += std::clamp(aidWant - aidOn_, -dt * 20.0f, dt * 2.0f);
+        const float aid   = spec_.stability * aidOn_ * Saturate((vz - 3.0f) / 4.0f);  // (going forwards, above walking pace)
+        const float lock  = std::max(spec_.axle[0].maxSteer, 1e-3f), base = spec_.Wheelbase();
+        const float yaw   = glm::dot(world_->AngularVelocity(body_), up);  // + : turning left
+        // How far sideways the rear axle goes, as an angle (+ : to the left). At the rear axle, not at
+        // the car's middle: in a tight turn the middle goes sideways by the turn itself, the rear
+        // wheels only when they slide.
+        const float rearZ = spec_.com.z - spec_.axle[1].z;
+        const float beta  = speed > 2.0f ? std::atan2(glm::dot(vel, left) - yaw * rearZ, std::max(std::abs(vz), 2.0f)) : 0.0f;
+        const float muG   = 0.5f * (spec_.axle[0].grip + spec_.axle[1].grip) * 9.81f;
+        for (float& b : aidBrake_) b = 0.0f;
+        aidCut_ = 0.0f, aidRearBrake_ = 1.0f;
+        if (aid > 0.0f) {
+            // 1. No more lock than the front tyres can use: the angle that turns the car as hard as
+            // its tyres hold at this speed, and the slip angle at which they hold most.
+            const float useful = std::atan(base * muG / std::max(speed * speed, 1.0f)) + spec_.axle[0].peakSlipAngle * 1.05f;
+            const float most   = glm::mix(1.0f, std::min(useful / lock, 1.0f), aid);
+            target             = std::clamp(target, -most, most);
+            // 2. Into the slide: the front wheels are turned the way the car is really going.
+            const float slide = std::copysign(std::max(std::abs(beta) - Radians(1.5f), 0.0f), beta);
+            target            = std::clamp(target + aid * 1.2f * slide / lock, -1.0f, 1.0f);
+            // 3. One wheel braked to turn the car back into line. What it should be turning at, by
+            // the wheel and the speed, and no more than its tyres could hold.
+            const float limit  = 0.9f * muG / std::max(speed, 3.0f);
+            const float should = std::clamp(speed * std::tan(steer_ * lock) / base, -limit, limit);
+            const float over   = std::copysign(std::max(std::abs(beta) - Radians(2.5f), 0.0f), beta);
+            // + : it needs turning to the right (it turns left more than it should, or its tail is out to the right).
+            const float need = std::clamp(1.4f * (yaw - should) - 5.0f * over, -1.0f, 1.0f);
+            // (With the pedal hard down the four wheels are at their limit already: a little turning
+            // is left alone there, or the helper's one wheel pulls the car aside.)
+            const float quiet = brake_ > 0.5f ? 0.10f : 0.02f;
+            // (What a driver's hands do without thinking: a car that turns a little with the wheel
+            // straight, braking hard, is held straight with the wheel.)
+            if (std::abs(input_.steer) < 0.05f) target = std::clamp(target - aid * 0.30f * yaw / lock, -0.2f, 0.2f);
+            if (std::abs(need) > quiet) {
+                const bool  right = need > 0.0f;
+                // Turning more than asked (or sliding): the front wheel on the outside of the turn.
+                // Less than asked: the rear wheel on the inside.
+                const bool  tooMuch = std::abs(yaw) > std::abs(should) || yaw * should < 0.0f || std::abs(over) > 0.0f;
+                const int   wheel   = tooMuch ? (right ? 1 : 0) : (right ? 3 : 2);
+                const float size    = Saturate((std::abs(need) - quiet) / 0.5f);
+                aidBrake_[wheel]    = aid * size * spec_.axle[tooMuch ? 0 : 1].brakeTorque * (tooMuch ? 0.75f : 0.45f);
+            }
+            // 4. And the throttle eased while it slides, and the rear brakes with it: braked hard in a
+            // corner, the rear wheels have little weight on them and none of their grip left to hold the tail.
+            aidRearBrake_ = 1.0f - aid * 0.85f * Saturate((std::abs(beta) - Radians(1.5f)) / Radians(4.0f));
+            aidCut_ = aid * 0.9f * Saturate((std::abs(beta) - Radians(3.5f)) / Radians(6.0f));
+        }
         bool  back   = std::abs(target) < std::abs(steer_) || target * steer_ < 0.0f;
         float rate   = (back ? spec_.steerReturn : spec_.steerSpeed) * dt;
         steer_ += std::clamp(target - steer_, -rate, rate);

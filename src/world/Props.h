@@ -23,7 +23,7 @@ enum class WeaponKind { None, Pistol, Rifle };
 
 // Which weapon it is (its model, its numbers). Each is held as one WeaponKind; all of a kind share
 // the grip and the trigger, so the hand fits every one of them alike.
-enum class WeaponModel { None, Pistol, HeavyPistol, MachinePistol, Smg, Rifle, Shotgun, Marksman, Count };
+enum class WeaponModel { None, Pistol, HeavyPistol, MachinePistol, Smg, Rifle, Shotgun, Marksman, GrenadeLauncher, Count };
 
 struct WeaponDef {
     WeaponKind  kind         = WeaponKind::None;
@@ -41,6 +41,14 @@ struct WeaponDef {
     float       pelletSpreadDeg = 0.0f; // how wide the pellets scatter about the aim
     int         reserve      = 60;      // spare rounds that come with the weapon
     float       reloadRate   = 1.0f;    // how fast its reload plays (1 = the clip's own pace)
+    // A launcher: over 0, each round is a grenade thrown at this speed (m/s) that flies in an arc and
+    // bursts where it lands, hurting and throwing what is within blastRadius (damage and impulse:
+    // at the middle of it, falling to nothing at the edge). Not armed for its first armDistance
+    // metres: nearer than that it bounces off and bursts when the fuse runs out.
+    float       launchSpeed  = 0.0f;
+    float       blastRadius  = 0.0f;
+    float       fuse         = 2.5f;    // s
+    float       armDistance  = 3.5f;    // m
     // Body-local points (origin = centre of the prop). +Z is the muzzle direction, +Y is up.
     glm::vec3 muzzle{0.0f, 0.05f, 0.10f};
     glm::vec3 foregrip{0.0f, 0.0f, 0.0f};  // support-hand position (rifles)
@@ -101,6 +109,7 @@ struct Prop {
     std::vector<int> ignoreMore;      // and the thrower's own hit volumes (an arm or the head is in the way of a throw)
     Xform     attachFrom;             // where it was when a hand closed on it
     float     attachT        = 1.0f;  // seconds since then (it eases into the hand, never pops)
+    Xform     attachRel;              // ... and where that was, seen from where it is going (worked out as the easing starts)
     int       ammo    = 0;            // rounds in the weapon
     int       reserve = 0;            // spare rounds carried with it
     int       sips    = 0;            // a drink: sips left

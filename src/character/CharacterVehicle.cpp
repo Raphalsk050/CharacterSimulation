@@ -13,9 +13,9 @@ namespace {
 
 // How long each step takes, seconds.
 constexpr float kOpenTime   = 0.75f;
-constexpr float kInTime     = 1.05f;
+constexpr float kInTime     = 1.55f;
 constexpr float kShutTime   = 0.60f;
-constexpr float kOutTime    = 0.95f;
+constexpr float kOutTime    = 1.30f;
 constexpr float kPullTime   = 0.80f;
 constexpr float kBailSpeed  = 3.0f;   // m/s above which getting out is jumping out
 
@@ -366,21 +366,27 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
             break;
         }
         case CarPhase::GetIn: {
-            float t = Saturate(carT_ / kInTime), e = Ease(t);
+            // Getting in, as a person does it (it was the body slid from the door to the seat, legs
+            // hanging): the leg nearer the car goes in first, onto the car's floor; the body turns,
+            // ducks under the roof and comes down and across onto the seat with the other foot still
+            // on the ground; then that leg is drawn in after it. The feet are placed further down
+            // ("Getting in and out: the feet"); here, the body's own path.
+            float t = Saturate(carT_ / kInTime);
             Pose& a = scratch2_;
             standing(a);
             if (sitIn) sitIn->Sample(t * sitIn->duration, a, *sk_);
             sitting(anim);
             Xform seat = seatRoot(anim);
-            // Sit-down clip into the seated pose over the second half.
-            BlendPose(anim, a, anim, Ease(Saturate((t - 0.45f) / 0.55f)));
-            // Step sideways into the car first, then back and down into the seat; a little lift
-            // over the sill in the middle.
+            BlendPose(anim, a, anim, Ease(Saturate((t - 0.28f) / 0.50f)));
+            if (carT_ <= dt * 1.5f) {
+                for (int f = 0; f < 2; ++f) stepFeet_[f] = carFrom_.Apply(globals_[static_cast<size_t>(hm.foot[f])].pos);
+            }
             glm::vec3 p;
-            p.x = Lerp(carFrom_.pos.x, seat.pos.x, Ease(Saturate(t / 0.8f)));
-            p.z = Lerp(carFrom_.pos.z, seat.pos.z, Ease(Saturate((t - 0.1f) / 0.9f)));
-            p.y = Lerp(carFrom_.pos.y, seat.pos.y, Ease(Saturate((t - 0.3f) / 0.7f))) + 0.07f * std::sin(t * kPi);
-            carRoot_ = {p, NLerp(carFrom_.rot, seat.rot, e)};
+            // A lean towards the car as the first leg goes in, then across; down once it is half in.
+            p.x = Lerp(carFrom_.pos.x, seat.pos.x, 0.18f * Ease(Saturate(t / 0.30f)) + 0.82f * Ease(Saturate((t - 0.26f) / 0.46f)));
+            p.z = Lerp(carFrom_.pos.z, seat.pos.z, Ease(Saturate((t - 0.05f) / 0.70f)));
+            p.y = Lerp(carFrom_.pos.y, seat.pos.y, Ease(Saturate((t - 0.24f) / 0.50f)));
+            carRoot_ = {p, NLerp(carFrom_.rot, seat.rot, Ease(Saturate(t / 0.62f)))};
             if (t >= 1.0f) {
                 car->occupant[carSeat_] = id_;
                 if (driver) {
@@ -463,6 +469,12 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
             BlendPose(anim, anim, up, Ease(Saturate((t - 0.7f) / 0.3f)));
             // Out the way we came in: up and out first, then onto the mark, facing away from the car.
             Xform     out{stand.pos, stand.rot * YawQuat(kPi)};
+            if (carT_ <= dt * 1.5f) {
+                for (int f = 0; f < 2; ++f) {
+                    stepFeet_[f]   = out.Apply(sk_->operator[](hm.foot[f]).bindGlobal.pos);
+                    stepFeet_[f].y = out.pos.y + sk_->AnkleHeight(f == 0 ? kLeft : kRight);
+                }
+            }
             glm::vec3 p;
             p.x = Lerp(carFrom_.pos.x, out.pos.x, Ease(Saturate((t - 0.15f) / 0.85f)));
             p.z = Lerp(carFrom_.pos.z, out.pos.z, Ease(Saturate(t / 0.9f)));
@@ -659,11 +671,53 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
     // ahead of the seat (on the pedals, for the driver), instead of through it.
     // They go there as the body settles into the seat and leave as it gets up, not all at once.
     {
-        bool down = carPhase_ == CarPhase::Seated || carPhase_ == CarPhase::ShutIn || carPhase_ == CarPhase::OpenOut ||
-                    (carPhase_ == CarPhase::GetIn && carT_ > kInTime * 0.55f) || (carPhase_ == CarPhase::GetOut && carT_ < kOutTime * 0.12f);
-        seatFeet_ += ((down ? 1.0f : 0.0f) - seatFeet_) * Damp(carPhase_ == CarPhase::GetOut ? 9.0f : 12.0f, dt);
+        bool down = carPhase_ == CarPhase::Seated || carPhase_ == CarPhase::ShutIn || carPhase_ == CarPhase::OpenOut;
+        seatFeet_ += ((down ? 1.0f : 0.0f) - seatFeet_) * Damp(12.0f, dt);
     }
-    if (seatFeet_ > 0.005f && carSeat_ >= 0) {
+    // Getting in and out: the feet. One at a time, each lifted over the sill in an arc, the other
+    // one where it stands (on the ground outside, or on the car's floor) meanwhile; and the trunk
+    // ducked under the roof while the body goes through the door.
+    const bool stepping = (carPhase_ == CarPhase::GetIn || carPhase_ == CarPhase::GetOut) && carSeat_ >= 0;
+    stepIn_             = carPhase_ == CarPhase::GetIn ? Saturate(carT_ / kInTime) : carPhase_ == CarPhase::GetOut ? 1.0f - Saturate(carT_ / kOutTime) : seatFeet_;
+    if (stepping) {
+        const float     u    = stepIn_;  // 0 outside .. 1 seated
+        const CarSeat&  seat = car->model->seats[static_cast<size_t>(carSeat_)];
+        const glm::vec3 hip  = seat.hip;
+        const float     floor = car->def.spec.groundClearance + 0.08f + sk_->AnkleHeight(kLeft);
+        const bool      given = glm::dot(seat.feet, seat.feet) > 0.0f;
+        // Under the roof: the trunk bends forward through the middle of it, the head stays up.
+        {
+            const float duck = 0.42f * std::sin(kPi * Ease(Saturate((u - 0.18f) / 0.66f)));
+            auto        bend = [&](const std::vector<int>& chain, float angle) {
+                const int n = static_cast<int>(chain.size());
+                for (int i = 0; i < n; ++i) {
+                    const int       b      = chain[static_cast<size_t>(i)];
+                    const glm::quat global = globals_[static_cast<size_t>(b)].rot;
+                    const glm::quat turn   = glm::angleAxis(angle / static_cast<float>(n), glm::vec3(1.0f, 0.0f, 0.0f));
+                    pose_.local[static_cast<size_t>(b)].rot = glm::normalize(pose_.local[static_cast<size_t>(b)].rot * (glm::conjugate(global) * turn * global));
+                    ComputeGlobals(*sk_, pose_, globals_);
+                }
+            };
+            if (duck > 0.004f && !hm.spineChain.empty()) {
+                bend(hm.spineChain, duck);
+                if (!hm.neckChain.empty()) bend(hm.neckChain, -duck * 0.6f);
+            }
+        }
+        // The leg nearer the car's middle goes in first and comes out last.
+        const int first = stand.pos.x > hip.x ? kRight : kLeft;
+        for (int f = 0; f < 2; ++f) {
+            glm::vec3 spot{hip.x + (f == kLeft ? 0.13f : -0.13f), floor, hip.z + (driver ? 0.62f : 0.55f)};
+            spot.y = std::min(spot.y, hip.y - 0.12f);
+            if (given) spot = {seat.feet.x + (f == kLeft ? 0.13f : -0.13f), seat.feet.y, seat.feet.z};
+            const float     s      = f == first ? Ease(Saturate((u - 0.04f) / 0.30f)) : Ease(Saturate((u - 0.66f) / 0.30f));
+            const glm::vec3 at     = glm::mix(stepFeet_[f], spot, s) + kUp * (0.20f * std::sin(kPi * s));
+            const glm::vec3 target = inv.Apply(car->vehicle.ToWorld(at));
+            glm::quat       flat   = glm::conjugate(carRoot_.rot) * glm::angleAxis(Radians(-18.0f), glm::vec3(1.0f, 0.0f, 0.0f)) * sk_->operator[](hm.foot[f]).bindGlobal.rot;
+            SolveTwoBone(*sk_, pose_, globals_, hm.thigh[f], hm.calf[f], hm.foot[f], target, glm::vec3(f == kLeft ? 0.25f : -0.25f, 1.0f, 0.4f), 1.0f, s > 0.97f ? &flat : nullptr);
+        }
+        seatFeet_ = u > 0.985f ? 1.0f : 0.0f;
+    }
+    if (!stepping && seatFeet_ > 0.005f && carSeat_ >= 0) {
         const CarSeat&  seat  = car->model->seats[static_cast<size_t>(carSeat_)];
         const glm::vec3 hip   = seat.hip;
         const float     floor = car->def.spec.groundClearance + 0.08f + sk_->AnkleHeight(kLeft);

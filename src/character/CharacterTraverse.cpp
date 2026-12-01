@@ -153,6 +153,16 @@ bool Character::ProbeAt(PhysicsWorld& pw, int self, const glm::vec3& feet, const
     // that is where the character goes over (it squares up to the face on the way).
     o.lateral          = Flatten(o.hit - feet) - in * o.dist;
     const glm::vec3 base = feet + o.lateral;  // in front of the face, at the feet's height
+    // The floor on the way to the face: the move is made from the feet's height, and a step up on
+    // the way (the lower tier of a stand of steps, a block in front of a wall) is one the run-up
+    // would run into. A person steps onto it first; from there the face is another move.
+    for (float d = 0.15f; d < o.dist - 0.08f; d += 0.1f) {
+        const glm::vec3 a = base + in * d;
+        if (pw.Raycast(a + kUp * 0.68f, a - kUp * 0.3f, hit, kTraverseMask, self) && hit.point.y - feet.y > 0.25f) {
+            o.why = "a step up on the way to it: onto that first";
+            return false;
+        }
+    }
     // How high it goes: the first height at which a ray along the normal gets past the face.
     float open = -1.0f;
     for (float y = 0.45f; y <= 3.31f; y += 0.1f) {
@@ -326,6 +336,20 @@ bool Character::TryTraverse(bool fromJump) {
             travStatus_.why = "waiting for the distance";
             return true;
         }
+        // Standing right against it: every clip begins further off than this (its spring at the
+        // wall needs the room). A step back, then it fits.
+        bool tooNear = false;
+        for (const TraverseMove& mv : travMoves_) {
+            if (mv.info.kind != kind || mv.gait != 0) continue;
+            if (o.dist - mv.info.FaceDistance(*mv.clip, std::max(0.0f, mv.info.align - 0.15f)) < -0.3f) tooNear = true;
+        }
+        if (tooNear && speed < 1.5f && (fromJump || travBack_)) {
+            if (fromJump) travWant_ = 1.5f;
+            travBack_       = true;
+            travSteerYaw_   = YawOf(-o.normal);
+            travStatus_.why = "a step back to make room";
+            return true;
+        }
         if (travWant_ > 0.0f) return false;
         return refuse("no clip fits the distance and speed");
     }
@@ -349,6 +373,7 @@ bool Character::TryTraverse(bool fromJump) {
     travLandDy_  = kind == TraverseKind::Hurdle ? o.behind : 0.0f;
     travPrevRoot_ = feet;
     travSteer_    = false;
+    travBack_     = false;
     travExit_     = bestExit;
 
     TraverseStatus& st = travStatus_;

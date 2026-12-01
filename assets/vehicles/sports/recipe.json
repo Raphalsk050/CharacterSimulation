@@ -11,6 +11,13 @@
   "hullHalfWidth": 1.09,
   "hullFloor": 0.0,
   "parts": [
+    { "box": [ 183, 44, 48, 202, 56, 84 ], "as": "headlight" },
+    { "box": [ 183, 44, -85, 202, 56, -49 ], "as": "headlight" },
+    { "box": [ -209, 64, 40, -201, 75, 86 ], "as": "taillight" },
+    { "box": [ -209, 64, -86, -201, 75, -42 ], "as": "taillight" },
+    { "box": [ -214, 62, -89, -200, 77, 87 ], "as": "trim" },
+    { "box": [ 151, 9, -95, 211, 33.5, 93 ], "as": "trim" },
+    { "box": [ 203, 23, -80, 219, 40, 78 ], "as": "trim" },
     { "part": "door_fl", "box": [ -43, 38, -116, 102, 112, -46 ], "open": 62, "mass": 28, "pivotAt": [ 0.93, 0.77, 1.07 ] },
     { "part": "door_fr", "box": [ -43, 38, 44.3, 102, 112, 114.3 ], "open": 62, "mass": 28, "pivotAt": [ -0.93, 0.77, 1.07 ] },
     { "part": "hood", "box": [ 128, 36, -50, 216, 73, 49 ], "open": 42, "mass": 20 },
@@ -30,6 +37,11 @@
     { "part": "wheel_rr", "bone": "Wheel_Rear_Right", "as": "rim" }
   ],
   "materials": [
+    { "match": "headlight", "color": [ 0.82, 0.84, 0.86 ], "metallic": 0.9, "roughness": 0.12 },
+    { "match": "taillight", "color": [ 0.3, 0.012, 0.012 ], "roughness": 0.2, "emissive": [ 0.05, 0.0, 0.0 ] },
+    { "match": "trim", "color": [ 0.028, 0.028, 0.03 ], "roughness": 0.55 },
+    { "match": "grille", "color": [ 0.05, 0.05, 0.055 ], "metallic": 0.6, "roughness": 0.36 },
+    { "match": "chrome", "color": [ 0.78, 0.78, 0.8 ], "metallic": 1.0, "roughness": 0.08 },
     { "match": "*_Body", "paint": true, "color": [ 0.55, 0.57, 0.6 ], "metallic": 0.5, "roughness": 0.34 },
     { "match": "*_Interior", "color": [ 0.1, 0.1, 0.11 ], "roughness": 0.85 },
     { "match": "*_Under", "color": [ 0.05, 0.05, 0.055 ], "roughness": 0.7 },

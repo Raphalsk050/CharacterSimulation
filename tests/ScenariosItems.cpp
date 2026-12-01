@@ -31,6 +31,14 @@ void DropKey(Simulation& sim) {
 void Stand(Simulation& sim, const glm::vec3& feet, const glm::vec3& at) {
     sim.TeleportPlayer(kFlat + feet, YawOf(Flatten(at - feet)));
     Run(sim, 0.5f, nullptr);
+    // Looking at it, as someone about to work it does: what the crosshair is on is what the key
+    // takes (a can on the counter beside a machine is as near the chest as its button). The
+    // camera is still settling behind the body: aimed again each step.
+    for (int i = 0; i < 20; ++i) {
+        const glm::vec3 d = kFlat + at - sim.Camera().Position();
+        sim.Camera().SetAngles(YawOf(d), std::atan2(d.y, glm::length(Flatten(d))));
+        sim.Step(PlayerControls{}, kDt);
+    }
 }
 int PropNamed(Simulation& sim, const char* name, int skip = 0) {
     for (size_t i = 0; i < sim.Props().size(); ++i) {

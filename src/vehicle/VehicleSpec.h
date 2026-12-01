@@ -129,7 +129,13 @@ struct VehicleSpec {
     float steerReturn     = 5.0f;    // faster back to centre than away from it
     float steerFade       = 26.0f;   // m/s at which the usable lock is down to half
     bool  abs             = true;
-    bool  tractionControl = false;
+    bool  tractionControl = true;
+    // The driver's helpers, 0 (none) to 1: what stands between a wheel and pedals that are all the
+    // way or not at all (keys) and a car that comes round. The lock asked of the front wheels is
+    // no more than their tyres can use at the speed; a slide is met with the wheel turned into it;
+    // a car turning more or less than it is steered is braked on one wheel back into line and its
+    // throttle eased. Off while the handbrake is on: that slide is asked for.
+    float stability = 1.0f;
 
     CrushSpec crush;
 

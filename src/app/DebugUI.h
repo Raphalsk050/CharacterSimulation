@@ -40,11 +40,13 @@ class DebugUI {
     void Animation(Simulation& sim);
     void AnimSetPanel(Simulation& sim, GameState& state);
     void Physics(Simulation& sim, GameState& state);
+    void LightBake(Simulation& sim, RenderWorld& render);
     void CameraRender(Simulation& sim, RenderWorld& render, GameState& state);
     void Performance(Simulation& sim, RenderWorld& render, const GameState& state);
     void PlotLine(const char* label, const Plot& plot, float scaleMax, const char* unit);
 
-    bool showCharacter_ = true, showAnimation_ = true, showAnimSet_ = false, showPhysics_ = false, showCamera_ = false, showPerf_ = true;
+    bool showCharacter_ = true, showAnimation_ = true, showAnimSet_ = false, showPhysics_ = false, showCamera_ = false, showPerf_ = true, showBake_ = false;
+    int  bakeQuality_ = -1;
     Plot slide_, accel_, aimError_, stretch_, speed_, frameMs_, simMs_, footError_, pelvis_, energy_;
     int  selectedSlot_ = -1, spawnType_ = 0;
     char fileBuffer_[260] = {};

@@ -90,12 +90,15 @@ struct Builder {
         b.glow      = glow;
         return b;
     }
-    // Solid and not drawn (glass, the one collider behind a row of bars); never climbed.
-    void Pane(const glm::vec3& lo, const glm::vec3& hi) {
+    // Solid and not drawn (the one collider behind a row of bars); never climbed.
+    LevelBox& Pane(const glm::vec3& lo, const glm::vec3& hi) {
         LevelBox& b = Span(lo, hi, glm::vec3(0.5f), Surface::Paint, true);
         b.visible   = false;
         b.climbable = false;
+        return b;
     }
+    // A pane of clear glass: solid, drawn as glass (what it mirrors over what is seen through it).
+    void Glass(const glm::vec3& lo, const glm::vec3& hi) { Pane(lo, hi).glass = true; }
     void Lamp(const glm::vec3& pos, const glm::vec3& color, float intensity, float range) { L.lights.push_back({pos, color, intensity, range}); }
     // A lamp that lights a cone: straight down unless told, `cone` degrees to either side.
     LevelLight& Spot(const glm::vec3& pos, const glm::vec3& color, float intensity, float range, float cone, const glm::vec3& dir = glm::vec3(0.0f, -1.0f, 0.0f)) {
@@ -203,12 +206,30 @@ void AddProvingGround(Level& L, float ox) {
             b.Box({ax + (bx - ax) * f, 1.0f, az + (bz - az) * f}, alongX ? glm::vec3(h, 1.0f, 0.4f) : glm::vec3(0.4f, 1.0f, h), kDark).climbable = false;
         }
     };
-    wall(x0, z0, x1, z0);
-    wall(x0, z1, x1, z1);
-    wall(x1, z0, x1, z1);
-    wall(x0, z0, x0, -8.0f);  // a gate towards the gym at z = +-8
-    wall(x0, 8.0f, x0, z1);
+    // The walls along z take the corners; those along x stop at their inner faces (two walls
+    // through each other at a corner would draw their tops one through the other).
+    wall(x0 + 0.4f, z0, x1 - 0.4f, z0);
+    wall(x0 + 0.4f, z1, x1 - 0.4f, z1);
+    wall(x1, z0 - 0.4f, x1, z1 + 0.4f);
+    wall(x0, z0 - 0.4f, x0, -8.0f);  // a gate towards the gym at z = +-8
+    wall(x0, 8.0f, x0, z1 + 0.4f);
 
+    // --- A bank of cloud to walk and drive into (the sample of the volumetric clouds) --------
+    {
+        LevelClouds c;
+        c.bank     = true;
+        // (From under the ground up: it lies on the ground as a mist does. With its base a metre
+        // up, the base showed from beside it as a line ruled across the cloud.)
+        c.min      = {ox + 128.0f, -3.0f, 146.0f};
+        c.max      = {ox + 198.0f, 40.0f, 216.0f};
+        c.coverage = 0.95f;
+        c.density  = 0.11f;
+        c.billow   = 95.0f;
+        c.wind     = {0.9f, 0.0f, 0.4f};
+        L.clouds.push_back(c);
+        b.Label({ox + 118.0f, 3.0f, 180.0f}, "CLOUD  walk or drive in");
+        b.Marker("clouds", {ox + 112.0f, 0.0f, 181.0f}, Radians(90.0f));
+    }
     // --- Car park, just through the gate ---------------------------------------------------
     {
         b.Label({ox + 10.0f, 3.0f, 0.0f}, "CAR PARK  F: get in / out");
@@ -382,9 +403,17 @@ void AddApartment(Level& L, const glm::vec3& O) {
         zone.probeMin     = O + glm::vec3(-0.5f, 0.0f, -4.0f);
         zone.probeMax     = O + glm::vec3(8.0f, H, 9.0f);
         zone.probeSpacing = {0.5f, 0.45f, 0.5f};
+        zone.lightTexel   = 0.1f;
         zone.haze         = 0.004f;
-        zone.skyLight     = 1.2f;
-        zone.exposure     = 1.1f;   // indoors the eye opens up: the view outside goes bright
+        zone.fogDensity   = 0.0025f;  // haze over the sea, thickest at the water
+        zone.fogFalloff   = 0.03f;
+        zone.fogBase      = 0.0f;
+        zone.dust         = 1.0f;
+        zone.exposure     = 1.0f;
+        // What its floors, worktops and screens mirror: the room itself, and the hall.
+        zone.reflections.push_back({O, O + glm::vec3(W, H, D), O + glm::vec3(3.4f, 1.55f, 3.6f)});
+        zone.reflections.push_back({O + glm::vec3(hx0, 0.0f, hz), O + glm::vec3(hx1, H, 0.0f), O + glm::vec3(0.5f * (hx0 + hx1), 1.5f, 0.5f * hz)});
+        zone.openings.push_back({O + glm::vec3(0.9f, 0.0f, D), O + glm::vec3(W, 2.29f, D + T)});  // the sea wall's glazing and open door
         L.zones.push_back(zone);
     }
     b.Label(P(6.3f, 2.25f, -2.9f), "EXIT  back to the test level");
@@ -405,10 +434,12 @@ void AddApartment(Level& L, const glm::vec3& O) {
     b.Span({O.x - 120.0f, -0.5f, O.z + 20.0f}, {O.x + 90.0f, 0.0f, O.z + 46.0f}, {0.80f, 0.72f, 0.55f}, Surface::Rubber);  // sand
     b.Span({O.x - 250.0f, -0.6f, O.z + 46.0f}, {O.x + 90.0f, -0.1f, O.z + 620.0f}, {0.04f, 0.20f, 0.30f}, Surface::Water);  // the sea
     // The flats beside, behind and above: solid (what a building is round one flat).
-    wall(P(-6.0f, -0.3f, -T), P(-T, H + 3.0f, D + T));                 // left of the room
-    wall(P(W + T, -0.3f, -9.0f), P(W + 6.0f, H + 3.0f, D + T));        // right of the room and of the hall
-    wall(P(-6.0f, -0.3f, -9.0f), P(hx0 - T, H + 3.0f, -T));            // behind the room, left of the hall
-    wall(P(hx0 - T, -0.3f, -9.0f), P(W + T, H + 3.0f, hz - T));        // behind the hall
+    // (Up to the one above and no further: two blocks one inside the other have faces in one
+    // plane, drawn one through the other.)
+    wall(P(-6.0f, -0.3f, -T), P(-T, H + 0.2f, D + T));                 // left of the room
+    wall(P(W + T, -0.3f, -9.0f), P(W + 6.0f, H + 0.2f, D + T));        // right of the room and of the hall
+    wall(P(-6.0f, -0.3f, -9.0f), P(hx0 - T, H + 0.2f, -T));            // behind the room, left of the hall
+    wall(P(hx0 - T, -0.3f, -9.0f), P(W + T, H + 0.2f, hz - T));        // behind the hall
     wall(P(-6.0f, H + 0.2f, -9.0f), P(W + 6.0f, H + 3.0f, D + T));     // above
 
     // --- Shell ---------------------------------------------------------------------------------
@@ -431,13 +462,13 @@ void AddApartment(Level& L, const glm::vec3& O) {
     trim(P(3.3f, 0.0f, D), P(W, 0.05f, D + T), kFrame, Surface::Metal);
     trim(P(3.36f, 0.05f, D + 0.10f), P(3.41f, 2.29f, D + 0.14f), kFrame, Surface::Metal);  // the door's leaf, slid behind the first pane
     trim(P(4.54f, 0.05f, D + 0.10f), P(4.59f, 2.29f, D + 0.14f), kFrame, Surface::Metal);
-    b.Pane(P(3.3f, 0.0f, D + 0.05f), P(W, 2.29f, D + 0.10f));
+    b.Glass(P(3.3f, 0.0f, D + 0.05f), P(W, 2.29f, D + 0.10f));
     trim(P(0.06f, 0.05f, D - 0.22f), P(0.72f, 2.32f, D - 0.04f), kCream, Surface::Fabric).bevel = 0.05f;  // the curtain, drawn back
     // Balcony: decking, a glass railing 1.1 m high on steel posts, a small table and two chairs.
     const float by = -0.02f, bz0 = D + T, bz1 = D + T + 1.5f;
     b.Span(P(-T, -0.3f, bz0), P(W + T, by, bz1), {0.42f, 0.33f, 0.25f}, Surface::Grain);
     auto railing = [&](const glm::vec3& lo, const glm::vec3& hi) {
-        b.Pane(lo, {hi.x, lo.y + 1.08f, hi.z});
+        b.Glass(lo, {hi.x, lo.y + 1.08f, hi.z});
         b.Span({lo.x, lo.y + 1.05f, lo.z}, {hi.x, lo.y + 1.10f, hi.z}, kSteel, Surface::Metal).climbable = false;
     };
     railing(P(-T, by, bz1 - 0.05f), P(W + T, by, bz1));
@@ -475,7 +506,7 @@ void AddApartment(Level& L, const glm::vec3& O) {
     wall(P(0.0f, 2.3f, 0.0f), P(0.62f, H, 1.35f));
     wall(P(0.0f, 2.3f, 1.35f), P(0.35f, H, 4.4f));
     // The run: cabinets with brass handles, a quartz top at 0.92 m, a hob, a coffee machine.
-    b.Span(P(0.0f, 0.0f, 1.35f), P(0.60f, 0.88f, 4.4f), kCabinet, Surface::Paint);
+    b.Span(P(0.0f, 0.10f, 1.35f), P(0.60f, 0.88f, 4.4f), kCabinet, Surface::Paint);  // (from the plinth up)
     b.Span(P(0.0f, 0.88f, 1.35f), P(0.62f, 0.92f, 4.4f), kQuartz, Surface::Slab).bevel = 0.004f;
     for (float z = 1.35f; z < 4.39f; z += 0.61f) {
         trim(P(0.60f, 0.10f, z - 0.003f), P(0.603f, 0.88f, z + 0.003f), kBlack);
@@ -539,7 +570,7 @@ void AddApartment(Level& L, const glm::vec3& O) {
     trim(P(hx1 - 0.03f, 1.00f, -2.35f), P(hx1, 2.00f, -1.25f), kBlack);               // a picture: fields of colour
     trim(P(hx1 - 0.035f, 1.05f, -2.30f), P(hx1 - 0.03f, 1.95f, -1.30f), kCream);
     trim(P(hx1 - 0.04f, 1.15f, -2.20f), P(hx1 - 0.035f, 1.60f, -1.70f), kNavy);
-    trim(P(hx1 - 0.04f, 1.45f, -1.85f), P(hx1 - 0.035f, 1.85f, -1.40f), kOchre);
+    trim(P(hx1 - 0.045f, 1.45f, -1.85f), P(hx1 - 0.04f, 1.85f, -1.40f), kOchre);  // (over the navy, not in its plane)
     {
         LevelBox& d = b.Box(P(6.3f, H - 0.004f, -1.8f), {0.045f, 0.004f, 0.045f}, glm::vec3(1.0f), Surface::Paint, kQuatIdentity, false);
         d.shape     = BoxShape::Cylinder;
@@ -579,7 +610,8 @@ void AddApartment(Level& L, const glm::vec3& O) {
         const float a = Radians(120.0f * static_cast<float>(i));
         b.Ball(table + glm::vec3(0.15f * std::cos(a), 1.80f + 0.07f * static_cast<float>(i), 0.15f * std::sin(a)), 0.095f, {1.0f, 0.95f, 0.85f}, {4.2f, 3.6f, 2.9f});
     }
-    b.Lamp(table + glm::vec3(0.0f, 1.62f, 0.0f), kWarm, 3.2f, 5.5f);
+    b.Spot(table + glm::vec3(0.0f, 1.66f, 0.0f), kWarm, 3.4f, 5.5f, 74.0f);  // down on the table (its shadow, and the chairs', on the floor)
+    b.Lamp(table + glm::vec3(0.0f, 2.05f, 0.0f), kWarm, 0.5f, 3.0f);         // and a little all round, up to the ceiling
     b.Span(P(W - 0.45f, 0.0f, 0.5f), P(W, 0.80f, 2.3f), kOak, Surface::Grain).bevel = 0.006f;   // the sideboard
     b.Span(P(W - 0.46f, 0.80f, 0.49f), P(W, 0.83f, 2.31f), kQuartz, Surface::Slab).bevel = 0.004f;
     for (float z : {1.1f, 1.7f}) trim(P(W - 0.453f, 0.04f, z - 0.003f), P(W - 0.45f, 0.78f, z + 0.003f), kBlack);
@@ -695,6 +727,309 @@ void AddApartment(Level& L, const glm::vec3& O) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The validation lab: scenes that show what the renderer does with light and materials, each
+// built so that what it should look like is known beforehand (as engines with a PBR renderer
+// keep). In a row along x, each with a marker to stand at and a view in scripts\scene.ps1:
+//   spheres    a stand of balls: roughness from 0 to 1 for a dielectric and for a metal, and a
+//              row of named materials (chrome, copper, brushed steel, car paint, velvet ...);
+//   cornell    the Cornell box: a closed white room, one wall red, one green, lit by nothing
+//              but a glowing panel in its ceiling (so by the bake alone);
+//   emissive   a dark room lit only by three tubes of colour and a screen;
+//   materials  a panel of every finish, a lamp raking across them;
+//   shadows    thin posts, an overhang and a ball in the sun.
+// And beside it, a zone of its own, the white furnace: balls of albedo 1 in a sky of one even
+// grey, with no sun. A renderer that keeps energy shows nothing there at all.
+// ---------------------------------------------------------------------------------------------
+void AddPbrLab(Level& L, const glm::vec3& O) {
+    Builder    b{L};
+    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
+    const glm::vec3 kWhite{0.75f, 0.75f, 0.75f}, kGrey{0.42f, 0.42f, 0.42f}, kDarkWall{0.30f, 0.30f, 0.31f};
+    {
+        LevelZone zone{"pbr_lab", O + glm::vec3(-12.0f, -5.0f, -20.0f), O + glm::vec3(70.0f, 30.0f, 20.0f)};
+        zone.bands        = false;
+        zone.openSky      = true;
+        zone.probeMin     = O + glm::vec3(9.5f, 0.0f, -2.5f);   // the two closed rooms
+        zone.probeMax     = O + glm::vec3(26.5f, 4.25f, 2.5f);
+        zone.probeSpacing = {0.25f, 0.25f, 0.25f};
+        zone.lightTexel   = 0.08f;
+        zone.reflections.push_back({O + glm::vec3(10.0f, 0.0f, -2.0f), O + glm::vec3(14.0f, 4.0f, 2.0f), O + glm::vec3(12.0f, 2.2f, -0.7f)});  // the Cornell box
+        zone.reflections.push_back({O + glm::vec3(20.0f, 0.0f, -2.0f), O + glm::vec3(26.0f, 3.0f, 2.0f), O + glm::vec3(23.0f, 1.7f, -0.9f)});  // the emissive room
+        L.zones.push_back(zone);
+    }
+    // The ground, in pieces round the two closed rooms: each room has a floor of its own, and two
+    // floors in one plane are drawn one through the other (the room's baked floor and, in specks,
+    // the ground lit as if it stood outside).
+    b.Span(P(-12.0f, -0.5f, -20.0f), P(70.0f, 0.0f, -2.3f), kGrey, Surface::Cast);
+    b.Span(P(-12.0f, -0.5f, 2.3f), P(70.0f, 0.0f, 20.0f), kGrey, Surface::Cast);
+    b.Span(P(-12.0f, -0.5f, -2.3f), P(9.7f, 0.0f, 2.3f), kGrey, Surface::Cast);
+    b.Span(P(14.3f, -0.5f, -2.3f), P(19.7f, 0.0f, 2.3f), kGrey, Surface::Cast);
+    b.Span(P(26.3f, -0.5f, -2.3f), P(70.0f, 0.0f, 2.3f), kGrey, Surface::Cast);
+
+    // --- Spheres -----------------------------------------------------------------------------
+    {
+        b.Marker("pbr_spheres", P(2.7f, 0.0f, -3.4f), 0.0f);
+        b.Label(P(2.7f, 2.2f, 0.6f), "PBR SPHERES  roughness 0 to 1: dielectric, metal; named materials");
+        // A stand of three steps, the back one highest.
+        for (int row = 0; row < 3; ++row) {
+            const float y = 0.45f + 0.35f * static_cast<float>(2 - row), z = 0.55f * static_cast<float>(1 - row);
+            b.Span(P(-0.1f, 0.0f, z - 0.275f), P(5.5f, y, z + 0.275f), kWhite, Surface::Plaster);
+        }
+        auto ball = [&](int row, int i) -> LevelBox& {
+            const float y = 0.45f + 0.35f * static_cast<float>(2 - row) + 0.2f, z = 0.55f * static_cast<float>(1 - row);
+            return b.Ball(P(0.3f + 0.6f * static_cast<float>(i), y, z), 0.2f, glm::vec3(0.5f));
+        };
+        for (int i = 0; i < 9; ++i) {
+            const float rough = 0.04f + 0.96f * static_cast<float>(i) / 8.0f;
+            LevelBox&   d     = ball(0, i);  // a dielectric, red
+            d.color     = {0.70f, 0.07f, 0.06f};
+            d.metallic  = 0.0f;
+            d.roughness = rough;
+            LevelBox& m = ball(1, i);        // a metal, gold
+            m.color     = {1.00f, 0.77f, 0.34f};
+            m.metallic  = 1.0f;
+            m.roughness = rough;
+        }
+        struct Named {
+            glm::vec3 color;
+            float     metallic, roughness, clearCoat, anisotropy;
+            glm::vec3 sheen;
+        };
+        const Named named[9] = {
+            {{0.95f, 0.95f, 0.95f}, 1.0f, 0.03f, 0.0f, 0.0f, {0, 0, 0}},        // chrome
+            {{0.95f, 0.64f, 0.54f}, 1.0f, 0.25f, 0.0f, 0.0f, {0, 0, 0}},        // copper
+            {{0.91f, 0.92f, 0.92f}, 1.0f, 0.38f, 0.0f, 0.0f, {0, 0, 0}},        // aluminium
+            {{0.56f, 0.57f, 0.58f}, 1.0f, 0.35f, 0.0f, 0.85f, {0, 0, 0}},       // brushed steel
+            {{0.85f, 0.85f, 0.83f}, 0.0f, 0.35f, 0.0f, 0.0f, {0, 0, 0}},        // white plastic
+            {{0.02f, 0.02f, 0.02f}, 0.0f, 0.90f, 0.0f, 0.0f, {0, 0, 0}},        // rubber
+            {{0.02f, 0.10f, 0.45f}, 0.6f, 0.45f, 1.0f, 0.0f, {0, 0, 0}},        // car paint: a flake base under a clear coat
+            {{0.86f, 0.85f, 0.80f}, 0.0f, 0.55f, 1.0f, 0.0f, {0, 0, 0}},        // glazed ceramic
+            {{0.30f, 0.03f, 0.08f}, 0.0f, 0.95f, 0.0f, 0.0f, {0.9f, 0.5f, 0.6f}},  // velvet
+        };
+        for (int i = 0; i < 9; ++i) {
+            LevelBox& s  = ball(2, i);
+            s.color      = named[i].color;
+            s.metallic   = named[i].metallic;
+            s.roughness  = named[i].roughness;
+            s.clearCoat  = named[i].clearCoat;
+            s.anisotropy = named[i].anisotropy;
+            s.sheen      = named[i].sheen;
+        }
+    }
+
+    // --- The Cornell box: 4 m a side, closed, lit by the panel in its ceiling alone -------------
+    {
+        const float x0 = 10.0f, x1 = 14.0f, z0 = -2.0f, z1 = 2.0f, h = 4.0f, t = 0.3f;
+        b.Marker("pbr_cornell", P(13.6f, 0.0f, -1.6f), 0.0f);
+        auto wall = [&](const glm::vec3& lo, const glm::vec3& hi, const glm::vec3& c) { b.Span(lo, hi, c, Surface::Plaster).climbable = false; };
+        wall(P(x0 - t, -0.3f, z0 - t), P(x1 + t, 0.0f, z1 + t), kWhite);                 // floor
+        wall(P(x0 - t, h, z0 - t), P(x1 + t, h + t, z1 + t), kWhite);                    // ceiling
+        wall(P(x0 - t, 0.0f, z1), P(x1 + t, h, z1 + t), kWhite);                         // back
+        wall(P(x0 - t, 0.0f, z0 - t), P(x1 + t, h, z0), kWhite);                         // front (behind the eye)
+        wall(P(x0 - t, 0.0f, z0), P(x0, h, z1), {0.63f, 0.065f, 0.05f});                 // left, red
+        wall(P(x1, 0.0f, z0), P(x1 + t, h, z1), {0.14f, 0.45f, 0.091f});                 // right, green
+        b.Glow(P(11.4f, h - 0.02f, -0.6f), P(12.6f, h, 0.6f), {1.0f, 0.95f, 0.85f}, {11.0f, 9.5f, 7.0f});  // the light
+        b.Box(P(11.1f, 1.2f, 0.7f), {0.6f, 1.2f, 0.6f}, kWhite, Surface::Plaster, glm::angleAxis(Radians(17.0f), kUp));    // the tall block
+        b.Box(P(13.0f, 0.6f, -0.3f), {0.6f, 0.6f, 0.6f}, kWhite, Surface::Plaster, glm::angleAxis(Radians(-17.0f), kUp));  // the short one
+        LevelBox& mirror = b.Ball(P(13.0f, 1.2f + 0.35f, -0.3f), 0.35f, {0.95f, 0.95f, 0.95f});                            // a chrome ball on it
+        mirror.metallic  = 1.0f;
+        mirror.roughness = 0.03f;
+    }
+
+    // --- The emissive room: dark walls, three tubes of colour, a screen; no lamp -----------------
+    {
+        const float x0 = 20.0f, x1 = 26.0f, z0 = -2.0f, z1 = 2.0f, h = 3.0f, t = 0.3f;
+        b.Marker("pbr_emissive", P(25.5f, 0.0f, -1.6f), 0.0f);
+        auto wall = [&](const glm::vec3& lo, const glm::vec3& hi) { b.Span(lo, hi, kDarkWall, Surface::Plaster).climbable = false; };
+        LevelBox& polished = b.Span(P(x0 - t, -0.3f, z0 - t), P(x1 + t, 0.0f, z1 + t), {0.50f, 0.50f, 0.50f}, Surface::Paint);  // a polished floor, plain: what is seen on it is the light
+        polished.roughness = 0.25f;
+        wall(P(x0 - t, h, z0 - t), P(x1 + t, h + t, z1 + t));
+        wall(P(x0 - t, 0.0f, z1), P(x1 + t, h, z1 + t));
+        wall(P(x0 - t, 0.0f, z0 - t), P(x1 + t, h, z0));
+        wall(P(x0 - t, 0.0f, z0), P(x0, h, z1));
+        wall(P(x1, 0.0f, z0), P(x1 + t, h, z1));
+        const glm::vec3 tube[3] = {{12.0f, 0.5f, 0.4f}, {0.5f, 11.0f, 0.8f}, {0.5f, 1.0f, 14.0f}};
+        for (int i = 0; i < 3; ++i) {
+            const float x = 21.5f + 1.5f * static_cast<float>(i);
+            b.Glow(P(x - 0.03f, 0.5f, z1 - 0.08f), P(x + 0.03f, 2.3f, z1 - 0.02f), glm::normalize(tube[i]), tube[i]);
+        }
+        b.Glow(P(x0 + 0.01f, 1.0f, -0.7f), P(x0 + 0.03f, 1.8f, 0.7f), {0.6f, 0.65f, 0.75f}, {1.6f, 1.75f, 2.0f});  // a screen on the left wall
+        b.Ball(P(23.0f, 0.5f, 0.3f), 0.5f, {0.85f, 0.85f, 0.85f}).roughness = 0.6f;                              // a white ball to take the colours
+        b.Span(P(24.2f, 0.0f, -0.6f), P(25.0f, 1.0f, 0.2f), {0.85f, 0.85f, 0.85f}, Surface::Plaster);
+    }
+
+    // --- A panel of every finish, a lamp raking across them ---------------------------------------
+    {
+        b.Marker("pbr_materials", P(36.5f, 0.0f, -3.6f), 0.0f);
+        b.Label(P(36.5f, 2.6f, 1.0f), "FINISHES  stone, slab, grain, fabric, plaster, asphalt, cast, metal, paint");
+        b.Span(P(31.6f, 0.0f, 1.0f), P(41.4f, 2.4f, 1.3f), kDarkWall, Surface::Plaster).climbable = false;
+        const Surface   finish[9] = {Surface::Stone, Surface::Slab, Surface::Grain, Surface::Fabric, Surface::Plaster, Surface::Asphalt, Surface::Cast, Surface::Metal, Surface::Paint};
+        const glm::vec3 tint[9]   = {{0.74f, 0.69f, 0.60f}, {0.88f, 0.88f, 0.86f}, {0.50f, 0.34f, 0.19f}, {0.50f, 0.48f, 0.45f}, {0.84f, 0.82f, 0.78f},
+                                     {0.20f, 0.20f, 0.21f}, {0.55f, 0.55f, 0.53f}, {0.72f, 0.72f, 0.75f}, {0.05f, 0.075f, 0.125f}};
+        for (int i = 0; i < 9; ++i) {
+            const float x = 32.0f + 1.05f * static_cast<float>(i);
+            b.Span(P(x, 0.9f, 0.92f), P(x + 0.9f, 1.8f, 1.0f), tint[i], finish[i], false).bevel = 0.01f;
+        }
+        b.Spot(P(31.4f, 1.35f, 0.55f), {1.0f, 0.96f, 0.9f}, 9.0f, 14.0f, 40.0f, glm::vec3(1.0f, 0.0f, 0.045f));
+    }
+
+    // --- Shadows: thin posts, an overhang, a ball -------------------------------------------------
+    {
+        b.Marker("pbr_shadows", P(50.0f, 0.0f, -4.5f), 0.0f);
+        // Marks on the ground in front (include/decals.glsl): two bullet holes, an oil stain, a skid.
+        {
+            LevelDecal hole;
+            hole.kind = 0, hole.radius = 0.045f, hole.color = {0.012f, 0.011f, 0.010f}, hole.strength = 1.0f, hole.roughness = 0.95f;
+            hole.pos = P(49.6f, 0.0f, -2.3f);
+            L.decals.push_back(hole);
+            hole.pos = P(49.8f, 0.0f, -2.15f);
+            L.decals.push_back(hole);
+            LevelDecal stain;
+            stain.pos = P(50.3f, 0.0f, -2.1f), stain.radius = 0.35f;
+            L.decals.push_back(stain);
+            LevelDecal skid;
+            skid.kind = 2, skid.pos = P(51.0f, 0.0f, -2.0f), skid.radius = 0.6f, skid.along = {0.25f, 0.0f, 1.0f}, skid.color = {0.010f, 0.010f, 0.011f}, skid.roughness = 0.75f;
+            L.decals.push_back(skid);
+        }
+        for (int i = 0; i < 5; ++i) {
+            const float w = 0.01f * static_cast<float>(1 << i);  // 1 cm to 16 cm thick
+            b.Span(P(46.5f + 0.9f * static_cast<float>(i) - w, 0.0f, -w), P(46.5f + 0.9f * static_cast<float>(i) + w, 2.0f, w), kWhite, Surface::Paint).climbable = false;
+        }
+        b.Span(P(51.5f, 0.0f, -0.1f), P(51.7f, 2.0f, 0.1f), kWhite, Surface::Paint).climbable = false;   // a post and
+        b.Span(P(51.5f, 2.0f, -1.5f), P(54.0f, 2.2f, 1.5f), kWhite, Surface::Paint).climbable = false;   // a slab held out from it
+        b.Ball(P(52.8f, 0.4f, 0.0f), 0.4f, {0.8f, 0.8f, 0.8f}).roughness = 0.5f;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bake's test rooms: closed rooms in plain paint, each built so that what its baked light
+// must look like is known beforehand (tests/ScenariosLight.cpp reads the same rooms by numbers,
+// scripts\scene.ps1 has a view of each, loco_tests light prints their light as a grid). In a row
+// along x, 7 m apart, each 4 x 3 x 4 m inside:
+//   noise      white, lit by one small bright panel in the ceiling, a pillar: the light must be
+//              even from texel to texel (the bounce is gathered with a few rays each);
+//   dark       no light at all, walls 5 cm thin, standing in the sun: it must be black inside;
+//   window     a hole in the wall the sun comes through, one wall orange: a patch of sun on the
+//              floor, its bounce on the ceiling, the orange wall's colour on what faces it;
+//   partition  cut in two by a wall 4 cm thin, a lamp on one side: the other side stays dark;
+//   lamps      a spot on a red wall: the bake holds the light the wall sends back, not the spot's;
+//   ladder     four glowing squares, each four times the one before: the light beside each
+//              rises by as much;
+//   mirror     a mirror for a floor, a strip of light, coloured things: what a reflection shows.
+// ---------------------------------------------------------------------------------------------
+void AddBakeLab(Level& L, const glm::vec3& O) {
+    Builder    b{L};
+    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
+    const glm::vec3 kWhite{0.75f, 0.75f, 0.75f}, kGround{0.40f, 0.40f, 0.40f};
+    const float     z0 = -2.0f, z1 = 2.0f, h = 3.0f, pitch = 7.0f;
+    LevelZone       zone{"bake_lab", O + glm::vec3(-6.0f, -5.0f, -12.0f), O + glm::vec3(52.0f, 20.0f, 12.0f)};
+    zone.bands        = false;
+    zone.openSky      = true;
+    zone.probeMin     = O + glm::vec3(-0.6f, 0.0f, -2.6f);
+    zone.probeMax     = O + glm::vec3(46.6f, 3.3f, 2.6f);
+    zone.probeSpacing = {0.3f, 0.3f, 0.3f};
+    zone.lightTexel   = 0.08f;
+    b.Span(P(-6.0f, -0.5f, -12.0f), P(52.0f, -0.25f, 12.0f), kGround, Surface::Cast);
+
+    // A closed room from x0 to x0 + 4, its walls `t` thick; `whole`: whether the wall at x1 (the
+    // one the sun falls on) is whole.
+    auto room = [&](int index, const char* name, float t, bool whole, const glm::vec3& left, Surface floor = Surface::Paint) {
+        const float x0 = pitch * static_cast<float>(index), x1 = x0 + 4.0f;
+        auto wall = [&](const glm::vec3& lo, const glm::vec3& hi, const glm::vec3& c, Surface s = Surface::Paint) -> LevelBox& {
+            LevelBox& w = b.Span(lo, hi, c, s);
+            w.climbable = false;
+            return w;
+        };
+        wall(P(x0 - t, -0.25f, z0 - t), P(x1 + t, 0.0f, z1 + t), kWhite, floor);
+        wall(P(x0 - t, h, z0 - t), P(x1 + t, h + t, z1 + t), kWhite);
+        wall(P(x0 - t, 0.0f, z1), P(x1 + t, h, z1 + t), kWhite);
+        wall(P(x0 - t, 0.0f, z0 - t), P(x1 + t, h, z0), kWhite);
+        wall(P(x0 - t, 0.0f, z0), P(x0, h, z1), left);
+        if (whole) wall(P(x1, 0.0f, z0), P(x1 + t, h, z1), kWhite);
+        b.Marker(name, P(x0 + 0.25f, 0.0f, -1.75f), 0.0f);
+        zone.reflections.push_back({P(x0, 0.0f, z0), P(x1, h, z1), P(x0 + 2.0f, 1.6f, -0.6f)});
+        return x0;
+    };
+
+    {   // noise
+        const float x0 = room(0, "bake_noise", 0.2f, true, kWhite);
+        b.Glow(P(x0 + 1.8f, h - 0.02f, -0.2f), P(x0 + 2.2f, h, 0.2f), {1.0f, 0.96f, 0.88f}, {40.0f, 38.0f, 34.0f});
+        b.Span(P(x0 + 2.9f, 0.0f, 0.6f), P(x0 + 3.3f, 2.2f, 1.0f), kWhite, Surface::Paint).climbable = false;
+    }
+    {   // dark
+        const float x0 = room(1, "bake_dark", 0.05f, true, kWhite);
+        b.Ball(P(x0 + 2.0f, 0.5f, 0.5f), 0.5f, {0.85f, 0.85f, 0.85f}).roughness = 0.6f;
+        b.Span(P(x0 + 0.8f, 0.0f, -0.5f), P(x0 + 1.4f, 1.2f, 0.1f), kWhite, Surface::Paint).climbable = false;
+    }
+    {   // window: the wall the sun falls on in four pieces round a hole 1.6 m wide, from 0.9 to 2.1 m up
+        const float t = 0.2f, x0 = room(2, "bake_window", t, false, {0.80f, 0.35f, 0.08f}), x1 = x0 + 4.0f;
+        auto piece = [&](const glm::vec3& lo, const glm::vec3& hi) { b.Span(lo, hi, kWhite, Surface::Paint).climbable = false; };
+        piece(P(x1, 0.0f, z0), P(x1 + t, h, -0.8f));
+        piece(P(x1, 0.0f, 0.8f), P(x1 + t, h, z1));
+        piece(P(x1, 0.0f, -0.8f), P(x1 + t, 0.9f, 0.8f));
+        piece(P(x1, 2.1f, -0.8f), P(x1 + t, h, 0.8f));
+        zone.openings.push_back({P(x1, 0.9f, -0.8f), P(x1 + t, 2.1f, 0.8f)});
+    }
+    {   // partition: the lamp on the low-x side; the marker (and the view) on the other
+        const float x0 = room(3, "bake_partition_lit", 0.2f, true, kWhite);
+        b.Span(P(x0 + 1.98f, 0.0f, z0), P(x0 + 2.02f, h, z1), kWhite, Surface::Paint).climbable = false;
+        b.Lamp(P(x0 + 1.0f, 2.4f, 0.0f), {1.0f, 0.93f, 0.82f}, 14.0f, 8.0f);
+        b.Ball(P(x0 + 1.0f, 2.5f, 0.0f), 0.06f, {1.0f, 0.95f, 0.85f}, {9.0f, 8.4f, 7.4f});
+        b.Marker("bake_partition", P(x0 + 2.25f, 0.0f, -1.75f), 0.0f);
+    }
+    {   // lamps: a spot on the red wall
+        const float x0 = room(4, "bake_lamps", 0.2f, true, {0.70f, 0.08f, 0.06f});
+        b.Spot(P(x0 + 2.2f, 2.8f, 0.0f), {1.0f, 0.96f, 0.9f}, 30.0f, 8.0f, 35.0f, glm::vec3(-1.0f, -0.55f, 0.0f));
+    }
+    {   // ladder: 1, 4, 16, 64
+        const float x0 = room(5, "bake_ladder", 0.2f, true, kWhite);
+        for (int i = 0; i < 4; ++i) {
+            const float x = x0 + 0.6f + 0.9f * static_cast<float>(i), glow = std::pow(4.0f, static_cast<float>(i));
+            b.Glow(P(x - 0.15f, 1.35f, z1 - 0.02f), P(x + 0.15f, 1.65f, z1), glm::vec3(1.0f), glm::vec3(glow));
+        }
+    }
+    {   // mirror
+        const float x0 = room(6, "bake_mirror", 0.2f, true, kWhite);
+        LevelBox&   floor = b.Span(P(x0, 0.0f, z0), P(x0 + 4.0f, 0.004f, z1), {0.92f, 0.92f, 0.92f}, Surface::Paint, false);
+        floor.metallic  = 1.0f;
+        floor.roughness = 0.06f;
+        b.Glow(P(x0 + 0.5f, 2.6f, z1 - 0.04f), P(x0 + 3.5f, 2.7f, z1), {1.0f, 0.95f, 0.85f}, {8.0f, 7.2f, 6.0f});
+        b.Span(P(x0 + 0.6f, 0.004f, 0.6f), P(x0 + 1.2f, 0.604f, 1.2f), {0.70f, 0.07f, 0.06f}, Surface::Paint).climbable = false;
+        LevelBox& blue = b.Ball(P(x0 + 2.0f, 0.404f, 0.9f), 0.4f, {0.05f, 0.15f, 0.65f});
+        blue.roughness = 0.2f;
+        LevelBox& chrome = b.Ball(P(x0 + 3.1f, 0.354f, 0.3f), 0.35f, {0.95f, 0.95f, 0.95f});
+        chrome.metallic  = 1.0f;
+        chrome.roughness = 0.04f;
+    }
+    L.zones.push_back(zone);
+}
+
+void AddPbrFurnace(Level& L, const glm::vec3& O) {
+    Builder    b{L};
+    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
+    LevelZone  zone{"pbr_furnace", O + glm::vec3(-12.0f, -8.0f, -12.0f), O + glm::vec3(12.0f, 20.0f, 12.0f)};
+    zone.bands   = false;
+    zone.openSky = true;
+    zone.sun     = 0.0f;
+    zone.skyZenith = zone.skyHorizon = zone.skyBelow = glm::vec3(0.5f);  // one even grey, above and below
+    zone.skyPhysical = false;
+    L.zones.push_back(zone);
+    // A slab to stand on, out of the picture; the balls hang in the open.
+    b.Span(P(-0.8f, -0.3f, -7.8f), P(0.8f, 0.0f, -6.2f), {0.5f, 0.5f, 0.5f}, Surface::Paint);
+    b.Marker("pbr_furnace", P(0.0f, 0.0f, -7.0f), 0.0f);
+    for (int i = 0; i < 3; ++i) {
+        const float rough = i == 0 ? 0.1f : i == 1 ? 0.5f : 1.0f;
+        LevelBox&   d     = b.Ball(P(-1.6f + 1.6f * static_cast<float>(i), 5.6f, 0.0f), 0.5f, glm::vec3(1.0f));  // dielectric, albedo 1
+        d.metallic  = 0.0f;
+        d.roughness = rough;
+        d.shade     = false;
+        LevelBox& m = b.Ball(P(-1.6f + 1.6f * static_cast<float>(i), 4.2f, 0.0f), 0.5f, glm::vec3(1.0f));        // metal, reflectance 1
+        m.metallic  = 1.0f;
+        m.roughness = rough;
+        m.shade     = false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // A container yard by night, seen through night vision. One comes in through a drain: a concrete
 // chamber (bars on one side, a lit cell behind them), then a pipe too low to stand in (1.5 m: a
 // crouched walk), out into a walled yard of shipping containers (single, stacked, one open to walk
@@ -715,7 +1050,11 @@ void AddNightYard(Level& L, const glm::vec3& O) {
         zone.probeMax     = O + glm::vec3(38.0f, 9.6f, 64.0f);
         zone.probeSpacing = {2.0f, 1.2f, 2.0f};
         zone.skyLight     = 0.02f;
-        zone.haze         = 0.03f;
+        zone.haze         = 0.012f;
+        zone.fogDensity   = 0.05f;   // a mist lying on the yard
+        zone.fogFalloff   = 0.6f;
+        zone.fogBase      = O.y;
+        zone.dust         = 0.6f;
         L.zones.push_back(zone);
     }
     b.Label(P(-0.9f, 2.45f, -2.5f), "EXIT  back to the test level");
@@ -725,13 +1064,17 @@ void AddNightYard(Level& L, const glm::vec3& O) {
     b.Marker("night_yard_out", P(0.0f, 0.0f, 14.5f), 0.0f);      // out of the pipe, facing the yard
     b.Marker("night_container", P(-4.0f, 0.0f, 18.6f), 0.0f);    // in front of the open container
     b.Marker("night_hangar", P(0.0f, 0.0f, 36.0f), 0.0f);        // before the hangar door
+    // Oil on the concrete where the lorries stand.
+    L.decals.push_back({P(1.6f, 0.0f, 19.0f), {0.0f, 1.0f, 0.0f}, 0.55f});
+    L.decals.push_back({P(-3.2f, 0.0f, 23.5f), {0.0f, 1.0f, 0.0f}, 0.38f});
+    L.decals.push_back({P(0.4f, 0.0f, 33.0f), {0.0f, 1.0f, 0.0f}, 0.7f});
 
     // --- Ground and the yard's walls (3 m, not to be climbed) ----------------------------------
     b.Span(P(-36.0f, -0.5f, -10.0f), P(36.0f, 0.0f, 62.0f), kAsphalt, Surface::Asphalt);
     auto wall = [&](const glm::vec3& lo, const glm::vec3& hi, const glm::vec3& col) { b.Span(lo, hi, col, Surface::Cast).climbable = false; };
     const glm::vec3 kYardWall{0.30f, 0.30f, 0.29f};
-    wall(P(-30.3f, 0.0f, 12.3f), P(-30.0f, 3.0f, 56.3f), kYardWall);
-    wall(P(30.0f, 0.0f, 12.3f), P(30.3f, 3.0f, 56.3f), kYardWall);
+    wall(P(-30.3f, 0.0f, 12.6f), P(-30.0f, 3.0f, 56.0f), kYardWall);  // (between the end walls, not through them)
+    wall(P(30.0f, 0.0f, 12.6f), P(30.3f, 3.0f, 56.0f), kYardWall);
     wall(P(-30.3f, 0.0f, 56.0f), P(30.3f, 3.0f, 56.3f), kYardWall);
     wall(P(-30.3f, 0.0f, 12.3f), P(-4.0f, 3.0f, 12.6f), kYardWall);
     wall(P(4.0f, 0.0f, 12.3f), P(30.3f, 3.0f, 12.6f), kYardWall);
@@ -767,7 +1110,7 @@ void AddNightYard(Level& L, const glm::vec3& O) {
     // --- The pipe: 1.7 m across inside, a flat bed of silt at the ground's height ---------------
     // Centre 0.65 m up: the bed leaves 1.5 m over it at the middle, so one only gets through crouched.
     b.Pipe(O.x, O.y + 0.65f, O.z + 0.3f, O.z + 12.3f, 0.85f, 0.15f, 18, kPipe);
-    b.Span(P(-0.55f, -0.2f, 0.3f), P(0.55f, 0.0f, 12.3f), {0.20f, 0.19f, 0.16f}, Surface::Concrete).climbable = false;
+    b.Span(P(-0.55f, -0.2f, 0.3f), P(0.55f, 0.006f, 12.3f), {0.20f, 0.19f, 0.16f}, Surface::Concrete).climbable = false;  // (a hair over the yard's ground, not in its plane)
     b.Span(P(-0.3f, 0.0f, 2.0f), P(0.25f, 0.004f, 9.0f), {0.04f, 0.05f, 0.06f}, Surface::Water, false);  // a trickle
     // The bank the pipe runs through, round it (not into it), and the headwall where it comes out.
     wall(P(-4.0f, 0.0f, 0.3f), P(-1.0f, 2.6f, 12.3f), {0.17f, 0.16f, 0.13f});
@@ -803,9 +1146,9 @@ void AddNightYard(Level& L, const glm::vec3& O) {
     {
         const glm::vec3 c = P(-4.0f, 0.0f, 23.5f);
         const glm::vec3 col{0.52f, 0.14f, 0.10f};
-        b.Span(c + glm::vec3(-1.22f, 0.0f, -3.03f), c + glm::vec3(1.22f, 0.12f, 3.03f), col * 0.6f, Surface::Wood);   // floor
-        b.Span(c + glm::vec3(-1.22f, 0.0f, -3.03f), c + glm::vec3(-1.17f, 2.59f, 3.03f), col, Surface::Paint);        // sides
-        b.Span(c + glm::vec3(1.17f, 0.0f, -3.03f), c + glm::vec3(1.22f, 2.59f, 3.03f), col, Surface::Paint);
+        b.Span(c + glm::vec3(-1.17f, 0.0f, -3.03f), c + glm::vec3(1.17f, 0.12f, 3.03f), col * 0.6f, Surface::Wood);   // floor, between the sides
+        b.Span(c + glm::vec3(-1.22f, 0.0f, -3.03f), c + glm::vec3(-1.17f, 2.54f, 3.03f), col, Surface::Paint);        // sides, up to the roof
+        b.Span(c + glm::vec3(1.17f, 0.0f, -3.03f), c + glm::vec3(1.22f, 2.54f, 3.03f), col, Surface::Paint);
         b.Span(c + glm::vec3(-1.22f, 2.54f, -3.03f), c + glm::vec3(1.22f, 2.59f, 3.03f), col, Surface::Paint);       // roof
         b.Span(c + glm::vec3(-1.22f, 0.0f, 3.03f), c + glm::vec3(1.22f, 2.59f, 3.08f), col, Surface::Paint);         // closed end
         for (float s : {-1.0f, 1.0f}) b.Span(c + glm::vec3(s * 1.22f - 0.03f, 0.0f, -3.03f - 1.2f), c + glm::vec3(s * 1.22f + 0.03f, 2.5f, -3.03f), col * 0.9f, Surface::Paint);  // doors, open
@@ -846,7 +1189,7 @@ void AddNightYard(Level& L, const glm::vec3& O) {
         b.Span(P(p.x - 0.08f, 0.0f, p.z - 0.08f), P(p.x + 0.08f, 7.0f, p.z + 0.08f), {0.25f, 0.25f, 0.26f}, Surface::Metal).climbable = false;
         b.Span(P(p.x - 0.05f, 6.9f, p.z - 0.05f), P(p.x + 0.9f, 7.0f, p.z + 0.05f), {0.25f, 0.25f, 0.26f}, Surface::Metal, false);
         b.Glow(P(p.x + 0.6f, 6.8f, p.z - 0.15f), P(p.x + 1.1f, 6.9f, p.z + 0.15f), {1.0f, 0.7f, 0.4f}, kSodium * 6.0f);
-        b.Spot(P(p.x + 0.85f, 6.6f, p.z), kSodium, 22.0f, 15.0f, 68.0f);  // a street lamp: a cone of light, and of mist
+        b.Spot(P(p.x + 0.85f, 6.6f, p.z), kSodium, 46.0f, 18.0f, 66.0f);  // a street lamp: a cone of light, and of mist
     }
 
     // --- Guards: two walk rounds, one stands at the hangar door --------------------------------
@@ -886,11 +1229,13 @@ Level BuildAnimationTestLevel() {
         float sign   = i % 2 ? 1.0f : -1.0f;
         if (i == 3) {
             // The east wall has a gate to the vehicle proving ground.
-            for (float side : {-1.0f, 1.0f}) b.Box({46.0f, 1.2f, side * 27.0f}, {0.4f, 1.2f, 19.0f}, kDark).climbable = false;
+            for (float side : {-1.0f, 1.0f}) b.Box({46.0f, 1.2f, side * 26.8f}, {0.4f, 1.2f, 18.8f}, kDark).climbable = false;
             continue;
         }
+        // The walls along x take the corners; those along z stop at their inner faces (two walls
+        // through each other at a corner would draw their tops one through the other).
         b.Box(alongX ? glm::vec3(0.0f, 1.2f, sign * 46.0f) : glm::vec3(sign * 46.0f, 1.2f, 0.0f),
-              alongX ? glm::vec3(46.0f, 1.2f, 0.4f) : glm::vec3(0.4f, 1.2f, 46.0f), kDark)
+              alongX ? glm::vec3(46.4f, 1.2f, 0.4f) : glm::vec3(0.4f, 1.2f, 45.6f), kDark)
             .climbable = false;
     }
     // Spawn pad.
@@ -1038,7 +1383,7 @@ Level BuildAnimationTestLevel() {
         const float x = -36.0f;
         b.Label({x, 3.0f, -30.0f}, "REACTIONS  shove / stagger / fall");
         b.Line({x, 0.0f, -30.0f}, 3.0f, 3.0f, kOrange * 0.6f);
-        b.Line({x, 0.0f, -30.0f}, 0.4f, 0.4f, kYellow);
+        b.Line({x, 0.004f, -30.0f}, 0.4f, 0.4f, kYellow);  // (over the pad, not in its plane)
         b.Marker("shove", {x, 0.0f, -30.0f}, 0.0f);
         // Towers along -X, stepped off towards +X onto open floor. Each top has a marker a step
         // from its edge, facing it.
@@ -1215,10 +1560,426 @@ Level BuildAnimationTestLevel() {
         b.Marker("night_yard_door", {2.5f, 0.0f, 4.9f}, kPi);
         b.Marker("pads", {0.0f, 0.0f, 3.6f}, 0.0f);
         AddApartment(L, {kApartmentX, kApartmentFloor, 0.0f});
+        AddPbrLab(L, {kPbrLabX, 0.0f, kPbrLabZ});
+        AddPbrFurnace(L, {kPbrLabX, 0.0f, kPbrLabZ + 60.0f});
+        AddBakeLab(L, {kBakeLabX, 0.0f, kBakeLabZ});
         AddNightYard(L, {kNightYardX, 0.0f, kNightYardZ});
     }
 
     AddProvingGround(L, kProvingGroundX);
+    return L;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The city: a level of its own (SimOptions::level = "city"), built to look like a place and not
+// like a test: four blocks between asphalt streets (flats in brick, shops with glass fronts, a
+// small park, a car park), a ring of taller buildings round them that closes the map, pavements
+// with kerbs, road markings, lamp posts, traffic lights, benches, parked cars, people walking.
+// Every finish here has maps of its own (Level::finished).
+// Streets run along x and z at -60, 0 and 60, 12 m wide. Markers: city_cross (the middle),
+// city_drive (a lap of the south-west block starts here), city_crash, city_shoot, city_park.
+// ---------------------------------------------------------------------------------------------
+Level BuildCityLevel() {
+    Level   L;
+    Builder b{L};
+    L.finished = true;
+    const glm::vec3 kAsphalt{0.105f, 0.105f, 0.11f}, kWalk{0.38f, 0.375f, 0.36f}, kKerb{0.46f, 0.455f, 0.44f}, kLine{0.62f, 0.62f, 0.59f}, kYellowLine{0.74f, 0.56f, 0.08f};
+    const glm::vec3 kTrim{0.52f, 0.50f, 0.47f}, kFrame{0.14f, 0.14f, 0.15f}, kSteel{0.10f, 0.11f, 0.12f};
+    const float     kRoad = 6.0f, kWalkW = 3.0f, kWalkH = 0.15f;
+    const float     kStreets[3] = {-60.0f, 0.0f, 60.0f};
+    {
+        LevelZone zone{"city", {-110.0f, -10.0f, -110.0f}, {110.0f, 90.0f, 110.0f}};
+        zone.bands      = false;
+        zone.openSky    = true;
+        zone.fogDensity = 0.0018f;
+        zone.fogFalloff = 0.04f;
+        L.zones.push_back(zone);
+        LevelClouds c;  // fair-weather cumulus, a kilometre up
+        c.min.y    = 950.0f;
+        c.max.y    = 2100.0f;
+        c.coverage = 0.46f;
+        L.clouds.push_back(c);
+    }
+    uint32_t seed = 977u;
+    auto     rnd  = [&]() {
+        seed = Hash(seed + 0x9e3779b9U);
+        return static_cast<float>(seed & 0xffffff) / 16777216.0f;
+    };
+
+    // ---- The ground: asphalt everywhere, the pavements laid on it ---------------------------
+    // (In pieces of 36 m at most: ray casts lose their precision on very large boxes, and wheels
+    // are rays; someone running along one box hundreds of metres long sank into it.)
+    auto pieces = [&](float x0, float z0, float x1, float z1, float y0, float y1, const glm::vec3& col, Surface surface) {
+        const int nx = std::max(1, static_cast<int>(std::ceil((x1 - x0) / 36.0f - 1e-3f))), nz = std::max(1, static_cast<int>(std::ceil((z1 - z0) / 36.0f - 1e-3f)));
+        for (int ix = 0; ix < nx; ++ix) {
+            for (int iz = 0; iz < nz; ++iz) {
+                const float ax = x0 + (x1 - x0) * static_cast<float>(ix) / static_cast<float>(nx), bx = x0 + (x1 - x0) * static_cast<float>(ix + 1) / static_cast<float>(nx);
+                const float az = z0 + (z1 - z0) * static_cast<float>(iz) / static_cast<float>(nz), bz = z0 + (z1 - z0) * static_cast<float>(iz + 1) / static_cast<float>(nz);
+                b.Span({ax, y0, az}, {bx, y1, bz}, col, surface);
+            }
+        }
+    };
+    pieces(-90.0f, -90.0f, 90.0f, 90.0f, -0.5f, 0.0f, kAsphalt, Surface::Asphalt);
+    auto pavement = [&](float x0, float z0, float x1, float z1) { pieces(x0, z0, x1, z1, -0.2f, kWalkH, kWalk, Surface::Floor); };
+    auto kerb = [&](float x0, float z0, float x1, float z1) {  // a strip of lighter stone along a pavement's edge
+        b.Span({x0, -0.2f, z0}, {x1, kWalkH + 0.004f, z1}, kKerb, Surface::Cast, false);
+    };
+    // ---- Road markings ------------------------------------------------------------------------
+    // (x, z) of a point `along` a street that runs along z at x = c (or along x at z = c), `across` from its middle.
+    auto place = [&](bool alongZ, float c, float along, float across) { return alongZ ? glm::vec3(c + across, 0.0f, along) : glm::vec3(along, 0.0f, c + across); };
+    auto mark  = [&](bool alongZ, float c, float along, float across, float halfAlong, float halfAcross, const glm::vec3& col) {
+        const glm::vec3 p = place(alongZ, c, along, across);
+        b.Line(p, alongZ ? halfAcross : halfAlong, alongZ ? halfAlong : halfAcross, col * (0.85f + 0.3f * rnd()));
+    };
+    for (int dir = 0; dir < 2; ++dir) {
+        const bool alongZ = dir == 0;
+        for (float c : kStreets) {
+            const float segs[2][2] = {{-60.0f + kRoad + 3.6f, -kRoad - 3.6f}, {kRoad + 3.6f, 60.0f - kRoad - 3.6f}};
+            for (const auto& s : segs) {
+                const float mid = 0.5f * (s[0] + s[1]), half = 0.5f * (s[1] - s[0]);
+                // The double line down the middle, the lines that edge the parking lanes (dashed).
+                mark(alongZ, c, mid, -0.12f, half, 0.06f, kYellowLine);
+                mark(alongZ, c, mid, 0.12f, half, 0.06f, kYellowLine);
+                for (float a = s[0] + 1.5f; a < s[1] - 1.0f; a += 6.0f) {
+                    mark(alongZ, c, a + 1.5f, -3.9f, 1.5f, 0.05f, kLine);
+                    mark(alongZ, c, a + 1.5f, 3.9f, 1.5f, 0.05f, kLine);
+                }
+                // At each end: the stop line across the lane that arrives, and the crossing's stripes.
+                for (int e = 0; e < 2; ++e) {
+                    const float end = s[e], out = e == 0 ? -1.0f : 1.0f;  // towards the junction
+                    mark(alongZ, c, end + out * 0.2f, (alongZ ? -out : out) * 0.5f * kRoad, 0.2f, 0.5f * kRoad - 0.3f, kLine);
+                    for (float x = -kRoad + 0.75f; x < kRoad - 0.3f; x += 1.1f) mark(alongZ, c, end + out * 2.1f, x, 1.2f, 0.28f, kLine);
+                }
+            }
+        }
+    }
+
+    // ---- What stands in the street ------------------------------------------------------------
+    auto lampPost = [&](const glm::vec3& at, const glm::vec3& toRoad) {
+        b.Round(at, 0.11f, 0.0f, 0.5f, kSteel, Surface::Metal, false);
+        b.Round(at, 0.065f, 0.5f, 6.4f, kSteel, Surface::Metal, false);
+        const glm::vec3 arm = at + glm::vec3(0.0f, 6.4f, 0.0f) + toRoad * 0.85f;
+        const bool      xn  = std::abs(toRoad.x) > 0.5f;
+        b.Box(arm, xn ? glm::vec3(0.9f, 0.04f, 0.04f) : glm::vec3(0.04f, 0.04f, 0.9f), kSteel, Surface::Metal, kQuatIdentity, false).shade = true;
+        b.Box(arm + toRoad * 0.75f - kUp * 0.02f, xn ? glm::vec3(0.32f, 0.06f, 0.13f) : glm::vec3(0.13f, 0.06f, 0.32f), kSteel * 1.6f, Surface::Metal, kQuatIdentity, false).shade = true;
+        b.Box(arm + toRoad * 0.75f - kUp * 0.085f, xn ? glm::vec3(0.26f, 0.008f, 0.09f) : glm::vec3(0.09f, 0.008f, 0.26f), {0.85f, 0.86f, 0.84f}, Surface::Paint, kQuatIdentity, false);
+    };
+    auto bench = [&](const glm::vec3& at, bool alongX, float facing) {  // facing: +1 or -1 along the other axis
+        const glm::vec3 a = alongX ? glm::vec3(1, 0, 0) : glm::vec3(0, 0, 1), o = (alongX ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0)) * facing;
+        auto            box = [&](const glm::vec3& c, float along, float h, float depth, const glm::vec3& col, Surface s, bool solid) -> LevelBox& {
+            return b.Box(c, alongX ? glm::vec3(along, h, depth) : glm::vec3(depth, h, along), col, s, kQuatIdentity, solid);
+        };
+        for (int i = 0; i < 3; ++i) box(at + kUp * 0.45f + o * (-0.15f + 0.15f * static_cast<float>(i)), 0.8f, 0.02f, 0.065f, {0.42f, 0.27f, 0.14f}, Surface::Wood, false).shade = true;
+        for (int i = 0; i < 2; ++i) box(at + kUp * (0.62f + 0.17f * static_cast<float>(i)) - o * 0.25f, 0.8f, 0.065f, 0.02f, {0.42f, 0.27f, 0.14f}, Surface::Wood, false).shade = true;
+        for (int s = -1; s <= 1; s += 2) {
+            box(at + a * (0.68f * static_cast<float>(s)) + kUp * 0.22f, 0.025f, 0.22f, 0.22f, kSteel, Surface::Metal, false).shade = true;
+            box(at + a * (0.68f * static_cast<float>(s)) + kUp * 0.65f - o * 0.25f, 0.025f, 0.22f, 0.025f, kSteel, Surface::Metal, false).shade = true;
+        }
+        LevelBox& solid = box(at + kUp * 0.24f, 0.8f, 0.24f, 0.24f, kSteel, Surface::Metal, true);
+        solid.visible   = false;
+    };
+    auto bin = [&](const glm::vec3& at) {
+        b.Round(at, 0.24f, 0.0f, 0.82f, {0.07f, 0.16f, 0.10f}, Surface::Metal);
+        b.Disc(at, 0.26f, 0.82f, 0.86f, kSteel, Surface::Metal);
+    };
+    auto hydrant = [&](const glm::vec3& at) {
+        b.Round(at, 0.10f, 0.0f, 0.55f, {0.55f, 0.07f, 0.05f}, Surface::Paint);
+        b.Disc(at, 0.13f, 0.55f, 0.60f, {0.55f, 0.07f, 0.05f}, Surface::Paint);
+        b.Ball(at + kUp * 0.62f, 0.09f, {0.55f, 0.07f, 0.05f});
+    };
+    auto bollard = [&](const glm::vec3& at) { b.Round(at, 0.075f, 0.0f, 0.85f, {0.50f, 0.49f, 0.47f}, Surface::Cast); };
+    auto planter = [&](const glm::vec3& lo, const glm::vec3& hi) {
+        b.Span(lo, hi, {0.52f, 0.50f, 0.47f}, Surface::Cast);
+        b.Span({lo.x + 0.08f, hi.y, lo.z + 0.08f}, {hi.x - 0.08f, hi.y + 0.45f, hi.z - 0.08f}, {0.045f, 0.08f, 0.035f}, Surface::Grass, false).shade = true;
+    };
+    auto trafficLight = [&](const glm::vec3& at, const glm::vec3& over, int lit) {  // `over`: the way its arm reaches over the road
+        b.Round(at, 0.09f, 0.0f, 5.4f, kSteel, Surface::Metal, false);
+        const bool xn = std::abs(over.x) > 0.5f;
+        b.Box(at + kUp * 5.3f + over * 2.0f, xn ? glm::vec3(2.0f, 0.05f, 0.05f) : glm::vec3(0.05f, 0.05f, 2.0f), kSteel, Surface::Metal, kQuatIdentity, false).shade = true;
+        const glm::vec3 head = at + kUp * 4.75f + over * 3.7f;
+        b.Box(head, xn ? glm::vec3(0.16f, 0.50f, 0.12f) : glm::vec3(0.12f, 0.50f, 0.16f), {0.03f, 0.03f, 0.03f}, Surface::Paint, kQuatIdentity, false).shade = true;
+        const glm::vec3 face = glm::cross(kUp, over);  // it shows its lamps to the street it stands on
+        const glm::vec3 cols[3] = {{0.9f, 0.05f, 0.03f}, {0.9f, 0.55f, 0.03f}, {0.05f, 0.8f, 0.25f}};
+        for (int i = 0; i < 3; ++i) {
+            for (float s = -1.0f; s <= 1.0f; s += 2.0f)
+                b.Ball(head + kUp * (0.32f - 0.32f * static_cast<float>(i)) + face * (0.125f * s), 0.085f, cols[i] * (i == lit ? 1.0f : 0.12f), i == lit ? cols[i] * 6.0f : glm::vec3(0.0f));
+        }
+    };
+
+    // ---- Buildings ----------------------------------------------------------------------------
+    // A box of a building with what shows a building: windows in frames with sills, a door, a
+    // band at each floor, a parapet, shop fronts under an awning. `faces`: bit 0 the side at x0,
+    // 1 at x1, 2 at z0, 3 at z1.
+    auto building = [&](float x0, float z0, float x1, float z1, Surface wall, const glm::vec3& col, int storeys, bool shop, int faces) {
+        const float base = kWalkH, ground = shop ? 4.0f : 3.3f, storey = 3.1f;
+        const float top  = base + ground + storey * static_cast<float>(storeys - 1) + 0.9f;
+        const bool  office = wall == Surface::Concrete || wall == Surface::Cast;
+        b.Span({x0, 0.0f, z0}, {x1, top, z1}, col, wall).climbable = false;
+        b.Span({x0 - 0.08f, top - 0.14f, z0 - 0.08f}, {x1 + 0.08f, top + 0.05f, z1 + 0.08f}, kTrim, Surface::Cast, false).shade = true;
+        b.Span({x0 + 0.3f, top - 0.9f, z0 + 0.3f}, {x1 - 0.3f, top + 0.07f, z1 - 0.3f}, {0.13f, 0.13f, 0.14f}, Surface::Asphalt, false);
+        for (int s = 0; s < storeys - 1 || s == 0; ++s) {
+            const float y = base + ground + storey * static_cast<float>(s) - 0.05f;
+            if (y > top - 1.0f) break;
+            b.Span({x0 - 0.04f, y - 0.09f, z0 - 0.04f}, {x1 + 0.04f, y + 0.09f, z1 + 0.04f}, kTrim, Surface::Cast, false);
+        }
+        b.Span({x0 - 0.03f, 0.0f, z0 - 0.03f}, {x1 + 0.03f, base + 0.45f, z1 + 0.03f}, col * 0.55f, Surface::Cast, false);  // the plinth
+        // On the roof: what roofs have.
+        for (int i = 0; i < 2; ++i) {
+            const float ux = glm::mix(x0 + 2.0f, x1 - 3.0f, rnd()), uz = glm::mix(z0 + 2.0f, z1 - 3.0f, rnd());
+            b.Span({ux, top, uz}, {ux + 1.4f, top + 0.95f, uz + 1.0f}, {0.62f, 0.63f, 0.64f}, Surface::Metal, false).shade = true;
+        }
+        const glm::vec3 awning = glm::vec3(0.12f + 0.5f * rnd(), 0.10f + 0.25f * rnd(), 0.08f + 0.3f * rnd());
+        for (int f = 0; f < 4; ++f) {
+            if (!(faces & (1 << f))) continue;
+            const bool      xn = f < 2;
+            const glm::vec3 o  = xn ? glm::vec3(f == 0 ? -1.0f : 1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 0.0f, f == 2 ? -1.0f : 1.0f);
+            const glm::vec3 t  = xn ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+            const glm::vec3 start = xn ? glm::vec3(f == 0 ? x0 : x1, 0.0f, z0) : glm::vec3(x0, 0.0f, f == 2 ? z0 : z1);
+            const float     W     = xn ? z1 - z0 : x1 - x0;
+            auto fbox = [&](const glm::vec3& c, float along, float h, float depth, const glm::vec3& colour, Surface s) -> LevelBox& {
+                return b.Box(c, xn ? glm::vec3(depth, h, along) : glm::vec3(along, h, depth), colour, s, kQuatIdentity, false);
+            };
+            auto window = [&](const glm::vec3& p, float w, float h, bool sill) {
+                // The pane: dark, smooth; what it shows is the sky and the street mirrored in it.
+                const float r = rnd();
+                LevelBox&   g = fbox(p + o * 0.02f, 0.5f * w, 0.5f * h, 0.02f, r > 0.82f ? glm::vec3(0.30f, 0.27f, 0.21f) : glm::vec3(0.035f, 0.045f, 0.055f) * (0.6f + 0.9f * r), Surface::Paint);
+                g.roughness   = r > 0.82f ? 0.35f : 0.04f;
+                g.metallic    = 0.0f;
+                fbox(p + kUp * (0.5f * h + 0.04f) + o * 0.04f, 0.5f * w + 0.08f, 0.04f, 0.04f, kFrame, Surface::Paint);
+                fbox(p + t * (0.5f * w + 0.04f) + o * 0.04f, 0.04f, 0.5f * h, 0.04f, kFrame, Surface::Paint);
+                fbox(p - t * (0.5f * w + 0.04f) + o * 0.04f, 0.04f, 0.5f * h, 0.04f, kFrame, Surface::Paint);
+                if (w > 1.0f) fbox(p + o * 0.03f, 0.02f, 0.5f * h, 0.03f, kFrame, Surface::Paint);
+                if (sill) fbox(p - kUp * (0.5f * h + 0.04f) + o * 0.07f, 0.5f * w + 0.14f, 0.04f, 0.07f, kTrim, Surface::Cast).shade = true;
+                else fbox(p - kUp * (0.5f * h + 0.04f) + o * 0.04f, 0.5f * w + 0.08f, 0.04f, 0.04f, kFrame, Surface::Paint);
+            };
+            const int   bays    = std::max(1, static_cast<int>((W - 1.2f) / (office ? 3.4f : 2.7f)));
+            const float bw      = (W - 1.2f) / static_cast<float>(bays);
+            const int   doorBay = static_cast<int>(rnd() * static_cast<float>(bays)) % bays;
+            for (int s = 0; s < storeys; ++s) {
+                for (int i = 0; i < bays; ++i) {
+                    const glm::vec3 p = start + t * (0.6f + (static_cast<float>(i) + 0.5f) * bw);
+                    if (s == 0) {
+                        if (i == doorBay) {
+                            fbox(p + kUp * (base + 1.1f) + o * 0.03f, 0.55f, 1.1f, 0.03f, shop ? glm::vec3(0.05f, 0.06f, 0.07f) : glm::vec3(0.22f, 0.12f, 0.07f), shop ? Surface::Metal : Surface::Wood);
+                            fbox(p + kUp * (base + 2.26f) + o * 0.05f, 0.67f, 0.06f, 0.05f, kFrame, Surface::Paint);
+                            fbox(p + t * 0.61f + kUp * (base + 1.1f) + o * 0.05f, 0.06f, 1.1f, 0.05f, kFrame, Surface::Paint);
+                            fbox(p - t * 0.61f + kUp * (base + 1.1f) + o * 0.05f, 0.06f, 1.1f, 0.05f, kFrame, Surface::Paint);
+                            fbox(p + kUp * (base + 0.04f) + o * 0.25f, 0.75f, 0.04f, 0.25f, kTrim, Surface::Cast);  // the step
+                        } else if (shop) {
+                            window(p + kUp * (base + 0.55f + 1.3f), bw - 0.5f, 2.6f, false);
+                        } else {
+                            window(p + kUp * (base + 1.85f), 1.2f, 1.4f, true);
+                        }
+                    } else {
+                        const float y = base + ground + storey * static_cast<float>(s - 1);
+                        if (office) window(p + kUp * (y + 1.65f), bw - 0.7f, 1.9f, false);
+                        else window(p + kUp * (y + 1.65f), 1.25f, 1.5f, true);
+                    }
+                }
+            }
+            if (shop) {
+                // The awning over the shop fronts, and the board above it.
+                LevelBox& a = b.Box(start + t * (0.5f * W) + kUp * (base + 3.3f) + o * 0.75f, xn ? glm::vec3(0.78f, 0.025f, 0.5f * W - 0.5f) : glm::vec3(0.5f * W - 0.5f, 0.025f, 0.78f), awning,
+                                    Surface::Fabric, glm::angleAxis(-Radians(16.0f), glm::cross(o, kUp)), false);
+                a.shade     = true;
+                fbox(start + t * (0.5f * W) + kUp * (base + 3.75f) + o * 0.05f, 0.5f * W - 0.5f, 0.22f, 0.05f, awning * 0.45f, Surface::Paint);
+            }
+        }
+    };
+    const glm::vec3 kBrickRed{0.36f, 0.14f, 0.10f}, kBrickBrown{0.33f, 0.21f, 0.14f}, kBrickDark{0.24f, 0.12f, 0.10f}, kBrickBuff{0.52f, 0.40f, 0.26f};
+    const glm::vec3 kCream{0.52f, 0.47f, 0.37f}, kPlasterGrey{0.44f, 0.45f, 0.44f}, kPlasterBlue{0.30f, 0.37f, 0.42f}, kOffice{0.36f, 0.36f, 0.35f};
+
+    // ---- The four blocks ----------------------------------------------------------------------
+    const float in0 = kRoad, in1 = 60.0f - kRoad;  // a block: from 6 to 54 on each axis, mirrored by its signs
+    auto X = [&](float sx, float a, float c) { return sx > 0.0f ? glm::vec2(a, c) : glm::vec2(-c, -a); };  // an interval, mirrored
+    for (float sx = -1.0f; sx <= 1.0f; sx += 2.0f) {
+        for (float sz = -1.0f; sz <= 1.0f; sz += 2.0f) {
+            const glm::vec2 bx = X(sx, in0, in1), bz = X(sz, in0, in1);
+            const bool      lot = sx > 0.0f && sz < 0.0f;
+            if (!lot) {
+                pavement(bx.x, bz.x, bx.y, bz.y);
+            } else {  // the car park: a pavement round it only, the asphalt inside
+                pavement(bx.x, bz.x, bx.y, bz.x + kWalkW), pavement(bx.x, bz.y - kWalkW, bx.y, bz.y);
+                pavement(bx.x, bz.x + kWalkW, bx.x + kWalkW, bz.y - kWalkW), pavement(bx.y - kWalkW, bz.x + kWalkW, bx.y, bz.y - kWalkW);
+            }
+            kerb(bx.x, bz.x, bx.y, bz.x + 0.16f), kerb(bx.x, bz.y - 0.16f, bx.y, bz.y), kerb(bx.x, bz.x, bx.x + 0.16f, bz.y), kerb(bx.y - 0.16f, bz.x, bx.y, bz.y);
+            // Lamp posts along the kerbs, a bin and a hydrant by them, bollards at the corners.
+            for (int side = 0; side < 4; ++side) {
+                const bool      alongX = side < 2;
+                const float     edge   = alongX ? (side == 0 ? bz.x : bz.y) : (side == 2 ? bx.x : bx.y);
+                const float     inward = (side % 2 == 0) ? 1.0f : -1.0f;
+                const glm::vec3 toRoad = alongX ? glm::vec3(0.0f, 0.0f, -inward) : glm::vec3(-inward, 0.0f, 0.0f);
+                for (float a = 12.0f; a < 54.0f - 6.0f; a += 18.0f) {
+                    const float     along = (alongX ? sx : sz) * a;
+                    const glm::vec3 at    = alongX ? glm::vec3(along, kWalkH, edge + inward * 0.55f) : glm::vec3(edge + inward * 0.55f, kWalkH, along);
+                    lampPost(at, toRoad);
+                    const glm::vec3 step = alongX ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
+                    if (rnd() < 0.6f) bin(at + step * 1.6f);
+                    if (rnd() < 0.3f) hydrant(at - step * 2.2f);
+                }
+            }
+            for (float cx : {bx.x, bx.y}) {
+                for (float cz : {bz.x, bz.y}) {
+                    const float ix = cx == bx.x ? 0.6f : -0.6f, iz = cz == bz.x ? 0.6f : -0.6f;
+                    bollard({cx + ix, kWalkH, cz + iz});
+                }
+            }
+        }
+    }
+    const float b0 = in0 + kWalkW, b1 = in1 - kWalkW;  // where a block's buildings stand: 9 to 51
+    // North-west: flats in brick, an alley between them.
+    building(-b1, b0, -b1 + 20.0f, b0 + 20.0f, Surface::Brick, kBrickRed, 5, false, 15);
+    building(-b0 - 20.0f, b0, -b0, b0 + 20.0f, Surface::Brick, kBrickBrown, 4, true, 15);
+    building(-b1, b1 - 19.0f, -b1 + 20.0f, b1, Surface::Brick, kBrickBuff, 6, false, 15);
+    building(-b0 - 20.0f, b1 - 19.0f, -b0, b1, Surface::Plaster, kCream, 4, false, 15);
+    // North-east: shops along the street, offices behind.
+    building(b0, b0, b1, b0 + 16.0f, Surface::Plaster, kPlasterGrey, 2, true, 15);
+    building(b0, b0 + 20.0f, b0 + 18.0f, b1, Surface::Brick, kBrickDark, 3, true, 15);
+    building(b0 + 22.0f, b0 + 20.0f, b1, b1, Surface::Concrete, kOffice, 7, false, 15);
+    // South-east: the car park and the shop at its far corner.
+    building(b1 - 14.0f, -b1, b1, -b1 + 12.0f, Surface::Plaster, kPlasterBlue, 1, true, 15);
+    for (int row = 0; row < 2; ++row) {
+        const float z = -b0 - 6.0f - 13.0f * static_cast<float>(row);
+        for (int i = 0; i <= 9; ++i) b.Line({b0 + 3.0f + 2.7f * static_cast<float>(i), 0.0f, z - 2.4f}, 0.05f, 2.4f, kLine);
+        b.Line({b0 + 3.0f + 2.7f * 4.5f, 0.0f, z}, 2.7f * 4.5f, 0.05f, kLine);
+    }
+    L.decals.push_back({{b0 + 9.5f, 0.0f, -b0 - 8.5f}, {0.0f, 1.0f, 0.0f}, 0.5f});
+    L.decals.push_back({{b0 + 20.5f, 0.0f, -b0 - 21.0f}, {0.0f, 1.0f, 0.0f}, 0.4f});
+    L.decals.push_back({{b0 + 15.0f, 0.0f, -b0 - 9.0f}, {0.0f, 1.0f, 0.0f}, 0.3f});
+    // South-west: the park. A lawn, two paths that cross at a fountain, hedges, benches.
+    {
+        const float     p0 = -b1, p1 = -b0;
+        const glm::vec3 kGrassCol{0.07f, 0.105f, 0.04f}, kPath{0.42f, 0.39f, 0.33f}, kHedge{0.04f, 0.07f, 0.03f};
+        pieces(p0, p0, p1, p1, kWalkH - 0.05f, kWalkH + 0.03f, kGrassCol, Surface::Grass);
+        b.Span({-31.5f, kWalkH, p0}, {-28.5f, kWalkH + 0.045f, p1}, kPath, Surface::Floor, false);
+        b.Span({p0, kWalkH, -31.5f}, {p1, kWalkH + 0.045f, -28.5f}, kPath, Surface::Floor, false);
+        const glm::vec3 mid{-30.0f, kWalkH, -30.0f};
+        b.Disc(mid, 6.0f, 0.0f, 0.05f, kPath, Surface::Floor);
+        b.Round(mid, 2.6f, 0.0f, 0.55f, {0.58f, 0.57f, 0.54f}, Surface::Cast);
+        b.Disc(mid, 2.35f, 0.55f, 0.56f, {0.05f, 0.10f, 0.11f}, Surface::Water);
+        b.Round(mid, 0.35f, 0.0f, 1.5f, {0.58f, 0.57f, 0.54f}, Surface::Cast);
+        b.Disc(mid, 0.9f, 1.5f, 1.62f, {0.58f, 0.57f, 0.54f}, Surface::Cast);
+        for (float s = -1.0f; s <= 1.0f; s += 2.0f) {
+            bench({-30.0f + 4.6f * s, kWalkH, -30.0f + 3.2f}, false, -s);
+            bench({-30.0f + 3.2f, kWalkH, -30.0f + 4.6f * s}, true, -s);
+            bench({-30.0f + 12.0f * s, kWalkH, -27.6f}, true, -1.0f);
+            bench({-27.6f, kWalkH, -30.0f + 12.0f * s}, false, -1.0f);
+        }
+        // Hedges along the park's edge, open where the paths come in.
+        for (float s = -1.0f; s <= 1.0f; s += 2.0f) {
+            for (float e : {p0, p1}) {
+                const float a0 = s < 0.0f ? p0 + 0.2f : -28.0f, a1 = s < 0.0f ? -32.0f : p1 - 0.2f;
+                const float in = e == p0 ? 0.2f : -0.9f;
+                b.Span({a0, kWalkH, e + in}, {a1, kWalkH + 0.95f, e + in + 0.7f}, kHedge, Surface::Grass).climbable = true;
+                b.Span({e + in, kWalkH, a0}, {e + in + 0.7f, kWalkH + 0.95f, a1}, kHedge, Surface::Grass).climbable = true;
+            }
+        }
+        for (float sx = -1.0f; sx <= 1.0f; sx += 2.0f) {
+            for (float sz = -1.0f; sz <= 1.0f; sz += 2.0f) lampPost({-30.0f + 7.5f * sx, kWalkH, -30.0f + 7.5f * sz}, glm::vec3(-sx, 0.0f, 0.0f));
+        }
+    }
+    // Planters before the shops, a bus shelter on the main street.
+    for (float x = b0 + 3.0f; x < b1 - 3.0f; x += 9.0f) planter({x, kWalkH, in0 + 1.1f}, {x + 1.8f, kWalkH + 0.5f, in0 + 1.7f});
+    {
+        const glm::vec3 s{-in0 - 1.6f, kWalkH, 30.0f};
+        for (float e = -1.0f; e <= 1.0f; e += 2.0f) b.Round(s + glm::vec3(0.0f, 0.0f, 1.9f * e), 0.04f, 0.0f, 2.4f, kSteel, Surface::Metal, false);
+        b.Glass(s + glm::vec3(-0.02f, 0.3f, -1.85f), s + glm::vec3(0.02f, 2.2f, 1.85f));
+        b.Span(s + glm::vec3(-0.2f, 2.4f, -2.1f), s + glm::vec3(1.3f, 2.46f, 2.1f), kSteel, Surface::Metal, false).shade = true;
+        bench(s + glm::vec3(0.45f, 0.0f, 0.0f), false, 1.0f);
+    }
+
+    // ---- The ring of buildings that closes the map --------------------------------------------
+    {
+        const float o0 = 60.0f + kRoad, o1 = o0 + kWalkW, o2 = o1 + 14.0f;  // pavement from 66 to 69, buildings to 83
+        pavement(-o1, o0, o1, o1), pavement(-o1, -o1, o1, -o0), pavement(o0, -o0, o1, o0), pavement(-o1, -o0, -o0, o0);
+        kerb(-o0, o0, o0, o0 + 0.16f), kerb(-o0, -o0 - 0.16f, o0, -o0), kerb(o0, -o0, o0 + 0.16f, o0), kerb(-o0 - 0.16f, -o0, -o0, o0);
+        const Surface   walls[5] = {Surface::Brick, Surface::Plaster, Surface::Concrete, Surface::Brick, Surface::Plaster};
+        const glm::vec3 cols[8]  = {kBrickRed, kCream, kOffice, kBrickBrown, kPlasterGrey, kBrickDark, kPlasterBlue, kBrickBuff};
+        int             n        = 0;
+        for (int side = 0; side < 4; ++side) {
+            float a = -o2;
+            while (a < o2 - 0.01f) {
+                float w = 12.0f + 8.0f * rnd();
+                if (a + w > o2 - 8.0f) w = o2 - a;
+                const Surface   wall = walls[n % 5];
+                const glm::vec3 col  = cols[n % 8] * (0.9f + 0.2f * rnd());
+                const int       st   = (wall == Surface::Concrete ? 7 : 4) + static_cast<int>(rnd() * 4.0f);
+                const bool      shop = rnd() < 0.4f;
+                switch (side) {
+                    case 0: building(a, o1, a + w, o2, wall, col, st, shop, 4); break;
+                    case 1: building(a, -o2, a + w, -o1, wall, col, st, shop, 8); break;
+                    case 2: building(o1, a, o2, a + w, wall, col, st, shop, 1); break;
+                    default: building(-o2, a, -o1, a + w, wall, col, st, shop, 2); break;
+                }
+                a += w;
+                ++n;
+            }
+        }
+        for (float e : {-1.0f, 1.0f}) {
+            for (float a = -48.0f; a <= 48.0f; a += 24.0f) {
+                lampPost({a, kWalkH, e * (o0 + 0.55f)}, glm::vec3(0.0f, 0.0f, -e));
+                lampPost({e * (o0 + 0.55f), kWalkH, a}, glm::vec3(-e, 0.0f, 0.0f));
+            }
+        }
+    }
+    // Traffic lights at the middle crossing.
+    trafficLight({-kRoad - 0.6f, kWalkH, -kRoad - 0.6f}, {1.0f, 0.0f, 0.0f}, 0);
+    trafficLight({kRoad + 0.6f, kWalkH, kRoad + 0.6f}, {-1.0f, 0.0f, 0.0f}, 0);
+    trafficLight({kRoad + 0.6f, kWalkH, -kRoad - 0.6f}, {0.0f, 0.0f, 1.0f}, 2);
+    trafficLight({-kRoad - 0.6f, kWalkH, kRoad + 0.6f}, {0.0f, 0.0f, -1.0f}, 2);
+
+    // ---- Cars and people ----------------------------------------------------------------------
+    struct Parked {
+        const char* car;
+        float       x, z, yaw;
+        glm::vec3   paint;
+    };
+    const float  kPark = kRoad - 1.1f;  // a parked car's middle, from the street's
+    const Parked parked[] = {
+        {"hatchback", -kPark, 22.0f, 0.0f, {0.50f, 0.04f, 0.04f}},      {"suv", -kPark, 36.0f, 0.0f, {0.05f, 0.06f, 0.08f}},
+        {"sports", kPark, 28.0f, 180.0f, {0.75f, 0.50f, 0.03f}},        {"pickup", kPark, 42.0f, 180.0f, {0.55f, 0.57f, 0.58f}},
+        {"hatchback", 24.0f, kPark, 270.0f, {0.10f, 0.22f, 0.42f}},     {"suv", 40.0f, -kPark, 90.0f, {0.62f, 0.63f, 0.62f}},
+        {"truck", -34.0f, kPark, 270.0f, {0.70f, 0.70f, 0.68f}},        {"hatchback", -kPark, -30.0f, 0.0f, {0.06f, 0.20f, 0.12f}},
+        {"sports", 60.0f - kPark, 20.0f, 0.0f, {0.42f, 0.03f, 0.03f}},  {"pickup", -60.0f + kPark, -22.0f, 180.0f, {0.16f, 0.17f, 0.18f}},
+        {"suv", b0 + 4.35f, -b0 - 8.4f, 0.0f, {0.36f, 0.05f, 0.05f}},   {"hatchback", b0 + 9.75f, -b0 - 8.4f, 0.0f, {0.66f, 0.66f, 0.64f}},
+        {"sports", b0 + 20.55f, -b0 - 21.4f, 180.0f, {0.04f, 0.10f, 0.30f}}, {"pickup", b0 + 12.45f, -b0 - 21.4f, 0.0f, {0.50f, 0.42f, 0.30f}},
+    };
+    for (const Parked& p : parked) L.cars.push_back({p.car, {p.x, 0.0f, p.z}, Radians(p.yaw), false, p.paint});
+    auto walker = [&](float sx, float sz, bool clockwise, float along, const glm::vec3& tint) {
+        // Round a block's pavement, half way between the kerb and the walls.
+        const float     m  = in0 + 0.5f * kWalkW, n = in1 - 0.5f * kWalkW;
+        const glm::vec2 xs = X(sx, m, n), zs = X(sz, m, n);
+        std::vector<glm::vec3> loop = {{xs.x, kWalkH, zs.x}, {xs.y, kWalkH, zs.x}, {xs.y, kWalkH, zs.y}, {xs.x, kWalkH, zs.y}};
+        if (!clockwise) std::reverse(loop.begin(), loop.end());
+        NpcSpawn npc;
+        npc.pos       = glm::mix(loop[0], loop[1], along);
+        npc.behaviour = NpcBehaviour::Patrol;
+        npc.waypoints = {loop[1], loop[2], loop[3], loop[0]};
+        npc.tint      = tint;
+        L.npcs.push_back(npc);
+    };
+    walker(-1.0f, 1.0f, true, 0.3f, {0.55f, 0.20f, 0.18f});
+    walker(-1.0f, 1.0f, false, 0.7f, {0.20f, 0.30f, 0.55f});
+    walker(1.0f, 1.0f, true, 0.5f, {0.25f, 0.45f, 0.28f});
+    walker(1.0f, 1.0f, false, 0.2f, {0.60f, 0.55f, 0.25f});
+    walker(-1.0f, -1.0f, true, 0.6f, {0.45f, 0.25f, 0.50f});
+    walker(1.0f, -1.0f, false, 0.4f, {0.30f, 0.30f, 0.32f});
+    {
+        NpcSpawn a, c;
+        a.pos = {-27.0f, kWalkH + 0.05f, -24.0f}, a.yaw = Radians(90.0f), a.behaviour = NpcBehaviour::Talk, a.tint = {0.65f, 0.40f, 0.22f};
+        c.pos = {-25.8f, kWalkH + 0.05f, -24.0f}, c.yaw = Radians(-90.0f), c.behaviour = NpcBehaviour::Talk, c.tint = {0.22f, 0.40f, 0.60f};
+        L.npcs.push_back(a), L.npcs.push_back(c);
+    }
+
+    L.playerSpawn = {-in0 - 1.5f, kWalkH, 14.0f};
+    L.playerYaw   = Radians(180.0f);
+    b.Marker("spawn", L.playerSpawn, L.playerYaw);
+    b.Marker("city_cross", {0.0f, 0.0f, 0.0f}, 0.0f);
+    b.Marker("city_drive", {-2.4f, 0.0f, -50.0f}, 0.0f);
+    b.Marker("city_crash", {8.0f, 0.0f, 2.4f}, Radians(90.0f));
+    b.Marker("city_shoot", {-in0 - 1.5f, kWalkH, 8.0f}, Radians(180.0f));
+    b.Marker("city_park", {-24.0f, kWalkH + 0.05f, -30.0f}, Radians(-90.0f));
+    b.Marker("city_lot", {b0 + 14.0f, 0.0f, -b0 - 14.0f}, Radians(90.0f));
     return L;
 }
 

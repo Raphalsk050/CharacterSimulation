@@ -32,33 +32,79 @@ Ficam fora do git (`.gitignore`), e é preciso copiá-los para a mesma pasta ant
 
 Os pacotes originais inteiros estão em `C:\dev\_assets`. O que entra: código, testes, scripts,
 conjuntos de animação (`assets/animsets/*.json`), receitas e descrições dos carros
-(`recipe.json`, `car.json`), `third_party/meshoptimizer` (MIT) e as capturas de tela de `docs/`.
+(`recipe.json`, `car.json`) e as capturas de tela de `docs/`. (O meshoptimizer, MIT, passou para a engine: `engine/third_party/meshoptimizer`.)
 
 ## Controles
 
 | Ação | Teclado e mouse | Controle (Xbox) |
 |---|---|---|
 | Andar / olhar | WASD / mouse | Analógicos |
-| Correr (segurar) | Shift | L3 |
+| Correr | Shift (segurar) | L3 (um clique; vale até soltar o analógico) |
 | Agachar | C | B |
+| Correr agachado | C, depois Shift (segurar) | B, depois L3 |
 | Pular / rolar | Espaço / Ctrl | A / RB |
 | Pegar | E | X |
-| Soltar / arremessar | G / Q | D-pad baixo / LB |
-| Pistola / rifle / guardar | 1 / 2 / 3 | Y (alterna) |
+| Soltar / arremessar | G / Q | D-pad baixo / LB (toque) |
+| Pistola / rifle / guardar | 1 / 2 / 3 | D-pad direita (alterna) / D-pad esquerda (guarda) |
+| Roda de armas (segurar) | Tab, aponta com o mouse | LB, aponta com o analógico direito |
 | Mirar / atirar | Botão direito / esquerdo | LT / RT |
 | Recarregar | R | D-pad cima |
+| Entrar / sair do carro | F | Y |
+| No carro: acelerar / frear / freio de mão | W / S / Espaço | RT / LT / A |
+| Pausar | P | Start |
+| Visão noturna (liga sozinha no pátio à noite) | N | Back |
 | Derrubar o jogador (teste de ragdoll) | K | |
 | Reiniciar o level | F5 | |
+| God mode (nada tira vida do jogador; ele ainda é arremessado) | F3 | |
+| Munição infinita (o tiro não gasta o pente) | F4 | |
 | Painéis de debug | F1 | |
-| Roda de armas (segurar) / soltar o mouse para os painéis (tocar) | Tab | |
-| Visão noturna (liga sozinha no pátio à noite) | N | |
-| Pausar | P | |
+| Soltar o mouse para os painéis (tocar) | Tab | |
+
+O controle é o primeiro que estiver ligado, em qualquer porta, e funciona junto com o teclado. Os
+gatilhos são analógicos no carro (curso inteiro, de 0 a 1); a câmera é lenta perto do centro do
+analógico e mais lenta ainda mirando.
+
+Agachado ele anda devagar (0,85 m/s); com Shift corre agachado a 2,25 m/s para qualquer lado (os
+clipes de agachado da Epic, 8 direções), e atira assim com a arma erguida (`crouch_run`).
+
+O lança-granadas (última fatia da roda de armas, tecla 9 com a roda aberta) joga uma granada em arco
+a 30 m/s que cai onde a mira está; explode ao bater depois de 3,5 m de voo (antes disso quica e
+explode pelo pavio, 2,5 s). A explosão alcança 6,5 m, não passa por parede, fere e arremessa
+pessoas, objetos e carros (`grenade_launcher`, `god_mode`).
+
+Carros (30/11/2026):
+
+- Ajudas ao motorista (`VehicleSpec::stability`, desligam com o freio de mão): o esterço pedido não
+  passa do que os pneus da frente aproveitam na velocidade; derrapagem da traseira é respondida com
+  contra-esterço; carro girando mais ou menos do que o volante pede é freado numa roda só e perde
+  acelerador; freio traseiro alivia quando a traseira escorrega; controle de tração em todos.
+  Medido em `vehicle_handling` (teclado: tudo ou nada): desvio a 100 km/h derrapava 39 a 78 graus,
+  agora 3 a 10; curva de pé embaixo a 80 km/h rodava (90 graus) na picape e no esportivo, agora 5 a 7.
+- Câmera: o atraso atrás do carro para em 1,1 m (`carMaxTrail`); antes crescia com a velocidade sem
+  limite. Velocidade se lê por: campo de visão abrindo, tremor de até 1,6 cm, e as laterais da imagem
+  riscando acima de 70 km/h (o centro, com o carro e a pista, fica nítido).
+- Amassados: dobras suaves de ~16 cm com vincos de ~5 cm, atravessadas ao empurrão (era um número
+  por vértice: papel-alumínio).
+- Materiais: tinta em duas camadas (cor fosca sob verniz que espelha céu, sala e tela), cinza/prata
+  metálico, cor viva sólida; vidro fumê translúcido; liga polida; borracha fosca.
+- Entrar no carro: a perna de dentro entra primeiro, o corpo vira, passa sob o teto e desce no
+  banco com o outro pé no chão, depois essa perna entra (sem clipe de captura: é feito por IK).
 
 O personagem anda por padrão. Segurando Shift ele corre; soltando, continua trotando enquanto
 houver direção apertada, e só volta a andar depois de parar (soltar as teclas de direção por 0,2 s)
 e recomeçar.
 
 Sem arma na mão, o botão de atirar arremessa o objeto que estiver segurando.
+
+**Pegar pela mira**: entre as coisas ao alcance, a tecla de pegar leva a que está sob a mira (a até
+12% da altura da tela do centro), mesmo com outra mais perto; sem nada sob a mira, vale a mais
+próxima à frente do corpo. O mesmo entre uma maçaneta e um objeto.
+
+**Atirar de perto**: o tiro sai do cano para o ponto que a mira mostra, por mais perto que ele
+esteja. (Antes, com o alvo a menos de 1 m do cano, o tiro saía reto e errava pela distância entre
+a arma e o olho.)
+
+Com os painéis de debug abertos (F1), clicar não devolve o mouse ao jogo: só um toque em Tab.
 
 ## Testar sem compilar
 
@@ -132,31 +178,206 @@ scripts\test.ps1 -Filter items         # geladeira, cafeteira, caneca, bolsa, es
 O que o jogo usa da engine para um lugar parecer real (os detalhes das mudanças na engine estão
 em "Correções feitas na Monster Engine"):
 
-- **Sondas de luz com bake**: cada zona pode pedir um volume de sondas (`LevelZone::probeMin`,
-  `probeMax`, `probeSpacing`). Ao abrir o jogo, um traçador de raios próprio (`world/LightBake.h`,
-  em todas as threads) calcula em cada sonda a luz que chega de todos os lados: céu pelas janelas,
-  sol e lâmpadas rebatidos nas paredes, três rebatidas. Leva menos de 0,1 s por zona. Sob um teto
-  a luz do céu deixa de entrar como se não houvesse teto.
-- **Sombra do sol inteira** e sem as luzes de preenchimento da engine: só luz que existe.
-- **Spots**: lâmpada com cone (`Builder::Spot`), para embutidos de teto e postes.
-- **Luz volumétrica**: o ar de uma zona pode espalhar luz (`LevelZone::haze`); o sol aparece em
-  feixes onde as sombras deixam, e cada poste tem seu cone na névoa.
+- **Bake de luz** (`world/LightBake.h`, traçador de raios próprio, em todas as threads). Cada zona
+  pode pedir (`LevelZone::probeMin`, `probeMax`, `probeSpacing`, `lightTexel`, `reflections`):
+  - **sondas de luz** para o que se move (personagens, objetos, esferas): em cada sonda a luz que
+    chega de todos os lados, mais um retrato de até onde ela enxerga em cada direção. Ao ler entre
+    sondas, a que não vê o ponto fica de fora: a luz do outro lado de uma parede não atravessa;
+  - **lightmap** para paredes, pisos, tetos e móveis: para cada face de cada caixa, uma grade da
+    luz que cai nela vinda de tudo menos dos raios diretos do sol e das lâmpadas (céu pela
+    janela, o que emite luz, e tudo isso rebatido). O que emite luz e o primeiro rebatimento do
+    sol e das lâmpadas são somados fonte a fonte, sem sorteio: não dá ruído;
+  - **reflexos locais**: um panorama de cada cômodo, corrigido pela caixa do cômodo, para pisos
+    polidos, metal e telas.
+- **Reflexo do que está na tela**: numa superfície lisa o raio refletido é seguido na profundidade
+  do quadro e, onde encontra algo que está na tela, mostra a cor que esse algo tinha no quadro
+  anterior. É o que acerta o reflexo onde duas coisas se encostam (bola sobre mesa, cadeira no
+  piso polido); onde o raio não acha nada na tela, fica o reflexo do cômodo. Quando o raio cai num
+  espelho (a esfera cromada vendo o piso espelhado), ele é seguido mais uma vez a partir dali, em
+  vez de mostrar o quadro anterior do espelho (que vira um borrão preto). Na saída da tela o passo
+  encolhe até achar a borda, sem a emenda irregular com o reflexo do cômodo. `LOCO_SSR=0` desliga.
+- **O bake é feito uma vez e o arquivo é reaproveitado** (`cache\light_<chave>.bin`, ao lado do
+  programa). A chave é o nível, o sol, a qualidade e a versão do código do bake (`kBakeVersion`,
+  `world/LightBake.h`): compilar o jogo de novo não refaz mais o bake (antes a data do programa
+  entrava na chave, e toda build nova passava uns 8 s assando). Quem mudar o que o bake produz
+  sobe `kBakeVersion`. `LOCO_BAKE_CACHE=0` refaz sempre.
+- **Qualidade do bake** (`RenderSettings::bakeQuality`, `LOCO_BAKE_QUALITY=draft|normal|high|ultra`):
+  raios por sonda ×0,5 / 1 / 2 / 4, raios por texel do lightmap 16 / 48 / 160 / 512, texel ×1,5 no
+  rascunho e ×0,75 no ultra. Cada qualidade tem o seu arquivo. `scripts\bake.ps1 -Quality high`
+  assa de antemão e copia o arquivo para a pasta de teste.
+- **Abertura em etapas**: a janela abre logo com uma barra de carregamento; a simulação (animações,
+  nível, pessoas, carros) é montada numa thread à parte, e o que é desenhado (céu, luz assada,
+  malhas, personagens), um passo por quadro. Com o bake em arquivo, 6 s até jogar; cada etapa
+  imprime o seu tempo (`## start: ...`).
+- **Materiais emissivos** (`Builder::Glow`) iluminam de verdade: entram no bake como fonte com
+  tamanho (tubo, painel, tela) e brilham na tela com o mesmo valor. Perto da fonte a luz de cada
+  face do tubo é a integral exata do retângulo (`RectIrradiance`), não a de um ponto: a parede logo
+  atrás de um tubo recebe a luz que deve, sem mancha escura.
+- **Janelas** (`LevelZone::openings`): o céu visto por uma abertura entra no bake de uma vez, como
+  o que emite luz, e os raios que saem por ela não contam de novo. Janela pequena sem ruído.
+- **Vidro** (`LevelBox::glass`, `Builder::Glass`): desenhado depois de tudo, misturado por cima:
+  reflete o que o ângulo pede (Fresnel das duas faces da placa) e deixa passar 90% do que está
+  atrás. Não entra na profundidade, nas sombras nem no bake. Desenhado com 8 mm de espessura,
+  qualquer que seja a colisão. `LOCO_GLASS=0` não desenha (para comparar).
+- **Sombras**: sol em quatro cascatas com borda que alarga com a distância de quem faz a sombra;
+  spots com mapa próprio; lâmpadas sem cone com um cubo de sombra cada (o que está parado é
+  desenhado uma vez só). Onde o mapa não sabe dizer (pé de parede fina, canto, borda da sombra),
+  a sombra das lâmpadas é seguida como raio até elas pelas caixas paradas do nível
+  (`LOCO_TRACED_SHADOWS=0`: só os mapas).
+- **Luz volumétrica e névoa de altura** (`LevelZone::haze`, `fogDensity`).
+- **Luz do céu no personagem**: o shader de personagem soma nove números (harmônicos esféricos)
+  em vez de ler os mapas do céu. Eles eram os valores de exemplo da engine, feitos para um céu com
+  "cima" no eixo Z: aqui Z é horizontal, e o corpo recebia o triplo de luz virado para um lado e
+  quase nada virado para o outro (de costas para o sol ficava preto). Agora são calculados do
+  próprio céu (`SkyIrradiance`, `world/LightBake.h`), com o disco do sol limitado: ele já é uma
+  luz à parte. `light_bake` confere: mesma luz para qualquer direção na horizontal.
+- **Luz que o chão devolve** (`SceneRenderer::SetGroundBounce`): ao ar livre, onde não há bake, o
+  que olha para baixo ou para o lado recebe a luz do sol rebatida pelo piso (cor 0,4); o panorama
+  do céu não a tem. `LOCO_GROUND_BOUNCE=0` desliga.
+- **Poeira no ar** (`LevelZone::dust`): pontinhos presos no mundo (uma grade de 12 cm em volta do
+  olho, até 3,5 m), cada um aceso pela luz que cai nele (sol pelas cascatas, lâmpadas pelo cone e
+  pela sombra). Só aparecem num facho de luz; na sombra somem. Custa 0,2 a 0,4 ms.
+  `LOCO_DUST=0` desliga.
 - **Materiais**: pedra com veios e juntas, laje, madeira com veio, tecido, reboco, asfalto e
-  concreto de fôrma (`app/Surfaces.h`), cada um com cor, relevo e rugosidade desenhados em código,
-  sem arquivos. Caixas com quina chanfrada (`LevelBox::bevel`), cilindros e esferas.
+  concreto de fôrma (`app/Surfaces.h`), cada um com cor, relevo e rugosidade desenhados em código.
+  Caixas com quina chanfrada (`LevelBox::bevel`), cilindros e esferas; por caixa também metal,
+  rugosidade, verniz, anisotropia e brilho de tecido.
 - **Céu aberto** (`LevelZone::openSky`): céu liso até um horizonte de mar, no lugar do panorama.
+  De dia ele é calculado pelo ar (`LevelZone::skyPhysical`, `BakeSky::Physical`): luz do sol
+  espalhada uma vez pelas moléculas e pela névoa, com a Terra redonda e a camada de ozônio, mais
+  uma parcela do espalhamento múltiplo. Azul em cima, pálido no horizonte, claro em volta do sol.
+  A tabela é feita uma vez (256 × 64) e serve ao bake e ao céu desenhado; o brilho total no chão
+  é igualado ao das três cores antigas, então a exposição não muda. A sombra ao ar livre ficou
+  menos azul (azul/vermelho de 5,1 para 3,0).
+- **Sombra de contato** (`SceneRenderer::SetContactShadows`): os últimos centímetros da sombra,
+  onde as coisas se encostam, seguidos por 25 cm na profundidade da própria imagem em direção à
+  luz (sol: 10 passos; cada lâmpada que ilumina o ponto: 5). Personagens projetam essa sombra no
+  chão mas não a recebem: num corpo redondo o raio passa por trás do próprio contorno e pontilhava
+  o ombro. `LOCO_CONTACT=0` desliga.
+- **Luz rebatida pelo que se move** (`SceneRenderer::SetScreenBounce`, `BouncePass`): em meia
+  resolução, 6 raios de até 2 m por ponto na profundidade da imagem; onde encontram uma superfície
+  que não está no bake (carro, pessoa, objeto solto, ou qualquer coisa onde não há bake), trazem a
+  luz que ela mandou no quadro anterior. O que tem lightmap não conta de novo. Um borrão que
+  respeita bordas tira o grão. `LOCO_BOUNCE=0` desliga.
+- **Reflexo com rugosidade**: o reflexo da tela borra conforme a rugosidade e a distância do que é
+  refletido (o pé da cadeira nítido onde encosta no piso encerado, mole mais acima), lendo cópias
+  menores do quadro anterior. `LOCO_SSR_BLUR=0` volta ao reflexo nítido.
+- **Decalques** (`SceneRenderer::SetDecals`, `include/decals.glsl`): buraco de bala onde o tiro
+  acerta o cenário, marca de pneu enquanto a roda derrapa (`WheelState::slide`), manchas do nível
+  (`Level::decals`; a lógica fica em `world/Marks.h`, `LOCO_DECALS=0` não desenha). Cada um é uma
+  caixa chata; a superfície dentro dela muda de cor e rugosidade
+  no formato da marca, desenhado em código. O jogo guarda 192 e manda os 24 mais perto do olho.
+- **Vidro**: além do reflexo, sujeira (poeira em manchas e riscos de pano, que pegam luz) e a
+  ondulação da placa (o que está atrás aparece levemente fora do lugar).
+- **Pele e tecido no personagem** (`TextureMaterial::SubsurfaceColor`, `SheenColor`): a luz entra
+  um pouco no corpo, a passagem de luz para sombra fica mais suave e quente, e partes finas
+  brilham contra o sol; o acabamento de tecido tem brilho rasante. `LOCO_SKIN=0` desliga.
+- **Lente, para cenas filmadas** (desligada no jogo): profundidade de campo
+  (`LOCO_DOF="foco,faixa"` em metros) e borrão do movimento da câmera (`LOCO_MOTION_BLUR=0.5`).
+  O borrão é só o da câmera: o que se move sozinho continua nítido.
+- **Luzes em quantidade**: até 96 lâmpadas. A partir de 24 elas são separadas a cada quadro em
+  16 × 9 × 16 células da vista e cada pixel calcula só as da sua célula; com menos, separar custa
+  mais do que calcular todas (0,2 a 0,4 ms medidos). `LOCO_CLUSTERS=0` nunca separa, `=1` sempre.
+
+### Cenas de validação
+
+Como as engines com PBR têm: cenas em que o resultado certo é conhecido antes. Cada uma tem um
+marcador para ir até lá, uma vista em `scripts\scene.ps1` e, quando faz sentido, um teste.
+
+| Vista | O que mostra | O que tem de dar |
+| --- | --- | --- |
+| `lab_furnace` | bolas de albedo 1 num céu cinza uniforme | somem no fundo (`scripts\furnace.ps1`: 1,00) |
+| `lab_spheres` | rugosidade de 0 a 1, dielétrico e metal, materiais nomeados | sem pontos brancos, sombra encostada na bola |
+| `lab_cornell` | caixa de Cornell iluminada só por um painel emissivo | chão avermelhado junto da parede vermelha, esverdeado junto da verde |
+| `lab_emissive` | três tubos de cor e uma tela | cada tubo ilumina a parede ao lado com a sua cor |
+| `lab_materials` | um painel de cada acabamento, luz rasante | relevo visível, sem faíscas |
+| `lab_shadows` | postes de 1 a 16 cm, marquise, bola | sombra fina sem falha, borda mais mole longe do poste |
+| `lab_marks` | dois buracos de bala, uma mancha de óleo, uma marca de pneu | cada marca com a sua forma, iluminada como o piso |
+| `lab_player` | o personagem de perto, ao sol | sem pontilhado; passagem de luz para sombra suave |
+| `bake_noise` | sala branca, painel pequeno forte, pilar | luz lisa: texel a menos de 1% dos vizinhos |
+| `bake_dark` | sala fechada sem luz, parede de 5 cm, no sol | preto: zero nas sondas e no lightmap |
+| `bake_window` | janela do lado do sol, uma parede laranja | mancha de sol no chão e o rebatimento dela no teto |
+| `bake_partition` | sala cortada por parede de 4 cm, lâmpada de um lado | o outro lado escuro |
+| `bake_lamps` | spot numa parede vermelha | a parede branca em frente recebe luz vermelha |
+| `bake_ladder` | quatro quadrados emissivos (1, 4, 16, 64) | mais luz sob cada um mais forte |
+| `bake_mirror` | chão espelhado, faixa de luz, objetos coloridos | cada objeto refletido exatamente embaixo dele |
 
 ```powershell
 scripts\scene.ps1                       # cada vista: custo do quadro, brilho e um PNG
-scripts\scene.ps1 -Only apartment
-scripts\test.ps1 -Filter light_bake     # o bake pelos números
+scripts\scene.ps1 -Only "bake_|lab_"
+scripts\furnace.ps1                     # a fornalha branca pelos números
+scripts\test.ps1 -Filter light_         # bake, salas de teste e tabela DFG pelos números
 ```
 
-Na RTX 3070 em 1600 × 900 o quadro custa 9 a 10 ms nas três cenas (academia, apartamento, pátio),
-o mesmo de antes dessas mudanças. Falta: vidro desenhado (hoje é só colisão), sombra das
-lâmpadas (só o sol faz sombra) e reflexo do ambiente no piso polido.
+**Cada recurso de imagem tem a sua checagem.** `scripts\render_checks.ps1` desenha cada um com e
+sem (pela variável `LOCO_*` dele), da mesma vista, e compara as duas imagens por números: onde o
+recurso tem de aparecer e onde não pode mexer. São 44 checagens em 26 imagens:
 
-## Armas
+| Recurso | O que é conferido |
+| --- | --- |
+| Céu | azul em cima, horizonte mais claro e mais pálido, sombra ao ar livre com azul/vermelho até 3,8 |
+| Sombra de contato | escurece um pouco (0,05% a 3% da imagem), nada clareia, o corpo do personagem não fica pontilhado |
+| Luz rebatida | clareia onde nada tem bake, nada escurece, sala com bake fica igual |
+| Reflexo borrado | muda alguns reflexos, o brilho total fica igual, o piso espelhado continua espelho |
+| Decalques | cada marca (pneu, mancha, buracos) escurece o seu lugar e só ele |
+| Vidro | o céu passa um pouco mais escuro (não menos de 85%), o resto da sala fica igual |
+| Pele | muda o corpo, só acrescenta luz, o chão ao lado fica igual |
+| Profundidade de campo | o fundo perde nitidez (menos de 70%), o que está em foco não (mais de 85%), brilho igual |
+| Borrão de movimento | câmera parada fica nítida; câmera girando a 180°/s perde nitidez na horizontal |
+| Células de luz | imagem igual à de calcular todas as lâmpadas em todo pixel |
+
+```powershell
+scripts\render_checks.ps1                          # todas (uns quatro minutos); código de saída 1 se alguma falhar
+scripts\render_checks.ps1 -Only "dof|sky" -Keep    # só essas, guardando as imagens
+```
+
+As capturas desligam a poeira, a exposição automática (`LOCO_AUTOEXPOSURE=0`) e a visão noturna:
+as três mudam de uma execução para outra, e o granulado da visão noturna sozinho já dava 4% de
+diferença. A linha "cost" de cada recurso é uma medida única, só indicativa.
+
+O que é conta pura fica no `loco_tests`, sem janela: `render_clusters` (nenhuma lâmpada que alcança
+um ponto pode faltar na lista da célula dele; três vistas, 60 mil pontos), `marks_from_shots` (um
+buraco por tiro que acerta o cenário, no chão, virado para cima; 192 guardados, 24 desenhados, os
+mais perto primeiro), `vehicle_skid_marks` (dirigindo manso, nada; com freio de mão em curva,
+pedaços de 30 cm deitados na pista cobrindo o que as rodas derraparam) e `light_bake` (o céu). Também: `traverse_glued` (encostado na
+parede e parado, de frente e a 35°, o pulo sobe), `shoot_up_close` (o tiro acerta o ponto da mira a
+1,3 m e 2 m de uma parede), `pick_by_crosshair`, `physical_muscle_strength` (o mesmo empurrão com
+força 1, 0,1 e 0) e `rough_ground_standing` / `stairs_soles` (nenhuma parte da sola dentro de um
+degrau: dedos, calcanhar e meio do pé, no chão e no ar).
+
+Para olhar a luz assada sem imagem, sala por sala:
+
+```powershell
+C:\dev\_build\gta-loco\RelWithDebInfo\loco_tests.exe light bake_window
+C:\dev\_build\gta-loco\RelWithDebInfo\loco_tests.exe light bake_dark -face +y -all
+```
+
+Imprime as sondas numa altura (grade, `..` onde a sonda está dentro de algo) e cada face grande do
+lightmap como grade de números, com o mais escuro, a média, o mais claro, o ruído (quanto um
+texel difere dos quatro vizinhos) e a cor. Na tela, `LOCO_RENDER_DEBUG=13` mostra só a luz assada
+e `14` a mesma com a grade dos texels (laranja: lightmap; azul: iluminado por sonda); `11` só o
+sol, `12` só as lâmpadas, `15` só o que emite.
+
+**Duas faces desenhadas no mesmo plano, uma sobre a outra, não podem existir**: a placa desenha
+uma através da outra em pontinhos, e quando uma tem luz assada e a outra não, o piso parece
+manchado e nada encosta direito nele. `scripts\test.ps1 -Filter light_faces` acusa cada par, com
+o lugar. (Eram 32 no apartamento, no pátio e nos laboratórios; o piso das salas fechadas do
+laboratório estava no plano do chão de fora.)
+
+**Regra do bake nas junções**: onde uma parede separa dois texels vizinhos do lightmap, os dois
+ficam com a luz do mais escuro (nunca vaza). Um objeto apoiado numa face (pilar, móvel) não
+separa: a luz do piso continua por baixo dele, sem borrão escuro no pé.
+
+Na RTX 3070 em 1600 × 900 o quadro custa 11,8 ms na academia, 12,6 a 13,3 ms nas salas de teste,
+12,4 a 13,8 ms no pátio e 13,6 a 15,8 ms no apartamento (a cozinha é o pior caso). As novidades de
+30/11 somam cerca de 1 ms num lugar simples e 2 ms na cozinha: luz rebatida 0,3, sombra de contato
+0,2 a 0,5, cópias menores do quadro para o reflexo borrado 0,3, o resto vidro e decalques. Cada uma
+tem a sua variável `LOCO_*=0` para desligar e medir. O que sobra de ruído no bake (0,3 a 0,4%) é o
+do rebatimento, sorteado; some com mais raios.
+
+Falta: anti-aliasing temporal (o jogo usa FXAA; resolveria o cintilar da poeira e o grão na borda
+dos reflexos, e precisa de vetores de movimento), borrão de movimento por objeto, e sombra de
+contato nos personagens (precisa de espessura por pixel).
 
 - **Roda de armas**: segure Tab. O mouse escolhe a fatia (desarmado e os sete modelos), soltar Tab
   equipa. Com a roda aberta, as teclas 1 a 8 escolhem direto.
@@ -187,6 +408,8 @@ Pular de frente para um obstáculo faz o que a forma dele pede (medida com raios
 | Até 1,55 m | Sobe apoiando as mãos |
 | Até 2,95 m | Escala |
 | Mais alto | Recusa |
+| Colado na face, parado, e ela pede distância (escalada) | Dá um passo para trás, de frente para ela, e sobe |
+| Um degrau de mais de 0,25 m no caminho até a face | Recusa: sobe-se nele primeiro |
 
 Chegando torto, o personagem primeiro se alinha com a face. Não sobe carregando algo com as duas
 mãos nem nas paredes da borda do mapa. A pista de testes fica no marcador `parkour`
@@ -331,6 +554,17 @@ rodaram antes. Os cenários de tiro rodam sem a dispersão da arma: medem se o t
 até onde a mira está, não o sorteio.
 
 ### Quedas e equilíbrio
+
+**Pés em degraus e piso irregular**: o chão é lido sob a sola inteira (calcanhar, planta e ponta
+dos dedos), não só sob o tornozelo, e o pé no ar olha até 24 cm à frente do lado que vai chegando:
+sobe por cima do degrau em vez de atravessá-lo. Ao pisar com só a ponta (ou só o calcanhar) num
+degrau, o pé recua (ou avança) até 18 cm para ficar inteiro num só. No piso irregular os dedos
+dentro do bloco caíram de 14,7 cm para 1 cm. Ainda raspa ao girar o corpo de repente (1,2% do
+tempo no ar acima de 4 cm), e na escada íngreme a descida ficou mais brusca (ver Testes).
+
+**Força muscular** (painel Physics): multiplica o torque máximo de todo músculo depois que o corpo
+sai da animação. 1 é o ajustado; o controle não fazia nada antes (o valor era guardado e nunca
+lido). Só tem efeito depois de um golpe: ponha 0,2 e aperte K.
 
 `loco_tests balance [filtro] [-v]` derruba, empurra e acerta o personagem (inclusive no meio de uma
 escalada: `climb_shot_*`, `ledge_shot_*`) e julga cada decisão como uma pessoa faria: pé que dá o
@@ -543,7 +777,66 @@ Feitas no repositório da engine, sem commit:
 - Visão noturna no `ColorGradingPass` (`NightVision()`, `NightVisionGain()`): verde de fósforo,
   granulação e borda do tubo. Desligada por padrão.
 
+Achados pelas cenas de validação (30/11/2026), todos na engine:
+
+- **Sombra do sol vazava nas junções**: o mapa guardava só as faces de trás dos objetos, então
+  onde uma parede encontrava outra, ou uma bola o chão, luz e sombra ficavam na mesma
+  profundidade e passava uma linha de luz. Agora guarda os dois lados; quem evita a sombra em si
+  mesma é a inclinação da própria superfície (`include/sun_shadow.glsl`, usado pelos três
+  shaders, personagens inclusive).
+- **Ponto branco no meio de toda esfera**: o cosseno do ângulo de visão passava de 1 por uma
+  margem somada a ele, e `pow` de base negativa no Fresnel virava NaN.
+- **Emissivo sem textura não emitia**: a cor de emissão era multiplicada por zero.
+- **Lâmpada sem cone iluminava através da parede**: não tinha sombra. Ganhou um cubo de sombra.
+- **Reflexo por cômodo** (`SceneRenderer::SetReflectionProbes`), **lightmap**
+  (`TextureMaterial::Lightmap`, atributo 5 do vértice) e **sondas com alcance**
+  (`LightProbeVolume::Reach`).
+- **Esfera cromada com borrão preto**: o reflexo da tela lia, num espelho, o quadro anterior desse
+  mesmo espelho, e os dois se escureciam um ao outro. O G-buffer passou a guardar a cor de base e
+  quanto a superfície é espelho (`gbuffer.frag`, `uBaseColor`, `uMirror`); num espelho o raio
+  segue mais uma vez (`scene_light.glsl`, `ssrMarch`).
+- **Sombra das lâmpadas por raio** (`SceneRenderer::SetStaticOccluders`,
+  `include/traced_shadow.glsl`): árvore de caixas das formas paradas, lida pelos shaders onde o
+  mapa de sombra não decide.
+- **Vidro** (`TextureMaterial::Glass`, `SceneRenderer::RenderGlassPass`): passe próprio depois da
+  cena, do mais longe ao mais perto, mistura pré-multiplicada; fica fora da profundidade, do
+  G-buffer e das sombras.
+- **Poeira** (`SceneRenderer::SetDust`, `postprocess/dust.frag`): dentro do `VolumetricPass`,
+  somada em resolução cheia depois do ar; as luzes e as sombras do ar estão em
+  `include/air_light.glsl`, comum aos dois.
+Em 01/12/2026 (também sem commit na engine; o jogo deste commit precisa delas):
+
+- `SceneRenderer`: passe de partículas (`SetParticles`, `effects/particle.vert` e `.frag`), 64
+  marcas em vez de 24 e os tipos sangue e fuligem (`include/decals.glsl`), `SetClouds`.
+- `CloudPass.h/.cpp`, `postprocess/cloud.frag`, `cloud_noise.frag`, `cloud_shadow.frag`,
+  `cloud_composite.frag`, `include/cloud_density.glsl`: nuvens volumétricas e a sombra delas.
+- `Camera`: `SetClip(perto, longe)`. O plano distante era fixo em 100 m.
+- `renderer/MeshLod.h/.cpp`, `tools/lod_tool`, `third_party/meshoptimizer`: níveis de detalhe.
+- `LensPass` e `motion_blur.frag`: borrão de movimento só nas bordas (`keepCentre`).
+- `core/model.frag`: verniz reflete o ambiente. `deferred/gbuffer.frag` e `postprocess/bounce.frag`:
+  superfícies que emitem luz não entram na luz rebatida da tela.
+
 ## Carros
+- **Sombra de contato** (`include/contact_shadow.glsl`, `SetContactShadows`): lida pelos três
+  shaders de malha e pelas lâmpadas; a profundidade do quadro (unidade 27) passou a ser ligada
+  sempre, não só para o reflexo.
+- **`BouncePass`** (`postprocess/bounce.frag`, `bounce_blur.frag`, unidade 30): luz rebatida pelo
+  que não está no bake. O `gbuffer.frag` marca no alfa do albedo o que tem lightmap (`uBaked`).
+- **Decalques** (`include/decals.glsl`, `SetDecals`), só no shader do cenário.
+- **Lente** (`LensPass.h`: `DepthOfFieldPass`, `MotionBlurPass`), desligados até pedirem.
+- **Células de luz** (`BuildLightClusters`, SSBO 6): `kMaxPointLights` foi de 32 para 96.
+- **Céu** (`skybox.frag`, `SkyOpen = 2`): desenha o panorama que o jogo fez, com o sol por cima.
+- `RenderSystem.cpp`: o shader de personagem recebe brilho de tecido e luz sob a pele do material
+  de cada malha.
+- **Personagem escuro e pontilhado ao andar** (`RenderSystem.cpp`, `SceneRenderer::RenderLightPasses`):
+  os personagens eram desenhados antes de os mapas de sombra do quadro serem refeitos e liam os do
+  quadro anterior, onde o próprio corpo estava alguns centímetros atrás: andando de costas para o
+  sol, o corpo fazia sombra em si mesmo. Agora tudo é submetido, os mapas e a profundidade do
+  quadro são feitos, e só então os personagens são desenhados. `render_checks.ps1 -Only walk`.
+- **Personagem em pose de repouso no buffer de profundidade** (`deferred/gbuffer_skinned.vert`):
+  lia os ossos nos atributos 3 e 4 (tangentes) em vez de 5 e 6, os pesos davam zero e o corpo
+  entrava ali de braços abertos. Tudo que lê a profundidade via um segundo corpo: aparecia como
+  um fantasma claro contra o céu. `scripts\render_checks.ps1 -Only ghost` confere.
 
 Cinco veículos, cada um com um jeito de andar, no campo de provas ao lado do nível de animação.
 Chega-se a pé pela ponte do portão leste do ginásio, ou direto com `scripts\run.ps1 -Teleport carpark`.
@@ -610,7 +903,7 @@ Créditos:
   Engine: a licença só cobre uso em produto feito com a Unreal. Serve para testar aqui; para
   publicar o jogo é preciso trocar os modelos. Os arquivos vieram sem textura, por isso cada
   material tem uma cor só.
-- Simplificação de malha: meshoptimizer, de Arseny Kapoulkine, MIT (`third_party/meshoptimizer`).
+- Simplificação de malha: meshoptimizer, de Arseny Kapoulkine, MIT (na engine, `engine/third_party/meshoptimizer`).
 
 Os arquivos originais ficam em `C:\dev\_assets\vehicles\varietypack`. Os três carros
 anteriores (CarConcept da Khronos e dois do Cartoon Vehicles Pack), já convertidos e com as
@@ -626,3 +919,110 @@ gelo, salto, lombadas, guias) e tiros (pneu, vidro, lataria).
 Ainda não tem: vidro transparente (o renderizador da engine não tem passe de transparência; os
 vidros são escuros e opacos), painel de ajuste do carro no ImGui, marcas de pneu, fumaça e som,
 abrir capô e porta-malas com a mão, NPCs dirigindo.
+
+## Cidade, partículas, marcas e nuvens (01/12/2026)
+
+### Cidade (level separado)
+
+O level de testes continua como era (piso xadrez, paredes lisas). A cidade é outro level:
+
+```powershell
+$env:LOCO_LEVEL = "city"; scripts\run.ps1 -NoBuild
+```
+
+- Quatro quarteirões entre ruas de asfalto de 12 m: prédios de tijolo, lojas com vitrine e toldo,
+  uma praça com gramado, fonte e bancos, um estacionamento. Um anel de prédios mais altos fecha o
+  mapa.
+- Calçadas com guia, faixas e travessias pintadas, postes, semáforos, lixeiras, hidrantes, carros
+  estacionados, pessoas andando nas calçadas.
+- Todo acabamento tem mapas próprios feitos em código (`src/app/Surfaces.cpp`): cor, relevo e
+  rugosidade. Entraram tijolo, grama, concreto de piso, reboco, tinta, aço, tábuas e borracha.
+  No level de testes eles só aparecem onde já apareciam (`Level::finished` é falso lá).
+- As sombras do sol vão a 140 m na cidade (70 m no level de testes).
+- Marcadores: `city_cross`, `city_drive`, `city_crash`, `city_shoot`, `city_park`, `city_lot`.
+
+### Partículas
+
+`src/app/Particles.h` simula e a engine desenha (`SceneRenderer::SetParticles`,
+`effects/particle.frag`). Não há textura: cada tipo é desenhado por ruído no shader e recebe a luz
+da cena (sol com sombra, céu ou sondas, lâmpadas). Somem suavemente onde encostam na geometria.
+
+| Efeito | Quando |
+|---|---|
+| Clarão, língua de fogo e fumaça do cano | cada tiro |
+| Poeira, lascas e faíscas | bala em concreto, terra, madeira ou metal |
+| Gotas e névoa de sangue | bala em pessoa |
+| Bola de fogo, coluna de fumaça, anel de poeira, brasas, terra | explosão |
+| Faíscas, cacos de vidro, lascas de tinta | batida de carro |
+| Fumaça de pneu | roda deslizando rápido |
+| Escapamento; vapor, fumaça preta e fogo | motor ligado; motor danificado |
+| Poeira | corpo ou objeto que cai forte |
+
+Faíscas, lascas, cacos e gotas colidem com o cenário (até 700 raios por passo). O limite é 7000
+partículas; cheia, a mais velha dá lugar. As linhas amarelas de tiro e as bolinhas de impacto
+eram depuração: agora só aparecem com `LOCO_SHOW_SHOTS=1`.
+
+### Marcas (decals)
+
+- A engine desenha 64 marcas por vez (eram 24); o jogo guarda 512 (eram 192) e manda as mais próximas.
+- Tipos novos: sangue (respingo onde a gota cai, escorre em parede, poça sob quem morreu) e
+  fuligem de explosão.
+
+### Nuvens volumétricas
+
+`CloudPass` na engine. A nuvem existe no mundo: é um volume de densidade tirada de ruído 3D, e a
+imagem sai de uma marcha ao longo de cada raio de visão, do olho até o que o raio encontra. Dá para
+ver de baixo, de lado e de dentro.
+
+- Uma camada no céu inteiro (cidade: de 950 a 2100 m) ou um banco dentro de uma caixa (level de
+  testes: marcador `clouds`, no campo de provas; dá para entrar a pé ou de carro).
+- Luz: marcha curta em direção ao sol, espalhamento para a frente e para trás, soma de ordens
+  mais altas para a parte branca, luz do céu por cima e por baixo.
+- Forma: cúpulas que estreitam com a altura sobre uma base plana, bordas roídas por ruído mais
+  fino. O ruído é lido com a mistura entre texels suavizada; lida em linha reta, o corte da
+  densidade mostrava os texels como facetas (nuvens em blocos).
+- A nuvem faz sombra no mundo: um mapa de 512 x 512 no plano da base diz quanto sol passa
+  (`cloud_shadow.frag`); chão, paredes, carros, personagens e partículas leem esse mapa ao longo
+  do raio do sol (`cloudShade` em `scene_light.glsl`). `LOCO_CLOUD_SHADE=0` tira só a sombra.
+- Meia resolução, passos que crescem com a distância, 9 texels misturados por profundidade na
+  composição. Nada é guardado de um quadro para o outro: a câmera pode girar ou saltar sem rastro.
+- `LOCO_CLOUDS=0` desliga.
+
+### Distância de desenho e níveis de detalhe
+
+- O plano distante era 100 m (padrão da engine): o campo de provas acabava no ar. Agora é 100 km
+  em todos os levels (`Camera::SetClip`). A precisão da profundidade depende do plano próximo,
+  que não mudou.
+- `se::MeshLod` na engine (`engine/renderer/MeshLod.h`, meshoptimizer): cada nível é uma lista
+  menor de triângulos sobre os mesmos vértices, com o erro em metros. Como os vértices são os
+  mesmos, um carro amassado leva os níveis junto.
+- `MeshLod::Select` escolhe o nível mais grosso cujo erro fica abaixo de 0,75 pixel na distância
+  em que o carro está, com folga de 20 % para não ficar trocando na fronteira.
+- Ferramenta: `se_lod_tool <modelo> [--ratios 0.5,0.25,0.12,0.05] [--out pasta]` lista, por malha,
+  triângulos, erro e a distância a partir da qual cada nível pode ser usado; com `--out` grava um
+  `.obj` por nível. Compilar: `cmake --build C:\dev\_build\gta-loco\engine --config RelWithDebInfo --target se_lod_tool`.
+- Medido na cidade (14 carros): 1 956 458 triângulos viram 415 581, e a imagem difere em 0,008 %
+  dos pixels. `LOCO_LOD=0` desliga.
+- Só os carros têm níveis por enquanto. Personagens e prédios são desenhados inteiros.
+
+### Arma nas costas
+
+- O rifle fica atravessado nas costas com a coronha atrás do ombro direito e o cano para baixo.
+  A mão sobe por cima do ombro com o cotovelo para cima e para a frente do tronco.
+- A outra mão só pega o rifle quando ele já quase chegou (antes ela corria atrás dele no meio do giro).
+- Tempos: pistola guarda em 0,48 s e saca em 0,66 s (eram 0,60 e 0,84); rifle guarda em 0,64 s e
+  saca em 0,92 s (eram 0,66 e 0,95).
+- O teste `weapon_draw_holster` agora mede o braço: quanto o braço vai para trás do tronco, quanto
+  o cotovelo fecha e se a mão passa da coluna.
+
+### Ainda não tem
+
+Árvores, sujeira e desgaste nas fachadas, vidro de vitrine transparente, trânsito, níveis de
+detalhe para personagens.
+
+### Materiais dos carros
+
+Faróis (refletor espelhado sob lente), lanternas vermelhas, grades, cromados e plástico preto
+saem das receitas (`"as": "headlight"` etc. em `assets/vehicles/*/recipe.json`), escolhidos pela
+caixa onde a casca da malha fica. Feito no esportivo, SUV, picape e hatch (este só a grade: os
+faróis dele são soldados na lataria). O caminhão ficou como estava.

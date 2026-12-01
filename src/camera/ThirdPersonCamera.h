@@ -22,6 +22,10 @@ struct CameraTuning {
     // Driving: further back, no shoulder offset, wider the faster the car goes, and the view
     // swings round behind the car when the mouse is left alone.
     float carDistance = 5.4f, carPivotHeight = 1.35f, carFov = 64.0f, carSpeedFov = 12.0f, carAlignDelay = 1.1f, carAlignRate = 2.2f;
+    // What tells of a car's speed, all slight: the view widens (carSpeedFov), the camera trembles a
+    // centimetre or two (carShake, m at 200 km/h) and the sides of the picture streak (RenderWorld).
+    float carShake    = 0.016f;
+    float carMaxTrail = 1.1f;  // m: the furthest the camera's pivot falls behind a car, however fast it goes
 };
 
 struct CameraTarget {
@@ -58,6 +62,7 @@ class ThirdPersonCamera {
 
    private:
     float     yaw_ = 0.0f, pitch_ = -0.12f, recoil_ = 0.0f, idleLook_ = 0.0f;
+    float     shakeTime_ = 0.0f;
     float     currentDistance_ = 3.4f, distanceVel_ = 0.0f, fov_ = 62.0f, fovVel_ = 0.0f;
     float     shoulder_ = 0.48f, shoulderVel_ = 0.0f, height_ = 1.5f, heightVel_ = 0.0f;
     glm::vec3 pivot_{0.0f}, pivotVel_{0.0f}, position_{0.0f, 2.0f, -3.0f};

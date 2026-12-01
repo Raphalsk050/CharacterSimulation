@@ -2,14 +2,20 @@
 // more gets in (the balcony, then by the glass, then the middle of the room, then the hall), none
 // leaks in through a wall, lamps light a room with no sky, and the bake is quick and the same
 // every time.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 #include "TestKit.h"
 #include "world/Level.h"
 #include "world/LightBake.h"
+#include "engine/renderer/IBLProcessor.h"
 
 using namespace kit;
+
+BakeSun AppSun(const LevelZone& z);  // (LightTool.cpp: the sun and the sky as the app has them)
+BakeSky AppSky(const LevelZone& z);
+void    LightmapNoise(const Lightmap& lm, const Lightmap::Chart& c, float& median, float& high);
 
 namespace {
 
@@ -35,6 +41,69 @@ void LightBake(Simulation& sim, Report& r) {
     sky.scale = flat->skyLight;
     BakeOptions options;
     options.spacing = flat->probeSpacing;
+
+    // The sky worked out from the air: blue overhead and pale at the horizon, brighter round the
+    // sun than away from it, and as much light on level ground as the three colours it stands for.
+    {
+        r.prefix = "sky from the air";
+        BakeSky plain, air;
+        plain.scale = air.scale = 1.0f;
+        const glm::vec3 toSun = glm::normalize(glm::vec3(0.412f, 0.743f, -0.527f));
+        air.Physical(toSun);
+        const auto luma = [](const glm::vec3& c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; };
+        const glm::vec3 up = air.Radiance({0.0f, 1.0f, 0.0f}), level = air.Radiance(glm::normalize(glm::vec3(-0.41f, 0.03f, 0.53f)));
+        r.Min("overhead: blue over red", up.b / std::max(up.r, 1e-6f), 2.0f);
+        r.Min("the horizon away from the sun: brighter than overhead", luma(level) / std::max(luma(up), 1e-6f), 1.2f);
+        r.Max("... and paler (blue over red)", level.b / std::max(level.r, 1e-6f), up.b / std::max(up.r, 1e-6f) * 0.75f);
+        const glm::vec3 nearSun = air.Radiance(glm::normalize(toSun + glm::vec3(0.0f, 0.12f, 0.0f)));
+        const glm::vec3 across  = air.Radiance(glm::normalize(glm::vec3(-toSun.x, toSun.y, -toSun.z)));
+        r.Min("round the sun: brighter than across the sky", luma(nearSun) / std::max(luma(across), 1e-6f), 1.5f);
+        double lit[2] = {0.0, 0.0};
+        float  least  = 1e9f;
+        for (int i = 0; i < 4000; ++i) {
+            const float     y = (static_cast<float>(i) + 0.5f) / 4000.0f, phi = 2.39996323f * static_cast<float>(i), q = std::sqrt(1.0f - y * y);
+            const glm::vec3 d(q * std::cos(phi), y, q * std::sin(phi));
+            lit[0] += static_cast<double>(luma(plain.Radiance(d)) * y);
+            lit[1] += static_cast<double>(luma(air.Radiance(d)) * y);
+            const glm::vec3 c = air.Radiance(d);
+            least             = std::min(least, std::min(c.r, std::min(c.g, c.b)));
+        }
+        r.Near("light on level ground, over the three colours'", static_cast<float>(lit[1] / lit[0]), 1.0f, 0.03f);
+        r.Min("no direction dark or negative", least, 1e-4f);
+    }
+
+    // What a sky gives a body (the nine numbers the characters' shader adds up): as much whichever
+    // way a standing surface faces under a sky that is the same all round (it once depended on the
+    // heading: a back turned one way along z went black), more facing up than level, least down.
+    {
+        r.prefix = "sky light on a body";
+        const int          w = 256, h = 128;
+        std::vector<float> even(static_cast<size_t>(w) * h * 3, 1.0f), half(static_cast<size_t>(w) * h * 3);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const float up = PanoramaDirection(x, y, w, h).y > 0.0f ? 1.0f : 0.05f;  // bright above the horizon, a dark ground
+                for (int c = 0; c < 3; ++c) half[(static_cast<size_t>(y) * w + x) * 3 + c] = up;
+            }
+        }
+        glm::vec3 nine[9];
+        SkyIrradiance(even.data(), w, h, 3, 1, 8.0f, nine);
+        float least = 1e9f, most = 0.0f;
+        for (const glm::vec3& n : {glm::vec3(0, 1, 0), glm::vec3(0, -1, 0), glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0), glm::vec3(0, 0, 1), glm::vec3(0, 0, -1), glm::normalize(glm::vec3(1, 1, 1))}) {
+            least = std::min(least, SkyIrradianceAt(nine, n).g), most = std::max(most, SkyIrradianceAt(nine, n).g);
+        }
+        r.Near("an even sky of 1: pi on every face (least)", least, 3.14159f, 0.03f);
+        r.Near("... (most)", most, 3.14159f, 0.03f);
+        SkyIrradiance(half.data(), w, h, 3, 1, 8.0f, nine);
+        const float up = SkyIrradianceAt(nine, {0, 1, 0}).g, down = SkyIrradianceAt(nine, {0, -1, 0}).g;
+        float sideLeast = 1e9f, sideMost = 0.0f;
+        for (const glm::vec3& n : {glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0), glm::vec3(0, 0, 1), glm::vec3(0, 0, -1), glm::normalize(glm::vec3(1, 0, 1))}) {
+            sideLeast = std::min(sideLeast, SkyIrradianceAt(nine, n).g), sideMost = std::max(sideMost, SkyIrradianceAt(nine, n).g);
+        }
+        r.Near("a bright sky over a dark ground: facing up, nearly all of it (pi)", up, 3.14159f, 0.25f);
+        r.Near("... standing faces: the same whichever way they look (most over least)", sideMost / std::max(sideLeast, 1e-4f), 1.0f, 0.02f);
+        r.Near("... and half of it (pi / 2, a little more for the ground)", sideLeast, 1.65f, 0.15f);
+        r.Max("... facing down: little", down, 0.45f);
+    }
 
     r.prefix = "flat by day";
     const ProbeVolume v = BakeProbes(level, flat->probeMin, flat->probeMax, sun, sky, options);
@@ -100,10 +169,394 @@ void LightBake(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
+// The bake's test rooms (world/Level.cpp, AddBakeLab), by numbers: each room is baked by itself, as
+// loco_tests light does it, and what its light must be is checked.
+
+struct BakedRoom {
+    glm::vec3   lo{0.0f}, hi{0.0f};  // the room, inside
+    ProbeVolume probes;
+    Lightmap    map;
+    bool        found = false;
+};
+
+BakedRoom BakeRoom(const Level& level, const char* marker) {
+    BakedRoom            out;
+    const Level::Marker* m = level.FindMarker(marker);
+    if (!m) return out;
+    const glm::vec3  at   = m->pos + glm::vec3(0.0f, 1.0f, 0.0f);
+    const LevelZone* zone = level.ZoneAt(at);
+    if (!zone) return out;
+    for (const LevelReflection& r : zone->reflections) {
+        if (at.x >= r.min.x && at.x <= r.max.x && at.y >= r.min.y && at.y <= r.max.y && at.z >= r.min.z && at.z <= r.max.z) out.lo = r.min, out.hi = r.max, out.found = true;
+    }
+    if (!out.found) return out;
+    const glm::vec3 lo = glm::max(out.lo - glm::vec3(0.6f, 0.0f, 0.6f), zone->probeMin), hi = glm::min(out.hi + glm::vec3(0.6f, 0.3f, 0.6f), zone->probeMax);
+    BakeOptions     options;
+    options.spacing = zone->probeSpacing;
+    out.probes      = BakeProbes(level, lo, hi, AppSun(*zone), AppSky(*zone), options);
+    LightmapPlace place;
+    place.lo = lo, place.hi = hi;
+    place.texel  = zone->lightTexel;
+    place.sun    = AppSun(*zone);
+    place.sky    = AppSky(*zone);
+    place.probes = &out.probes;
+    place.rooms.push_back({out.lo, out.hi});
+    out.map = BakeLightmap(level, {place});
+    return out;
+}
+
+// The baked light at a point of a wall, a floor or a ceiling (the face it lies on, facing n).
+glm::vec3 LightAt(const Level& level, const Lightmap& lm, const glm::vec3& p, const glm::vec3& n) {
+    for (size_t box = 0; box * 6 + 5 < lm.charts.size(); ++box) {
+        const LevelBox& lb = level.boxes[box];
+        const glm::vec3 l  = glm::conjugate(lb.rot) * (p - lb.center), ln = glm::conjugate(lb.rot) * n;
+        for (int face = 0; face < 6; ++face) {
+            if (lm.charts[box * 6 + static_cast<size_t>(face)].w <= 0) continue;
+            const int   axis = face / 2, u = (axis + 1) % 3, w = (axis + 2) % 3;
+            const float side = face & 1 ? 1.0f : -1.0f;
+            if (ln[axis] * side < 0.9f || std::abs(l[axis] - side * lb.half[axis]) > 0.01f || std::abs(l[u]) > lb.half[u] || std::abs(l[w]) > lb.half[w]) continue;
+            return lm.At(box, face, (l[u] + lb.half[u]) / (2.0f * lb.half[u]), (l[w] + lb.half[w]) / (2.0f * lb.half[w]));
+        }
+    }
+    return glm::vec3(-1.0f);
+}
+
+// Every baked face of the room: the brightest texel, the mean, and how uneven the big ones are.
+struct RoomLight {
+    float brightest = 0.0f, mean = 0.0f, noise = 0.0f, noiseHigh = 0.0f;
+    int   faces = 0;
+};
+RoomLight Measure(const Lightmap& lm) {
+    RoomLight out;
+    double    sum = 0.0;
+    size_t    n   = 0;
+    for (const Lightmap::Chart& c : lm.charts) {
+        if (c.w <= 0) continue;
+        ++out.faces;
+        for (int j = 0; j < c.h; ++j) {
+            for (int i = 0; i < c.w; ++i) {
+                const float* t = &lm.rgb[(static_cast<size_t>(c.y + j) * static_cast<size_t>(lm.width) + static_cast<size_t>(c.x + i)) * 3];
+                const float  l = Luma({t[0], t[1], t[2]});
+                out.brightest  = std::max(out.brightest, l);
+                sum += l;
+                ++n;
+            }
+        }
+        if (c.w * c.h >= 400) {
+            float median, high;
+            LightmapNoise(lm, c, median, high);
+            out.noise     = std::max(out.noise, median);
+            out.noiseHigh = std::max(out.noiseHigh, high);
+        }
+    }
+    out.mean = n ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
+    return out;
+}
+
+void LightRooms(Simulation& sim, Report& r) {
+    const Level&    level = sim.GetLevel();
+    const glm::vec3 O{kBakeLabX, 0.0f, kBakeLabZ};
+    const float     pitch = 7.0f;
+
+    r.prefix = "noise room";
+    {
+        const BakedRoom room = BakeRoom(level, "bake_noise");
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        const RoomLight light = Measure(room.map);
+        r.Min("baked faces", static_cast<float>(light.faces), 7.0f);
+        r.Min("it is lit (mean light on its faces)", light.mean, 0.3f);
+        // (Even: a texel within a hundredth of the mean of the four beside it. An eye tells two
+        // greys apart from about one or two parts in a hundred.)
+        r.Max("a texel differs from the four beside it by (the worst big face's middle texel)", light.noise, 0.01f);
+        r.Max("... nine texels in ten by less than", light.noiseHigh, 0.03f);
+        // The light by the formula: a panel 0.4 m square glowing 38 (luma), 3 m over the floor,
+        // puts 38 x 0.16 / 9 = 0.68 on the floor under it. The bake holds that and the bounce.
+        const glm::vec3 c     = 0.5f * (room.lo + room.hi);
+        const float     under = Luma(LightAt(level, room.map, {c.x, room.lo.y, c.z}, kUp)), corner = Luma(LightAt(level, room.map, {room.lo.x + 0.3f, room.lo.y, room.lo.z + 0.3f}, kUp));
+        r.Min("under the panel: at least what the panel sends straight down (0.68 by the formula)", under, 0.66f);
+        r.Max("... and no more than three times that with the walls' bounce", under, 2.0f);
+        r.True("less light in the floor's corner than under the panel", corner < under);
+        // Where the pillar meets the floor: the floor 4 cm off each of its corners holds much the
+        // light it holds 30 cm off (a pillar takes some of the sky a floor sees, not most of it;
+        // a dark blot at its foot is the bake reading the floor under it).
+        const float x0 = O.x, px[2] = {x0 + 2.9f, x0 + 3.3f}, pz[2] = {O.z + 0.6f, O.z + 1.0f};
+        float       least = 1e9f;
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                const glm::vec3 out(a == 0 ? -1.0f : 1.0f, 0.0f, b == 0 ? -1.0f : 1.0f);
+                const float     at   = Luma(LightAt(level, room.map, glm::vec3(px[a], room.lo.y, pz[b]) + out * 0.04f, kUp));
+                const float     away = Luma(LightAt(level, room.map, glm::vec3(px[a], room.lo.y, pz[b]) + out * 0.30f, kUp));
+                least = std::min(least, at / std::max(away, 1e-6f));
+            }
+        }
+        r.Min("the floor at the pillar's foot, as a share of the floor 30 cm off (the least of its four corners)", least, 0.6f);
+    }
+
+    // A body next to a wall: the side of it that faces the wall is lit by that wall, which the
+    // lamp lights. Read as the game's shaders read the probes for a body (kProbeSurfaceOffset off
+    // its surface), from a hand's width off each wall to the middle of the room, at head height:
+    // never much less than the light from all round there. (Read 30 cm off the surface, as it
+    // was, the point fell behind the wall, no probe saw it, and the head came out black in blotches.)
+    r.prefix = "mirror room";
+    {
+        const BakedRoom room = BakeRoom(level, "bake_mirror");
+        r.True("the room is there and bakes", room.found && !room.probes.Empty());
+        const glm::vec3 c = 0.5f * (room.lo + room.hi);
+        float           least = 1e9f, leastAt = 0.0f, old = 1e9f;
+        int             read = 0;
+        for (int wall = 0; wall < 4; ++wall) {
+            const glm::vec3 to(wall == 0 ? -1.0f : wall == 1 ? 1.0f : 0.0f, 0.0f, wall == 2 ? -1.0f : wall == 3 ? 1.0f : 0.0f);
+            const float     half = wall < 2 ? 0.5f * (room.hi.x - room.lo.x) : 0.5f * (room.hi.z - room.lo.z);
+            for (float off = 0.10f; off <= half; off += 0.05f) {
+                for (float side = -0.6f; side <= 0.61f; side += 0.3f) {
+                    const glm::vec3 p      = glm::vec3(c.x, room.lo.y + 1.65f, c.z) + to * (half - off) + glm::vec3(to.z, 0.0f, to.x) * side;
+                    const float     around = Luma(room.probes.Irradiance(p, glm::vec3(0.0f), 0.0f));
+                    if (around < 1e-3f) continue;
+                    const float share = Luma(room.probes.Irradiance(p, to, kProbeSurfaceOffset)) / around;
+                    if (share < least) least = share, leastAt = off;
+                    old = std::min(old, Luma(room.probes.Irradiance(p, to, 0.3f)) / around);
+                    ++read;
+                }
+            }
+        }
+        r.Min("points read by the walls", static_cast<float>(read), 100.0f);
+        r.Min("a body's side facing a wall: its light as a share of the light from all round there (the least)", least, 0.25f);
+        r.Max("... that least one, this far off the wall", leastAt, 5.0f, "m");
+        r.Max("(read 30 cm off, as it was: the least share, for the record)", old, 10.0f);
+    }
+
+    r.prefix = "dark room";
+    {
+        const BakedRoom room  = BakeRoom(level, "bake_dark");
+        const RoomLight light = Measure(room.map);
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        r.Max("no light at all inside, walls 5 cm thin in the sun: the mean on its faces", light.mean, 0.0005f);
+        r.Max("... and the brightest texel", light.brightest, 0.02f);
+        float inside = 0.0f, outside = 0.0f;
+        for (size_t i = 0; i < room.probes.Count(); ++i) {
+            if (!room.probes.Open(i)) continue;
+            const glm::vec3 p = room.probes.Position(i);
+            const float     l = Luma({room.probes.r[i * 4], room.probes.g[i * 4], room.probes.b[i * 4]});
+            const bool      in = p.x > room.lo.x && p.x < room.hi.x && p.y > room.lo.y && p.y < room.hi.y && p.z > room.lo.z && p.z < room.hi.z;
+            (in ? inside : outside) = std::max(in ? inside : outside, l);
+        }
+        // No ray sent from inside gets out: from its middle, and from 15 cm off a corner.
+        glm::vec3 way(0.0f);
+        const int out = RaysEscaping(level, 0.5f * (room.lo + room.hi), 8.0f, 20000, &way) + RaysEscaping(level, room.lo + glm::vec3(0.15f), 8.0f, 20000, &way);
+        if (out > 0) std::printf("##   (a ray that gets out goes %.4f %.4f %.4f)\n", way.x, way.y, way.z);
+        r.Max("rays that get out of the closed room, of 40000 sent from inside it", static_cast<float>(out), 0.0f);
+        // The bake's own reading of the probes all over the room's faces, to 2.5 mm from every
+        // edge (a ray that meets a wall beside a corner reads the light there).
+        float most = 0.0f;
+        for (int face = 0; face < 6; ++face) {
+            const int axis = face / 2, u = (axis + 1) % 3, w = (axis + 2) % 3;
+            glm::vec3 n(0.0f);
+            n[axis] = face & 1 ? -1.0f : 1.0f;  // into the room
+            for (int a = 0; a < 40; ++a) {
+                for (int b = 0; b < 40; ++b) {
+                    // (closer together towards the edges: 2.5 mm, 1 cm, 2 cm ... from each)
+                    const float fa = a < 4 ? 0.0006f * static_cast<float>((a + 1) * (a + 1)) : a >= 36 ? 1.0f - 0.0006f * static_cast<float>((40 - a) * (40 - a)) : (static_cast<float>(a) - 3.5f) / 32.0f;
+                    const float fb = b < 4 ? 0.0006f * static_cast<float>((b + 1) * (b + 1)) : b >= 36 ? 1.0f - 0.0006f * static_cast<float>((40 - b) * (40 - b)) : (static_cast<float>(b) - 3.5f) / 32.0f;
+                    glm::vec3   p  = room.lo;
+                    p[axis] = face & 1 ? room.hi[axis] : room.lo[axis];
+                    p[u] += (room.hi[u] - room.lo[u]) * fa;
+                    p[w] += (room.hi[w] - room.lo[w]) * fb;
+                    most = std::max(most, Luma(BakedIrradiance(level, room.probes, p, n)));
+                }
+            }
+        }
+        r.Max("the bake reads no light on any of its faces, to 2.5 mm from every edge (the most)", most, 0.0005f);
+        r.Max("the probes inside hold none (the brightest)", inside, 0.002f);
+        r.Min("... the probes outside, in the sun, a lot (the brightest)", outside, 0.5f);
+        // What a character against a wall would be lit by: read as the picture reads it (each
+        // probe counted as far as it is thought to see the point), 5 cm from the walls.
+        const glm::vec3 c = 0.5f * (room.lo + room.hi);
+        float           worst = 0.0f;
+        for (const glm::vec3& at : {glm::vec3(room.lo.x + 0.05f, 1.0f, c.z), glm::vec3(room.hi.x - 0.05f, 1.0f, c.z), glm::vec3(c.x, 1.0f, room.lo.z + 0.05f), glm::vec3(c.x, 1.0f, room.hi.z - 0.05f),
+                                    glm::vec3(room.lo.x + 0.1f, 0.3f, room.lo.z + 0.1f), glm::vec3(room.hi.x - 0.1f, 2.7f, room.hi.z - 0.1f), glm::vec3(c.x, room.hi.y - 0.05f, c.z)}) {
+            worst = std::max(worst, Luma(room.probes.Ambient({at.x, room.lo.y + at.y - (at.y > 2.9f ? room.lo.y : 0.0f), at.z})));
+        }
+        r.Info("light on something 5 to 10 cm from its walls and corners (the most)", worst);
+        r.Max("... as a share of the light outside", worst / std::max(outside, 1e-6f), 0.03f);
+    }
+
+    r.prefix = "window room";
+    {
+        const BakedRoom room  = BakeRoom(level, "bake_window");
+        const RoomLight light = Measure(room.map);
+        const glm::vec3 c     = 0.5f * (room.lo + room.hi);
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        const float ceiling = Luma(LightAt(level, room.map, {c.x, room.hi.y, c.z}, -kUp)), floor = Luma(LightAt(level, room.map, {room.lo.x + 0.6f, room.lo.y, c.z}, kUp));
+        r.Min("the sun's patch lights the ceiling off the floor (baked light there)", ceiling, 0.03f);
+        r.Min("the far end of the floor is lit too", floor, 0.01f);
+        r.Max("a texel differs from the four beside it by (the worst big face's middle texel)", light.noise, 0.01f);
+    }
+
+    r.prefix = "partition";
+    {
+        const BakedRoom room = BakeRoom(level, "bake_partition");
+        const float     x0   = O.x + 3.0f * pitch;
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        const float lit  = Luma(LightAt(level, room.map, {x0 + 1.0f, 0.0f, O.z}, kUp)), dark = Luma(LightAt(level, room.map, {x0 + 3.0f, 0.0f, O.z}, kUp));
+        const float edge = Luma(LightAt(level, room.map, {x0 + 2.06f, 0.0f, O.z}, kUp));
+        r.Min("the lamp's side of the floor holds its bounced light", lit, 0.02f);
+        r.Max("the other side, behind 4 cm of wall, holds next to none (as a share of it)", dark / std::max(lit, 1e-6f), 0.02f);
+        r.Max("... 4 cm from the wall on the dark side too", edge / std::max(lit, 1e-6f), 0.05f);
+        const float pl = Luma(room.probes.Ambient({x0 + 1.0f, 1.2f, O.z})), pd = Luma(room.probes.Ambient({x0 + 3.0f, 1.2f, O.z}));
+        r.Max("the probes: the dark side's light as a share of the lit side's", pd / std::max(pl, 1e-6f), 0.02f);
+    }
+
+    r.prefix = "lamp on a red wall";
+    {
+        const BakedRoom room = BakeRoom(level, "bake_lamps");
+        const float     x0   = O.x + 4.0f * pitch;
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        const glm::vec3 white = LightAt(level, room.map, {x0 + 4.0f, 1.0f, O.z}, {-1.0f, 0.0f, 0.0f});
+        r.Min("the white wall opposite is lit by what the red wall sends back", Luma(white), 0.005f);
+        r.Min("... and that light is red (red over blue)", white.r / std::max(white.b, 1e-6f), 1.5f);
+        // The spot's own light is not in the bake (it is added as the picture is drawn): where it
+        // falls on the red wall the baked light is a fraction of it (14 at 2 m: about 5).
+        const glm::vec3 hot = LightAt(level, room.map, {x0, 1.6f, O.z}, {1.0f, 0.0f, 0.0f});
+        r.Max("where the spot falls the bake holds only bounced light", Luma(hot), 1.0f);
+    }
+
+    r.prefix = "ladder of lights";
+    {
+        const BakedRoom room = BakeRoom(level, "bake_ladder");
+        const float     x0   = O.x + 5.0f * pitch;
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        float e[4];
+        for (int i = 0; i < 4; ++i) e[i] = Luma(LightAt(level, room.map, {x0 + 0.6f + 0.9f * static_cast<float>(i), 1.15f, O.z + 2.0f}, {0.0f, 0.0f, -1.0f}));
+        r.Info("light on the wall 5 cm under the square giving 1", e[0]);
+        r.Info("... 64", e[3]);
+        r.True("brighter under each brighter square", e[0] < e[1] && e[1] < e[2] && e[2] < e[3]);
+        // (Each point is lit by all four squares and by the walls: the step from one to the
+        // next is not 4. What is checked is the order, and that the room's light is the sum.)
+        const float floor = Luma(LightAt(level, room.map, {x0 + 2.0f, 0.0f, O.z}, kUp));
+        r.Min("the floor in the middle is lit by them", floor, 0.2f);
+    }
+    r.prefix = "cornell box";
+    {
+        const BakedRoom room = BakeRoom(level, "pbr_cornell");
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        const glm::vec3 c = 0.5f * (room.lo + room.hi);
+        // Lit by the panel in its ceiling alone: the floor by the red wall is redder than by the
+        // green one, which is greener. (Red at the low-x wall, green at the high-x one.)
+        const glm::vec3 byRed = LightAt(level, room.map, {room.lo.x + 0.25f, room.lo.y, c.z}, kUp), byGreen = LightAt(level, room.map, {room.hi.x - 0.25f, room.lo.y, c.z}, kUp);
+        r.Min("the floor is lit (by the red wall)", Luma(byRed), 0.2f);
+        r.Min("by the red wall the floor's light is red (red over green)", byRed.r / std::max(byRed.g, 1e-6f), 1.08f);
+        r.Min("by the green wall it is green (green over red)", byGreen.g / std::max(byGreen.r, 1e-6f), 1.02f);
+        const RoomLight light = Measure(room.map);
+        r.Max("a texel differs from the four beside it by (the worst big face's middle texel)", light.noise, 0.01f);
+    }
+    r.prefix.clear();
+}
+
+// The table every reflection of the surroundings is weighed by (se::IBLProcessor::ComputeDfg): for
+// each angle of view and roughness, how much of the light round it a surface whose mirror-share
+// is f0 reflects: f0 * scale + bias.
+void DfgTable(Simulation&, Report& r) {
+    const int          size = 32;
+    std::vector<float> t;
+    se::IBLProcessor::ComputeDfg(size, t);
+    r.True("the table is made", t.size() == static_cast<size_t>(size * size * 2));
+    if (t.size() != static_cast<size_t>(size * size * 2)) return;
+    auto at = [&](int view, int rough) { return glm::vec2(t[static_cast<size_t>(rough * size + view) * 2], t[static_cast<size_t>(rough * size + view) * 2 + 1]); };
+    float low = 1e9f, high = -1e9f, over = 0.0f;
+    for (int rough = 0; rough < size; ++rough) {
+        for (int view = 0; view < size; ++view) {
+            const glm::vec2 d = at(view, rough);
+            low  = std::min(low, std::min(d.x, d.y));
+            high = std::max(high, std::max(d.x, d.y));
+            over = std::max(over, d.x + d.y);
+        }
+    }
+    r.Min("no entry below zero (the least)", low, -1e-4f);
+    r.Max("a surface that mirrors everything (f0 = 1) never reflects more than it receives (scale + bias, the most)", over, 1.02f);
+    const glm::vec2 smooth = at(size - 1, 0), rough = at(size - 1, size - 1), grazing = at(1, size / 4);
+    r.Min("smooth, seen straight on, f0 = 1: reflects nearly all (scale + bias)", smooth.x + smooth.y, 0.95f);
+    r.Max("smooth, seen straight on: next to nothing that does not depend on f0 (bias)", smooth.y, 0.03f);
+    // At full roughness the model's facets point every way alike (D = 1 / pi) and what hides them
+    // is 0.5 / (NoL + NoV): seen straight on, a surface that mirrors everything sends back the
+    // integral of mu / (mu + 1) from 0 to 1 = 1 - ln 2 = 0.307 in one bounce. The table's last row
+    // is a little short of full roughness: a little over that.
+    r.Min("rough, seen straight on, f0 = 1: what one bounce sends back, 1 - ln 2 = 0.307 by the formula (scale + bias)", rough.x + rough.y, 0.30f);
+    r.Max("... and no more than a little over it", rough.x + rough.y, 0.36f);
+    r.Min("at a grazing view the part that does not depend on f0 is large (bias)", grazing.y, 0.25f);
+}
+
+// Two drawn faces in one plane, facing the same way, one over the other: the picture draws one
+// through the other in specks (and where one carries baked light and the other does not, a floor
+// looks stained and nothing that stands on it meets it cleanly). None may be, anywhere. Boxes that
+// stand square to the world only (the others are few and small).
+void LevelFaces(Simulation& sim, Report& r) {
+    const Level& level = sim.GetLevel();
+    struct Face {
+        size_t    box;
+        int       axis;
+        float     side, plane;
+        glm::vec2 lo, hi;
+    };
+    std::vector<Face> faces;
+    auto drawn = [](const LevelBox& b) { return b.visible && !b.walkway; };
+    for (size_t i = 0; i < level.boxes.size(); ++i) {
+        const LevelBox& b = level.boxes[i];
+        if (!drawn(b) || b.shape != BoxShape::Box || std::abs(b.rot.w) < 0.99999f) continue;
+        for (int axis = 0; axis < 3; ++axis) {
+            const int u = (axis + 1) % 3, w = (axis + 2) % 3;
+            for (float side : {-1.0f, 1.0f}) {
+                faces.push_back({i, axis, side, b.center[axis] + side * b.half[axis], {b.center[u] - b.half[u], b.center[w] - b.half[w]}, {b.center[u] + b.half[u], b.center[w] + b.half[w]}});
+            }
+        }
+    }
+    std::sort(faces.begin(), faces.end(), [](const Face& a, const Face& b) {
+        if (a.axis != b.axis) return a.axis < b.axis;
+        if (a.side != b.side) return a.side < b.side;
+        return a.plane < b.plane;
+    });
+    auto inside = [&](const glm::vec3& p, size_t skipA, size_t skipB) {
+        for (size_t i = 0; i < level.boxes.size(); ++i) {
+            const LevelBox& b = level.boxes[i];
+            if (i == skipA || i == skipB || !drawn(b) || b.shape != BoxShape::Box) continue;
+            const glm::vec3 l = glm::conjugate(b.rot) * (p - b.center);
+            if (std::abs(l.x) < b.half.x && std::abs(l.y) < b.half.y && std::abs(l.z) < b.half.z) return true;
+        }
+        return false;
+    };
+    int built = 0;
+    for (size_t i = 0; i < faces.size(); ++i) {
+        for (size_t j = i + 1; j < faces.size(); ++j) {
+            const Face& a = faces[i];
+            const Face& b = faces[j];
+            if (b.axis != a.axis || b.side != a.side || b.plane - a.plane > 3e-4f) break;
+            const glm::vec2 lo = glm::max(a.lo, b.lo), hi = glm::min(a.hi, b.hi);
+            if (hi.x - lo.x < 0.05f || hi.y - lo.y < 0.05f || (hi.x - lo.x) * (hi.y - lo.y) < 0.02f) continue;
+            // Seen at all? (Under a third box the two are hidden and do no harm.)
+            const int u = (a.axis + 1) % 3, w = (a.axis + 2) % 3;
+            glm::vec3 p(0.0f);
+            p[a.axis] = a.plane + a.side * 0.01f;
+            p[u]      = 0.5f * (lo.x + hi.x);
+            p[w]      = 0.5f * (lo.y + hi.y);
+            if (inside(p, a.box, b.box)) continue;
+            const LevelZone* zone = level.ZoneAt(p);
+            if (built++ < 40) {
+                const char      axes[3] = {'x', 'y', 'z'};
+                const glm::vec3 o       = zone ? zone->min : glm::vec3(0.0f);
+                std::printf("##   in %s: boxes %zu and %zu both have a face at %c = %.3f looking %s, %.2f x %.2f m over each other round (%.2f, %.2f, %.2f)\n", zone ? zone->name.c_str() : "the open level", a.box,
+                            b.box, axes[a.axis], a.plane, a.side > 0.0f ? "up the axis" : "down it", hi.x - lo.x, hi.y - lo.y, p.x - o.x, p.y, p.z - o.z);
+            }
+        }
+    }
+    r.Max("pairs of drawn faces in one plane over each other, anywhere in the level", static_cast<float>(built), 0.0f);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> LightScenarios() {
     return {
         {"light_bake", LightBake},
+        {"light_rooms", LightRooms},
+        {"light_dfg", DfgTable},
+        {"light_faces", LevelFaces},
     };
 }

@@ -20,18 +20,32 @@ Key Quantize(const glm::vec3& p) {
     return {static_cast<int>(std::lround(p.x * 5000.0f)), static_cast<int>(std::lround(p.y * 5000.0f)), static_cast<int>(std::lround(p.z * 5000.0f))};
 }
 
-// Three numbers in -1..1 that depend only on where the vertex was built: crumpled metal is not
-// a smooth bowl, and vertices that share a place must get the same wrinkle.
+// Three numbers in -1..1 that depend only on where the vertex was built, and change smoothly from
+// one place to the next: crumpled sheet metal is not a smooth bowl, but neither is it tin foil.
+// It buckles in folds a hand or two wide, with smaller creases on them. (Every vertex used to get
+// a number of its own: each a different way from the one beside it, and a wing that had been hit
+// was a field of spikes.) Vertices that share a place get the same wrinkle.
 glm::vec3 Wrinkle(const glm::vec3& rest) {
-    Key      k = Quantize(rest * 0.25f);  // neighbours a few cm apart wrinkle together
-    uint32_t h = static_cast<uint32_t>(KeyHash{}(k));
-    auto     next = [&h] {
-        h ^= h << 13;
-        h ^= h >> 17;
-        h ^= h << 5;
+    auto corner = [](int x, int y, int z, uint32_t salt) {
+        uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^ static_cast<uint32_t>(z) * 83492791u ^ salt * 2654435761u;
+        h ^= h >> 15, h *= 0x2c1b3c6du, h ^= h >> 12, h *= 0x297a2d39u, h ^= h >> 15;
         return static_cast<float>(h & 0xFFFF) / 32767.5f - 1.0f;
     };
-    return {next(), next(), next()};
+    // Smooth between the corners of a grid `cell` metres wide.
+    auto field = [&](float cell, uint32_t salt) {
+        const glm::vec3 p = rest / cell, f0 = glm::floor(p), t = p - f0, u = t * t * (3.0f - 2.0f * t);
+        const int       x = static_cast<int>(f0.x), y = static_cast<int>(f0.y), z = static_cast<int>(f0.z);
+        float           v = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            const int   dx = k & 1, dy = (k >> 1) & 1, dz = (k >> 2) & 1;
+            const float w  = (dx ? u.x : 1.0f - u.x) * (dy ? u.y : 1.0f - u.y) * (dz ? u.z : 1.0f - u.z);
+            v += w * corner(x + dx, y + dy, z + dz, salt);
+        }
+        return v;
+    };
+    glm::vec3 out;
+    for (int c = 0; c < 3; ++c) out[c] = 0.75f * field(0.16f, 11u + static_cast<uint32_t>(c)) + 0.25f * field(0.055f, 31u + static_cast<uint32_t>(c));
+    return out;
 }
 
 bool Hinged(PartKind k) { return k == PartKind::Door || k == PartKind::Hood || k == PartKind::Trunk; }
@@ -264,7 +278,9 @@ DentReport VehicleBody::Impact(const glm::vec3& pointIn, const glm::vec3& dirIn,
                 float           stiff = Stiffness(rest, push);
                 float           move  = depth0 * w * stiff;
                 if (move < 1e-4f) continue;
-                glm::vec3 next = lm.positions[v] + push * move + Wrinkle(rest) * (move * 0.16f);
+                // (Folds across the push more than along it: metal pushed in buckles sideways.)
+                const glm::vec3 fold = Wrinkle(rest);
+                glm::vec3 next = lm.positions[v] + push * move + (fold - push * (0.6f * glm::dot(fold, push))) * (move * 0.30f);
                 float     off  = glm::distance(next, rest), limit = crush_.maxDepth * stiff;
                 if (off > limit) next = rest + (next - rest) * (limit / off);
                 float moved = glm::distance(next, lm.positions[v]);

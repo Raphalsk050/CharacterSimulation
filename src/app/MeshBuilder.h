@@ -6,6 +6,7 @@
  */
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -36,6 +37,16 @@ class MeshBuilder {
     void Append(const float* positionsNormals, size_t vertexCount, const uint32_t* triangles, size_t indexCount);
     void Transform(const Xform& x, size_t fromVertex = 0);  // moves everything appended so far
     size_t VertexCount() const { return vertices_.size() / 8; }
+    // Baked-light coordinates (a lightmap's) for the vertices from `fromVertex` on: uvOf(position,
+    // normal) of each as it is now. The mesh is then built with them as a sixth attribute (after
+    // a tangent and a bitangent of no length, where the engine's shader expects those); a vertex
+    // given none holds a negative one.
+    // Decided a triangle at a time, so that its three corners read the same chart: uvOf(corner,
+    // the triangle's normal, the triangle's middle) for each corner of the triangles from index
+    // `fromIndex` on.
+    void   LightUv(size_t fromVertex, size_t fromIndex, const std::function<glm::vec2(const glm::vec3&, const glm::vec3&, const glm::vec3&)>& uvOf);
+    size_t IndexCount() const { return indices_.size(); }
+    bool HasLightUv() const { return !lightUv_.empty(); }
 
     std::shared_ptr<se::VertexArray> Build() const;
     bool                             Empty() const { return indices_.empty(); }
@@ -49,6 +60,7 @@ class MeshBuilder {
 
     std::vector<float>    vertices_;
     std::vector<uint32_t> indices_;
+    std::vector<float>    lightUv_;  // two a vertex, where any vertex has them
 };
 
 }  // namespace loco

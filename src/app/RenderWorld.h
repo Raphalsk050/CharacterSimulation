@@ -4,14 +4,20 @@
  * The simulation knows nothing about rendering; this is the only place that knows both sides.
  */
 
+#include <chrono>
+#include <future>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "engine/ecs/Entity.h"
+#include "engine/renderer/SceneRenderer.h"
 #include "sim/Simulation.h"
 #include "world/LightBake.h"
+#include "world/Marks.h"
 #include "world/Weapons.h"
+#include "world/Particles.h"
 
 namespace se {
 class Scene;
@@ -47,6 +53,14 @@ struct RenderSettings {
     // ambient, a rim light): off, only light that is there.
     bool      fills = false;
     bool      volumetric = true;  // light scattered by the air, where a zone's air has haze
+    // How finely the light is baked: 0 draft (a quarter of the rays, coarser texels: seconds),
+    // 1 normal, 2 high (noise halved), 3 ultra (halved again, finer texels: minutes).
+    // LOCO_BAKE_QUALITY=draft|normal|high|ultra sets it. Each has its own kept file.
+    int       bakeQuality = 1;
+    bool      autoExposure = true;  // the exposure follows the picture's brightness, as an eye does
+    // The air outside any zone (the test level): a thin fog near the ground, for distance to read.
+    float     outdoorFog = 0.0035f, outdoorFogFalloff = 0.06f;
+    bool      lampShadows = true;   // the nearest spots cast shadows
 };
 
 class RenderWorld {
@@ -54,14 +68,38 @@ class RenderWorld {
     RenderSettings settings;
 
     bool Init(se::Scene& scene, Simulation& sim);
+    // Init, a step at a time (0 .. kInitSteps - 1, in order), and what each step makes.
+    static constexpr int kInitSteps = 4;
+    void                 InitStep(se::Scene& scene, Simulation& sim, int step);
+    static const char*   InitStepName(int step);
     void Shutdown();
     // Call after Scene::OnUpdate: writes world matrices and bone poses for this frame.
     void Sync(Simulation& sim);
+    // The light baked again while the game runs, this finely (0 draft .. 3 ultra): on a thread of
+    // its own; when it is done the level is drawn from the new bake. The bake window asks these.
+    void        StartBake(Simulation& sim, int quality);
+    bool        BakeBusy() const { return bakeBusy_; }
+    float       BakeElapsed() const;  // s the bake going on has taken, or the last one took
+    const std::string& BakeFile() const { return bakeFile_; }
+    const Lightmap&    BakedLightmap() const { return lightmap_; }
+    const std::vector<ProbeVolume>& BakedProbes() const { return probes_; }
+    // A bullet's hole where it struck the scenery. The marks (these, tyres' skids, the level's
+    // stains) are kept here; the two dozen nearest the eye are drawn (SceneRenderer::SetDecals).
+    void AddBulletHole(const glm::vec3& point, const glm::vec3& normal);
+    // What a burst leaves on the ground under it: a ring of holes burnt into it.
+    void AddScorch(const glm::vec3& point, float radius);
+    // Smoke, fire, sparks, chips, blood, glass (Particles.h): effects are added from the events,
+    // and the ones a car keeps up (tyre smoke, exhaust, a hit engine) here, each step.
+    Particles& Fx() { return fx_; }
+    void       UpdateFx(Simulation& sim, float dt);
     // Props and characters are recreated (after Simulation::Reset or when counts change).
     void Rebuild(Simulation& sim);
     void ApplySettings();
     int  DrawnCharacters() const { return static_cast<int>(characters_.size()); }
     int  CarTriangles() const { return carTriangles_; }
+    // What the cars cost to draw now: triangles at the levels chosen, and at full detail.
+    int  CarTrianglesDrawn() const { return carDrawn_; }
+    int  CarTrianglesFull() const { return carFull_; }
     int  CarUploads() const { return carUploads_; }  // meshes re-sent to the GPU since the start (dents, broken glass)
     // A thick, glowing arrow in the world (the videos show where a shove comes from with it).
     void ShowArrow(const glm::vec3& from, const glm::vec3& to, bool visible);
@@ -115,12 +153,23 @@ class RenderWorld {
     };
     std::vector<DebrisVisual> debris_;
     void                      SyncDebris(Simulation& sim);
+    // Grenades in the air, and each burst: a ball of fire that swells and goes, smoke that rises
+    // after it (SyncLights adds its flash to the lamps).
+    void                      SyncBlasts(Simulation& sim);
+    std::vector<se::Entity>   grenadeBalls_, fireBalls_, smokeBalls_;
     // One drawable per mesh of each car part; its vertices are re-uploaded when the part is dented.
     struct CarMeshVisual {
         se::Entity                        entity;
         std::shared_ptr<se::VertexArray>  array;
         std::shared_ptr<se::VertexBuffer> vertices;
         int                               part = 0, mesh = 0;
+        // Levels of detail (engine MeshLod): shorter lists of triangles over the same vertices (a
+        // dent moves the vertices, and every level with them). lods[0] is `array`; errors[i] is
+        // how far level i strays from it, m.
+        std::vector<std::shared_ptr<se::VertexArray>> lods;
+        std::vector<float>                            errors;
+        std::vector<int>                              triangles;
+        int                                           level = 0;
     };
     struct CarVisual {
         std::vector<CarMeshVisual> meshes;
@@ -128,6 +177,8 @@ class RenderWorld {
     };
     void BuildCars(Simulation& sim);
     void UploadCarMesh(Car& car, CarMeshVisual& v, bool indices);
+    void BuildCarLods(CarMeshVisual& v, const LiveMesh& live);
+    void SelectCarLods(Simulation& sim);
     std::vector<CarVisual>           cars_;
     std::vector<float>               scratch_;
     void BuildLevel(Simulation& sim);
@@ -135,15 +186,41 @@ class RenderWorld {
     void SyncArrow();
     void SetupLighting();
     void SyncLights(Simulation& sim);
+    void PollBake(Simulation& sim);
+    std::future<bool>                     bakeJob_;
+    bool                                  bakeBusy_ = false, bakeChosen_ = false;
+    std::chrono::steady_clock::time_point bakeStarted_;
+    float                                 bakeLastSeconds_ = 0.0f;
+    std::string                           bakeFile_;
+    void SyncMarks(Simulation& sim);
+    MarkLayer marks_;
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it
     bool                         night_ = false, nightVision_ = false, nightKnown_ = false;
     int                          lampsLit_ = 0, appliedLook_ = -1;  // the zone, night and night vision as last applied
     bool                         zoneOpenSky_ = false;
     float                        zoneAmbient_ = 1.0f, zoneExposure_ = 0.0f, zoneHaze_ = 0.0f;
+    float                        zoneFog_[3] = {0.0f, 0.2f, 0.0f}, zoneDust_ = 0.0f;  // fog: density, falloff, base
     // Baked light probes, one volume for each zone that asks for one (empty for the others); the
     // renderer holds the volume of the zone the player is in.
     void                         BakeLight(Simulation& sim);
     std::vector<ProbeVolume>     probes_;
+    Particles                    fx_;
+    std::vector<float>           bled_;  // for each character: s it has lain dead (below 0: its pool is there)
+    std::vector<se::SceneRenderer::ParticleData> fxData_;
+    Lightmap                     lightmap_;            // baked light on the level's own surfaces
+    uint32_t                     lightmapTexture_ = 0;
+    // Each zone's rooms as they reflect themselves: the box, where its picture was made, the
+    // picture (a cubemap blurred by roughness) and the probes' ambient luma at that point.
+    struct RoomReflection {
+        glm::vec3 min{0.0f}, max{0.0f}, pos{0.0f};
+        uint32_t  cubemap = 0;
+        int       mips    = 5;
+        float     ambient = 0.0f;
+    };
+    std::vector<std::vector<RoomReflection>> reflections_;
+    std::vector<std::shared_ptr<se::IBLData>> zoneIbl_;  // the light of each zone's own sky (null: the test level's panorama)
+    int                          zoneIndex_ = -1;
+    float                        zoneSkyLight_ = 1.0f, zoneSun_ = 1.0f;
     int                          probeZone_ = -2;
 
     se::Scene*                                               scene_ = nullptr;
@@ -156,7 +233,7 @@ class RenderWorld {
     glm::vec3                                                arrowFrom_{0.0f}, arrowTo_{0.0f};
     bool                                                     arrowOn_ = false;
     bool                                                     lightingReady_ = false;
-    int                                                      carTriangles_ = 0, carUploads_ = 0;
+    int                                                      carTriangles_ = 0, carUploads_ = 0, carDrawn_ = 0, carFull_ = 0;
 };
 
 }  // namespace loco

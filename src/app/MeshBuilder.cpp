@@ -265,9 +265,44 @@ void MeshBuilder::Transform(const Xform& x, size_t fromVertex) {
     }
 }
 
+void MeshBuilder::LightUv(size_t fromVertex, size_t fromIndex, const std::function<glm::vec2(const glm::vec3&, const glm::vec3&, const glm::vec3&)>& uvOf) {
+    lightUv_.resize(VertexCount() * 2, -1.0f);
+    for (size_t t = fromIndex; t + 2 < indices_.size(); t += 3) {
+        glm::vec3 p[3];
+        for (int k = 0; k < 3; ++k) {
+            const float* v = &vertices_[static_cast<size_t>(indices_[t + static_cast<size_t>(k)]) * 8];
+            p[k]           = {v[0], v[1], v[2]};
+        }
+        const glm::vec3 cross = glm::cross(p[1] - p[0], p[2] - p[0]);
+        if (glm::dot(cross, cross) < 1e-20f) continue;
+        const glm::vec3 normal = glm::normalize(cross), middle = (p[0] + p[1] + p[2]) / 3.0f;
+        for (int k = 0; k < 3; ++k) {
+            const size_t i = indices_[t + static_cast<size_t>(k)];
+            if (i < fromVertex) continue;
+            const glm::vec2 uv = uvOf(p[k], normal, middle);
+            lightUv_[i * 2] = uv.x, lightUv_[i * 2 + 1] = uv.y;
+        }
+    }
+}
 std::shared_ptr<se::VertexArray> MeshBuilder::Build() const {
-    auto vb = std::make_shared<se::VertexBuffer>(vertices_.data(), static_cast<uint32_t>(vertices_.size() * sizeof(float)));
-    vb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"}}));
+    std::shared_ptr<se::VertexBuffer> vb;
+    if (lightUv_.empty()) {
+        vb = std::make_shared<se::VertexBuffer>(vertices_.data(), static_cast<uint32_t>(vertices_.size() * sizeof(float)));
+        vb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"}}));
+    } else {
+        // Position, normal, uv; a tangent and a bitangent of no length (the shader then works the
+        // texture's lie out for itself, as it does for a mesh without them); the lightmap's uv.
+        const size_t       count = VertexCount();
+        std::vector<float> wide(count * 16, 0.0f);
+        for (size_t i = 0; i < count; ++i) {
+            std::copy(vertices_.begin() + static_cast<std::ptrdiff_t>(i * 8), vertices_.begin() + static_cast<std::ptrdiff_t>(i * 8 + 8), wide.begin() + static_cast<std::ptrdiff_t>(i * 16));
+            wide[i * 16 + 14] = i * 2 + 1 < lightUv_.size() ? lightUv_[i * 2] : -1.0f;
+            wide[i * 16 + 15] = i * 2 + 1 < lightUv_.size() ? lightUv_[i * 2 + 1] : -1.0f;
+        }
+        vb = std::make_shared<se::VertexBuffer>(wide.data(), static_cast<uint32_t>(wide.size() * sizeof(float)));
+        vb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"},
+                                        {se::ShaderDataType::Float3, "a_Tangent"}, {se::ShaderDataType::Float3, "a_Bitangent"}, {se::ShaderDataType::Float2, "a_LightUV"}}));
+    }
     auto ib = std::make_shared<se::IndexBuffer>(indices_.data(), static_cast<uint32_t>(indices_.size()));
     auto va = std::make_shared<se::VertexArray>();
     va->AddVertexBuffer(vb);

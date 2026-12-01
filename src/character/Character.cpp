@@ -256,6 +256,14 @@ void Character::StartAction(ActionKind kind, const Clip* clip, float halflife) {
 // --------------------------------------------------------------------------------------------
 // Items and weapons
 // --------------------------------------------------------------------------------------------
+float Character::OffCrosshair(const glm::vec3& point) const {
+    if (viewTan_ <= 0.0f) return 1e9f;
+    const glm::vec3 to    = point - viewFrom_;
+    const float     ahead = glm::dot(to, viewAlong_);
+    if (ahead <= 0.05f) return 1e9f;
+    return glm::length(to - viewAlong_ * ahead) / ahead;
+}
+
 int Character::FindPickup() const {
     const auto& props = host_->Props();
     glm::vec3   feet  = mover_.Feet();
@@ -281,6 +289,10 @@ int Character::FindPickup() const {
             if (host_->Physics().Raycast(eye, pos, seen, Layer::Static) && seen.fraction < 0.93f) continue;
         }
         float score = dist + (1.0f - facing) * 0.8f;
+        // What the crosshair is on (within its share of the screen) comes before anything that is
+        // merely nearer: with a can and a pistol on one table, the one looked at is the one taken.
+        const float off = OffCrosshair(pos);
+        if (off <= viewTan_) score = -10.0f + off;
         if (score < bestScore) {
             bestScore = score;
             best      = i;
@@ -490,11 +502,11 @@ void Character::StartDraw() {
     if (equipped_ != WeaponKind::None) {
         drawOut_      = false;  // put away what is in the hand first
         drawKind_     = equipped_;
-        drawDuration_ = equipped_ == WeaponKind::Rifle ? 0.66f : 0.60f;
+        drawDuration_ = equipped_ == WeaponKind::Rifle ? 0.64f : 0.48f;
     } else {
         drawOut_      = true;
         drawKind_     = equipGoal_;
-        drawDuration_ = equipGoal_ == WeaponKind::Rifle ? 0.95f : 0.84f;
+        drawDuration_ = equipGoal_ == WeaponKind::Rifle ? 0.92f : 0.66f;
     }
 }
 
@@ -531,6 +543,22 @@ void Character::DropSomething(bool throwIt, const CharacterInput& in) {
 }
 
 void Character::TryFire(const CharacterInput& in, float dt) {
+    // How precise a round is now. Standing still: exactly on the crosshair. Moving: the weapon's
+    // own spread, wider the faster the body goes (and wider still for a rifle held in one hand),
+    // as it was. Between the two over a few tenths of a second: it opens as the body sets off
+    // and closes as it stops, not at the instant of either.
+    {
+        float want = 0.0f;
+        if (const int held = WeaponProp(equipped_); equipped_ != WeaponKind::None && held >= 0) {
+            const WeaponDef& def    = host_->Props()[held].def.weapon;
+            const float      speed  = glm::length(Flatten(mover_.Velocity()));
+            const bool       braced = equipped_ != WeaponKind::Rifle || item_[kLeft] < 0;
+            const float      moving = glm::smoothstep(0.15f, 0.9f, speed);  // (a shift of the feet is not moving)
+            want = Radians(def.spreadDeg) * (braced ? 1.0f : 2.2f) * (1.0f + speed * 0.12f) * moving;
+        }
+        aimSpread_ += (want - aimSpread_) * (1.0f - std::exp(-dt * (want > aimSpread_ ? 9.0f : 5.0f)));
+        if (aimSpread_ < 1e-5f && want <= 0.0f) aimSpread_ = 0.0f;
+    }
     fireCooldown_   = std::max(0.0f, fireCooldown_ - dt);
     bool pressed    = in.fire && !triggerHeld_;
     triggerHeld_    = in.fire;
@@ -575,14 +603,35 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     };
     glm::vec3 from   = debug_.muzzleWorld;
     glm::vec3 toAim  = in.aimPoint - from;
-    glm::vec3 dir    = glm::length(toAim) > 1.0f ? glm::normalize(toAim) : SafeNormalize(in.aimDir, Forward());
-    bool      braced = equipped_ != WeaponKind::Rifle || item_[kLeft] < 0;
-    float     spread = Radians(w.spreadDeg) * (braced ? 1.0f : 2.2f) * (1.0f + glm::length(Flatten(mover_.Velocity())) * 0.12f);
+    // At what the crosshair is on, however near: with the target a hand's width from the muzzle
+    // the round still goes from the muzzle to it (it used to go straight ahead, beside the
+    // crosshair by as much as the weapon is beside the eye, whenever the target was within a
+    // metre). Only a point at the muzzle itself, or level with it or behind, gives no direction: then
+    // straight ahead.
+    const glm::vec3 ahead = SafeNormalize(in.aimDir, Forward());
+    const float     reach = glm::length(toAim);
+    glm::vec3 dir    = reach > 0.05f && glm::dot(toAim, ahead) > 0.03f ? toAim / reach : ahead;
+    const bool  braced = equipped_ != WeaponKind::Rifle || item_[kLeft] < 0;
+    const float spread = aimSpread_;
     glm::vec3 side   = SafeNormalize(glm::cross(kUp, dir), glm::vec3(1, 0, 0));
     glm::vec3 up     = glm::cross(dir, side);
     dir              = glm::normalize(dir + side * (rnd() * spread) + up * (rnd() * spread));
     // A shotgun's pellets each go their own way inside the pattern (spread evenly over its disc).
-    const int pellets = std::max(1, w.pellets);
+    const int pellets = w.launchSpeed > 0.0f ? 0 : std::max(1, w.pellets);
+    if (w.launchSpeed > 0.0f) {
+        // A grenade: thrown up by as much as it takes to come down on what the crosshair is on (the
+        // low one of the two arcs that get there); out of its reach, at the angle that goes furthest.
+        const glm::vec3 to   = in.aimPoint - from;
+        const float     flat = glm::length(Flatten(to)), v2 = w.launchSpeed * w.launchSpeed, g = 9.81f;
+        glm::vec3       d    = dir;
+        if (flat > 1.0f && glm::dot(to, ahead) > 0.0f) {
+            const float     disc = v2 * v2 - g * (g * flat * flat + 2.0f * to.y * v2);
+            const float     tanA = disc >= 0.0f ? (v2 - std::sqrt(disc)) / (g * flat) : 1.0f;
+            const glm::vec3 lvl  = Flatten(dir) / std::max(glm::length(Flatten(dir)), 1e-4f);
+            d                    = glm::normalize(lvl + kUp * tanA);
+        }
+        host_->Launch({id_, from, d, w});
+    }
     for (int i = 0; i < pellets; ++i) {
         glm::vec3 d = dir;
         if (pellets > 1) {
@@ -591,7 +640,7 @@ void Character::TryFire(const CharacterInput& in, float dt) {
         }
         host_->Fire({id_, from, d, w});
     }
-    --prop.ammo;
+    if (!tuning.endlessAmmo) --prop.ammo;
     ++shots_;
     fireCooldown_ = w.fireInterval;
     fireAnim_     = 0.0f;
@@ -599,7 +648,7 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     slideCycle_   = 0.0f;
     if (prop.ammo <= 0 && prop.reserve > 0) autoReload_ = 0.18f;
     // The spent case jumps out of the port to the right, up and a little back.
-    {
+    if (w.launchSpeed <= 0.0f) {
         const Xform     wpn = host_->Physics().GetPose(prop.body);
         const float     k   = 1.0f + 0.15f * rnd();
         const glm::vec3 out = wpn.rot * (glm::vec3(-2.3f, 1.5f, -0.5f) * k);
@@ -659,6 +708,7 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
         if (canAct && mover_.Grounded() && twoHand_ < 0 && !crouched_ && !Reaching()) TryTraverse(false);
         else travWant_ = 0.0f;
     }
+    if (travWant_ <= 0.0f) travBack_ = false;
     TryFire(in, dt);
 }
 
@@ -676,7 +726,9 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     if (in.sprint && !crouched_ && !strafe && twoHand_ < 0) speed = tuning.sprintSpeed;
     if (strafe) speed = in.sprint ? tuning.aimJogSpeed : tuning.aimSpeed;
     if (twoHand_ >= 0) speed = std::min(speed, tuning.carrySpeed);
-    if (crouched_) speed = std::min(speed, tuning.crouchSpeed);
+    // Crouched: a slow, quiet walk; with the sprint key a crouched run, bent low, every way (and
+    // with a weapon up: the legs run, the shoulders hold the aim).
+    if (crouched_) speed = std::min(speed, in.sprint && twoHand_ < 0 ? tuning.crouchRunSpeed : tuning.crouchSpeed);
     if (Reaching() || sipT_ >= 0.0f || previewClip_) speed = sipT_ >= 0.0f && !Reaching() && !previewClip_ ? std::min(speed, tuning.walkSpeed) : 0.0f;
     if (reachProp_ >= 0 && reachApproach_) {
         // Out of arm's reach: take the step or two that closes the gap before reaching.
@@ -697,6 +749,9 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     }
     // Jump pressed running at a face met at an angle: turn square to it on the way in.
     if (travWant_ > 0.0f && travSteer_ && glm::length(desired) > 0.1f) desired = DirFromYaw(travSteerYaw_) * glm::length(desired);
+    // Jump pressed standing against a face, too near for any climb to begin (a climb starts with a
+    // spring towards the wall): a step back first, still facing it, as anyone takes.
+    if (travWant_ > 0.0f && travBack_) desired = -DirFromYaw(travSteerYaw_) * (tuning.walkSpeed * 0.8f);
     debug_.desiredVelocity = desired;
 
     auto turnTo = [&](float target, float halflife) {
@@ -938,7 +993,6 @@ void Character::EnterRagdoll(const HitInfo* hit, float severity) {
     body_.Start(yaw_, health_ > 0.0f);
     lastBodyMode_ = body_.Mode();
     if (hit) body_.OnHit(hit->part, hit->point, hit->dir * hit->impulse, severity, hit->bullet || hit->damage > 0.0f);
-    muscle_      = health_ > 0.0f ? tuning.muscleStrength : tuning.muscleStrength * 0.35f;
     ragdollTime_ = 0.0f;
     settleTime_  = 0.0f;
     riseTime_    = -1.0f;
@@ -963,6 +1017,7 @@ void Character::UpdateRagdoll(float dt) {
         return;
     }
     if (!body_.Active()) body_.Start(yaw_, health_ > 0.0f);
+    body_.tuning.tone = tuning.muscleStrength;  // (it was kept in a number nothing read: the slider did nothing)
     body_.Update(dt);
     // Touch-down after a long fall: the landing hurts by how fast it was.
     if (lastBodyMode_ == BodyMode::Airborne && body_.Mode() != BodyMode::Airborne && Alive()) {
@@ -1016,6 +1071,7 @@ void Character::HurtByLanding(float speed) {
 }
 
 void Character::Hurt(float amount) {
+    if (tuning.god && amount > 0.0f) return;
     if (amount > 0.0f) sinceHurt_ = 0.0f;
     health_ -= amount;
     if (tuning.immortal) health_ = std::max(health_, kImmortalFloor);

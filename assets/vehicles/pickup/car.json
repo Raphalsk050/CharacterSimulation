@@ -47,6 +47,82 @@
  "steeringRadius": 0.184257,
  "materials": [
   {
+   "name": "headlight",
+   "color": [
+    0.82,
+    0.84,
+    0.86
+   ],
+   "metallic": 0.9,
+   "roughness": 0.12,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "grille",
+   "color": [
+    0.05,
+    0.05,
+    0.055
+   ],
+   "metallic": 0.6,
+   "roughness": 0.36,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "chrome",
+   "color": [
+    0.78,
+    0.78,
+    0.8
+   ],
+   "metallic": 1,
+   "roughness": 0.08,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "taillight",
+   "color": [
+    0.3,
+    0.012,
+    0.012
+   ],
+   "metallic": 0,
+   "roughness": 0.2,
+   "emissive": [
+    0.05,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
    "name": "M_Pickup_Body",
    "color": [
     0.55,
@@ -595,21 +671,41 @@
    "meshes": [
     {
      "material": 0,
-     "vertices": 20089,
-     "indices": 98622
+     "vertices": 44,
+     "indices": 144
     },
     {
      "material": 1,
+     "vertices": 617,
+     "indices": 2244
+    },
+    {
+     "material": 2,
+     "vertices": 1813,
+     "indices": 7752
+    },
+    {
+     "material": 3,
+     "vertices": 254,
+     "indices": 948
+    },
+    {
+     "material": 4,
+     "vertices": 17361,
+     "indices": 87534
+    },
+    {
+     "material": 5,
      "vertices": 16831,
      "indices": 76779
     },
     {
-     "material": 2,
+     "material": 6,
      "vertices": 1265,
      "indices": 6882
     },
     {
-     "material": 5,
+     "material": 9,
      "vertices": 22567,
      "indices": 104388
     }
@@ -645,17 +741,17 @@
    "spins": true,
    "meshes": [
     {
-     "material": 0,
+     "material": 4,
      "vertices": 2744,
      "indices": 12912
     },
     {
-     "material": 1,
+     "material": 5,
      "vertices": 2586,
      "indices": 11190
     },
     {
-     "material": 2,
+     "material": 6,
      "vertices": 323,
      "indices": 1740
     }
@@ -691,17 +787,17 @@
    "spins": true,
    "meshes": [
     {
-     "material": 0,
+     "material": 4,
      "vertices": 2725,
      "indices": 12798
     },
     {
-     "material": 1,
+     "material": 5,
      "vertices": 2281,
      "indices": 10272
     },
     {
-     "material": 2,
+     "material": 6,
      "vertices": 324,
      "indices": 1746
     }
@@ -737,7 +833,7 @@
    "spins": true,
    "meshes": [
     {
-     "material": 0,
+     "material": 4,
      "vertices": 1398,
      "indices": 5862
     }
@@ -773,7 +869,7 @@
    "spins": true,
    "meshes": [
     {
-     "material": 1,
+     "material": 5,
      "vertices": 1451,
      "indices": 7230
     }
@@ -809,12 +905,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 7,
      "vertices": 651,
      "indices": 2592
     },
     {
-     "material": 4,
+     "material": 8,
      "vertices": 1812,
      "indices": 6687
     }
@@ -850,12 +946,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 7,
      "vertices": 651,
      "indices": 2592
     },
     {
-     "material": 4,
+     "material": 8,
      "vertices": 1812,
      "indices": 6687
     }
@@ -891,12 +987,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 7,
      "vertices": 651,
      "indices": 2592
     },
     {
-     "material": 4,
+     "material": 8,
      "vertices": 1618,
      "indices": 6135
     }
@@ -932,12 +1028,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 7,
      "vertices": 651,
      "indices": 2592
     },
     {
-     "material": 4,
+     "material": 8,
      "vertices": 1618,
      "indices": 6135
     }

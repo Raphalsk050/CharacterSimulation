@@ -124,6 +124,7 @@ int RunMannequin(int argc, char** argv);
 int RunBalanceAudit(int argc, char** argv);
 int RunLoopCheck(int argc, char** argv);
 int RunTraversalCheck(int argc, char** argv);
+int RunLightTool(int argc, char** argv);
 int RunExitTrace(int argc, char** argv);
 int RunPerfSweep(int argc, char** argv);
 int RunWeaponTools(int argc, char** argv);
@@ -135,6 +136,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "balance") == 0) return RunBalanceAudit(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "loops") == 0) return RunLoopCheck(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "traverse") == 0) return RunTraversalCheck(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "light") == 0) return RunLightTool(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "exits") == 0) return RunExitTrace(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "probe") == 0) return RunProbe(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "car") == 0) return VehicleProbe(argc, argv);

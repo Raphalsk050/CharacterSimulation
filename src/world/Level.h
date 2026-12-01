@@ -18,7 +18,7 @@ namespace loco {
 // From Stone on, the finishes of a place made to look real, each with a colour, a relief and a
 // roughness map drawn in code (app/Surfaces.h): stone tiles with veins, the same stone as one
 // slab (a worktop), wood showing its grain, woven cloth, a plastered wall, asphalt, cast concrete.
-enum class Surface { Floor, Concrete, Paint, Metal, Wood, Rubber, Water, Stone, Slab, Grain, Fabric, Plaster, Asphalt, Cast };
+enum class Surface { Floor, Concrete, Paint, Metal, Wood, Rubber, Water, Stone, Slab, Grain, Fabric, Plaster, Asphalt, Cast, Brick, Grass };
 
 // How a box is drawn. It collides as a box whatever this says: a round table is a drawn cylinder
 // and two unseen boxes making an octagon.
@@ -33,11 +33,18 @@ struct LevelBox {
     bool      walkway  = false;  // invisible ramp for character capsules only (laid over stairs)
     float     friction = 0.9f;   // 0.9 is dry tarmac; tyres read it as their grip (ice 0.1, wet 0.55)
     bool      climbable = true;  // false: the edge of the map, never climbed or vaulted
-    bool      visible  = true;   // false: collides but is not drawn (glass, the bars' one collider)
+    bool      visible  = true;   // false: collides but is not drawn as a solid (glass, the bars' one collider)
+    bool      glass    = false;  // drawn as clear glass (not visible as a solid: the light's bake sees through it)
     glm::vec3 glow{0.0f};        // emitted light (lamps, LED strips), HDR
     BoxShape  shape    = BoxShape::Box;
     bool      shade    = false;  // casts a shadow though it is not solid (the drawn part of a round thing)
     float     bevel    = 0.0f;   // m cut off each edge as it is drawn (a worktop 0.004, a cushion 0.04); it collides as a sharp box
+    // The material, where the surface's own is not it (the validation lab's spheres): metallic and
+    // roughness (below 0: the surface's), a clear coat over it, highlights stretched along the
+    // texture's u (brushed metal), the soft glow of cloth at grazing angles.
+    float     metallic = -1.0f, roughness = -1.0f;
+    float     clearCoat = 0.0f, clearCoatRoughness = 0.05f, anisotropy = 0.0f;
+    glm::vec3 sheen{0.0f};
     int       body     = -1;
 };
 
@@ -64,6 +71,20 @@ struct LevelPortal {
 
 // A part of the level with its own light: day or night, and whether its climbable edges carry a
 // band (the interiors look like real places: no bands, their edges are found all the same).
+// A room's reflection of itself (LightBake.h, BakePanorama): the box the room fills, wall to wall
+// and floor to ceiling, and the point its picture is made from (in the open, about eye height).
+struct LevelReflection {
+    glm::vec3 min{0.0f}, max{0.0f}, pos{0.0f};
+};
+
+// A hole the sky comes in by (a window's, glazed or not): the box it makes through its wall, the
+// wall's thickness its thinnest side. The bake adds the sky seen through it as a whole, as it adds
+// what glows, not ray by ray: a small window is met by a few rays of each texel, or by none, and
+// the light it lets in comes out grainy (LightBake.cpp).
+struct LevelOpening {
+    glm::vec3 min{0.0f}, max{0.0f};
+};
+
 struct LevelZone {
     std::string name;
     glm::vec3   min{0.0f}, max{0.0f};
@@ -75,9 +96,25 @@ struct LevelZone {
     // is lit by the sky as if nothing stood over it. Put the box's sides one spacing outside the
     // walls: the probes then sit half a spacing either side of each wall, none in it.
     glm::vec3   probeMin{0.0f}, probeMax{0.0f}, probeSpacing{0.0f};
-    float       skyLight = 0.5f;  // the sky's light in the bake, as a share of what the skybox draws
+    float       skyLight = 1.0f;  // the sky's light, as a share of what the skybox draws (1: what is seen is what lights)
+    float       lightTexel = 0.0f;  // m: the surfaces inside the probes' box carry baked light, a texel this size (0: none; a room 0.1)
     float       haze     = 0.0f;  // how much the air scatters light, per metre (0: clear; a misty night 0.03)
+    // Fog that thins with height: per metre at `fogBase` (a world height), thinning by e every
+    // 1 / fogFalloff metres above it. A mist lying on the ground: 0.05, 0.6. Haze over the sea
+    // seen from a tower: 0.0025, 0.03.
+    float       fogDensity = 0.0f, fogFalloff = 0.2f, fogBase = 0.0f;
+    float       dust     = 0.0f;  // specks in the air that catch the light (0: none; a lived-in room 1)
+    // An open sky's colours (linear, HDR): straight up, at the horizon, below it; and how much of
+    // the sun the place has (0: none, a test under an even light).
+    glm::vec3   skyZenith{0.10f, 0.26f, 0.62f}, skyHorizon{0.50f, 0.66f, 0.86f}, skyBelow{0.03f, 0.14f, 0.22f};
+    float       sun = 1.0f;
+    // An open sky by day worked out from the air itself (LightBake.h, BakeSky): blue overhead,
+    // pale at the horizon, bright round the sun, as bright on the whole as the three colours
+    // above say. false: those three colours as they are (a test under an even grey).
+    bool        skyPhysical = true;
     float       exposure = 0.0f;  // the camera's, in this place (0: the settings')
+    std::vector<LevelReflection> reflections;  // its rooms' reflections (the renderer shows four at most)
+    std::vector<LevelOpening>    openings;     // the holes its rooms see the sky by
     bool        Contains(const glm::vec3& p) const { return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y && p.z >= min.z && p.z <= max.z; }
 };
 
@@ -111,6 +148,16 @@ struct LevelFixture {
     glm::vec3   givesAt{0.0f};       // ... and where it puts it, in its frame
 };
 
+// A mark on the ground or a wall, there from the start (an oil stain where lorries park).
+struct LevelDecal {
+    glm::vec3 pos{0.0f}, normal{0.0f, 1.0f, 0.0f};
+    float     radius = 0.4f;
+    glm::vec3 color{0.02f, 0.018f, 0.015f};
+    float     strength = 0.8f, roughness = 0.25f;  // an oil stain shines
+    int       kind = 1;                  // 0 a bullet hole, 1 a stain, 2 a tyre skid (along `along`, `radius` half its length)
+    glm::vec3 along{0.0f, 0.0f, 1.0f};
+};
+
 struct LevelLabel {
     glm::vec3   pos{0.0f};
     std::string text;
@@ -140,7 +187,22 @@ struct CarSpawn {
     glm::vec3   paint{-1.0f};    // negative: the car's own colour
 };
 
+// Cloud that is there, to be seen from outside and gone into: a layer over the whole sky between
+// two heights (min.y, max.y), or a bank of it inside a box.
+struct LevelClouds {
+    bool      bank = false;
+    glm::vec3 min{0.0f, 900.0f, 0.0f}, max{0.0f, 2000.0f, 0.0f};
+    float     coverage = 0.5f;          // 0 a clear sky .. 1 overcast
+    float     density  = 0.045f;        // per metre, where it is thickest (a bank to walk into: 0.1)
+    float     billow   = 5200.0f;       // m: the size its shapes repeat at (a bank: 90)
+    glm::vec3 wind{6.0f, 0.0f, 2.5f};   // m/s
+};
+
 struct Level {
+    std::vector<LevelClouds> clouds;
+    // A place made to look like one: every finish is drawn with its maps (Surfaces.h). false: the
+    // test level, whose floors and walls stay the plain checker that speed and stride are read by.
+    bool                    finished = false;
     std::vector<CarSpawn>   cars;
     std::vector<LevelBox>   boxes;
     std::vector<LevelLabel> labels;
@@ -150,6 +212,7 @@ struct Level {
     std::vector<LevelPortal> portals;
     std::vector<LevelZone>   zones;
     std::vector<LevelFixture> fixtures;
+    std::vector<LevelDecal>   decals;
     const LevelZone*         ZoneAt(const glm::vec3& p) const {
         for (const auto& z : zones) {
             if (z.Contains(p)) return &z;
@@ -180,9 +243,17 @@ Level BuildVehicleTestLevel();
 constexpr float kProvingGroundX = 50.0f;
 // Bare floor, for unit-style tests.
 Level BuildFlatLevel();
+// The city (SimOptions::level = "city"): streets, pavements, buildings, a park, a car park.
+Level BuildCityLevel();
 // The two places reached through the pads by the spawn (each is its own zone of the level):
 // a flat by the sea on a 10th floor, by day, and a container yard by night, entered through a
 // drain pipe, seen through night vision.
 constexpr float kApartmentX = -140.0f, kApartmentFloor = 30.0f, kNightYardX = -320.0f, kNightYardZ = -80.0f;
+// The validation lab (Level.cpp, AddPbrLab): scenes that show what the renderer does with light
+// and materials, each built to be checked. Its stations stand in a row along x from here; the
+// white furnace is a zone of its own beside it.
+constexpr float kPbrLabX = -140.0f, kPbrLabZ = -300.0f;
+// The bake's test rooms (Level.cpp, AddBakeLab), in a row along x from here.
+constexpr float kBakeLabX = -140.0f, kBakeLabZ = -340.0f;
 
 }  // namespace loco

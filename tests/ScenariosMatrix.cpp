@@ -106,7 +106,7 @@ void StartStopCase(Simulation& sim, Report& r, const MoveCase& mc) {
     if (mc.sprint && !mc.crouch && !mc.aim && mc.loadout != Loadout::Crate) target = t.sprintSpeed;
     if (mc.aim) target = mc.sprint ? t.aimJogSpeed : t.aimSpeed;
     if (mc.loadout == Loadout::Crate) target = std::min(target, t.carrySpeed);
-    if (mc.crouch) target = std::min(target, t.crouchSpeed);
+    if (mc.crouch) target = std::min(target, mc.sprint && mc.loadout != Loadout::Crate ? t.crouchRunSpeed : t.crouchSpeed);  // (crouched and sprinting: the crouched run)
 
     Recorder  rec;
     glm::vec3 from = p.Position();
@@ -657,6 +657,23 @@ void DrawHolster(Simulation& sim, Report& r) {
                 c.crouch         = mode.crouch;
                 return c;
             };
+            // What an arm can do, read off the right arm on every tick the hand is going to the
+            // weapon's place or back: the upper arm no further behind the body than a shoulder
+            // lets it, the elbow not folded shut, the hand not past the spine behind the back.
+            float armBehind = 0.0f, elbowLeast = 180.0f, handAcross = -1.0f;
+            auto  arm = [&]() {
+                if (!p.Drawing()) return;
+                const auto&     hm = p.Skel().Map();
+                const auto&     g  = p.Globals();
+                const glm::vec3 sh = g[static_cast<size_t>(hm.upperArm[kRight])].pos, el = g[static_cast<size_t>(hm.lowerArm[kRight])].pos, ha = g[static_cast<size_t>(hm.hand[kRight])].pos;
+                const glm::vec3 u = SafeNormalize(el - sh, -kUp), f = SafeNormalize(ha - el, -kUp);
+                // (Behind the trunk as it is leaning, not behind the upright.)
+                const size_t    chest = static_cast<size_t>(hm.chest);
+                const glm::vec3 inTrunk = glm::conjugate(g[chest].rot * glm::conjugate(p.Skel()[hm.chest].bindGlobal.rot)) * u;
+                armBehind  = std::max(armBehind, Degrees(std::asin(std::clamp(-inTrunk.z, -1.0f, 1.0f))));
+                elbowLeast = std::min(elbowLeast, Degrees(std::acos(std::clamp(glm::dot(-u, f), -1.0f, 1.0f))));
+                if (ha.z < g[static_cast<size_t>(hm.chest)].pos.z - 0.05f) handAcross = std::max(handAcross, ha.x);
+            };
             // Holster.
             Recorder  rec;
             float     holsterTime = -1.0f, weaponJump = 0.0f, t0 = 0.0f, jumpAt = 0.0f;
@@ -679,6 +696,7 @@ void DrawHolster(Simulation& sim, Report& r) {
                 return c;
             }, &rec, [&](float t) {
                 track(t);
+                arm();
                 if (holsterTime < 0.0f && p.Equipped() == WeaponKind::None && !p.Drawing()) holsterTime = t;
             });
             r.Max("holster time", holsterTime < 0.0f ? 9.0f : holsterTime, 0.8f, "s");
@@ -691,6 +709,7 @@ void DrawHolster(Simulation& sim, Report& r) {
                 return c;
             }, &rec, [&](float t) {
                 track(t);
+                arm();
                 if (p.Equipped() == WeaponKind::None) {
                     // How close the hand gets to the holstered weapon's grip before taking it.
                     glm::vec3 grip = sim.Physics().GetPose(sim.Props()[prop].body).Apply(sim.Props()[prop].def.grip);
@@ -704,6 +723,9 @@ void DrawHolster(Simulation& sim, Report& r) {
             r.Max("hand to holstered weapon", handToHolster, kind == WeaponKind::Pistol ? 0.07f : 0.16f, "m");
             r.Max("weapon travel per tick", weaponJump, 0.13f, "m");  // under 8 m/s: a fast hand, not a teleport
             r.Max("grip error at the end", p.Metrics().gripError, 0.02f, "m");
+            r.Max("upper arm behind the body, the most", armBehind, 45.0f, "deg");
+            r.Min("elbow, the most folded", elbowLeast, 22.0f, "deg");
+            r.Max("hand past the spine behind the back", handAcross, 0.03f, "m");
             // Reaching over the shoulder for a slung rifle is a big, quick arm movement.
             r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), kind == WeaponKind::Rifle ? 2400.0f : 1900.0f, "rad/s2");
             r.Max("pose accel max", rec.poseAccel.Max(), 6000.0f, "rad/s2");

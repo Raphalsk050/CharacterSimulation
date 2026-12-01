@@ -275,6 +275,7 @@ void ActiveBody::Sense(float dt) {
     st_.comVel        = dt > 0.0f ? st_.comVel + (v - st_.comVel) * Damp(1.0f / tuning.comVelSmoothing, dt) : v;
     bool support[Ragdoll::PartCount] = {};
     for (bool& t : st_.touching) t = false;
+    impact_ *= std::exp(-dt / 0.16f);
     for (const ContactEvent& c : world_->Contacts()) {
         int a = rd_->PartOfBody(c.bodyA), b = rd_->PartOfBody(c.bodyB);
         if ((a >= 0) == (b >= 0)) continue;  // our own parts, or nothing of ours
@@ -282,6 +283,8 @@ void ActiveBody::Sense(float dt) {
         glm::vec3 n = a >= 0 ? c.normal : -c.normal;  // from the world towards the part
         st_.touching[p] = true;
         if (n.y > 0.55f) support[p] = true;
+        // (By how much the push changed the part's speed: a part lying there gets a few cm/s of it.)
+        if (p != Ragdoll::FootL && p != Ragdoll::FootR) impact_ = std::max(impact_, Saturate((c.impulse / std::max(parts[static_cast<size_t>(p)].mass, 0.1f) - 0.6f) / 2.0f));
     }
     for (int s = 0; s < 2; ++s) {
         // A foot is down when the world pushes on it from below, or when its sole is within a
@@ -470,7 +473,11 @@ void ActiveBody::Update(float dt) {
         default: return;
     }
     // A hurt part's muscles give.
-    for (int i = 0; i < Ragdoll::PartCount; ++i) muscle_[i].maxTorque *= 1.0f - (Ragdoll::IsLeg(i) ? 0.95f : 0.85f) * injury_[i];
+    for (int i = 0; i < Ragdoll::PartCount; ++i) muscle_[i].maxTorque *= (1.0f - (Ragdoll::IsLeg(i) ? 0.95f : 0.85f) * injury_[i]) * std::max(tuning.tone, 0.0f);
+    // A blow just taken on the way down or lying: the muscles give for a moment (impact_).
+    if (st_.mode == BodyMode::Fall || st_.mode == BodyMode::Ground) {
+        for (int i = 0; i < Ragdoll::PartCount; ++i) muscle_[i].maxTorque *= 1.0f - 0.85f * impact_, muscle_[i].hertz *= 1.0f - 0.5f * impact_;
+    }
     rd_->Drive(target_, mode_, muscle_, dt);
     const ActiveBodyTuning& T = tuning;
     if (st_.mode == BodyMode::Balance) CompensateGravity(T.gravityComp * st_.strength);
@@ -1536,13 +1543,21 @@ void ActiveBody::UpdateGround(float dt) {
         }
     }
     writhe_ += dt;
-    const float tone = T.groundTone;
+    // The instant the trunk lands the limbs are not held: no muscle stops an arm or a leg that
+    // is still coming down at a few metres a second in a tenth of a second (held from the first
+    // tick, a hand in the air stopped there and a leg froze where it was as the back hit the
+    // floor). They carry on with the speed they had, land, come back up a little and settle; the
+    // tone that keeps the body from lying like a doll comes in over the half second after.
+    const float settle = glm::smoothstep(0.08f, 0.60f, st_.modeTime);
+    const float tone   = T.groundTone * glm::mix(0.12f, 1.0f, settle);
     for (int p = 0; p < Ragdoll::PartCount; ++p) {
         if (muscle_[p].maxTorque > 0.0f) continue;
         float strength = Ragdoll::IsLeg(p) ? (p == Ragdoll::ThighL || p == Ragdoll::ThighR ? T.hip : p == Ragdoll::CalfL || p == Ragdoll::CalfR ? T.knee : T.ankle)
                          : p == Ragdoll::Spine ? T.spine : p == Ragdoll::Torso ? T.chest : p == Ragdoll::Head ? T.neck
                          : (p == Ragdoll::UpperArmL || p == Ragdoll::UpperArmR) ? T.shoulder : (p == Ragdoll::ForeArmL || p == Ragdoll::ForeArmR) ? T.elbow : T.wrist;
-        muscle_[p] = {2.0f, 1.0f, strength * tone * 0.5f, 2.0f};
+        // (Nothing but a resistance to moving, since the aim is where the part is: it was that of a
+        // muscle at 2 Hz, 25 a second and more, and a limb that landed stopped within two ticks.)
+        muscle_[p] = {0.0f, 0.0f, strength * tone * 0.5f, glm::mix(0.7f, 5.0f, settle)};
         muscle_[p].still = true;
     }
 }
@@ -1554,25 +1569,24 @@ void ActiveBody::UpdateLimp(float dt) {
     const ActiveBodyTuning& T = tuning;
     const auto&             m = sk_->Map();
     deathTime_ += dt;
-    float f = strengthAtDeath_ * std::exp(-deathTime_ / std::max(T.deathFade * 0.5f, 0.05f));
-    // The first instant: the legs buckle and the back curls as the strength goes.
-    for (int sd = 0; sd < 2; ++sd) {
-        Bend(tp_, tg_, m.thigh[sd], kX, -0.9f);
-        Bend(tp_, tg_, m.calf[sd], kX, 1.5f);
-    }
-    Bend(tp_, tg_, m.chest, kX, 0.35f);
-    const Xform placeA = PlaceOnActualHips();
-    PartTargets(placeA, tg_, {Ragdoll::Pelvis, Ragdoll::Spine, Ragdoll::Torso, Ragdoll::Head, Ragdoll::UpperArmL, Ragdoll::UpperArmR, Ragdoll::ForeArmL,
-                              Ragdoll::ForeArmR, Ragdoll::HandL, Ragdoll::HandR, Ragdoll::ThighL, Ragdoll::ThighR, Ragdoll::CalfL, Ragdoll::CalfR,
-                              Ragdoll::FootL, Ragdoll::FootR});
+    // Dead: no muscle pulls. Not a fading one either (the strength used to drain over half a second,
+    // the legs drawn into a bend and the back into a curl meanwhile: a body that still did
+    // something after it had died). From the instant of death the body is weight on its joints,
+    // and all that is left in a joint is that it does not swing freely (a few newton metres that
+    // only ever oppose its movement: cartilage and tissue, not strength).
+    (void)T;
+    (void)m;
+    // By the joint: what stiffens a hip or the back would hold a wrist or an ankle rigid (a hand
+    // weighs under half a kilo: 6 N m stopped it in a tick, and it landed like a board on the end
+    // of the forearm instead of flopping over).
     for (int p = 0; p < Ragdoll::PartCount; ++p) {
-        float strength = Ragdoll::IsLeg(p) ? 120.0f : Ragdoll::IsTrunk(p) ? 150.0f : p == Ragdoll::Head ? 30.0f : 20.0f;
-        // What is left after the muscles drain: a dead body's joints still resist a little.
-        muscle_[p] = {3.0f * Saturate(f * 2.0f), 1.0f, std::max(strength * f, 6.0f), 4.0f};
-        if (f < 0.02f) muscle_[p] = {0.0f, 0.0f, 6.0f, 4.0f};
-        // The aims are placed on where the hips are now, so they move with the body: aiming at
-        // their speed, the joints' damping kept the limbs swinging (a corpse still twitching at
-        // 0.5 m/s four seconds after it fell). Dead joints only resist moving.
+        const float resists = (p == Ragdoll::HandL || p == Ragdoll::HandR) ? 0.5f : (p == Ragdoll::FootL || p == Ragdoll::FootR) ? 1.2f
+                              : (p == Ragdoll::ForeArmL || p == Ragdoll::ForeArmR) ? 1.5f : (p == Ragdoll::UpperArmL || p == Ragdoll::UpperArmR || p == Ragdoll::Head) ? 3.0f
+                              : (p == Ragdoll::CalfL || p == Ragdoll::CalfR) ? 3.5f : 6.0f;
+        // (1 a second: a dead arm let go swings two or three times before it hangs still. At 4,
+        // twice that as the joint takes it, a limb lost half its speed in a tenth of a second and
+        // the body came down in one piece.)
+        muscle_[p]       = {0.0f, 0.0f, resists, 1.0f};
         muscle_[p].still = true;
     }
 }

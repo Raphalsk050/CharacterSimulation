@@ -1,7 +1,7 @@
 {
  "name": "sports",
  "credit": "Sports car from the 'Vehicle Variety Pack' by Epic Games (Unreal Engine content licence). Split into parts, re-tessellated and given plain materials for this project.",
- "triangles": 135772,
+ "triangles": 135282,
  "sourceTriangles": 94137,
  "boundsMin": [
   -1.12097,
@@ -74,6 +74,63 @@
    ],
    "metallic": 0,
    "roughness": 0.85,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "headlight",
+   "color": [
+    0.82,
+    0.84,
+    0.86
+   ],
+   "metallic": 0.9,
+   "roughness": 0.12,
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "taillight",
+   "color": [
+    0.3,
+    0.012,
+    0.012
+   ],
+   "metallic": 0,
+   "roughness": 0.2,
+   "emissive": [
+    0.05,
+    0,
+    0
+   ],
+   "albedo": "",
+   "glass": false,
+   "paint": false,
+   "paint2": false
+  },
+  {
+   "name": "trim",
+   "color": [
+    0.028,
+    0.028,
+    0.03
+   ],
+   "metallic": 0,
+   "roughness": 0.55,
    "emissive": [
     0,
     0,
@@ -564,11 +621,26 @@
     },
     {
      "material": 2,
-     "vertices": 22215,
-     "indices": 111846
+     "vertices": 262,
+     "indices": 1086
     },
     {
-     "material": 6,
+     "material": 3,
+     "vertices": 206,
+     "indices": 780
+    },
+    {
+     "material": 4,
+     "vertices": 5400,
+     "indices": 22968
+    },
+    {
+     "material": 5,
+     "vertices": 16117,
+     "indices": 85542
+    },
+    {
+     "material": 9,
      "vertices": 21337,
      "indices": 84939
     }
@@ -614,7 +686,7 @@
      "indices": 9612
     },
     {
-     "material": 2,
+     "material": 5,
      "vertices": 2390,
      "indices": 10659
     }
@@ -660,7 +732,7 @@
      "indices": 7773
     },
     {
-     "material": 2,
+     "material": 5,
      "vertices": 2387,
      "indices": 10659
     }
@@ -732,7 +804,7 @@
    "spins": true,
    "meshes": [
     {
-     "material": 2,
+     "material": 5,
      "vertices": 1571,
      "indices": 7845
     }
@@ -768,7 +840,7 @@
    "spins": true,
    "meshes": [
     {
-     "material": 2,
+     "material": 5,
      "vertices": 1266,
      "indices": 6369
     }
@@ -804,12 +876,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 6,
      "vertices": 758,
      "indices": 4104
     },
     {
-     "material": 5,
+     "material": 8,
      "vertices": 4520,
      "indices": 9864
     }
@@ -845,7 +917,7 @@
    "spins": false,
    "meshes": [
     {
-     "material": 4,
+     "material": 7,
      "vertices": 650,
      "indices": 1440
     }
@@ -881,12 +953,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 6,
      "vertices": 758,
      "indices": 4104
     },
     {
-     "material": 5,
+     "material": 8,
      "vertices": 4491,
      "indices": 9765
     }
@@ -922,7 +994,7 @@
    "spins": false,
    "meshes": [
     {
-     "material": 4,
+     "material": 7,
      "vertices": 642,
      "indices": 1416
     }
@@ -958,12 +1030,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 6,
      "vertices": 760,
      "indices": 4104
     },
     {
-     "material": 5,
+     "material": 8,
      "vertices": 4814,
      "indices": 10152
     }
@@ -999,7 +1071,7 @@
    "spins": false,
    "meshes": [
     {
-     "material": 4,
+     "material": 7,
      "vertices": 653,
      "indices": 1446
     }
@@ -1035,12 +1107,12 @@
    "spins": true,
    "meshes": [
     {
-     "material": 3,
+     "material": 6,
      "vertices": 760,
      "indices": 4104
     },
     {
-     "material": 5,
+     "material": 8,
      "vertices": 4830,
      "indices": 10206
     }
@@ -1076,7 +1148,7 @@
    "spins": false,
    "meshes": [
     {
-     "material": 4,
+     "material": 7,
      "vertices": 643,
      "indices": 1416
     }

@@ -63,11 +63,28 @@ struct GaitLatch {
 };
 
 struct SimEvent {
-    enum Type { Shot, Impact, Hit, Thump, Crash } type = Shot;  // Crash: value = m/s the hit took out of the car, character = car index
+    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion } type = Shot;  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
     glm::vec3 a{0.0f}, b{0.0f}, normal{0.0f, 1.0f, 0.0f};
     int       character = -1;
     float     value     = 0.0f;
 };
+
+// A grenade on its way: a point that flies in an arc, bounces while it is not armed and bursts
+// where it lands once it is, or when its fuse runs out.
+struct Grenade {
+    int       serial = 0, shooter = -1;
+    glm::vec3 pos{0.0f}, vel{0.0f};
+    float     age = 0.0f, flown = 0.0f;
+    bool      dud = false;  // it met something before it was armed: only its fuse sets it off now
+    WeaponDef weapon;
+};
+// A burst that has just happened, for whoever draws it (kept for kBlastShown seconds).
+struct Blast {
+    int       serial = 0;
+    glm::vec3 pos{0.0f};
+    float     radius = 0.0f, age = 0.0f;
+};
+inline constexpr float kBlastShown = 2.2f;
 
 struct NpcBrain {
     NpcBehaviour           behaviour = NpcBehaviour::Idle;
@@ -104,6 +121,7 @@ struct SimOptions {
     bool        spawnProps = true;
     bool        spawnCars  = true;
     bool        vehicleLevel = false;  // the proving ground alone, without the gym
+    std::string level;                 // "city": the city (Level.h, BuildCityLevel); empty: the test level
 };
 
 class Simulation : public ICharacterHost {
@@ -119,6 +137,12 @@ class Simulation : public ICharacterHost {
     PhysicsWorld&      Physics() override { return *physics_; }
     std::vector<Prop>& Props() override { return props_; }
     void               Fire(const BulletShot& shot) override;
+    void               Launch(const BulletShot& shot) override;
+    // Something bursts at `at`: every body, loose thing and car within `radius` it can see is hurt
+    // and thrown, by `damage` and `impulse` (N s on a person) at the middle, less towards the edge.
+    void               Explode(const glm::vec3& at, float radius, float damage, float impulse, int shooter);
+    const std::vector<Grenade>& Grenades() const { return grenades_; }
+    const std::vector<Blast>&   Blasts() const { return blasts_; }
     void               Drop(const WeaponDrop& drop) override;
     const std::vector<Debris>& DebrisList() const { return debris_; }
     // Puts this weapon in the character's hand for its kind (the one of that kind it had goes),
@@ -237,6 +261,10 @@ class Simulation : public ICharacterHost {
     std::vector<Debris>                     debris_;
     int                                     debrisSerial_ = 0;
     void                                    UpdateDebris(float dt);
+    std::vector<Grenade>                    grenades_;
+    std::vector<Blast>                      blasts_;
+    int                                     grenadeSerial_ = 0;
+    void                                    UpdateGrenades(float dt);
     struct KeptRounds {
         int character = -1;
         WeaponModel model = WeaponModel::None;

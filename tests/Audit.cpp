@@ -164,7 +164,7 @@ int RunClipAudit(int argc, char** argv) {
         return 0;
     }
     int listed = 0, total = 0;
-    std::printf("#C %-22s %5s %4s | %s\n", "slot", "dur", "loop", "findings (value, limit in brackets)");
+    std::printf("#C %-22s %5s %4s %5s | %s\n", "slot", "dur", "loop", "m/s", "findings (value, limit in brackets)");
     for (const auto& slot : sim.Anims().Slots()) {
         if (!filter.empty() && slot.name.find(filter) == std::string::npos) continue;
         ++total;
@@ -212,7 +212,7 @@ int RunClipAudit(int argc, char** argv) {
         }
         if (notes.empty() && !verbose) continue;
         ++listed;
-        std::printf("#C %-22s %5.2f %4d | %s\n", slot.name.c_str(), c.duration, c.loop ? 1 : 0, notes.empty() ? "clean" : notes.c_str());
+        std::printf("#C %-22s %5.2f %4d %5.2f | %s\n", slot.name.c_str(), c.duration, c.loop ? 1 : 0, c.speed, notes.empty() ? "clean" : notes.c_str());
     }
     std::printf("#C ==== %d clips, %d with findings\n", total, verbose ? -1 : listed);
     return 0;

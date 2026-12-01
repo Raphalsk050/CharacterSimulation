@@ -65,6 +65,19 @@ struct PhysicsWorld::Impl {
     const BodyRec* Rec(int id) const { return id >= 0 && id < static_cast<int>(bodies.size()) && bodies[id].body ? &bodies[id] : nullptr; }
 };
 
+// How much of the speed two things meet at comes back. Bullet's own rule multiplies the two
+// bodies' shares, and with a floor at 0.05 everything lands dead: a head that met the floor at
+// 2.4 m/s came back up at 1% of it. For a part of a body (marked: user index 2 = 1) the share is
+// that part's own, whatever it lands on (it stands for the flesh and bone of that part: a floor
+// is hard next to it); two parts of bodies meeting take the lesser. Anything else: as it was.
+static btScalar BodyRestitution(const btCollisionObject* a, const btCollisionObject* b) {
+    const bool pa = a->getUserIndex2() == 1, pb = b->getUserIndex2() == 1;
+    if (pa && pb) return btMin(a->getRestitution(), b->getRestitution());
+    if (pa) return a->getRestitution();
+    if (pb) return b->getRestitution();
+    return a->getRestitution() * b->getRestitution();
+}
+
 static void PreTick(btDynamicsWorld* world, btScalar dt) { static_cast<PhysicsWorld*>(world->getWorldUserInfo())->RunPreTick(static_cast<float>(dt)); }
 static void PostTick(btDynamicsWorld* world, btScalar) { static_cast<PhysicsWorld*>(world->getWorldUserInfo())->CollectImpacts(); }
 
@@ -79,6 +92,9 @@ PhysicsWorld::PhysicsWorld() : impl_(std::make_unique<Impl>()) {
     // substep: the impulses carried from one substep to the next then push the way they did (new
     // directions every substep make a resting contact jitter).
     impl_->world.getSolverInfo().m_solverMode |= SOLVER_USE_2_FRICTION_DIRECTIONS | SOLVER_DISABLE_VELOCITY_DEPENDENT_FRICTION_DIRECTION;
+    gCalculateCombinedRestitutionCallback = BodyRestitution;
+    // Below this closing speed nothing comes back: a body lying on the floor does not tremble on it.
+    impl_->world.getSolverInfo().m_restitutionVelocityThreshold = 0.5f;
     impl_->world.setInternalTickCallback(PreTick, this, true);
     impl_->world.setInternalTickCallback(PostTick, this, false);
 }
@@ -231,6 +247,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
         impl_->bodies.push_back(r);
     }
     r.body->setUserIndex(id);
+    r.body->setUserIndex2(tag.kind == BodyKind::RagdollBone ? 1 : 0);  // (BodyRestitution)
     impl_->world.addRigidBody(r.body, layer, mask);
     return id;
 }

@@ -81,9 +81,13 @@ void Character::BuildBlendSpaces() {
     for (const char* slot : {"walk_b", "walk_l", "walk_r", "run_b", "run_l", "run_r"}) standSpace_.Add(get(slot), fit(slot, {t.aimSpeed, t.aimJogSpeed}));
     crouchSpace_.AddAt(get("crouch_idle"), glm::vec2(0.0f));
     crouchSpace_.Add(get("crouch_f"), fit("crouch_f", {t.crouchSpeed}));
+    // The crouched run, every way (a set without these clips has the slow walk alone, played faster).
+    for (const char* slot : {"crouch_run_f", "crouch_run_b", "crouch_run_l", "crouch_run_r", "crouch_run_fl", "crouch_run_fr", "crouch_run_bl", "crouch_run_br"}) {
+        if (get(slot)) crouchSpace_.Add(get(slot), fit(slot, {t.crouchRunSpeed}));
+    }
     standSpace_.Analyze(*sk_);
     crouchSpace_.Analyze(*sk_);
-    builtFor_[0] = t.walkSpeed, builtFor_[1] = t.jogSpeed, builtFor_[2] = t.sprintSpeed, builtFor_[3] = t.aimSpeed, builtFor_[4] = t.aimJogSpeed, builtFor_[5] = t.crouchSpeed;
+    builtFor_[0] = t.walkSpeed, builtFor_[1] = t.jogSpeed, builtFor_[2] = t.sprintSpeed, builtFor_[3] = t.aimSpeed, builtFor_[4] = t.aimJogSpeed, builtFor_[5] = t.crouchSpeed, builtFor_[6] = t.crouchRunSpeed;
 }
 
 void Character::Rebind() {
@@ -323,8 +327,8 @@ void Character::EvaluateBase(float dt, Pose& out) {
 
     // The clips sit at the tuned speeds: re-place them when the tuning is edited.
     {
-        const float now[6] = {tuning.walkSpeed, tuning.jogSpeed, tuning.sprintSpeed, tuning.aimSpeed, tuning.aimJogSpeed, tuning.crouchSpeed};
-        if (!std::equal(now, now + 6, builtFor_)) BuildBlendSpaces();
+        const float now[7] = {tuning.walkSpeed, tuning.jogSpeed, tuning.sprintSpeed, tuning.aimSpeed, tuning.aimJogSpeed, tuning.crouchSpeed, tuning.crouchRunSpeed};
+        if (!std::equal(now, now + 7, builtFor_)) BuildBlendSpaces();
     }
     // One weight for everything that mixes the two stances: pose, speed, cadence and contacts.
     const float crouchMix = crouchAlpha_;  // already eased: it accelerates and brakes
@@ -503,7 +507,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     // --- Draw / holster ----------------------------------------------------------------------
     if (drawT_ >= 0.0f) {
         drawT_ += dt / drawDuration_;
-        if (drawOut_ && !drawSwapped_ && drawT_ >= 0.5f) {
+        if (drawOut_ && !drawSwapped_ && drawT_ >= DrawSplit()) {
             // The hand is on the holstered weapon: from here on it comes with the hand.
             drawSwapped_ = true;
             int w = WeaponProp(drawKind_);
@@ -540,7 +544,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
         float t = Saturate(drawT_);
         // Linear here: the layer blend applies its own ease on top.
         if (!drawOut_) weaponAlpha_ = std::min(holsterFrom_, 1.0f) * (1.0f - t);
-        else if (drawSwapped_) weaponAlpha_ = Saturate((t - 0.5f) * 2.0f);
+        else if (drawSwapped_) weaponAlpha_ = Saturate((t - DrawSplit()) / (1.0f - DrawSplit()));
         else weaponAlpha_ = 0.0f;
     } else {
         holsterFrom_ = weaponAlpha_;
@@ -693,7 +697,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
 
     // --- Firing: the clip's jolt of shoulders and trunk, on top of whatever holds the weapon ----
     if (fireAnim_ >= 0.0f) {
-        const char* slot = equipped_ == WeaponKind::Rifle ? (EquippedModel() == WeaponModel::Shotgun ? "shotgun_shoot" : "rifle_shoot") : "pistol_shoot";
+        const char* slot = equipped_ == WeaponKind::Rifle ? (EquippedModel() == WeaponModel::Shotgun || EquippedModel() == WeaponModel::GrenadeLauncher ? "shotgun_shoot" : "rifle_shoot") : "pistol_shoot";
         const Clip* c    = equipped_ == WeaponKind::None ? nullptr : anims_->Get(slot);
         if (!c && equipped_ == WeaponKind::Rifle) c = anims_->Get("rifle_shoot");
         if (c && fireAnim_ < c->duration) {

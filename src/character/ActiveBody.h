@@ -33,6 +33,9 @@ enum class BodyMode { Off, Balance, Fall, Airborne, Ground, Limp };
 const char* ToString(BodyMode m);
 
 struct ActiveBodyTuning {
+    // Every muscle's strongest torque, times this (1: as tuned below; 0.3: someone who can hardly
+    // hold themselves up; 2: twice as strong). CharacterTuning::muscleStrength sets it.
+    float tone = 1.0f;
     // Strongest torque of each muscle, N m.
     float hip = 300.0f, knee = 350.0f, ankle = 220.0f, spine = 350.0f, chest = 250.0f, neck = 60.0f;
     float shoulder = 80.0f, elbow = 50.0f, wrist = 12.0f;
@@ -217,6 +220,12 @@ class ActiveBody {
     // Lying still.
     bool Resting(float seconds) const { return (st_.mode == BodyMode::Ground || st_.mode == BodyMode::Limp) && restTime_ >= seconds; }
     const ActiveBodyState& State() const { return st_; }
+    // The fastest any muscle pulls now, Hz (0: none pulls: a dead body, a limp one).
+    float StrongestPull() const {
+        float most = 0.0f;
+        for (const Muscle& m : muscle_) most = std::max(most, m.hertz);
+        return most;
+    }
     // This tick's muscle aims (world rotation of every part's body) and how each joint aims.
     const glm::quat*       Targets() const { return target_; }
     const unsigned char*   Modes() const { return mode_; }
@@ -302,6 +311,11 @@ class ActiveBody {
     } swing_;
     float     steadyTime_ = 0.0f, crouch_ = 0.0f, noFootTime_ = 0.0f, restTime_ = 0.0f;
     float     freeTime_ = 0.0f;  // s with no part of the body on anything (falling over or lying)
+    // 0..1: a part of the body has just met something hard (the floor, a car). For the fifth of a
+    // second after, no muscle holds against it: a limb that lands at a few metres a second is not
+    // stopped by its own muscles, it folds, slides and comes back up, and the muscles take it up
+    // again after. Held through the blow, the body landed like a wooden figure.
+    float     impact_ = 0.0f;
     float     react_ = 0.0f;         // 0..1: how hard the whole body is reacting to keep its balance
     glm::vec3 reactDir_{0.0f};       // character space: where the body is falling to, times react_
     float     lookYaw_ = 0.0f;       // rad the head is turned towards the fall

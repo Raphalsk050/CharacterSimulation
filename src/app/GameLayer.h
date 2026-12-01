@@ -13,11 +13,14 @@
  *   LOCO_CAPTURE=<dir>      save PNG screenshots into <dir> at LOCO_CAPTURE_TIMES=a,b,c (seconds)
  *   LOCO_TELEPORT=<marker>  start at a level marker (track, slope10, stairs, pickup, range, pile ...)
  *   LOCO_UI=0|1             debug panels closed/open at start
+ *   LOCO_HUD=0              the picture alone: no crosshair, prompts, labels or debug lines
  *   LOCO_TIMESCALE=<k>      global time multiplier
  *   LOCO_TRACE=<file.csv>   one row per frame of play (timings, mouse, camera), for stutters
  */
 
 #include "app/VideoRecorder.h"
+#include <chrono>
+#include <future>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -46,8 +49,10 @@ struct DevOptions {
     int                demoKind = 1;
     std::string        camera;
     int                ui = -1;
+    bool               hud = true;  // LOCO_HUD=0: the picture alone (no crosshair, prompts, labels or debug lines)
     std::string        captureDir, teleport;
     std::string        record;                 // LOCO_RECORD: .mp4 to write
+    bool               showShots = false;      // LOCO_SHOW_SHOTS: a line along each shot and a mark where it lands (to debug)
     int                recordFps = 30, recordHeight = 720, recordKbps = 2600;
     int                tourFrom = 0, tourTo = 99;  // LOCO_TOUR=a-b: segments of the tour to play
     std::vector<float> captureTimes;
@@ -109,6 +114,14 @@ class GameLayer : public se::Layer {
     GameState                       state_;
     DevOptions                      dev_;
     bool                            ready_ = false, crouchToggle_ = false;
+    glm::vec3                       lastEye_{0.0f}, lastLook_{0.0f, 0.0f, 1.0f};  // the camera, as last placed
+    // Loading (OnAttach starts it, OnUpdate carries it on a step a frame): 0 the simulation, on its
+    // own thread; 1.. the steps of what is drawn; -1 it failed.
+    std::future<bool>                     loading_;
+    int                                   loadStage_ = 0;
+    std::chrono::steady_clock::time_point loadStarted_;
+    bool                                  ContinueLoading();
+    const char*                           LoadingWhat() const;
     GaitLatch                       gait_;
     std::string                     error_;
 
@@ -134,6 +147,7 @@ class GameLayer : public se::Layer {
     };
     std::vector<ImageSample> imageSamples_;
     float                    nextImageSample_ = 2.0f;
+    glm::vec3                lastShotDir_{0.0f, 0.0f, 1.0f};
     float                    hitMarker_ = 0.0f;
     int                      galleryStage_ = 0;
     float                    galleryTime_  = 0.0f;
@@ -147,7 +161,9 @@ class GameLayer : public se::Layer {
         glm::vec2 pointer{0.0f};  // mouse travel since it opened (pixels)
         int       hover = -1;     // slice under the pointer: 0 unarmed, 1.. Weapons::All()
         int       pick  = -1;     // the WeaponModel to take out on the next step, -1 none
+        bool      pad   = false;  // opened from the controller (its left bumper): the right stick points
     } wheel_;
+    bool padRun_ = false, padThrow_ = false;  // the controller: running (a click of the left stick), a throw asked for
     static constexpr float kWheelOpenAfter = 0.18f;  // s held before it opens (a tap frees the mouse)
     void                   UpdateWeaponWheel(float dt);
     void                   DrawWeaponWheel(ImDrawList* dl, const glm::vec2& centre);
@@ -157,6 +173,7 @@ class GameLayer : public se::Layer {
     bool                     recordFailed_ = false;
     int                      recordTick_ = 0, tourSegment_ = -1;
     float                    tourPrev_ = 0.0f;
+    int                      tourLap_  = 0;  // the city lap: the next point to drive to
     int                      tourStarts_ = 0;      // climbs started before the current shot of the course
     bool                     tourPressed_ = false; // its jump has been pressed
     std::string              caption_;

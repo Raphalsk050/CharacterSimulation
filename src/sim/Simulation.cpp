@@ -24,6 +24,11 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     if (const char* set = std::getenv("LOCO_ANIMSET"); set && *set) options_.animset = set;
     std::string json = AssetPath(options_.animset), modelRel;
     float       height = 0.0f;
+    const auto opening = std::chrono::steady_clock::now();
+    const auto lap     = [&](const char* what) {
+        std::printf("## start:   %-26s %6.2f s%c", what, std::chrono::duration<float>(std::chrono::steady_clock::now() - opening).count(), 10);
+        std::fflush(stdout);
+    };
     if (!AnimSet::ReadCharacter(json, modelRel, height, error)) return false;
     modelPath_ = AssetPath(modelRel);
     auto data  = se::SkinnedModelLoader::Load(modelPath_);
@@ -36,16 +41,21 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
         if (error) *error = "character model is not a humanoid: " + modelPath_;
         return false;
     }
+    lap("character model");
     if (!anims_.Load(json, skeleton_, error)) return false;
+    lap("animations");
 
-    level_ = options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    level_ = options.level == "city" ? BuildCityLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    lap("level laid out");
     Reset();
+    lap("physics, people, cars");
     // Which edges can be climbed, judged as a character judges them, and a band on each to show it.
     climbEdges_ = SurveyClimbEdges(level_, *physics_);
     for (const ClimbEdge& e : climbEdges_) {
         const LevelZone* zone = level_.ZoneAt(0.5f * (e.a + e.b));
         if (!zone || zone->bands) level_.boxes.push_back(ClimbEdgeMark(e));  // the interiors have none: real places
     }
+    lap("climbable edges");
     return true;
 }
 
@@ -55,6 +65,7 @@ void Simulation::Shutdown() {
     brains_.clear();
     props_.clear();
     debris_.clear();
+    grenades_.clear(), blasts_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
     physics_.reset();
@@ -69,6 +80,7 @@ void Simulation::Reset() {
     propPrevVel_.clear();
     propHitCooldown_.clear();
     debris_.clear();  // their bodies go with the old physics world
+    grenades_.clear(), blasts_.clear();
     keptRounds_.clear();
     events_.clear();
     time_        = 0.0;
@@ -421,6 +433,166 @@ void Simulation::Fire(const BulletShot& shot) {
     }
 }
 
+// ------------------------------------------------------------------------------------------
+// Grenades
+// ------------------------------------------------------------------------------------------
+void Simulation::Launch(const BulletShot& shot) {
+    Grenade g;
+    g.serial  = ++grenadeSerial_;
+    g.shooter = shot.shooter;
+    g.pos     = shot.from;
+    g.vel     = shot.dir * shot.weapon.launchSpeed;
+    g.weapon  = shot.weapon;
+    grenades_.push_back(g);
+    events_.push_back({SimEvent::Shot, shot.from, shot.from + shot.dir * 0.4f, shot.dir, shot.shooter, 0.0f});
+}
+
+void Simulation::UpdateGrenades(float dt) {
+    for (size_t i = 0; i < blasts_.size();) {
+        blasts_[i].age += dt;
+        if (blasts_[i].age > kBlastShown) blasts_.erase(blasts_.begin() + static_cast<long>(i));
+        else ++i;
+    }
+    for (size_t i = 0; i < grenades_.size();) {
+        Grenade g    = grenades_[i];  // (a copy: a burst may add to the list)
+        bool    gone = false;
+        // In steps short enough that it does not pass through a thin wall between two of them.
+        const int   steps = std::max(1, static_cast<int>(std::ceil(glm::length(g.vel) * dt / 0.25f)));
+        const float h     = dt / static_cast<float>(steps);
+        for (int s = 0; s < steps && !gone; ++s) {
+            g.age += h;
+            if (g.age >= g.weapon.fuse) {
+                gone = true;
+                Explode(g.pos, g.weapon.blastRadius, g.weapon.damage, g.weapon.impulse, g.shooter);
+                break;
+            }
+            g.vel.y += physics_->Gravity() * h;
+            glm::vec3 next = g.pos + g.vel * h;
+            RayHit    hit;
+            bool      met = false;
+            glm::vec3 from = g.pos;
+            for (int tries = 0; tries < 4; ++tries) {
+                // (A ray of a few metres, cut at the step's length.)
+                const float     len  = glm::distance(from, next);
+                const glm::vec3 along = len > 1e-5f ? (next - from) / len : glm::vec3(0.0f, -1.0f, 0.0f);
+                const bool any = physics_->Raycast(from, from + along * std::max(len, 4.0f), hit, kBulletMask);
+                // (5 cm past the step still counts: met a hair beyond it, the next step would start under
+                // the surface, where no ray finds it.)
+                if (!any || glm::distance(from, hit.point) > len + 0.05f) break;
+                // The one who fired it is not in its way as it leaves the barrel.
+                if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner == g.shooter && g.age < 0.3f) {
+                    from = hit.point + SafeNormalize(next - from, kUp) * 0.08f;
+                    if (glm::dot(next - from, g.vel) <= 0.0f) break;
+                    continue;
+                }
+                met = true;
+                break;
+            }
+            if (!met) {
+                g.flown += glm::distance(g.pos, next);
+                g.pos = next;
+                continue;
+            }
+            g.flown += glm::distance(g.pos, hit.point);
+            if (!g.dud && g.flown >= g.weapon.armDistance) {
+                gone = true;
+                Explode(hit.point + hit.normal * 0.05f, g.weapon.blastRadius, g.weapon.damage, g.weapon.impulse, g.shooter);
+                break;
+            }
+            // Not armed yet: it comes off what it met, as a lump of metal does, and lies there.
+            g.dud = true;
+            const glm::vec3 n = hit.normal;
+            const float     into = glm::dot(g.vel, n);
+            if (hit.tag.kind == BodyKind::Prop || hit.tag.kind == BodyKind::VehiclePart) physics_->ApplyImpulse(hit.body, g.vel * 0.23f, hit.point);
+            if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(characters_.size())) {
+                HitInfo hh;
+                hh.part = hit.tag.part, hh.point = hit.point, hh.dir = SafeNormalize(g.vel, kFwd), hh.impulse = 0.23f * glm::length(g.vel), hh.damage = 8.0f, hh.bullet = false;
+                characters_[static_cast<size_t>(hit.tag.owner)]->OnHit(hh);
+            }
+            g.vel = (g.vel - n * into) * 0.55f - n * (into * 0.30f);
+            g.pos = hit.point + n * 0.03f;
+            events_.push_back({SimEvent::Thump, hit.point, hit.point, n, -1, 0.0f});
+        }
+        if (g.pos.y < -200.0f) gone = true;
+        // (The list may have grown; this one is still at i.)
+        if (gone) grenades_.erase(grenades_.begin() + static_cast<long>(i));
+        else grenades_[i] = g, ++i;
+    }
+}
+
+void Simulation::Explode(const glm::vec3& at, float radius, float damage, float impulse, int shooter) {
+    if (radius <= 0.0f) return;
+    events_.push_back({SimEvent::Explosion, at, at + kUp, kUp, shooter, radius});
+    Blast b;
+    b.serial = ++grenadeSerial_, b.pos = at, b.radius = radius;
+    blasts_.push_back(b);
+    // How much of it gets to a point: all at the middle, none at the edge, and none behind a wall.
+    auto reaches = [&](const glm::vec3& p) {
+        const float d = glm::distance(at, p);
+        if (d >= radius) return 0.0f;
+        RayHit hit;
+        if (d > 0.1f && physics_->Raycast(at, at + (p - at) * ((d - 0.05f) / d), hit, Layer::Static)) return 0.0f;
+        const float k = 1.0f - d / radius;
+        return k * k;
+    };
+    // Outwards, and up off the ground: a burst on the ground throws things up.
+    auto away = [&](const glm::vec3& p) { return SafeNormalize(SafeNormalize(p - at, kUp) + kUp * 0.45f, kUp); };
+    for (size_t i = 0; i < characters_.size(); ++i) {
+        Character&  c = *characters_[i];
+        const float k = std::max(reaches(c.ChestWorld()), reaches(c.Position() + kUp * 0.3f));
+        if (k <= 0.0f) continue;
+        HitInfo h;
+        h.part    = Ragdoll::Torso;
+        h.point   = c.ChestWorld();
+        h.dir     = away(c.ChestWorld());
+        h.impulse = impulse * k;
+        h.damage  = damage * k;
+        h.bullet  = false;
+        c.OnHit(h);
+        events_.push_back({SimEvent::Hit, h.point, h.point, h.dir, static_cast<int>(i), h.damage});
+        if (i > 0 && i - 1 < brains_.size()) brains_[i - 1].alarm = 6.0f;
+    }
+    // (Someone near enough to hear it is alarmed too.)
+    for (size_t i = 1; i < characters_.size() && i - 1 < brains_.size(); ++i) {
+        if (glm::distance(characters_[i]->Position(), at) < radius * 4.0f) brains_[i - 1].alarm = std::max(brains_[i - 1].alarm, 6.0f);
+    }
+    for (Prop& p : props_) {
+        if (p.body < 0 || p.heldBy >= 0 || p.inBag) continue;
+        const glm::vec3 pos = physics_->GetPose(p.body).pos;
+        const float     k   = reaches(pos);
+        if (k <= 0.0f) continue;
+        // A light thing is thrown at up to 14 m/s; a heavy one takes what a person would.
+        const float j = std::min(p.def.mass * 14.0f, impulse) * k;
+        physics_->ApplyImpulse(p.body, away(pos) * j, pos + glm::vec3(0.03f, -0.05f, 0.02f));
+    }
+    for (auto& car : cars_) {
+        const Xform     pose  = car->vehicle.BodyPose();
+        // (To the nearest of the car's middle and its two ends: a car is long.)
+        glm::vec3       closest = pose.pos;
+        for (float z : {-1.6f, 1.6f}) {
+            const glm::vec3 end = pose.Apply(glm::vec3(0.0f, 0.0f, z));
+            if (glm::distance(end, at) < glm::distance(closest, at)) closest = end;
+        }
+        const float k = reaches(closest + kUp * 0.3f);
+        if (k <= 0.0f) continue;
+        const glm::vec3 dir = away(closest);
+        const float     j   = impulse * 9.0f * k;
+        physics_->ApplyImpulse(car->vehicle.Body(), dir * j, closest);
+        car->OnImpact(closest - dir * 0.6f, dir, j, -1, time_);
+        // The tyres closest it burst.
+        if (const int w = car->RayWheel(at, closest); w >= 0 && k > 0.25f) {
+            WheelState& ws = car->vehicle.Wheel(w);
+            ws.burst       = true;
+            ws.radiusScale = 0.86f;
+        }
+    }
+    for (Debris& d : debris_) {
+        const glm::vec3 pos = physics_->GetPose(d.body).pos;
+        const float     k   = reaches(pos);
+        if (k > 0.0f) physics_->ApplyCentralImpulse(d.body, away(pos) * (0.02f * 12.0f * k));
+    }
+}
+
 void Simulation::ProcessContacts() {
     for (const auto& e : physics_->Contacts()) {
         BodyTag ta = physics_->Tag(e.bodyA), tb = physics_->Tag(e.bodyB);
@@ -630,6 +802,8 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     // A handle or a button in reach takes the interact key before a prop does (unless the prop
     // is nearer); with neither, a drink in the hand is sipped.
     {
+        // What is looked at: within 12% of the picture's height of the crosshair.
+        player.SetView(camera_.Position(), dir, 0.24f * std::tan(Radians(camera_.Fov()) * 0.5f));
         const glm::vec3 chest = player.Position() + kUp * 1.2f, facing = DirFromYaw(player.Yaw());
         fixtureCandidate_     = -1;
         float nearest         = 1e9f;
@@ -648,11 +822,20 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
                     }
                     if (!taken) continue;
                 }
-                if (d < nearest) nearest = d, fixtureCandidate_ = f;
+                // (A handle the crosshair is on comes before one that is merely nearer.)
+                const float off   = player.OffCrosshair(handle);
+                const float score = off <= player.CrosshairRadius() ? -10.0f + off : d;
+                if (score < nearest) nearest = score, fixtureCandidate_ = f;
             }
         }
         const int prop = player.PickupCandidate();
-        if (fixtureCandidate_ >= 0 && prop >= 0 && glm::distance(chest, physics_->GetPose(props_[static_cast<size_t>(prop)].body).pos) + 0.15f < nearest) fixtureCandidate_ = -1;
+        if (fixtureCandidate_ >= 0 && prop >= 0) {
+            // Between a handle and a thing to pick up: the one looked at; neither looked at, the nearer.
+            const glm::vec3 at      = physics_->GetPose(props_[static_cast<size_t>(prop)].body).pos;
+            const float     propOff = player.OffCrosshair(at);
+            const float     propScore = propOff <= player.CrosshairRadius() ? -10.0f + propOff : glm::distance(chest, at) + 0.15f;
+            if (propScore < nearest) fixtureCandidate_ = -1;
+        }
         if (controls.interact && fixtureCandidate_ >= 0) {
             if (player.StartTouch(FixtureHandle(fixtureCandidate_))) touching_ = fixtureCandidate_;
             in.interact = false;
@@ -724,6 +907,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     const auto t4 = Clock::now();
     physics_->Step(dt);
     UpdateDebris(dt);
+    UpdateGrenades(dt);
     const auto t5 = Clock::now();
     // The cars have moved: whoever rides in one moves with it, not a tick behind.
     for (auto& c : characters_) c->FollowCar();

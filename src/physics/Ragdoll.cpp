@@ -16,6 +16,10 @@ glm::quat AlongY(const glm::vec3& dir) { return FromTo(kUp, dir); }
 // de Leva (1996), adult male, fractions of the whole body.
 constexpr float kMassPelvis = 0.1117f, kMassAbdomen = 0.1633f, kMassChest = 0.1596f, kMassHead = 0.0694f;
 constexpr float kMassUpperArm = 0.0271f, kMassForeArm = 0.0162f, kMassHand = 0.0061f;
+// How a clothed body slides on the ground: what is measured of people thrown onto a road is 0.45
+// to 0.6 (at 0.7 a body that landed moving stopped in three quarters of the way). The hands grip
+// more, the soles more still.
+constexpr float kSlide = 0.55f;
 constexpr float kMassThigh = 0.1416f, kMassShank = 0.0433f, kMassFoot = 0.0137f;
 
 const char* kNames[Ragdoll::PartCount] = {"pelvis", "chest", "head", "upperarm_l", "upperarm_r", "forearm_l", "forearm_r", "thigh_l",
@@ -108,10 +112,10 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
     };
 
     // --- Trunk and head ---------------------------------------------------------------------
-    set(Pelvis, kNames[Pelvis], m.hips, -1, kMassPelvis, 0.7f);
-    set(Spine, kNames[Spine], spine0, Pelvis, kMassAbdomen, 0.7f);
-    set(Torso, kNames[Torso], m.chest, Spine, kMassChest, 0.7f);
-    set(Head, kNames[Head], m.head, Torso, kMassHead, 0.7f);
+    set(Pelvis, kNames[Pelvis], m.hips, -1, kMassPelvis, kSlide);
+    set(Spine, kNames[Spine], spine0, Pelvis, kMassAbdomen, kSlide);
+    set(Torso, kNames[Torso], m.chest, Spine, kMassChest, kSlide);
+    set(Head, kNames[Head], m.head, Torso, kMassHead, kSlide);
     {
         glm::vec3 lo = hipMid, hi = pos(spine0);
         across(Pelvis, glm::vec3(0.0f, glm::mix(lo.y, hi.y, 0.45f), glm::mix(lo.z, hi.z, 0.5f)), 0.34f * scale, 0.10f * scale);
@@ -128,11 +132,11 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
     // --- Limbs ----------------------------------------------------------------------------
     glm::vec3 thumbDir[2], palmNormal[2], fingerDir[2];
     for (int s = 0; s < 2; ++s) {
-        set(UpperArmL + s, kNames[UpperArmL + s], m.upperArm[s], Torso, kMassUpperArm, 0.7f);
-        set(ForeArmL + s, kNames[ForeArmL + s], m.lowerArm[s], UpperArmL + s, kMassForeArm, 0.7f);
-        set(HandL + s, kNames[HandL + s], m.hand[s], ForeArmL + s, kMassHand, 0.9f);
-        set(ThighL + s, kNames[ThighL + s], m.thigh[s], Pelvis, kMassThigh, 0.7f);
-        set(CalfL + s, kNames[CalfL + s], m.calf[s], ThighL + s, kMassShank, 0.7f);
+        set(UpperArmL + s, kNames[UpperArmL + s], m.upperArm[s], Torso, kMassUpperArm, kSlide);
+        set(ForeArmL + s, kNames[ForeArmL + s], m.lowerArm[s], UpperArmL + s, kMassForeArm, kSlide);
+        set(HandL + s, kNames[HandL + s], m.hand[s], ForeArmL + s, kMassHand, 0.7f);
+        set(ThighL + s, kNames[ThighL + s], m.thigh[s], Pelvis, kMassThigh, kSlide);
+        set(CalfL + s, kNames[CalfL + s], m.calf[s], ThighL + s, kMassShank, kSlide);
         set(FootL + s, kNames[FootL + s], m.foot[s], CalfL + s, kMassFoot, 1.0f);
         capsule(UpperArmL + s, pos(m.upperArm[s]), pos(m.lowerArm[s]), 0.050f * scale);
         capsule(ForeArmL + s, pos(m.lowerArm[s]), pos(m.hand[s]), 0.040f * scale);
@@ -163,7 +167,9 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
         RagdollPart& p = parts_[i];
         p.boneToBody   = sk[p.bone].bindGlobal.Inverse() * p.bodyBind;
         BodyTag tag{BodyKind::RagdollBone, ownerId, i};
-        p.body = world_->AddBody(p.shape, p.bodyBind, p.mass, Layer::Ragdoll, 0, tag, p.friction, 0.05f);
+        p.restitution  = i == Head ? 0.30f : (i == HandL || i == HandR || i == ForeArmL || i == ForeArmR || i == CalfL || i == CalfR) ? 0.28f
+                         : (i == UpperArmL || i == UpperArmR) ? 0.20f : (i == ThighL || i == ThighR) ? 0.15f : (i == FootL || i == FootR) ? 0.05f : 0.10f;
+        p.body = world_->AddBody(p.shape, p.bodyBind, p.mass, Layer::Ragdoll, 0, tag, p.friction, p.restitution);
         world_->SetKinematic(p.body, true);
         // A sole grips against twisting too (a patch, not a point): without it a planted foot
         // turns in place under the body's twist.

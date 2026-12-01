@@ -67,19 +67,17 @@ set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT loco_lab)
 file(GLOB_RECURSE LOCO_TEST_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/tests/*.cpp" "${CMAKE_SOURCE_DIR}/tests/*.h"
 )
-# meshoptimizer: car_bake decimates car meshes, `loco_tests mannequin` the generated body.
-file(GLOB LOCO_MESHOPT_SOURCES "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/*.cpp")
-add_executable(loco_tests ${LOCO_TEST_SOURCES} ${LOCO_MESHOPT_SOURCES})
+# (meshoptimizer comes with the engine: car_bake decimates car meshes with it, `loco_tests
+# mannequin` the generated body, and the engine's MeshLod builds the levels of detail.)
+add_executable(loco_tests ${LOCO_TEST_SOURCES})
 loco_common(loco_tests)
-target_include_directories(loco_tests PRIVATE "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer")
 target_link_libraries(loco_tests PRIVATE loco_core)
 
 # ---------------------------------------------------------------------------------------------
 # car_bake: offline tool that turns a car model file into assets/vehicles/<name> (see README).
 # ---------------------------------------------------------------------------------------------
-add_executable(car_bake "${CMAKE_SOURCE_DIR}/tools/car_bake/main.cpp" ${LOCO_MESHOPT_SOURCES})
+add_executable(car_bake "${CMAKE_SOURCE_DIR}/tools/car_bake/main.cpp")
 loco_common(car_bake)
-target_include_directories(car_bake PRIVATE "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer")
 target_link_libraries(car_bake PRIVATE loco_core)
 
 # ---------------------------------------------------------------------------------------------

@@ -24,6 +24,17 @@
 
     "crouch_idle": { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Idle_Loop" },
     "crouch_f":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Crouch_Fwd_Loop" },
+    // Crouched and moving fast (Epic's own crouch loops, every way): the sprint key while crouched,
+    // and strafing crouched with a weapon up.
+    "crouch_run_f":  { "file": "packs/uefn/M_Neutral_Crouch_Loop_F.FBX" },
+    "crouch_run_b":  { "file": "packs/uefn/M_Neutral_Crouch_Loop_B.FBX", "convert": "position" },
+    "crouch_run_l":  { "file": "packs/uefn/M_Neutral_Crouch_Loop_LL.FBX" },
+    "crouch_run_r":  { "file": "packs/uefn/M_Neutral_Crouch_Loop_RR.FBX" },
+    "crouch_run_fl": { "file": "packs/uefn/M_Neutral_Crouch_Loop_FL.FBX" },
+    "crouch_run_fr": { "file": "packs/uefn/M_Neutral_Crouch_Loop_FR.FBX" },
+    "crouch_run_bl": { "file": "packs/uefn/M_Neutral_Crouch_Loop_BL.FBX", "convert": "position" },
+    "crouch_run_br": { "file": "packs/uefn/M_Neutral_Crouch_Loop_BR.FBX", "convert": "position" },
+    "crouch_idle_epic": { "file": "packs/uefn/M_Neutral_Crouch_Idle_Loop.FBX" },
 
     "jump_start":  { "file": "packs/uefn/M_Neutral_Jump_F_Start_Stand_Lfoot.FBX", "loop": false, "root": "none" },
     "jump_loop":   { "file": "packs/uefn/M_Neutral_Jump_Loop_Fall.FBX", "root": "none" },
