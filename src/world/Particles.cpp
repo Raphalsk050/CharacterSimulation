@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace loco {
 
@@ -226,7 +228,10 @@ void Particles::Explosion(const glm::vec3& at, float radius) {
         f.glowFall    = 1.5f;
         f.spin        = R(-1.5f, 1.5f);
     }
-    for (int i = 0; i < 44; ++i) {  // the smoke after it: black, lit from inside at first, rising in a column
+    // The smoke after it: a body of it over the burst, black, rising and spreading for a quarter
+    // of a minute (a volume, marched like a cloud) ...
+    SmokeBody(at + kUp * (2.2f * k), 2.8f * k, 16.0f, 1.6f, {0.034f, 0.032f, 0.03f});
+    for (int i = 0; i < 12; ++i) {  // ... and the first puffs thrown out with the fire, gone in a few seconds
         P&        s   = Add(PD::kParticleSmoke);
         glm::vec3 dir = RandomDir();
         dir.y         = std::abs(dir.y) * 0.6f + 0.25f;
@@ -235,7 +240,7 @@ void Particles::Explosion(const glm::vec3& at, float radius) {
         s.color       = glm::vec3(R(0.06f, 0.11f), R(0.055f, 0.10f), R(0.05f, 0.09f));
         s.size        = R(0.8f, 1.5f) * k;
         s.grow        = R(0.5f, 1.0f) * k;
-        s.life        = R(4.0f, 9.0f);
+        s.life        = R(1.5f, 3.2f);
         s.drag        = 1.6f;
         s.gravity     = -0.10f;
         s.opacity     = 0.85f;
@@ -413,15 +418,57 @@ void Particles::EngineSmoke(const glm::vec3& at, const glm::vec3& carVel, float 
     }
 }
 
+void Particles::SmokeBody(const glm::vec3& at, float radius, float life, float density, const glm::vec3& color) {
+    if (smokes_.size() >= 16) smokes_.erase(smokes_.begin());
+    Smoke s;
+    s.pos = at, s.radius = radius, s.life = life, s.density = density, s.color = color;
+    s.grow = 0.28f * radius, s.rise = 1.3f;
+    s.seed = R(0.0f, 1.0f);
+    smokes_.push_back(s);
+}
+
+void Particles::SmokeColumn(int key, const glm::vec3& at, float strength, float dt) {
+    for (Smoke& s : smokes_) {
+        if (s.key != key) continue;
+        // It stands over what burns, and leans after it as that moves.
+        s.pos += (at - s.pos) * Damp(3.0f, dt);
+        s.density = 0.5f * Saturate(strength);
+        s.fed     = 0.0f;
+        s.age     = 0.0f;
+        return;
+    }
+    Smoke s;
+    s.pos = at, s.radius = 1.7f, s.life = 5.0f, s.density = 0.5f * Saturate(strength), s.color = {0.06f, 0.055f, 0.05f};
+    s.grow = 0.0f, s.rise = 0.0f, s.key = key, s.seed = R(0.0f, 1.0f);
+    if (smokes_.size() >= 16) smokes_.erase(smokes_.begin());
+    smokes_.push_back(s);
+}
+
 // ---- motion --------------------------------------------------------------------------------
 
 void Particles::Update(float dt, const PhysicsWorld& world) {
     rays_ = 0;
     if (dt <= 0.0f) return;
     time_ += dt;
-    constexpr int   kRays = 700;  // the most rays a step: past that, the rest fly through for a step
+    for (Smoke& s : smokes_) {
+        // A column lives while it is fed, then goes as any smoke does.
+        s.fed += dt;
+        if (s.key < 0 || s.fed > 0.4f) s.age += dt;
+        const float t = Saturate(s.age / std::max(s.life, 1e-3f));
+        s.pos += (kUp * (s.rise * (1.0f - 0.6f * t)) + wind * 0.6f) * dt;
+        s.radius += s.grow * (1.0f - 0.5f * t) * dt;
+        s.drift += glm::vec3(0.15f, -(s.key >= 0 ? 2.4f : 1.2f), 0.1f) * dt;  // the noise slides down through it: the smoke boils up
+    }
+    smokes_.erase(std::remove_if(smokes_.begin(), smokes_.end(), [](const Smoke& s) { return s.age >= s.life; }), smokes_.end());
+    // The most rays a step. Past that, what would need one waits where it is for its turn (it
+    // was let fly on without one: under sixty blasts at once, chips fell through the ground). The
+    // turn goes round: the list is gone through from another place each step.
+    constexpr int   kRays = 700;
     const glm::vec3 g{0.0f, -9.81f, 0.0f};
-    for (P& p : ps_) {
+    const size_t    count = ps_.size();
+    turn_ = count > 0 ? (turn_ + 389) % count : 0;
+    for (size_t k = 0; k < count; ++k) {
+        P& p = ps_[(turn_ + k) % count];
         p.age += dt;
         if (p.age >= p.life) continue;
         p.size = std::max(p.size + p.grow * dt * (1.0f - 0.5f * p.age / p.life), 1e-4f);
@@ -431,18 +478,23 @@ void Particles::Update(float dt, const PhysicsWorld& world) {
         const glm::vec3 air = p.kind == PD::kParticleSmoke || p.kind == PD::kParticleFire ? wind : glm::vec3(0.0f);
         p.vel               = air + (p.vel - air) * std::exp(-p.drag * dt) + g * (p.gravity * dt);
         const glm::vec3 step = p.vel * dt;
-        if (p.collide && rays_ < kRays && glm::dot(step, step) > 1e-8f) {
+        if (p.collide && rays_ >= kRays) continue;
+        if (p.collide && glm::dot(step, step) > 1e-8f) {
             ++rays_;
             RayHit hit;
-            // A longer ray than the step, begun a little behind the particle, and a hit counted only
-            // within the step: a ray a few millimetres long that starts a few millimetres off a
-            // surface is one the physics takes for already touching, and reports nothing (chips
-            // and sparks went through the ground a bounce or two after they first met it).
+            // The ray is not the step itself. A ray a few millimetres long that starts a few
+            // millimetres off a surface is one the physics takes for already touching, and reports
+            // nothing: chips and sparks sliding along the ground sank into it a little at every
+            // step and then fell through. So the ray starts well off whatever the particle is
+            // about to meet: behind it along its way, and, while it falls, lifted 8 cm too (the
+            // ground is what a falling thing meets). It ends past the step; a hit counts only
+            // within the step, from the side the particle comes from.
             const float     len  = glm::length(step);
             const glm::vec3 dir  = step / len;
-            const float     back = 0.06f;
-            if (world.Raycast(p.pos - dir * back, p.pos + dir * std::max(len + 0.05f, 0.5f), hit, Layer::Static | Layer::Vehicle | Layer::Prop) &&
-                glm::dot(hit.point - p.pos, dir) <= len + 0.01f && glm::dot(hit.normal, dir) < 0.0f) {
+            const glm::vec3 from = p.pos - dir * 0.06f + (p.vel.y < 0.0f ? kUp * 0.08f : glm::vec3(0.0f));
+            const glm::vec3 to   = p.pos + dir * (len + 0.05f);
+            if (world.Raycast(from, to, hit, Layer::Static | Layer::Vehicle | Layer::Prop) && glm::dot(hit.point - p.pos, dir) <= len + 0.02f &&
+                glm::dot(hit.normal, to - from) < 0.0f) {
                 if (p.dieOnHit) {
                     if (p.kind == PD::kParticleDrop && hit.tag.kind == BodyKind::World && landed_.size() < 64) landed_.push_back({hit.point, hit.normal, p.size});
                     p.pos = hit.point;

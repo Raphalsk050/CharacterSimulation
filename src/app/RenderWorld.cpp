@@ -1620,6 +1620,8 @@ void RenderWorld::UpdateFx(Simulation& sim, float dt) {
             const glm::vec3 pipe = v.ToWorld({-0.32f * spec.size.x, spec.groundClearance + 0.12f, -0.5f * spec.size.z + 0.05f});
             fx_.Exhaust(pipe, back, vel, v.Telemetry().throttle, dt);
             fx_.EngineSmoke(v.ToWorld({0.0f, spec.size.y * 0.62f, spec.size.z * 0.33f}), vel, v.EngineHealth(), dt);
+            // Badly hit, it burns: a plume of black smoke stands over the bonnet (a volume, as the clouds are).
+            if (v.EngineHealth() < 0.3f) fx_.SmokeColumn(1000 + static_cast<int>(&carPtr - &sim.Cars()[0]), v.ToWorld({0.0f, spec.size.y + 2.6f, spec.size.z * 0.3f}), (0.3f - v.EngineHealth()) / 0.3f + 0.35f, dt);
         }
     }
 }
@@ -1635,37 +1637,59 @@ void RenderWorld::Sync(Simulation& sim) {
             const char* v = std::getenv("LOCO_CLOUDS");
             return v && v[0] == '0';
         }();
-        se::CloudSettings  cs;
-        const LevelClouds* best = nullptr;
-        float              least = 1e30f;
-        const glm::vec3    eye = sim.Camera().Position();
+        se::CloudSettings cs;
+        const float       now = static_cast<float>(sim.Time());
+        int               seed = 0;
         for (const LevelClouds& c : sim.GetLevel().clouds) {
-            const glm::vec3 mid = 0.5f * (c.min + c.max);
-            const float     d   = c.bank ? glm::length(mid - eye) : 1e9f;
-            if (d < least) least = d, best = &c;
+            if (off) break;
+            ++seed;
+            if (!c.bank) {  // the sky's layer
+                cs.Layer     = true;
+                cs.LayerBase = c.min.y, cs.LayerTop = c.max.y;
+                cs.Coverage  = c.coverage;
+                cs.Density   = c.density;
+                cs.Scale     = 1.0f / std::max(c.billow, 1.0f);
+                cs.Wind      = c.wind;
+                cs.DetailScale = 14.0f;
+                continue;
+            }
+            se::CloudVolume v;
+            v.Min = c.min, v.Max = c.max;
+            v.Density = c.density;
+            v.Fill    = c.coverage;
+            v.Billow  = c.billow;
+            v.Detail  = 7.0f;
+            v.Seed    = c.seed >= 0.0f ? c.seed : 0.137f * static_cast<float>(seed);
+            v.Drift   = c.wind * now;
+            cs.Volumes.push_back(v);
         }
-        if (best && !off) {
-            cs.Enabled  = true;
-            cs.Bounded  = best->bank;
-            cs.Min      = best->min, cs.Max = best->max;
-            cs.Coverage = best->coverage;
-            cs.Density  = best->density;
-            cs.Scale    = 1.0f / std::max(best->billow, 1.0f);
-            cs.Wind     = best->wind;
-            cs.Time     = static_cast<float>(sim.Time());
+        // Smoke, by the same march (Particles::Smokes): a blast's column, a burning car's plume.
+        if (!off) {
+            for (const Particles::Smoke& s : fx_.Smokes()) {
+                se::CloudVolume v;
+                const glm::vec3 half{s.radius, s.radius * (s.key >= 0 ? 2.2f : 1.25f), s.radius};
+                v.Min = s.pos - half, v.Max = s.pos + half;
+                v.Density = s.density;
+                v.Fill    = 0.92f;
+                v.Billow  = std::max(s.radius * 3.2f, 2.0f);
+                v.Detail  = 5.0f;
+                v.Smoke   = true;
+                v.Seed    = s.seed;
+                v.Color   = s.color;
+                v.Age     = s.age / std::max(s.life, 1e-3f);
+                v.Drift   = s.drift;
+                cs.Volumes.push_back(v);
+            }
+        }
+        if (cs.Layer || !cs.Volumes.empty()) {
+            cs.Enabled = true;
+            cs.Time    = now;
             // LOCO_CLOUD_SHADE=0: the clouds drawn, the shade they cast left out (to compare).
             static const bool noShade = [] {
                 const char* v = std::getenv("LOCO_CLOUD_SHADE");
                 return v && v[0] == '0';
             }();
             cs.Shadows = !noShade;
-            if (best->bank) {
-                cs.MaxDistance = glm::length(best->max - best->min);
-                cs.Fade        = 0.0f;
-                cs.DetailScale = 7.0f;
-            } else {
-                cs.DetailScale = 14.0f;
-            }
         }
         se::Application::Get().GetRenderer().GetSceneRenderer().SetClouds(cs);
     }

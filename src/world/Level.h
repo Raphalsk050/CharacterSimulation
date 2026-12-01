@@ -196,6 +196,7 @@ struct LevelClouds {
     float     density  = 0.045f;        // per metre, where it is thickest (a bank to walk into: 0.1)
     float     billow   = 5200.0f;       // m: the size its shapes repeat at (a bank: 90)
     glm::vec3 wind{6.0f, 0.0f, 2.5f};   // m/s
+    float     seed = -1.0f;             // a bank: its cut of the noise (two banks of a size with the same seed are the same cloud); below 0: its own
 };
 
 struct Level {

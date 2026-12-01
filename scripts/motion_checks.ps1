@@ -30,6 +30,30 @@ public static class MotionImg {
         double n = (double)(w / 32 * 32) * (h / 32 * 32);
         return new double[] { over / n, sum / n, worst };
     }
+    // The share of each of n upright strips of the picture that differs by more than thr.
+    public static double[] Strips(byte[] a, byte[] b, int w, int h, int stride, double thr, int n) {
+        double[] share = new double[n];
+        for (int s = 0; s < n; ++s) {
+            int x0 = w * s / n, x1 = w * (s + 1) / n; long over = 0;
+            for (int y = 0; y < h; ++y) for (int x = x0; x < x1; ++x) {
+                int i = y * stride + x * 4; if (System.Math.Abs(Luma(a, i) - Luma(b, i)) > thr) ++over;
+            }
+            share[s] = (double)over / ((double)(x1 - x0) * h);
+        }
+        return share;
+    }
+    // The mean brightness (0..255) of each of n upright strips of the picture, between two heights
+    // of it (0 the top .. 1 the bottom).
+    public static double[] StripMean(byte[] a, int w, int h, int stride, int n, double top, double bottom) {
+        double[] mean = new double[n];
+        int y0 = (int)(h * top), y1 = (int)(h * bottom);
+        for (int s = 0; s < n; ++s) {
+            int x0 = w * s / n, x1 = w * (s + 1) / n; double sum = 0;
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) sum += Luma(a, y * stride + x * 4);
+            mean[s] = sum / ((double)(x1 - x0) * (y1 - y0));
+        }
+        return mean;
+    }
     // Holes in the outline of what one picture has and the other has not (a cloud cut in two by
     // something drawn over the middle of it). Column by column: the runs of pixels that differ by
     // more than thr, six pixels long at least (a thin line along a horizon is not the cloud); of
@@ -55,7 +79,7 @@ public static class MotionImg {
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $vars = "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_VSYNC", "LOCO_DUST",
-        "LOCO_AUTOEXPOSURE", "LOCO_SSR", "LOCO_BOUNCE", "LOCO_CLOUDS", "LOCO_CLOUD_SHADE", "LOCO_LOD", "LOCO_LEVEL"
+        "LOCO_AUTOEXPOSURE", "LOCO_SSR", "LOCO_BOUNCE", "LOCO_CLOUDS", "LOCO_CLOUD_SHADE", "LOCO_LOD", "LOCO_LEVEL", "SE_CLOUD_THROUGH"
 $script:shot = 0
 function Shot([string]$marker, [string]$camera, [hashtable]$with) {
     foreach ($v in $vars) { Set-Item "env:$v" "" }
@@ -151,6 +175,25 @@ if (-not $Only -or "clouds" -match $Only) {
     $shade  = [MotionImg]::Diff($shaded.Px, $sunny.Px, $shaded.W, $shaded.H, $shaded.Stride, 6)
     "##        the city with the clouds' shade against without: differs in {0,6:N2} % of the picture" -f ($shade[0] * 100)
     Check "clouds: they shade the city (share of the picture that changes, negated)" (-$shade[0] * 100) -5.0 "%"
+}
+# The row of banks, thin to thick (marker cloud_row): seen square on, each bank in its own fifth
+# of the picture, the thinnest to the right. The thicker the bank, the more of its fifth it hides.
+if (-not $Only -or "row" -match $Only) {
+    "## --- clouds, thin to thick"
+    # (The picture is what comes through the clouds, SE_CLOUD_THROUGH: white where nothing is hidden.
+    # Each fifth's band of banks is read against the clear band over it: the lens darkens the
+    # picture's corners, and that is not cloud.)
+    $pose = "look:115,9,122,115,7,201"
+    $t    = Shot "cloud_row" $pose @{ SE_CLOUD_THROUGH = "1" }
+    $band = [MotionImg]::StripMean($t.Px, $t.W, $t.H, $t.Stride, 5, 0.30, 0.60)
+    $sky  = [MotionImg]::StripMean($t.Px, $t.W, $t.H, $t.Stride, 5, 0.04, 0.16)
+    $m    = 0..4 | ForEach-Object { 100.0 * $band[$_] / [Math]::Max($sky[$_], 1.0) }
+    "##        what comes through each fifth, thickest bank first: {0:N1} {1:N1} {2:N1} {3:N1} {4:N1} % of the clear sky over it" -f $m[0], $m[1], $m[2], $m[3], $m[4]
+    $worst = 0.0
+    for ($i = 1; $i -lt 5; $i++) { $worst = [Math]::Max($worst, $m[$i - 1] - $m[$i]) }
+    Check "row of banks: more comes through a thicker bank than through the thinner one beside it (by, at most)" $worst 0.5 "%"
+    Check "row of banks: what comes through the thickest, of what comes through the thinnest" ($m[0] / [Math]::Max($m[4], 1.0)) 0.9
+    Check "row of banks: the thinnest is a haze (what it hides)" (100.0 - $m[4]) 3.0 "%"
 }
 # Levels of detail (engine MeshLod): the city's cars drawn at the level chosen for their distance
 # against the same cars at full detail. What is chosen is under a pixel off: the same picture.

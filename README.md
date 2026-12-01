@@ -958,7 +958,10 @@ da cena (sol com sombra, céu ou sondas, lâmpadas). Somem suavemente onde encos
 | Escapamento; vapor, fumaça preta e fogo | motor ligado; motor danificado |
 | Poeira | corpo ou objeto que cai forte |
 
-Faíscas, lascas, cacos e gotas colidem com o cenário (até 700 raios por passo). O limite é 7000
+Faíscas, lascas, cacos e gotas colidem com o cenário (até 700 raios por passo; quem fica sem
+raio espera a vez parado, em rodízio). O raio de cada partícula começa atrás dela e, na queda,
+8 cm acima: um raio de milímetros que nasce a milímetros de uma superfície não acerta nada no
+Bullet, e as lascas afundavam no chão. O limite é 7000
 partículas; cheia, a mais velha dá lugar. As linhas amarelas de tiro e as bolinhas de impacto
 eram depuração: agora só aparecem com `LOCO_SHOW_SHOTS=1`.
 
@@ -974,8 +977,18 @@ eram depuração: agora só aparecem com `LOCO_SHOW_SHOTS=1`.
 imagem sai de uma marcha ao longo de cada raio de visão, do olho até o que o raio encontra. Dá para
 ver de baixo, de lado e de dentro.
 
-- Uma camada no céu inteiro (cidade: de 950 a 2100 m) ou um banco dentro de uma caixa (level de
-  testes: marcador `clouds`, no campo de provas; dá para entrar a pé ou de carro).
+- Uma camada no céu inteiro (cidade: de 950 a 2100 m) e até 12 volumes em caixas próprias
+  (`se::CloudVolume`): bancos de nuvem no chão e corpos de fumaça. Os mais próximos da câmera são
+  marchados primeiro.
+- Level de testes, campo de provas: um banco grande (marcador `clouds`) e uma fila de cinco bancos
+  iguais, cada um mais denso que o anterior (marcador `cloud_row`): 0,006, 0,02, 0,06, 0,15 e
+  0,40 por metro. A placa de cada um diz a densidade e até onde se enxerga dentro dele.
+- Fumaça usa a mesma marcha: é nuvem que guarda a maior parte da luz em vez de espalhar
+  (`Color` baixo). Explosão deixa um corpo de fumaça que sobe, cresce e some em 16 s
+  (`Particles::SmokeBody`); carro com motor abaixo de 30 % ganha uma coluna enquanto queima
+  (`Particles::SmokeColumn`).
+- As nuvens são desenhadas depois da névoa do level. Antes, a névoa cobria o trecho da nuvem que
+  ficava na frente do céu e a nuvem aparecia cortada em duas.
 - Luz: marcha curta em direção ao sol, espalhamento para a frente e para trás, soma de ordens
   mais altas para a parte branca, luz do céu por cima e por baixo.
 - Forma: cúpulas que estreitam com a altura sobre uma base plana, bordas roídas por ruído mais
@@ -1004,6 +1017,19 @@ ver de baixo, de lado e de dentro.
 - Medido na cidade (14 carros): 1 956 458 triângulos viram 415 581, e a imagem difere em 0,008 %
   dos pixels. `LOCO_LOD=0` desliga.
 - Só os carros têm níveis por enquanto. Personagens e prédios são desenhados inteiros.
+
+### Checagens de imagem (`scripts\motion_checks.ps1 -Only "clouds|row|lod"`)
+
+| Checagem | Medido | Limite |
+|---|---|---|
+| Nuvem com câmera girando contra câmera parada | 0,00 % | 1,5 % |
+| Buracos dentro do contorno do banco | 4,6 % | 15 % |
+| Sombra das nuvens na cidade (parte da imagem que muda) | 43,8 % | mínimo 5 % |
+| Fila de bancos: mais denso deixa passar menos | sempre | sempre |
+| Carros com níveis de detalhe contra detalhe total | 0,01 % | 0,3 % |
+
+`SE_CLOUD_THROUGH=1` mostra só o que atravessa as nuvens (branco onde nada é escondido); a
+checagem da fila mede essa imagem.
 
 ### Arma nas costas
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 
 namespace loco {
 
@@ -229,6 +230,29 @@ void AddProvingGround(Level& L, float ox) {
         L.clouds.push_back(c);
         b.Label({ox + 118.0f, 3.0f, 180.0f}, "CLOUD  walk or drive in");
         b.Marker("clouds", {ox + 112.0f, 0.0f, 181.0f}, Radians(90.0f));
+        // A row of five banks of the same shape, each thicker than the one before: from a haze
+        // one sees through to a cloud nothing shows through (extinction per metre on the label,
+        // and how far one sees in it: where a tenth of the light is left).
+        const float thick[5] = {0.006f, 0.02f, 0.06f, 0.15f, 0.40f};
+        for (int i = 0; i < 5; ++i) {
+            LevelClouds row;
+            row.bank     = true;
+            // (West of the big bank and level with it: nothing stands behind the row but the wall.)
+            const float x = ox + 2.0f + 26.0f * static_cast<float>(i);
+            row.min      = {x, -2.0f, 190.0f};
+            row.max      = {x + 22.0f, 20.0f, 212.0f};
+            row.coverage = 0.95f;
+            row.density  = thick[i];
+            row.billow   = 60.0f;
+            row.wind     = {0.5f, 0.0f, 0.2f};
+            row.seed     = 0.5f;  // the same cloud five times: only its thickness differs
+            L.clouds.push_back(row);
+            char text[64];
+            std::snprintf(text, sizeof text, "%.3f /m  sees %.0f m", thick[i], 2.3f / thick[i]);
+            b.Label({x + 11.0f, 2.2f, 188.0f}, text);
+        }
+        b.Label({ox + 65.0f, 4.0f, 182.0f}, "CLOUDS  thin to thick");
+        b.Marker("cloud_row", {ox + 65.0f, 0.0f, 150.0f}, 0.0f);
     }
     // --- Car park, just through the gate ---------------------------------------------------
     {

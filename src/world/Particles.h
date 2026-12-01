@@ -31,9 +31,27 @@ class Particles {
     void Exhaust(const glm::vec3& at, const glm::vec3& dir, const glm::vec3& carVel, float load, float dt);
     void EngineSmoke(const glm::vec3& at, const glm::vec3& carVel, float health, float dt);
 
+    // Smoke as a volume (drawn by the engine's cloud march, CloudVolume): a body of it that rises,
+    // spreads and thins, where a handful of flat puffs would show their edges.
+    struct Smoke {
+        glm::vec3 pos{0.0f};          // its middle
+        float     radius = 1.0f, grow = 0.5f, rise = 1.0f;  // m, m/s, m/s
+        float     life = 10.0f, age = 0.0f;
+        float     density = 0.4f;     // extinction per metre at its thickest
+        glm::vec3 color{0.07f};       // the share of the light it scatters
+        float     seed = 0.0f;
+        glm::vec3 drift{0.0f};        // m its noise has moved (it boils upwards)
+        int       key = -1;           // a column kept up by something (a burning car): its id
+        float     fed = 0.0f;         // s since it was last fed
+    };
+    void SmokeBody(const glm::vec3& at, float radius, float life, float density, const glm::vec3& color);
+    // Kept up while it lasts: call each step. It thins away once it is no longer fed.
+    void SmokeColumn(int key, const glm::vec3& at, float strength, float dt);
+    const std::vector<Smoke>& Smokes() const { return smokes_; }
+
     void   Update(float dt, const PhysicsWorld& world);
     void   Fill(std::vector<se::SceneRenderer::ParticleData>& out) const;
-    void   Clear() { ps_.clear(); }
+    void   Clear() { ps_.clear(), smokes_.clear(); }
     size_t Count() const { return ps_.size(); }
     size_t CountKind(int kind) const;
     int    RaysLastStep() const { return rays_; }
@@ -63,10 +81,12 @@ class Particles {
 
     std::vector<P> ps_;
     std::vector<Landed> landed_;
+    std::vector<Smoke>  smokes_;
     std::mt19937   rng_{20261201u};
     float          lastMuzzleTime_ = -1.0f, time_ = 0.0f;
     glm::vec3      lastMuzzle_{0.0f};
     int            rays_ = 0;
+    size_t         turn_ = 0;  // where the list is gone through from, this step
     static constexpr size_t kMax = 7000;
 };
 

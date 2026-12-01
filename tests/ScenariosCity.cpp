@@ -128,6 +128,22 @@ void TestLevelUntouched(Simulation& sim, Report& r) {
     const Level& L = sim.GetLevel();
     r.True("not a finished place: its floors keep the checker", !L.finished);
     r.True("a bank of cloud to go into", !L.clouds.empty() && L.clouds[0].bank);
+    // The row of banks, thin to thick: five of them, each thicker than the one before, all of a size.
+    r.True("marker cloud_row", L.FindMarker("cloud_row") != nullptr);
+    r.Min("banks of cloud in the level", static_cast<float>(L.clouds.size()), 6.0f);
+    if (L.clouds.size() >= 6) {
+        bool  thicker = true, sameSize = true, banks = true;
+        for (size_t i = 1; i <= 5; ++i) {
+            banks    = banks && L.clouds[i].bank;
+            sameSize = sameSize && glm::length((L.clouds[i].max - L.clouds[i].min) - (L.clouds[1].max - L.clouds[1].min)) < 0.01f;
+            if (i > 1) thicker = thicker && L.clouds[i].density > L.clouds[i - 1].density * 2.0f;
+        }
+        r.True("the row: five banks", banks);
+        r.True("the row: all of a size", sameSize);
+        r.True("the row: each at least twice as thick as the one before", thicker);
+        r.Max("the row: the thinnest (a haze)", L.clouds[1].density, 0.01f, "/m");
+        r.Min("the row: the thickest (nothing shows through)", L.clouds[5].density, 0.3f, "/m");
+    }
     const Level::Marker* m = L.FindMarker("clouds");
     r.True("marker clouds", m != nullptr);
     if (m && !L.clouds.empty()) {
@@ -169,7 +185,7 @@ void ParticleMotion(Simulation&, Report& r) {
         fx.Explosion({0.0f, 0.0f, 0.0f}, 6.5f);
         r.Min("blast: particles", static_cast<float>(fx.Count()), 150.0f);
         r.Min("blast: fire", static_cast<float>(fx.CountKind(SceneRenderer::kParticleFire)), 20.0f);
-        r.Min("blast: smoke", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 40.0f);
+        r.Min("blast: puffs of smoke and dust (the body of smoke is a volume)", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 30.0f);
         r.Min("blast: sparks", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSpark)), 40.0f);
         float sparkLow = 10.0f, chipLow = 10.0f, smokeTop = 0.0f;
         int   rays = 0;
@@ -235,12 +251,49 @@ void ParticleMotion(Simulation&, Report& r) {
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 60.0;
         r.Max("... ray casts in a step", static_cast<float>(rays), 700.0f);
+        {
+            float low = 10.0f;
+            for (int i = 0; i < 240; ++i) {  // 4 s more: what waited its turn for a ray did not go through the ground meanwhile
+                fx.Update(kDt, world);
+                low = std::min(low, std::min(lowest(fx, SceneRenderer::kParticleSpark), lowest(fx, SceneRenderer::kParticleChip)));
+            }
+            r.Min("... sparks and chips: the lowest one ever was", low, -0.02f, "m");
+        }
         r.Max("... a step of them", static_cast<float>(ms), 3.0f, "ms");
         std::vector<SceneRenderer::ParticleData> all;
         fx.Fill(all);
         bool finite = true;
         for (const auto& d : all) finite = finite && std::isfinite(d.Position.x + d.Position.y + d.Position.z + d.Size + d.Color.a) && d.Size > 0.0f && d.Color.a >= 0.0f && d.Color.a <= 1.0f;
         r.True("every particle given to the renderer is a number, with a size and an opacity of 0 to 1", finite);
+    }
+    {
+        // Smoke as a volume: a blast leaves a body of it that rises, spreads and is gone; a column
+        // kept up by something burning stays while it is fed and goes when it is not.
+        Particles fx;
+        fx.wind = glm::vec3(0.0f);
+        fx.Explosion({0.0f, 0.0f, 0.0f}, 6.5f);
+        r.Near("a blast: bodies of smoke", static_cast<float>(fx.Smokes().size()), 1.0f, 0.0f);
+        if (!fx.Smokes().empty()) {
+            const float y0 = fx.Smokes()[0].pos.y, r0 = fx.Smokes()[0].radius;
+            r.Min("... thick enough to hide what is behind it (per metre)", fx.Smokes()[0].density, 0.5f);
+            r.Max("... dark: the share of the light it gives back", fx.Smokes()[0].color.r, 0.12f);
+            for (int i = 0; i < 300; ++i) fx.Update(kDt, world);  // 5 s
+            r.True("still there after 5 s", !fx.Smokes().empty());
+            if (!fx.Smokes().empty()) {
+                r.Min("risen in 5 s", fx.Smokes()[0].pos.y - y0, 3.0f, "m");
+                r.Min("spread in 5 s (radius, of what it was)", fx.Smokes()[0].radius / r0, 1.5f);
+                r.Max("... and not without end", fx.Smokes()[0].radius / r0, 4.0f);
+            }
+            for (int i = 0; i < 900; ++i) fx.Update(kDt, world);  // 15 s more
+            r.Max("bodies of smoke 20 s after the blast", static_cast<float>(fx.Smokes().size()), 0.0f);
+        }
+        for (int i = 0; i < 120; ++i) fx.SmokeColumn(7, {4.0f, 3.0f, 0.0f}, 1.0f, kDt), fx.Update(kDt, world);
+        r.Near("a burning car: one column, however long it burns", static_cast<float>(fx.Smokes().size()), 1.0f, 0.0f);
+        if (!fx.Smokes().empty()) r.Max("... standing over what burns", glm::length(Flatten(fx.Smokes()[0].pos - glm::vec3(4.0f, 3.0f, 0.0f))), 1.0f, "m");
+        for (int i = 0; i < 420; ++i) fx.Update(kDt, world);  // 7 s with nothing feeding it
+        r.Max("the column, 7 s after the fire is out", static_cast<float>(fx.Smokes().size()), 0.0f);
+        for (int i = 0; i < 40; ++i) fx.SmokeBody({0.0f, 2.0f, 0.0f}, 2.0f, 30.0f, 0.5f, glm::vec3(0.05f));
+        r.Max("forty bodies asked for at once: kept", static_cast<float>(fx.Smokes().size()), 16.0f);
     }
     {
         // Tyre smoke: none from a tyre that grips, a stream from one that slides.
