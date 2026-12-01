@@ -1583,7 +1583,9 @@ void RenderWorld::UpdateFx(Simulation& sim, float dt) {
     // Blood where its drops fell: one drop in two leaves a mark, each its own size.
     for (const Particles::Landed& l : fx_.Landings()) {
         const float h = BlastHash(static_cast<uint32_t>(l.pos.x * 977.0f) ^ static_cast<uint32_t>(l.pos.z * 613.0f + l.pos.y * 211.0f));
-        if (h < 0.55f) marks_.AddBlood(l.pos, l.normal, 0.03f + 0.10f * h + l.size * 2.0f);
+        // (The fine spray out of an exit wound leaves specks, not splashes.)
+        if (l.size < 0.0055f) marks_.AddBlood(l.pos, l.normal, 0.010f + 0.022f * h + l.size);
+        else if (h < 0.55f) marks_.AddBlood(l.pos, l.normal, 0.03f + 0.10f * h + l.size * 2.0f);
     }
     fx_.Landings().clear();
     // And the pool under someone who lies dead: once they lie still.

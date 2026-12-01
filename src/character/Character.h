@@ -39,6 +39,9 @@ struct CharacterInput {
     glm::vec3 aimPoint{0.0f, 1.5f, 50.0f};  // world point under the crosshair
     glm::vec3 lookPoint{0.0f};              // optional point of interest for the head
     bool      hasLookPoint = false;
+    // The weapon comes down from the aim now, not a moment after the last shot (someone getting
+    // back down behind cover does not stay up to keep the sights on).
+    bool      dropAim = false;
 };
 
 struct HitInfo {
@@ -287,6 +290,9 @@ class Character {
     float                     CarStepIn() const { return stepIn_; }
     glm::vec3                 CarStepFoot(int side) const { return stepFeet_[side]; }
     bool                      Aiming() const { return aimAlpha_ > 0.5f; }
+    // A pull on the trigger now fires now: the weapon is up, on the line and free. (Otherwise a
+    // pull is kept and the shot goes off when it can, wherever the weapon points by then.)
+    bool                      ReadyToFire() const;
     WeaponKind                Equipped() const { return equipped_; }
     bool                      Drawing() const { return drawT_ >= 0.0f; }  // drawing or holstering right now
     // The share of a draw spent getting the hand to the weapon (the rest brings it up): less for a

@@ -171,35 +171,133 @@ void Particles::Impact(const glm::vec3& at, const glm::vec3& normal, const glm::
     }
 }
 
-void Particles::Blood(const glm::vec3& at, const glm::vec3& dir, float damage) {
+void Particles::Blood(const glm::vec3& at, const glm::vec3& dir, float damage, const glm::vec3* exit) {
     const glm::vec3 d = SafeNormalize(dir, kUp);
     const float     k = std::clamp(damage / 35.0f, 0.4f, 2.5f);
-    const int       drops = static_cast<int>(10.0f * k);
-    for (int i = 0; i < drops; ++i) {
-        // Most out of the far side, with the bullet; some back out of the hole.
-        const bool back = R(0.0f, 1.0f) < 0.3f;
-        P&         b    = Add(PD::kParticleDrop);
-        b.pos           = at;
-        b.vel           = InCone(back ? -d : d, 0.55f) * R(1.0f, back ? 2.5f : 4.5f);
-        b.color         = glm::vec3(0.22f, 0.012f, 0.012f) * R(0.8f, 1.2f);
-        b.size          = R(0.005f, 0.013f);
-        b.life          = R(0.6f, 1.2f);
-        b.streak        = 0.02f;
-        b.collide       = true, b.dieOnHit = true;
-        b.drag          = 0.6f;
-    }
-    for (int i = 0; i < 3; ++i) {  // a mist of it, gone at once
+    const glm::vec3 blood{0.22f, 0.012f, 0.012f};
+    auto drop = [&](const glm::vec3& from, const glm::vec3& vel, float size, float life, float drag) -> P& {
+        P& b      = Add(PD::kParticleDrop);
+        b.pos     = from;
+        b.vel     = vel;
+        b.color   = blood * R(0.8f, 1.2f);
+        b.size    = size;
+        b.life    = life;
+        b.streak  = 0.02f;
+        b.collide = true, b.dieOnHit = true;
+        b.drag    = drag;
+        return b;
+    };
+    auto mist = [&](const glm::vec3& from, const glm::vec3& vel, float size, float life, float opacity) {
         P& m      = Add(PD::kParticleSmoke);
-        m.pos     = at + d * R(0.0f, 0.1f);
-        m.vel     = InCone(d, 0.6f) * R(0.5f, 1.5f);
-        m.color   = {0.30f, 0.03f, 0.03f};
-        m.size    = R(0.04f, 0.07f) * std::sqrt(k);
-        m.grow    = 0.45f;
-        m.life    = R(0.25f, 0.45f);
-        m.drag    = 5.0f;
-        m.gravity = 0.2f;
-        m.opacity = 0.45f;
+        m.pos     = from;
+        m.vel     = vel;
+        m.color   = glm::vec3(0.32f, 0.03f, 0.03f) * R(0.85f, 1.1f);
+        m.size    = size;
+        m.grow    = 0.9f;
+        m.life    = life;
+        m.drag    = 9.0f;
+        m.gravity = 0.25f;
+        m.opacity = opacity;
+    };
+    // Back out of the hole it made going in: a little, slow, towards where the bullet came from.
+    // (All there is of it when the bullet stays inside.)
+    const int back = static_cast<int>((exit ? 6.0f : 9.0f) * k);
+    for (int i = 0; i < back; ++i) drop(at, InCone(-d, 0.7f) * R(0.8f, 2.6f), R(0.005f, 0.011f), R(0.6f, 1.2f), 0.8f);
+    for (int i = 0; i < (exit ? 1 : 3); ++i) mist(at - d * R(0.0f, 0.05f), InCone(-d, 0.7f) * R(0.5f, 1.6f), R(0.035f, 0.06f) * std::sqrt(k), R(0.2f, 0.4f), 0.4f);
+    if (!exit) return;
+    const glm::vec3 out = *exit;
+    // Out of the far side, with the bullet. First the mist: the finest of it, thrown fast and
+    // stopped by the air within an arm's length, hanging there for a moment.
+    const int puffs = 4 + static_cast<int>(7.0f * k);
+    for (int i = 0; i < puffs; ++i) mist(out + d * R(0.0f, 0.07f), InCone(d, 0.45f) * R(3.0f, 10.0f), R(0.03f, 0.06f) * std::sqrt(k), R(0.22f, 0.5f), R(0.35f, 0.6f));
+    // The spray: fine drops in a narrow cone, the fastest thing there. The air takes the speed
+    // off them within a metre or two; what reaches a wall behind leaves it speckled.
+    const int fine = static_cast<int>(46.0f * k);
+    for (int i = 0; i < fine; ++i) {
+        const float fast = R(0.0f, 1.0f);
+        P&          b    = drop(out, InCone(d, 0.34f) * (5.0f + 10.0f * fast * fast), R(0.0028f, 0.0052f), R(0.4f, 0.9f), 3.0f);
+        b.streak         = 0.035f;
+        b.stain          = R(0.0f, 1.0f) < 0.3f;
     }
+    // Heavier drops, slower and wider: they keep their speed, arc and fall, and splash where they land.
+    const int heavy = static_cast<int>(9.0f * k);
+    for (int i = 0; i < heavy; ++i) drop(out, InCone(d, 0.65f) * R(1.5f, 5.5f) + kUp * R(0.0f, 0.8f), R(0.006f, 0.014f), R(0.9f, 1.6f), 0.5f).streak = 0.03f;
+    // Threads: a few drops that leave together along one line, the first of them the fastest, so
+    // that they draw out into a string as they go.
+    const int threads = 1 + static_cast<int>(2.0f * k);
+    for (int t = 0; t < threads; ++t) {
+        const glm::vec3 line = InCone(d, 0.42f);
+        const float     v0   = R(4.0f, 8.0f);
+        for (int j = 0; j < 6; ++j) drop(out, line * (v0 * (1.0f - 0.13f * static_cast<float>(j))), R(0.0045f, 0.008f) * (1.0f - 0.08f * static_cast<float>(j)), R(0.8f, 1.4f), 0.7f).streak = 0.045f;
+    }
+    // And bits of what it went through.
+    const int bits = 1 + static_cast<int>(2.0f * k);
+    for (int i = 0; i < bits; ++i) {
+        P& c       = Add(PD::kParticleChip);
+        c.pos      = out;
+        c.vel      = InCone(d, 0.5f) * R(2.0f, 6.0f);
+        c.color    = glm::vec3(0.17f, 0.02f, 0.02f) * R(0.8f, 1.2f);
+        c.size     = R(0.004f, 0.009f);
+        c.life     = R(1.5f, 3.0f);
+        c.collide  = true;
+        c.bounce   = 0.08f;
+        c.friction = 0.85f;
+        c.drag     = 0.4f;
+    }
+}
+
+void Particles::Tracer(const glm::vec3& from, const glm::vec3& to, float speed, bool tracer) {
+    const glm::vec3 d    = to - from;
+    const float     dist = glm::length(d);
+    if (dist < kTraceStarts + 0.3f || speed < 1.0f) return;  // (point blank: there is no path to see)
+    const glm::vec3 dir = d / dist;
+    P&              t   = Add(PD::kParticleTracer);
+    t.pos     = from;  // (it does not move: where the round is comes from its age, in Fill)
+    t.vel     = dir * speed;
+    t.reach   = dist;
+    t.life    = dist / speed + kShutter + 1e-3f;
+    t.gravity = 0.0f;
+    // An ordinary round: the faint warm line of something small, hot and very fast. A tracer: the
+    // compound in its base burning, strontium red, many times brighter.
+    t.color = tracer ? glm::vec3(1.0f, 0.30f, 0.09f) : glm::vec3(1.0f, 0.84f, 0.60f);
+    t.glow  = tracer ? 30.0f : 9.0f;
+    t.size  = tracer ? 0.034f : 0.022f;
+    if (!tracer) return;
+    // The thread of smoke a tracer leaves: thin, grey, gone in half a second.
+    const int puffs = std::min(static_cast<int>((dist - kTraceStarts) / 3.5f), 10);
+    for (int i = 0; i < puffs; ++i) {
+        P& m      = Add(PD::kParticleSmoke);
+        m.pos     = from + dir * (kTraceStarts + 1.0f + 3.5f * (static_cast<float>(i) + R(0.0f, 1.0f)));
+        m.vel     = RandomDir() * 0.08f;
+        m.color   = glm::vec3(0.55f, 0.53f, 0.50f);
+        m.size    = R(0.02f, 0.035f);
+        m.grow    = 0.12f;
+        m.life    = R(0.35f, 0.6f);
+        m.fadeIn  = 0.05f;
+        m.drag    = 2.0f;
+        m.gravity = -0.02f;
+        m.opacity = 0.10f;
+    }
+}
+
+void Particles::Ricochet(const glm::vec3& at, const glm::vec3& normal, const glm::vec3& incoming, bool tracer) {
+    const glm::vec3 n  = SafeNormalize(normal, kUp), in = SafeNormalize(incoming, -n);
+    // Off the surface as a stone skips off water: mostly along it, lifted a little, never exactly.
+    const glm::vec3 off = SafeNormalize(in - n * (glm::dot(in, n) * R(1.25f, 1.7f)), n);
+    P&              k   = Add(PD::kParticleSpark);
+    k.pos      = at + n * 0.02f;
+    glm::vec3 way = InCone(off, 0.12f);
+    if (glm::dot(way, n) < 0.04f) way = glm::normalize(way + n * (0.04f - glm::dot(way, n)));  // (off the surface, never into it)
+    k.vel      = way * R(60.0f, 120.0f);
+    k.color    = tracer ? glm::vec3(1.0f, 0.45f, 0.2f) : glm::vec3(1.0f, 0.8f, 0.5f);
+    k.size     = tracer ? 0.012f : 0.007f;
+    k.life     = R(0.22f, 0.5f);
+    k.streak   = 0.014f;
+    k.glow     = tracer ? 22.0f : 9.0f;
+    k.glowFall = tracer ? 2.5f : 5.0f;
+    k.drag     = 0.6f;
+    k.gravity  = 1.0f;
+    k.collide  = true, k.dieOnHit = true;
 }
 
 void Particles::Explosion(const glm::vec3& at, float radius) {
@@ -473,7 +571,7 @@ void Particles::Update(float dt, const PhysicsWorld& world) {
         if (p.age >= p.life) continue;
         p.size = std::max(p.size + p.grow * dt * (1.0f - 0.5f * p.age / p.life), 1e-4f);
         p.rot += p.spin * dt;
-        if (p.resting) continue;
+        if (p.resting || p.kind == PD::kParticleTracer) continue;  // (a tracer's place is worked out from its age)
         // The air: what floats goes with the wind; what is heavy is barely slowed.
         const glm::vec3 air = p.kind == PD::kParticleSmoke || p.kind == PD::kParticleFire ? wind : glm::vec3(0.0f);
         p.vel               = air + (p.vel - air) * std::exp(-p.drag * dt) + g * (p.gravity * dt);
@@ -496,7 +594,7 @@ void Particles::Update(float dt, const PhysicsWorld& world) {
             if (world.Raycast(from, to, hit, Layer::Static | Layer::Vehicle | Layer::Prop) && glm::dot(hit.point - p.pos, dir) <= len + 0.02f &&
                 glm::dot(hit.normal, to - from) < 0.0f) {
                 if (p.dieOnHit) {
-                    if (p.kind == PD::kParticleDrop && hit.tag.kind == BodyKind::World && landed_.size() < 64) landed_.push_back({hit.point, hit.normal, p.size});
+                    if (p.kind == PD::kParticleDrop && p.stain && hit.tag.kind == BodyKind::World && landed_.size() < 64) landed_.push_back({hit.point, hit.normal, p.size});
                     p.pos = hit.point;
                     p.age = p.life;
                     continue;
@@ -528,6 +626,27 @@ void Particles::Fill(std::vector<se::SceneRenderer::ParticleData>& out) const {
         if (p.kind == PD::kParticleSmoke) a *= 1.0f - t * t;
         else if (p.kind == PD::kParticleChip || p.kind == PD::kParticleGlint || p.kind == PD::kParticleDrop) a *= Saturate((1.0f - t) / 0.2f);
         se::SceneRenderer::ParticleData d;
+        if (p.kind == PD::kParticleTracer) {
+            // Where the round is now, and where it was a shutter's time ago: the streak between
+            // the two, cut where the path begins (clear of the muzzle) and where it ends.
+            const float speed = glm::length(p.vel);
+            const float head  = std::min(p.age * speed, p.reach), tail = std::clamp(p.age * speed - kShutter * speed, kTraceStarts, p.reach);
+            if (head - tail < 0.05f) continue;
+            const glm::vec3 dir = p.vel / speed;
+            d.Position = p.pos + dir * head;
+            d.Size     = p.size;
+            d.Color    = glm::vec4(p.color, 1.0f);
+            d.Light    = glm::vec3(0.0f);
+            d.Glow     = p.glow;
+            d.Velocity = p.vel;
+            d.Kind     = static_cast<float>(p.kind);
+            d.Rotation = 0.0f;
+            d.Age      = t;
+            d.Seed     = p.seed;
+            d.Streak   = (head - tail) / speed;
+            out.push_back(d);
+            continue;
+        }
         d.Position = p.pos;
         d.Size     = p.size;
         d.Color    = glm::vec4(p.color, a);

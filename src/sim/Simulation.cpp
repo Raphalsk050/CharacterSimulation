@@ -45,7 +45,7 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     if (!anims_.Load(json, skeleton_, error)) return false;
     lap("animations");
 
-    level_ = options.level == "city" ? BuildCityLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    level_ = options.level == "city" ? BuildCityLevel() : options.level == "police" ? BuildPoliceLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     lap("level laid out");
     Reset();
     lap("physics, people, cars");
@@ -63,6 +63,7 @@ void Simulation::Shutdown() {
     for (auto& c : characters_) c->Shutdown();
     characters_.clear();
     brains_.clear();
+    police_.reset();
     props_.clear();
     debris_.clear();
     grenades_.clear(), blasts_.clear();
@@ -76,6 +77,7 @@ void Simulation::Reset() {
     for (auto& c : characters_) c->Shutdown();
     characters_.clear();
     brains_.clear();
+    police_.reset();
     props_.clear();
     propPrevVel_.clear();
     propHitCooldown_.clear();
@@ -219,7 +221,24 @@ int Simulation::SpawnNpc(const NpcSpawn& spawn) {
     b.homeYaw   = spawn.yaw;
     b.tint      = spawn.tint;
     brains_.push_back(b);
+    if (spawn.behaviour == NpcBehaviour::Police) {
+        // An officer: on its feet and alert (no idle fidget), armed, one of the squad.
+        characters_.back()->SetIdleSlot("idle");
+        if (spawn.weapon != WeaponModel::None) GiveWeapon(*characters_.back(), spawn.weapon, true);
+        if (!police_) police_ = std::make_unique<PoliceSquad>(*this);
+        police_->Add(id, spawn.weapon);
+    }
     return id;
+}
+
+int Simulation::AddPolice(const glm::vec3& pos, float yaw, WeaponModel weapon) {
+    NpcSpawn spawn;
+    spawn.pos       = pos;
+    spawn.yaw       = yaw;
+    spawn.behaviour = NpcBehaviour::Police;
+    spawn.weapon    = weapon;
+    spawn.tint      = {0.07f, 0.11f, 0.30f};
+    return SpawnNpc(spawn);
 }
 
 // The pads to the two places and back: standing on one on foot (not in the air, not down, not
@@ -379,6 +398,7 @@ void Simulation::UpdateDebris(float dt) {
 
 // ------------------------------------------------------------------------------------------
 void Simulation::Fire(const BulletShot& shot) {
+    if (police_ && shot.shooter == 0) police_->ShotFired(shot.from, shot.dir);  // the squad hears the player fire, and ducks
     glm::vec3 start = shot.from;
     float     range = shot.weapon.range;
     RayHit    hit;
@@ -427,8 +447,26 @@ void Simulation::Fire(const BulletShot& shot) {
         // A bullet in the head kills; in a limb it hurts less than in the trunk.
         h.damage  = shot.weapon.damage * (hit.tag.part == Ragdoll::Head ? 5.0f : (Ragdoll::IsArm(hit.tag.part) || Ragdoll::IsLeg(hit.tag.part)) ? 0.7f : 1.0f);
         h.bullet  = true;
+        // Where it comes out: the body's far side on the bullet's line, found by looking back
+        // along it from beyond. Through as much of a body as the round has the force for (a
+        // rifle's through a trunk, a pistol's through most of one, a pellet's through an arm).
+        glm::vec3 exit = hit.point;
+        {
+            glm::vec3 from = hit.point + shot.dir * 0.8f;
+            for (int i = 0; i < 4; ++i) {
+                RayHit back;
+                if (!physics_->Raycast(from, hit.point, back, kBulletMask)) break;
+                if (back.tag.kind == BodyKind::RagdollBone && back.tag.owner == hit.tag.owner) {
+                    const float through = glm::dot(back.point - hit.point, shot.dir);
+                    if (through > 0.02f && through <= 0.10f + 0.008f * shot.weapon.damage) exit = back.point;
+                    break;
+                }
+                from = back.point - shot.dir * 0.03f;  // (something else stands behind them: past it)
+                if (glm::dot(from - hit.point, shot.dir) <= 0.03f) break;
+            }
+        }
         characters_[hit.tag.owner]->OnHit(h);
-        events_.push_back({SimEvent::Hit, hit.point, hit.point, shot.dir, hit.tag.owner, h.damage});
+        events_.push_back({SimEvent::Hit, hit.point, exit, shot.dir, hit.tag.owner, h.damage});
         if (hit.tag.owner > 0) brains_[hit.tag.owner - 1].alarm = 5.0f;
     }
 }
@@ -523,6 +561,7 @@ void Simulation::UpdateGrenades(float dt) {
 void Simulation::Explode(const glm::vec3& at, float radius, float damage, float impulse, int shooter) {
     if (radius <= 0.0f) return;
     events_.push_back({SimEvent::Explosion, at, at + kUp, kUp, shooter, radius});
+    if (police_) police_->Hear(at);
     Blast b;
     b.serial = ++grenadeSerial_, b.pos = at, b.radius = radius;
     blasts_.push_back(b);
@@ -701,6 +740,7 @@ void Simulation::ProcessFlying(float dt) {
 CharacterInput Simulation::NpcInput(int index, float dt) {
     Character&     c = *characters_[index + 1];
     NpcBrain&      b = brains_[index];
+    if (b.behaviour == NpcBehaviour::Police && police_) return police_->Input(index + 1, dt);
     CharacterInput in;
     in.aimDir   = c.Forward();
     in.aimPoint = c.HeadWorld() + c.Forward() * 10.0f;
@@ -880,6 +920,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     player.Update(in, dt);
     const auto t2 = Clock::now();
     times_.npcMax = 0.0f, times_.npcSlowest = -1;
+    if (police_) police_->Update(dt);
     for (size_t i = 0; i + 1 < characters_.size(); ++i) {
         const auto a = Clock::now();
         characters_[i + 1]->Update(NpcInput(static_cast<int>(i), dt), dt);

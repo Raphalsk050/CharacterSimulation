@@ -1052,3 +1052,124 @@ Faróis (refletor espelhado sob lente), lanternas vermelhas, grades, cromados e 
 saem das receitas (`"as": "headlight"` etc. em `assets/vehicles/*/recipe.json`), escolhidos pela
 caixa onde a casca da malha fica. Feito no esportivo, SUV, picape e hatch (este só a grade: os
 faróis dele são soldados na lataria). O caminhão ficou como estava.
+
+## Polícia a pé, sangue de saída e sombra das nuvens (01/12/2026)
+
+### Pátio da polícia (level separado)
+
+`LOCO_LEVEL=police` (ou `jogar_policia.bat` na pasta de teste). Pátio murado de 100 m com
+coberturas de todas as alturas (0,5 m que não cobre ninguém, 0,9 m, 1,1 m, 1,4 m, 1,8 m, contêineres
+de 2,6 m), carros, pilares, um canto sem nada e uma casa com quarto dos fundos que nenhuma porta
+mostra. Seis policiais (pistola, rifle, submetralhadora, espingarda) saem do norte; o jogador, do sul.
+Marcadores: `police_field`, `police_open`, `police_house`, `police_backroom`, `police_north`, `police_mid`.
+
+`LOCO_SHOW_POLICE=1` escreve em cima de cada policial o papel dele no esquadrão e o que está fazendo.
+
+### Como os policiais pensam
+
+Arquivos: `src/sim/Nav.h` (chão em grade, A* e caminho esticado), `src/sim/Cover.h` (pontos de
+cobertura tirados das caixas e dos carros do level) e `src/sim/Police.h` (a cabeça). Cada policial é
+um `Character` comum, comandado pelo mesmo `CharacterInput` do jogador: agachado atrás de algo
+baixo e mandado mirar, é o próprio personagem que se levanta para atirar por cima.
+
+Cada um:
+- escolhe a cobertura que esconde do jogador (cabeça, tronco e ombros), dá linha de tiro, fica no
+  alcance da arma dele e não é de outro;
+- esconde e aparece por turnos; abaixa na hora quando uma bala passa perto da cabeça; ferido, fica
+  mais tempo escondido e mais longe;
+- larga a cobertura que deixou de esconder (o jogador deu a volta) ou de onde não vê nada;
+- sem cobertura com linha de tiro, vai a um ponto que tenha; sem cobertura nenhuma, luta em campo
+  aberto, andando de lado, no lugar dele no arco;
+- não atira com colega na linha de tiro, nem atrás do alvo (bala que erra, chumbo de espingarda).
+
+Em conjunto (`PoliceSquad::Plan`):
+- o esquadrão fica em arco em volta do jogador, um lado para cada um: o meio é a base de fogo, as
+  duas pontas são os flancos. Nunca um anel: ninguém fica de frente para um colega;
+- ninguém atravessa campo aberto à vista do jogador sem uma arma apontada: quem sai chama os
+  escondidos para atirar, e quem está atirando fica em pé enquanto o colega corre;
+- jogador que corre é antecipado: as pontas do arco viram "corta a fuga", calculam por onde alguém
+  fugiria daquele esquadrão (a mesma conta que faz o jogador fugir no vídeo) e vão ao primeiro ponto
+  dessa rota aonde chegam antes dele;
+- jogador que some: vão ao último lugar visto e varrem o pátio inteiro, um ponto do chão por vez,
+  riscando o que já foi olhado; entram na casa.
+
+Parede no caminho (`PoliceTuning::mindWalls`):
+- a mira vai para o que aparece do jogador: o peito; só a cabeça, se é só ela que sobra por cima do muro;
+- o tiro só sai se o caminho do cano até o alvo está livre, com folga (a bala não sai exatamente na
+  linha: uma linha que passa a um dedo da quina é uma bala na quina), e só quando a arma responde na
+  hora (um aperto de gatilho que a arma ainda não pode atender fica guardado e dispara depois, para
+  onde o cano estiver);
+- sem ver o jogador, não fica com a arma apontada para uma parede a poucos passos: arma baixa, olho
+  no último lugar visto;
+- com o jogador à vista e a arma tapada: levanta (atrás de cobertura baixa), dá mais um passo para
+  fora (na ponta de cobertura alta) ou troca de lugar;
+- nenhum lugar de fora tem linha de tiro (ele está num quarto, atrás de uma quina): entram atrás
+  dele, dois por vez.
+
+Medido em `police_walls`, a mesma luta sem e com a regra: tempo com a arma erguida para uma parede
+sem ver o jogador, de 23% para menos de 5%; tiros com algo sólido entre o cano e o jogador, de 2,5%
+para 0.
+
+### Testes da polícia (`scripts\test.ps1 -NoBuild -Filter police`)
+
+17 cenários, 280 checagens, sem desenhar nada:
+
+| cenário | o que cobra |
+|---|---|
+| `police_nav` | grade, caminhos entre marcadores, pontos de cobertura, pontos da varredura |
+| `police_takes_cover` | alertados, vão para trás das coisas, separados, escondidos de verdade |
+| `police_eliminates` | jogador parado morre; tiros só de trás de cobertura; zero fogo amigo |
+| `police_hunts` | jogador no quarto dos fundos é varrido, achado e morto lá dentro |
+| `police_adapts` | jogador aparece atrás deles: largam a cobertura que não serve mais |
+| `police_open_ground` | sem cobertura nenhuma: lutam andando |
+| `police_alarm` | de costas não sabem de nada; um tiro e o esquadrão reage |
+| `police_suppressed` | bala rente à cabeça: abaixa na hora |
+| `police_high_ground` | jogador em cima do contêiner: cobertura escolhida para um olho lá em cima |
+| `police_losses` | metade morta: o resto continua, ninguém guarda lugar de morto |
+| `police_moving_target` | alvo que não para |
+| `police_soak` | jogador jogado em lugares ao acaso, três sementes: nada quebra |
+| `police_surrounds` | arco em volta do jogador, um lado cada, ninguém de frente para colega |
+| `police_covers_moves` | quem atravessa à vista tem colega com arma apontada |
+| `police_cuts_off` | jogador que foge: alguém à frente dele, e ele é obrigado a voltar |
+| `police_walls` | ninguém atira numa parede nem fica com a arma apontada para uma; com e sem a regra |
+| `police_cost` | quanto custa pensar |
+
+`LOCO_POLICE_TRACE=1` com `-Filter police_cuts` imprime posição, papel e estado de cada um a cada 3 s.
+
+Trechos 39 a 42 do tour (`LOCO_LEVEL=police`): fuga vista de cima com os papéis escritos, por cima do
+ombro de quem persegue, varredura e invasão da casa, de frente na cobertura.
+
+### Sangue na saída da bala
+
+`Simulation::Fire` acha o lado de trás do corpo na linha do tiro; a bala atravessa o quanto a arma
+tem força para atravessar (rifle: um tronco; pistola: quase; chumbo: um braço). O evento `Hit` leva
+entrada e saída. `Particles::Blood` solta na saída um cone estreito de gotas finas e rápidas, uma
+névoa que para em menos de um metro e some em meio segundo, gotas pesadas que fazem arco e caem,
+fios (gotas que saem juntas numa linha) e pedaços; na entrada, só um pouco, para trás. As gotas
+finas deixam pontinhos na parede, as pesadas deixam manchas. Bala que fica dentro não solta jato.
+Checado em `particles` (para onde vai, a que distância, quanto tempo dura).
+
+### Sombra das nuvens
+
+Dois mapas em vez de um (`cloud_shade.glsl`, `CloudPass::RenderShade`): o da camada do céu
+(quilômetros) e o dos volumes perto do chão (bancos, fumaça: centenas de metros, texel fino).
+Antes, debaixo de uma camada de nuvens, fumaça e banco não faziam sombra nenhuma. Cada volume é
+marchado só dentro da própria caixa, com a mesma densidade com que é desenhado: a sombra tem a
+forma da nuvem. O mapa guarda também a que altura está o que faz sombra: o chão debaixo de um
+banco fica na sombra, o que sai por cima dele fica no sol. Leitura com filtro cúbico (borda sem
+losangos de texel). A sombra entra também no ar (raios de sol entre as nuvens, onde há névoa) e
+nos próprios volumes (fumaça debaixo de nuvem fica mais escura).
+
+`scripts\motion_checks.ps1 -Only shade`: fumaça debaixo das nuvens escurece o chão, e a sombra não
+se mexe quando a câmera se mexe. `SE_CLOUD_SHADE_NEAR=0` desliga só o mapa dos volumes.
+
+### Rastro de bala
+
+`Particles::Tracer` (`LOCO_TRACERS=0` desliga): um risco que percorre o caminho do tiro na velocidade
+daquela arma (pistola 360 m/s, rifle 880 m/s), do tamanho do que uma câmera com o obturador aberto um
+sexagésimo de segundo pegaria, de modo que o pedaço de um quadro começa onde terminou o do anterior.
+Não aparece antes de 1,2 m do cano nem depois de onde a bala parou. Tiro comum: linha fina, clara e
+fraca. A cada quatro tiros de rifle ou submetralhadora, um traçante: vermelho, muito mais forte, com um
+fio de fumaça atrás. Longe, o risco não fica mais fino que um pixel (fica mais fraco na mesma medida).
+Bala que pega concreto ou metal em ângulo raso ricocheteia: uma centelha que sai rente à superfície e
+cai. Novo tipo de partícula no motor (`kParticleTracer`). Checado em `particles`.

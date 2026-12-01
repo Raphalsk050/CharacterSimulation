@@ -193,6 +193,9 @@ DevOptions DevOptions::FromEnvironment() {
     }
     o.record       = Env("LOCO_RECORD");
     o.showShots    = !Env("LOCO_SHOW_SHOTS").empty();
+    o.tracers      = Env("LOCO_TRACERS") != "0";  // bullets' traces and ricochets (on unless 0)
+    o.showPoliceAsked = !Env("LOCO_SHOW_POLICE").empty();  // over each officer: its part in the squad, and what it is doing
+    o.showPolice      = o.showPoliceAsked;
     o.recordFps    = std::clamp(static_cast<int>(ParseFloat(Env("LOCO_RECORD_FPS"), 30.0f)), 10, 60);
     o.recordHeight = static_cast<int>(ParseFloat(Env("LOCO_RECORD_HEIGHT"), 720.0f));
     o.recordKbps   = static_cast<int>(ParseFloat(Env("LOCO_RECORD_KBPS"), 2600.0f));
@@ -566,6 +569,12 @@ PlayerControls GameLayer::TourControls(float t) {
         {13.0f, "", "Cidade: lança-granadas na fachada e num carro estacionado"},
         {30.0f, "", "Cidade: uma volta de carro no quarteirão"},
         {9.0f, "look:55.5,2.6,-6.0,67.0,1.0,2.4", "Cidade: batida na fachada"},
+        // The police yard (segments 39 to 41): they need LOCO_LEVEL=police.
+        // (The camera goes with one officer at a time, a few metres off: see the cases below.)
+        {42.0f, "", "Polícia: o jogador foge (sem tiros, para ver a manobra). Em cima de cada um: papel | o que faz"},
+        {34.0f, "", "Polícia, por cima do ombro de quem persegue o jogador que foge, agora atirando"},
+        {38.0f, "", "Polícia: o jogador some no quarto dos fundos; a câmera segue quem vai procurar e entra na casa"},
+        {30.0f, "", "Polícia, de frente: agachado atrás da cobertura, levanta, atira, abaixa"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -617,6 +626,13 @@ PlayerControls GameLayer::TourControls(float t) {
             se::Application::Get().Close();
             return c;
         }
+        if (index >= 39 && index <= 42 && !sim_.Police()) {
+            std::printf("## tour: segments 39 to 42 are the police yard's: run with LOCO_LEVEL=police\n");
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index >= 39 && index <= 42) p->tuning.god = true;
+        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 42);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
@@ -744,6 +760,124 @@ PlayerControls GameLayer::TourControls(float t) {
                 const float steer  = std::clamp(glm::dot(dir, left3) * 2.4f, -1.0f, 1.0f);
                 pedals(carSpeed < target ? 0.75f : carSpeed > target + 1.5f ? -0.7f : 0.0f, steer);
             }
+            break;
+        }
+        case 39:    // the player runs from the squad: from above and behind them
+        case 40:    // the same, from over the shoulder of whoever is after them
+        case 41:    // seen across the yard, then gone into the hut's back room: with whoever goes to look
+        case 42: {  // one officer behind its cover, from in front: down, up, fire, down
+            if (index == 41 && at(2.0f)) sim_.TeleportPlayerTo("police_backroom");
+            PoliceSquad* squad = sim_.Police();
+            static const std::string other = Env("LOCO_TOUR_CAMERA");
+            if (!squad || squad->Cops().empty()) break;
+            static int       who = 0;
+            static float     held = 0.0f, fleeIn = 0.0f, yaw = 0.0f;
+            static glm::vec3 eye{0.0f}, target{0.0f}, fleeTo{0.0f};
+            const auto&      cops   = squad->Cops();
+            const int        count  = static_cast<int>(cops.size());
+            // (Where the player is, on the ground: knocked down, the body is not where its feet were.)
+            const glm::vec3  player{p->ChestWorld().x, squad->Nav().Ground(), p->ChestWorld().z};
+            const float      step   = tourPrev_ < 0.0f ? 0.0f : lt - tourPrev_;
+            const bool       fresh  = tourPrev_ < 0.0f;
+            squad->tuning.holdFire  = index == 39;  // (the first run is to see how they move: nobody fires)
+            auto body = [&](int k) { return sim_.GetCharacter(cops[static_cast<size_t>(k)].character); };
+            auto up   = [&](int k) { const Character* c = body(k); return c && c->Alive(); };
+            // The player runs: wherever keeps the squad furthest off, looked for again twice a second.
+            if (index <= 40) {
+                if (fresh) fleeIn = 0.0f, fleeTo = player, yaw = std::atan2(sim_.Camera().FlatForward().x, sim_.Camera().FlatForward().z);
+                fleeIn -= step;
+                if (lt > 2.5f && p->State() == BodyState::Locomotion) {
+                    if (fleeIn <= 0.0f || glm::length(Flatten(fleeTo - player)) < 2.5f) {
+                        fleeIn = 0.5f;
+                        fleeTo = squad->FleeFrom(player, glm::length(Flatten(p->Velocity())) > 1.0f ? p->Velocity() : sim_.Camera().FlatForward());
+                    }
+                    const glm::vec3 to = Flatten(fleeTo - player);
+                    if (glm::length(to) > 0.5f) {
+                        // (The player goes where the camera looks: the camera is turned, no faster than a hand turns it.)
+                        const float want = std::atan2(to.x, to.z);
+                        yaw += std::clamp(WrapAngle(want - yaw), -3.2f * step, 3.2f * step);
+                        sim_.Camera().SetAngles(yaw, 0.05f);
+                        c.move   = {0.0f, 1.0f};
+                        c.sprint = true;
+                    }
+                }
+            }
+            if (!other.empty()) break;
+            glm::vec3 wantEye, wantTarget, head;
+            bool      cut = fresh;
+            if (index == 39) {
+                // Above the player, on the side away from the squad, looking back at it: the one who
+                // runs in front, those who come after and round them beyond.
+                glm::vec3 squadAt(0.0f);
+                int       n = 0;
+                for (int k = 0; k < count; ++k) {
+                    if (up(k)) squadAt += body(k)->Position(), ++n;
+                }
+                const glm::vec3 to = n ? SafeNormalize(Flatten(squadAt / static_cast<float>(n) - player), sim_.Camera().FlatForward()) : sim_.Camera().FlatForward();
+                wantEye    = player - to * 7.5f + kUp * 8.0f;
+                wantTarget = player + to * 7.0f + kUp * 0.6f;
+                head       = player + kUp * 1.5f;
+            } else {
+                // Whose shoulder: the one cutting them off or the nearest (40), the nearest to the
+                // player (41), one that is showing itself to shoot (42). A change of officer is a
+                // cut, not a flight across the yard.
+                int want = who;
+                held += step;
+                if (fresh || held > (index == 42 ? 2.6f : 5.0f) || !up(who)) {
+                    float best = 1e30f;
+                    for (int k = 0; k < count; ++k) {
+                        if (!up(k)) continue;
+                        const Cop& cop = cops[static_cast<size_t>(k)];
+                        float      d   = glm::length(Flatten(body(k)->Position() - player));
+                        if (index == 42) {
+                            if (k == who && cop.state != Cop::State::Peek && cop.state != Cop::State::Hide) d += 200.0f;
+                            if (cop.state == Cop::State::Peek) d -= 100.0f;
+                            else if (cop.state == Cop::State::Hide) d -= 50.0f;
+                        } else if (cop.sees) {
+                            d -= 20.0f;
+                        }
+                        if (index == 40 && k == who) d += 12.0f;  // (a turn each: the chase from more than one side)
+                        else if (k == who) d -= 4.0f;             // (not off to another for a metre's difference)
+                        if (d < best) best = d, want = k;
+                    }
+                }
+                for (int k = 0; k < count && !up(want); ++k) want = (want + 1) % count;
+                if (!up(want)) break;
+                cut = cut || want != who;
+                if (cut) held = 0.0f;
+                who = want;
+                const Character* oc  = body(who);
+                const glm::vec3  at3 = oc->Position();
+                glm::vec3        to  = SafeNormalize(Flatten(player - at3), oc->Forward());
+                // (Searching, nobody knows where the player is: the camera looks where the officer goes.)
+                if (index == 41 && squad->Searching() && !cops[static_cast<size_t>(who)].sees) to = SafeNormalize(Flatten(oc->Forward()), to);
+                const glm::vec3 side = glm::cross(kUp, to);
+                if (index == 42) {
+                    wantEye    = at3 + to * 3.3f + side * 2.1f + kUp * 1.55f;
+                    wantTarget = at3 + kUp * 1.05f;
+                } else {
+                    wantEye    = at3 - to * 3.6f + side * 1.2f + kUp * 2.1f;
+                    wantTarget = at3 + to * 5.0f + kUp * 1.15f;
+                }
+                head = at3 + kUp * 1.5f;
+            }
+            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : 4.0f));
+            eye    += (wantEye - eye) * k;
+            target += (wantTarget - target) * k;
+            // Never from inside a wall: the eye comes in to this side of whatever stands between it
+            // and the head it follows.
+            glm::vec3 seen = eye;
+            {
+                RayHit hit;
+                if (sim_.Physics().Raycast(head, eye, hit, loco::Layer::Static | loco::Layer::Vehicle | loco::Layer::Prop)) {
+                    const glm::vec3 back = eye - head;
+                    const float     len  = glm::length(back), free = std::max(glm::distance(head, hit.point) - 0.3f, 0.35f);
+                    if (free < len) seen = head + back / len * free + kUp * (0.5f * (len - free) / len);  // (and a little higher, the nearer it has to come)
+                }
+            }
+            char cam[128];
+            std::snprintf(cam, sizeof cam, "look:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f", seen.x, seen.y, seen.z, target.x, target.y, target.z);
+            dev_.camera = cam;
             break;
         }
         case 38:  // into a building's front
@@ -1537,6 +1671,22 @@ void GameLayer::HandleEvents() {
                 }
                 lastShotDir_ = e.normal;
                 render_.Fx().Muzzle(e.a, e.normal, 1.0f);
+                {
+                    // The round's trace, at the speed that weapon throws it. Long guns that fire fast
+                    // load a tracer every fourth round (to see where the burst goes), as they do.
+                    const Character*  who   = sim_.GetCharacter(e.character);
+                    const WeaponModel model = who ? who->EquippedModel() : WeaponModel::Pistol;
+                    const float       speed = model == WeaponModel::Rifle ? 880.0f : model == WeaponModel::Marksman ? 820.0f : model == WeaponModel::Smg || model == WeaponModel::MachinePistol ? 400.0f
+                                              : model == WeaponModel::Shotgun ? 390.0f : model == WeaponModel::HeavyPistol ? 420.0f : 360.0f;
+                    const bool        belt  = model == WeaponModel::Rifle || model == WeaponModel::Smg || model == WeaponModel::MachinePistol;
+                    if (e.character >= 0) {
+                        if (shotsBy_.size() <= static_cast<size_t>(e.character)) shotsBy_.resize(static_cast<size_t>(e.character) + 1, 0);
+                        lastShotTracer_ = belt && ++shotsBy_[static_cast<size_t>(e.character)] % 4 == 0;
+                    } else {
+                        lastShotTracer_ = false;
+                    }
+                    if (dev_.tracers && glm::distance(e.a, e.b) > 0.5f && model != WeaponModel::GrenadeLauncher) render_.Fx().Tracer(e.a, e.b, speed, lastShotTracer_);
+                }
                 break;
             case SimEvent::Impact: {
                 if (dev_.showShots) dbg.DrawPersistentPoint(e.a, 0.05f, {1.0f, 1.0f, 1.0f}, 1.2f);
@@ -1548,12 +1698,18 @@ void GameLayer::HandleEvents() {
                                                    : e.a.y < 0.05f                                                                     ? Particles::Surface::Earth
                                                                                                                                        : Particles::Surface::Concrete;
                 render_.Fx().Impact(e.a, e.normal, lastShotDir_, surface);
+                // Glancing off something hard: what is left of the round skips off it. (Under some
+                // twenty degrees to the surface; a tracer goes on burning as it does.)
+                if (dev_.tracers && (surface == Particles::Surface::Concrete || surface == Particles::Surface::Metal) && glm::dot(-lastShotDir_, e.normal) < 0.34f &&
+                    glm::dot(-lastShotDir_, e.normal) > 0.0f) {
+                    render_.Fx().Ricochet(e.a, e.normal, lastShotDir_, lastShotTracer_);
+                }
                 break;
             }
             case SimEvent::Hit:
                 if (dev_.showShots) dbg.DrawPersistentSphere(e.a, 0.06f, {1.0f, 0.15f, 0.1f}, 0.5f, 8);
                 hitMarker_ = 0.18f;
-                render_.Fx().Blood(e.a, e.normal, e.value);
+                render_.Fx().Blood(e.a, e.normal, e.value, glm::distance(e.a, e.b) > 1e-3f ? &e.b : nullptr);
                 break;
             case SimEvent::Thump:
                 if (dev_.showShots) dbg.DrawPersistentSphere(e.a, 0.12f, {1.0f, 0.5f, 0.1f}, 0.5f, 8);
@@ -2103,6 +2259,31 @@ void GameLayer::DrawHud() {
             }
         }
     }
+    // The squad, said over each officer's head: its part in it, and what it is doing.
+    if (dev_.showPolice && sim_.Police()) {
+        static const char* kRole[]  = {"base de fogo", "flanco", "corta a fuga"};
+        static const char* kState[] = {"parado", "indo para a cobertura", "escondido", "atirando", "em campo aberto", "buscando linha de tiro", "indo ao último lugar", "varrendo", "caído"};
+        static const ImU32 kTint[]  = {IM_COL32(255, 226, 120, 255), IM_COL32(120, 220, 255, 255), IM_COL32(255, 150, 90, 255)};
+        const glm::mat4    viewProj = camera_.getProjectionMatrix(io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f)) * camera_.getViewMatrix();
+        for (const Cop& cop : sim_.Police()->Cops()) {
+            const Character* oc = sim_.GetCharacter(cop.character);
+            if (!oc || cop.state == Cop::State::Down) continue;
+            const glm::vec4 clip = viewProj * glm::vec4(oc->HeadWorld() + kUp * 0.34f, 1.0f);
+            if (clip.w <= 0.3f || clip.w > 70.0f) continue;
+            const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+            if (std::abs(ndc.x) > 0.98f || std::abs(ndc.y) > 0.96f) continue;
+            char line[96];
+            const bool planned = sim_.Police()->Alerted() && !sim_.Police()->Searching();
+            if (planned) std::snprintf(line, sizeof line, "%s | %s", kRole[static_cast<int>(cop.role)], kState[static_cast<int>(cop.state)]);
+            else std::snprintf(line, sizeof line, "%s", kState[static_cast<int>(cop.state)]);
+            ImFont*      font = ImGui::GetFont();
+            const float  size = std::clamp(22.0f * 10.0f / clip.w, 15.0f, 23.0f);
+            const ImVec2 ext  = font->CalcTextSizeA(size, 1e6f, 0.0f, line);
+            const ImVec2 at(origin.x + (ndc.x * 0.5f + 0.5f) * io.DisplaySize.x - ext.x * 0.5f, origin.y + (0.5f - ndc.y * 0.5f) * io.DisplaySize.y - ext.y);
+            dl->AddRectFilled(ImVec2(at.x - 4.0f, at.y - 2.0f), ImVec2(at.x + ext.x + 4.0f, at.y + ext.y + 2.0f), IM_COL32(8, 10, 14, 150), 3.0f);
+            dl->AddText(font, size, at, planned ? kTint[static_cast<int>(cop.role)] : IM_COL32(230, 230, 230, 255), line);
+        }
+    }
     if (!caption_.empty()) {
         ImFont*     font = ImGui::GetFont();
         const float size = 26.0f;
@@ -2251,6 +2432,14 @@ void GameLayer::SampleImage() {
 void GameLayer::RunDevHooks(float ts) {
     realTime_ += ts;
     ++frames_;
+    // LOCO_SMOKE_AT=x,y,z: a body of smoke there from the start (the picture checks: its shade).
+    if (static bool smoked = false; !smoked && realTime_ > 0.4f) {
+        smoked = true;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (const std::string at = Env("LOCO_SMOKE_AT"); !at.empty() && std::sscanf(at.c_str(), "%f,%f,%f", &x, &y, &z) == 3) {
+            render_.Fx().SmokeBody({x, y, z}, 4.5f, 40.0f, 1.4f, {0.034f, 0.032f, 0.03f});
+        }
+    }
     if (frames_ > 30) frameTimes_.push_back(ts * 1000.0f);  // skip the loading hitch
     if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");
     if (!dev_.record.empty() && !recordFailed_ && frames_ > 3) {

@@ -18,6 +18,8 @@
 #include "vehicle/Car.h"
 #include "world/Level.h"
 
+#include "sim/Police.h"
+
 namespace se {
 struct SkinnedModelData;
 }
@@ -64,6 +66,8 @@ struct GaitLatch {
 
 struct SimEvent {
     enum Type { Shot, Impact, Hit, Thump, Crash, Explosion } type = Shot;  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
+    // Hit: a = where the bullet went in; b = where it came out of the body (a itself: it stayed in);
+    // normal = the way it was going; value = the damage.
     glm::vec3 a{0.0f}, b{0.0f}, normal{0.0f, 1.0f, 0.0f};
     int       character = -1;
     float     value     = 0.0f;
@@ -121,7 +125,7 @@ struct SimOptions {
     bool        spawnProps = true;
     bool        spawnCars  = true;
     bool        vehicleLevel = false;  // the proving ground alone, without the gym
-    std::string level;                 // "city": the city (Level.h, BuildCityLevel); empty: the test level
+    std::string level;                 // "city": the city; "police": the police yard (Level.h); empty: the test level
 };
 
 class Simulation : public ICharacterHost {
@@ -148,6 +152,10 @@ class Simulation : public ICharacterHost {
     // Puts this weapon in the character's hand for its kind (the one of that kind it had goes),
     // magazine full and its spare rounds with it. Returns the prop.
     int                GiveWeapon(Character& c, WeaponModel model, bool equip = true);
+    // The officers after the player (sim/Police.h); null where the level has none and none was added.
+    PoliceSquad*       Police() { return police_.get(); }
+    // One more officer, armed, put down there (the squad is made if there is none yet).
+    int                AddPolice(const glm::vec3& pos, float yaw, WeaponModel weapon);
     // The weapon menu: takes this model out (None puts the weapon in hand away). Each model keeps
     // its rounds while it is put away, so taking it out again finds it as it was left. Refused
     // (false) while the body cannot act: in the air, down, at the wheel, carrying with two hands.
@@ -252,6 +260,7 @@ class Simulation : public ICharacterHost {
     std::vector<float>                      propHitCooldown_;
     std::vector<std::unique_ptr<Character>> characters_;
     std::vector<NpcBrain>                   brains_;
+    std::unique_ptr<PoliceSquad>            police_;
     ThirdPersonCamera                       camera_;
     Skeleton                                skeleton_;
     AnimSet                                 anims_;

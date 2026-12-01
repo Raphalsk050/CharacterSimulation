@@ -661,6 +661,11 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     hitSpineVel_ += glm::vec3(-1.0f, 0.0f, 0.0f) * (w.recoilKick * 9.0f * kick);
 }
 
+bool Character::ReadyToFire() const {
+    return WeaponProp(equipped_) >= 0 && twoHand_ < 0 && state_ == BodyState::Locomotion && reloadTime_ < 0.0f && drawT_ < 0.0f && aimAlpha_ >= 0.82f && weaponAlpha_ >= 0.9f && CarriedLow() <= 0.03f &&
+           fireCooldown_ <= 0.0f && wallBlock_ <= 0.35f;
+}
+
 // --------------------------------------------------------------------------------------------
 // Intent
 // --------------------------------------------------------------------------------------------
@@ -677,7 +682,8 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
 
     if (in.equip >= 0 && canAct) Equip(in.equip == 1 ? WeaponKind::Pistol : in.equip == 2 ? WeaponKind::Rifle : WeaponKind::None);
     if (in.reload) StartReload();  // refused when full, out of spare rounds or the hands are busy
-    aimHold_ = std::max(0.0f, aimHold_ - dt);
+    aimHold_ = in.dropAim && !in.aim ? 0.0f : std::max(0.0f, aimHold_ - dt);
+    if (in.dropAim && !in.aim) shotQueued_ = false;  // (and a pull not yet answered is let go of)
     wantAim_ = (in.aim || aimHold_ > 0.0f) && twoHand_ < 0 && (equipped_ != WeaponKind::None || throwTime_ >= 0.0f) && state_ != BodyState::Action &&
                state_ != BodyState::GetUp && !(in.sprint && !in.aim && aimHold_ <= 0.0f);
 

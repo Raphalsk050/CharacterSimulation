@@ -2007,4 +2007,146 @@ Level BuildCityLevel() {
     return L;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The police yard (SimOptions::level = "police"): a walled yard a hundred metres square where a
+// squad of officers on foot hunts the player. It is made of what such a fight turns on: things to
+// get behind, of every height.
+//   0.5 m   kerb blocks        in the way, and no cover at all
+//   0.9 m   road barriers      cover only for someone lying down: nobody should trust them
+//   1.1 m   low walls, crates  crouch behind, stand to shoot over
+//   1.4 m   walls              the same, the weapon held high
+//   1.8 m   walls              stand behind, step out past the end
+//   2.6 m   containers, a hut  the same, and a long way round
+// and parked cars, pillars, and one corner (the east) left bare, with nothing to hide behind.
+// The player starts at the south end, the squad at the north. Markers: police_field (the south
+// end), police_open (the bare corner), police_house (in the hut), police_backroom (the hut's
+// back room, seen from neither door), police_north, police_mid.
+// ---------------------------------------------------------------------------------------------
+Level BuildPoliceLevel() {
+    Level   L;
+    Builder b{L};
+    L.finished = true;
+    const glm::vec3 kGround{0.20f, 0.20f, 0.21f}, kWallCol{0.42f, 0.41f, 0.39f}, kBarrier{0.50f, 0.49f, 0.46f}, kCrate{0.46f, 0.33f, 0.19f};
+    const glm::vec3 kSteelBlue{0.10f, 0.20f, 0.34f}, kRust{0.36f, 0.14f, 0.07f}, kPillar{0.48f, 0.47f, 0.45f};
+    const float     kHalf = 50.0f;
+    {
+        LevelZone zone{"police_yard", {-kHalf - 10.0f, -10.0f, -kHalf - 10.0f}, {kHalf + 10.0f, 80.0f, kHalf + 10.0f}};
+        zone.bands   = false;
+        zone.openSky = true;
+        L.zones.push_back(zone);
+        LevelClouds c;
+        c.min.y    = 950.0f;
+        c.max.y    = 2100.0f;
+        c.coverage = 0.38f;
+        L.clouds.push_back(c);
+    }
+    // The ground, in tiles (rays and bodies lose their footing on very large boxes), and the wall round it.
+    for (int ix = -2; ix <= 2; ++ix) {
+        for (int iz = -2; iz <= 2; ++iz) b.Box({static_cast<float>(ix) * 25.0f, -0.5f, static_cast<float>(iz) * 25.0f}, {12.5f, 0.5f, 12.5f}, kGround * ((ix + iz) % 2 ? 1.0f : 1.06f), Surface::Asphalt);
+    }
+    for (int i = 0; i < 4; ++i) {
+        for (int k = -1; k <= 1; ++k) {
+            const float along = static_cast<float>(k) * (2.0f * kHalf / 3.0f), edge = (i % 2 ? 1.0f : -1.0f) * (kHalf + 0.3f);
+            const bool  alongX = i < 2;
+            LevelBox&   w = b.Box(alongX ? glm::vec3(along, 1.6f, edge) : glm::vec3(edge, 1.6f, along), alongX ? glm::vec3(kHalf / 3.0f + 0.3f, 1.6f, 0.3f) : glm::vec3(0.3f, 1.6f, kHalf / 3.0f + 0.3f),
+                                  kWallCol * 0.8f, Surface::Cast);
+            w.climbable = false;
+        }
+    }
+    // One thing to get behind: its middle on the ground, its size, how it is turned.
+    auto thing = [&](float x, float z, float width, float height, float depth, float yawDeg, const glm::vec3& col, Surface surface) -> LevelBox& {
+        return b.Box({x, 0.5f * height, z}, {0.5f * width, 0.5f * height, 0.5f * depth}, col, surface, glm::angleAxis(Radians(yawDeg), kUp));
+    };
+    auto lowWall = [&](float x, float z, float len, float yaw) { thing(x, z, len, 1.1f, 0.35f, yaw, kWallCol, Surface::Cast); };
+    auto midWall = [&](float x, float z, float len, float yaw) { thing(x, z, len, 1.4f, 0.35f, yaw, kWallCol * 0.92f, Surface::Concrete); };
+    auto highWall = [&](float x, float z, float len, float yaw) { thing(x, z, len, 1.8f, 0.35f, yaw, kWallCol * 0.85f, Surface::Brick).color = {0.36f, 0.16f, 0.11f}; };
+    auto barrier = [&](float x, float z, float yaw) { thing(x, z, 2.0f, 0.9f, 0.5f, yaw, kBarrier, Surface::Cast); };
+    auto kerb = [&](float x, float z, float yaw) { thing(x, z, 2.4f, 0.5f, 0.6f, yaw, kBarrier * 0.9f, Surface::Cast); };
+    auto crate = [&](float x, float z, float yaw) { thing(x, z, 1.2f, 1.2f, 1.2f, yaw, kCrate, Surface::Wood); };
+    auto container = [&](float x, float z, float yaw, const glm::vec3& col) { thing(x, z, 2.44f, 2.6f, 6.06f, yaw, col, Surface::Metal).climbable = true; };
+    auto pillar = [&](float x, float z) { thing(x, z, 0.7f, 3.2f, 0.7f, 0.0f, kPillar, Surface::Cast); };
+
+    // ---- The south end: where the player starts, with something near to get behind ------------
+    lowWall(-6.0f, -30.0f, 5.0f, 0.0f);
+    lowWall(7.0f, -31.0f, 4.0f, 12.0f);
+    crate(-13.0f, -33.0f, 20.0f);
+    crate(-13.9f, -31.6f, -8.0f);
+    highWall(15.0f, -27.0f, 6.0f, 90.0f);
+    barrier(0.0f, -24.0f, 0.0f);
+    barrier(2.6f, -24.0f, 0.0f);
+    kerb(-3.5f, -21.0f, 30.0f);
+    // ---- The middle: a field of cover of every height, none of it in rows ---------------------
+    midWall(-18.0f, -16.0f, 5.0f, 25.0f);
+    lowWall(-8.0f, -12.0f, 4.0f, -15.0f);
+    crate(2.0f, -14.0f, 10.0f);
+    crate(3.3f, -13.6f, 35.0f);
+    highWall(11.0f, -13.0f, 5.0f, 0.0f);
+    container(-26.0f, -22.0f, 0.0f, kSteelBlue);
+    container(-4.0f, -2.0f, 62.0f, kRust);
+    lowWall(9.0f, -3.0f, 5.0f, 90.0f);
+    midWall(17.0f, -6.0f, 4.0f, -30.0f);
+    barrier(-15.0f, -4.0f, 80.0f);
+    barrier(-15.4f, -1.2f, 80.0f);
+    kerb(4.0f, 4.0f, -20.0f);
+    pillar(-12.0f, 6.0f), pillar(-8.0f, 6.0f), pillar(-12.0f, 10.0f), pillar(-8.0f, 10.0f);
+    lowWall(0.0f, 9.0f, 6.0f, 0.0f);
+    highWall(-20.0f, 12.0f, 6.0f, 20.0f);
+    crate(12.0f, 8.0f, 0.0f);
+    crate(13.3f, 8.2f, 15.0f);
+    crate(12.6f, 8.1f + 1.25f, 5.0f);
+    midWall(8.0f, 16.0f, 5.0f, 10.0f);
+    lowWall(-4.0f, 20.0f, 4.0f, 30.0f);
+    container(19.0f, 20.0f, 90.0f, kSteelBlue * 0.8f);
+    // ---- The hut (west): walls three metres high, a door in two of them ------------------------
+    {
+        const float     x0 = -38.0f, x1 = -28.0f, z0 = -6.0f, z1 = 3.0f, t = 0.25f, h = 3.0f;
+        const glm::vec3 col{0.55f, 0.50f, 0.42f};
+        auto            wall = [&](float ax, float az, float bx, float bz) {
+            b.Span({std::min(ax, bx) - t, 0.0f, std::min(az, bz) - t}, {std::max(ax, bx) + t, h, std::max(az, bz) + t}, col, Surface::Plaster).climbable = false;
+        };
+        wall(x0, z0, x1, z0);
+        wall(x0, z1, x1 - 4.4f, z1), wall(x1 - 2.0f, z1, x1, z1);  // a door in the north wall (1.9 m clear)
+        wall(x0, z0, x0, z1);
+        wall(x1, z0, x1, z0 + 2.6f), wall(x1, z0 + 5.0f, x1, z1);  // and one in the east wall
+        // A back room, out of sight of both doors: somewhere to hide that has to be gone into.
+        wall(x0 + 3.6f, z0, x0 + 3.6f, z1 - 2.4f);
+        b.Span({x0 - 0.4f, h, z0 - 0.4f}, {x1 + 0.4f, h + 0.2f, z1 + 0.4f}, col * 0.6f, Surface::Cast, false).shade = true;
+        b.Marker("police_house", {-31.5f, 0.0f, -1.5f}, 0.0f);
+        b.Marker("police_backroom", {-36.4f, 0.0f, -4.2f}, 0.0f);
+    }
+    // ---- The north end: where the squad comes from ---------------------------------------------
+    lowWall(-14.0f, 30.0f, 5.0f, 0.0f);
+    lowWall(10.0f, 31.0f, 5.0f, -8.0f);
+    highWall(-2.0f, 34.0f, 4.0f, 0.0f);
+    midWall(-26.0f, 27.0f, 4.0f, 60.0f);
+    crate(22.0f, 33.0f, 30.0f);
+    // ---- The east corner is bare: a fight with nothing to get behind ---------------------------
+    kerb(33.0f, -20.0f, 0.0f);
+    barrier(38.0f, -8.0f, 45.0f);
+    // ---- Parked cars ---------------------------------------------------------------------------
+    L.cars.push_back({"suv", {-22.0f, 0.0f, 2.0f}, Radians(15.0f), false, {0.06f, 0.07f, 0.09f}});
+    L.cars.push_back({"hatchback", {20.0f, 0.0f, -20.0f}, Radians(100.0f), false, {0.45f, 0.05f, 0.05f}});
+    L.cars.push_back({"pickup", {2.0f, 0.0f, 26.0f}, Radians(-70.0f), false, {0.55f, 0.56f, 0.56f}});
+
+    // ---- The squad ------------------------------------------------------------------------------
+    const WeaponModel arms[6] = {WeaponModel::Pistol, WeaponModel::Rifle, WeaponModel::Pistol, WeaponModel::Smg, WeaponModel::Shotgun, WeaponModel::Pistol};
+    for (int i = 0; i < 6; ++i) {
+        NpcSpawn cop;
+        cop.pos       = {-25.0f + 10.0f * static_cast<float>(i), 0.0f, 40.0f + (i % 2 ? 2.5f : 0.0f)};
+        cop.yaw       = Radians(180.0f);
+        cop.behaviour = NpcBehaviour::Police;
+        cop.weapon    = arms[i];
+        cop.tint      = {0.07f, 0.11f, 0.30f};
+        L.npcs.push_back(cop);
+    }
+    L.playerSpawn = {0.0f, 0.0f, -38.0f};
+    L.playerYaw   = 0.0f;
+    b.Marker("spawn", L.playerSpawn, L.playerYaw);
+    b.Marker("police_field", {0.0f, 0.0f, -38.0f}, 0.0f);
+    b.Marker("police_open", {38.0f, 0.0f, -32.0f}, 0.0f);
+    b.Marker("police_north", {30.0f, 0.0f, 38.0f}, Radians(180.0f));
+    b.Marker("police_mid", {-1.0f, 0.0f, 13.0f}, 0.0f);
+    return L;
+}
+
 }  // namespace loco

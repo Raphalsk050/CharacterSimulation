@@ -52,7 +52,9 @@ struct DevOptions {
     bool               hud = true;  // LOCO_HUD=0: the picture alone (no crosshair, prompts, labels or debug lines)
     std::string        captureDir, teleport;
     std::string        record;                 // LOCO_RECORD: .mp4 to write
-    bool               showShots = false;      // LOCO_SHOW_SHOTS: a line along each shot and a mark where it lands (to debug)
+    bool               showShots = false;  // LOCO_SHOW_SHOTS: a line along each shot and a mark where it lands (to debug)
+        bool tracers = true;  // LOCO_TRACERS=0: no bullet traces
+        bool showPolice = false, showPoliceAsked = false;  // LOCO_SHOW_POLICE: each officer's part and state over its head
     int                recordFps = 30, recordHeight = 720, recordKbps = 2600;
     int                tourFrom = 0, tourTo = 99;  // LOCO_TOUR=a-b: segments of the tour to play
     std::vector<float> captureTimes;
@@ -148,6 +150,8 @@ class GameLayer : public se::Layer {
     std::vector<ImageSample> imageSamples_;
     float                    nextImageSample_ = 2.0f;
     glm::vec3                lastShotDir_{0.0f, 0.0f, 1.0f};
+    bool                     lastShotTracer_ = false;  // the last round fired was a tracer
+    std::vector<int>         shotsBy_;                 // rounds each character has fired (every fourth of a long gun's is a tracer)
     float                    hitMarker_ = 0.0f;
     int                      galleryStage_ = 0;
     float                    galleryTime_  = 0.0f;

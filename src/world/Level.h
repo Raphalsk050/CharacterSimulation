@@ -163,7 +163,7 @@ struct LevelLabel {
     std::string text;
 };
 
-enum class NpcBehaviour { Idle, Patrol, Talk };
+enum class NpcBehaviour { Idle, Patrol, Talk, Police };  // Police: armed, and after the player (sim/Police.h)
 
 struct NpcSpawn {
     glm::vec3              pos{0.0f};
@@ -172,6 +172,7 @@ struct NpcSpawn {
     std::vector<glm::vec3> waypoints;
     glm::vec3              tint{0.6f};
     bool                   immortal = false;  // knocked down like anyone, never killed (CharacterTuning::immortal)
+    WeaponModel            weapon = WeaponModel::None;  // what a police officer carries
 };
 
 struct PropSpawn {
@@ -246,6 +247,8 @@ constexpr float kProvingGroundX = 50.0f;
 Level BuildFlatLevel();
 // The city (SimOptions::level = "city"): streets, pavements, buildings, a park, a car park.
 Level BuildCityLevel();
+// The police yard (SimOptions::level = "police"): cover of every height, and a squad to use it.
+Level BuildPoliceLevel();
 // The two places reached through the pads by the spawn (each is its own zone of the level):
 // a flat by the sea on a 10th floor, by day, and a container yard by night, entered through a
 // drain pipe, seen through night vision.

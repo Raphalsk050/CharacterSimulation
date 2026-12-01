@@ -78,7 +78,7 @@ public static class MotionImg {
 "@
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
-$vars = "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_VSYNC", "LOCO_DUST",
+$vars = "LOCO_SMOKE_AT", "SE_CLOUD_SHADE_NEAR", "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_VSYNC", "LOCO_DUST",
         "LOCO_AUTOEXPOSURE", "LOCO_SSR", "LOCO_BOUNCE", "LOCO_CLOUDS", "LOCO_CLOUD_SHADE", "LOCO_LOD", "LOCO_LEVEL", "SE_CLOUD_THROUGH"
 $script:shot = 0
 function Shot([string]$marker, [string]$camera, [hashtable]$with) {
@@ -175,6 +175,29 @@ if (-not $Only -or "clouds" -match $Only) {
     $shade  = [MotionImg]::Diff($shaded.Px, $sunny.Px, $shaded.W, $shaded.H, $shaded.Stride, 6)
     "##        the city with the clouds' shade against without: differs in {0,6:N2} % of the picture" -f ($shade[0] * 100)
     Check "clouds: they shade the city (share of the picture that changes, negated)" (-$shade[0] * 100) -5.0 "%"
+}
+# What stands near the ground shades it too, under the sky's clouds as anywhere: a body of smoke
+# in the city's park, seen from above, with the shade of the volumes (the second of the two maps:
+# the layer's is kilometres across, with texels wider than the smoke) and without it.
+if (-not $Only -or "shade" -match $Only) {
+    "## --- the shade of smoke under the sky's clouds"
+    $pose  = "look:-24,30,-56,-24,0,-30"
+    $smoke = @{ LOCO_LEVEL = "city"; LOCO_SMOKE_AT = "-24,4,-30" }
+    $with  = Shot "city_park" $pose $smoke
+    $less  = Shot "city_park" $pose ($smoke + @{ SE_CLOUD_SHADE_NEAR = "0" })
+    $none  = Shot "city_park" $pose ($smoke + @{ LOCO_CLOUD_SHADE = "0" })
+    $near  = [MotionImg]::Diff($with.Px, $less.Px, $with.W, $with.H, $with.Stride, 6)
+    $all   = [MotionImg]::Diff($with.Px, $none.Px, $with.W, $with.H, $with.Stride, 6)
+    "##        the smoke's own shade: differs in {0,6:N2} % of the picture, by {1,5:N2} on average; all the shade: {2,6:N2} %" -f ($near[0] * 100), $near[1], ($all[0] * 100)
+    Check "shade: smoke under the sky's clouds darkens the ground (share of the picture, negated)" (-$near[0] * 100) -1.0 "%"
+    # Seen from an eye that moves, it is where it was: the map is laid in whole texels.
+    $moving = Shot "city_park" "orbit:-24,0,-30,38,26,24,200,0.25" $smoke
+    if ($moving.Pose) {
+        $still = Shot "city_park" $moving.Pose $smoke
+        $d     = [MotionImg]::Diff($moving.Px, $still.Px, $moving.W, $moving.H, $moving.Stride, 10)
+        "##        moving against standing still: differs in {0,6:N2} % of the picture, {1,6:N1} in the worst block" -f ($d[0] * 100), $d[2]
+        Check "shade: the smoke's shade, eye moving against standing still: differs" ($d[0] * 100) 1.5 "%"
+    }
 }
 # The row of banks, thin to thick (marker cloud_row): seen square on, each bank in its own fifth
 # of the picture, the thinnest to the right. The thicker the bank, the more of its fifth it hides.

@@ -239,6 +239,163 @@ void ParticleMotion(Simulation&, Report& r) {
         r.Max("drops left after 2 s", static_cast<float>(fx.CountKind(SceneRenderer::kParticleDrop)), 0.0f);
     }
     {
+        // Blood where a bullet comes out: nearly all of it leaves by the far side, forwards, as a
+        // spray with a mist in it; the mist is gone in half a second, the drops fall behind the body.
+        Particles       fx;
+        const glm::vec3 in{0.0f, 1.3f, 0.0f}, out{0.0f, 1.3f, 0.22f}, way{0.0f, 0.0f, 1.0f};
+        fx.Blood(in, way, 35.0f, &out);
+        std::vector<SceneRenderer::ParticleData> ps;
+        fx.Fill(ps);
+        int   drops = 0, atExit = 0, forward = 0, fast = 0, mist = 0, mistForward = 0, bits = 0;
+        float cone = 0.0f;
+        for (const auto& d : ps) {
+            const int kind = static_cast<int>(d.Kind + 0.5f);
+            if (kind == SceneRenderer::kParticleSmoke) {
+                ++mist;
+                mistForward += d.Position.z > 0.2f ? 1 : 0;
+            }
+            if (kind == SceneRenderer::kParticleChip) ++bits;
+            if (kind != SceneRenderer::kParticleDrop) continue;
+            ++drops;
+            const glm::vec3 v = d.Velocity;
+            const bool      exits = glm::distance(glm::vec3(d.Position), out) < 0.01f;
+            atExit += exits ? 1 : 0;
+            forward += v.z > 0.0f ? 1 : 0;
+            if (exits && glm::length(v) > 6.0f) {
+                ++fast;
+                cone = std::max(cone, glm::degrees(std::acos(std::clamp(v.z / glm::length(v), -1.0f, 1.0f))));
+            }
+        }
+        r.Min("exit wound: drops", static_cast<float>(drops), 60.0f);
+        r.Min("... that leave by the far side, of all", static_cast<float>(atExit) / static_cast<float>(std::max(drops, 1)), 0.85f);
+        r.Min("... that go the bullet's way, of all", static_cast<float>(forward) / static_cast<float>(std::max(drops, 1)), 0.85f);
+        r.Max("... that come back out of the hole it went in by, of all", static_cast<float>(drops - atExit) / static_cast<float>(std::max(drops, 1)), 0.15f);
+        r.Min("... back out of that hole: some", static_cast<float>(drops - atExit), 3.0f);
+        r.Min("fast spray (over 6 m/s)", static_cast<float>(fast), 15.0f);
+        r.Max("... the widest of it off the bullet's line", cone, 22.0f, "deg");
+        r.Min("mist", static_cast<float>(mist), 8.0f);
+        r.Min("... of it beyond the body", static_cast<float>(mistForward) / static_cast<float>(std::max(mist, 1)), 0.8f);
+        r.Min("bits", static_cast<float>(bits), 2.0f);
+        // What becomes of it.
+        size_t landed = 0, specks = 0;
+        float  reach = 0.0f, mean = 0.0f, low = 1.0f;
+        float  mistAt[2] = {0.0f, 0.0f};
+        for (int i = 0; i < 150; ++i) {
+            fx.Update(kDt, world);
+            if (i == 5 || i == 40) {
+                ps.clear();
+                fx.Fill(ps);
+                float far_ = 0.0f;
+                for (const auto& d : ps) {
+                    if (static_cast<int>(d.Kind + 0.5f) == SceneRenderer::kParticleSmoke) far_ = std::max(far_, d.Position.z - out.z);
+                    low = std::min(low, d.Position.y);
+                }
+                mistAt[i == 5 ? 0 : 1] = far_;
+            }
+            for (const auto& l : fx.Landings()) {
+                ++landed;
+                specks += l.size < 0.0055f ? 1 : 0;
+                reach = std::max(reach, l.pos.z);
+                mean += l.pos.z;
+            }
+            fx.Landings().clear();
+        }
+        r.Max("the mist: how far beyond the body it gets (the air stops it)", std::max(mistAt[0], mistAt[1]), 1.6f, "m");
+        r.Min("... and it does leave the body", mistAt[0], 0.15f, "m");
+        r.Max("mist left after 2.5 s", static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 0.0f);
+        r.Min("drops that reached the ground", static_cast<float>(landed), 20.0f);
+        r.Min("... where, on average: beyond the body, the way the bullet went", landed ? mean / static_cast<float>(landed) : 0.0f, 0.5f, "m");
+        r.Min("... the furthest", reach, 1.5f, "m");
+        r.Max("... and no further (drops, not bullets)", reach, 9.0f, "m");
+        r.Min("specks of the fine spray among them", static_cast<float>(specks), 3.0f);
+        r.Max("drops left after 2.5 s", static_cast<float>(fx.CountKind(SceneRenderer::kParticleDrop)), 0.0f);
+        r.Min("nothing under the ground", low, -0.02f, "m");
+        // A bullet that stays in: no spray at all, only what comes back out of the hole.
+        Particles lodged;
+        lodged.Blood(in, way, 35.0f);
+        ps.clear();
+        lodged.Fill(ps);
+        int ahead = 0, all = 0;
+        for (const auto& d : ps) {
+            if (static_cast<int>(d.Kind + 0.5f) != SceneRenderer::kParticleDrop) continue;
+            ++all;
+            ahead += d.Velocity.z > 0.5f ? 1 : 0;
+        }
+        r.Max("a bullet that stays in: drops", static_cast<float>(all), 14.0f);
+        r.Max("... that go the bullet's way", static_cast<float>(ahead), 1.0f);
+    }
+    {
+        // A bullet's trace: a streak that runs the round's path at the round's speed, one frame's
+        // piece of it beginning where the last one's ended, never before the muzzle, never past
+        // where the round stopped, and gone when it gets there.
+        struct Case {
+            const char* name;
+            float       dist, speed;
+            bool        tracer;
+        };
+        const Case cases[] = {{"rifle tracer, 150 m", 150.0f, 880.0f, true}, {"pistol, 30 m", 30.0f, 360.0f, false}, {"rifle, 6 m", 6.0f, 880.0f, false}, {"pistol, 3 m", 3.0f, 360.0f, false}};
+        for (const Case& c : cases) {
+            Particles       fx;
+            const glm::vec3 from{2.0f, 1.4f, -3.0f}, dir = glm::normalize(glm::vec3(0.3f, 0.02f, 1.0f)), to = from + dir * c.dist;
+            fx.Tracer(from, to, c.speed, c.tracer);
+            std::vector<SceneRenderer::ParticleData> ps;
+            int   frames = 0, pictures = 0;
+            float before = 0.0f, past = 0.0f, off = 0.0f, longest = 0.0f, gap = 0.0f, covered = Particles::kTraceStarts, bright = 0.0f, lastHead = 0.0f;
+            for (; frames < 120 && fx.CountKind(SceneRenderer::kParticleTracer) > 0; ++frames) {
+                fx.Update(kDt, world);
+                ps.clear();
+                fx.Fill(ps);
+                for (const auto& d : ps) {
+                    if (static_cast<int>(d.Kind + 0.5f) != SceneRenderer::kParticleTracer) continue;
+                    ++pictures;
+                    const glm::vec3 head = d.Position, tail = head - glm::vec3(d.Velocity) * d.Streak;
+                    const float     h = glm::dot(head - from, dir), tl = glm::dot(tail - from, dir);
+                    before  = std::max(before, Particles::kTraceStarts - tl);
+                    past    = std::max(past, h - c.dist);
+                    off     = std::max(off, glm::length((head - from) - dir * h));
+                    longest = std::max(longest, h - tl);
+                    gap     = std::max(gap, tl - covered);   // a piece of the path no frame showed
+                    covered = std::max(covered, h);
+                    bright  = std::max(bright, d.Glow);
+                    lastHead = h;
+                }
+            }
+            auto label = [&](const char* what) {
+                static std::string text;
+                text = std::string("trace, ") + c.name + ": " + what;
+                return text.c_str();
+            };
+            r.Min(label("pictures it is in"), static_cast<float>(pictures), 1.0f);
+            r.Max(label("... nearer the muzzle than it may begin"), before, 0.001f, "m");
+            r.Max(label("... past where the round stopped"), past, 0.001f, "m");
+            r.Max(label("... off the round's line"), off, 0.001f, "m");
+            r.Max(label("the longest streak (a sixtieth of a second of flight)"), longest, c.speed / 60.0f + 0.01f, "m");
+            r.Max(label("path between two frames' streaks that neither showed"), gap, 0.01f, "m");
+            r.Near(label("how far along the path it was seen to get"), covered, c.dist, 0.01f, "m");
+            r.Max(label("frames it lasts (flight time and one shutter)"), static_cast<float>(frames), c.dist / c.speed * 60.0f + 3.0f);
+            r.Near(label("a tracer is brighter than an ordinary round (its glow)"), bright, c.tracer ? 30.0f : 9.0f, 0.01f);
+            if (c.tracer) r.Min(label("the thread of smoke behind it (puffs)"), static_cast<float>(fx.CountKind(SceneRenderer::kParticleSmoke)), 5.0f);
+            (void)lastHead;
+        }
+        // Point blank there is no path to see.
+        Particles none;
+        none.Tracer({0.0f, 1.4f, 0.0f}, {0.0f, 1.4f, 1.0f}, 360.0f, true);
+        r.Max("trace of a round that went a metre: particles", static_cast<float>(none.Count()), 0.0f);
+        // A round glancing off the ground goes on, away from it, and comes down again.
+        Particles skip;
+        const glm::vec3 in = glm::normalize(glm::vec3(0.0f, -0.2f, 1.0f));
+        int             away = 0;
+        float           along = 0.0f;
+        for (int i = 0; i < 40; ++i) skip.Ricochet({0.0f, 0.0f, 0.0f}, kUp, in, false);
+        std::vector<SceneRenderer::ParticleData> ps;
+        skip.Fill(ps);
+        for (const auto& d : ps) away += d.Velocity.y > 0.0f ? 1 : 0, along += d.Velocity.z / glm::length(glm::vec3(d.Velocity));
+        r.Near("ricochets that leave the surface, of 40", static_cast<float>(away), 40.0f, 0.0f);
+        r.Min("... and go on the way the round was going (cosine, on average)", along / 40.0f, 0.85f);
+        for (int i = 0; i < 90; ++i) skip.Update(kDt, world);
+        r.Max("ricochets left after 1.5 s", static_cast<float>(skip.Count()), 0.0f);
+    }
+    {
         // Asked for far more than it holds: it stays inside its limit, and a step stays cheap.
         Particles fx;
         for (int i = 0; i < 60; ++i) fx.Explosion({static_cast<float>(i % 8) * 3.0f - 10.0f, 0.0f, static_cast<float>(i / 8) * 3.0f - 10.0f}, 6.5f);

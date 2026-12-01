@@ -22,7 +22,20 @@ class Particles {
     // Effects. `power` and the like scale the effect, 1 being the usual size.
     void Muzzle(const glm::vec3& at, const glm::vec3& dir, float power);
     void Impact(const glm::vec3& at, const glm::vec3& normal, const glm::vec3& incoming, Surface surface);
-    void Blood(const glm::vec3& at, const glm::vec3& dir, float damage);
+    // A bullet's trace from the muzzle to where the round ended, at the round's own speed (m/s):
+    // what a shutter open a sixtieth of a second has of it, so that one frame's streak begins where
+    // the last one's ended. `tracer`: a tracer round (it burns: red, bright, a thread of smoke
+    // behind it); otherwise the faint hot line of an ordinary one.
+    void Tracer(const glm::vec3& from, const glm::vec3& to, float speed, bool tracer);
+    // A round that glances off something hard: what is left of it, off along the surface, tumbling.
+    void Ricochet(const glm::vec3& at, const glm::vec3& normal, const glm::vec3& incoming, bool tracer);
+    static constexpr float kShutter     = 1.0f / 60.0f;  // s of a bullet's path in one picture
+    static constexpr float kTraceStarts = 1.2f;          // m from the muzzle: nothing of it nearer (the flash is there)
+    // A bullet in a body. `at`: where it went in; `dir`: the way it was going. `exit`: where it
+    // came out, if it did: most of the blood leaves there, with the bullet, as a cone of fine
+    // spray and a mist that hangs a moment, with heavier drops and threads that arc and fall
+    // behind it; a little comes back out of the hole it made going in.
+    void Blood(const glm::vec3& at, const glm::vec3& dir, float damage, const glm::vec3* exit = nullptr);
     void Explosion(const glm::vec3& at, float radius);
     void Crash(const glm::vec3& at, const glm::vec3& carVel, float speed);
     void Dust(const glm::vec3& at, const glm::vec3& vel, float amount);
@@ -72,6 +85,8 @@ class Particles {
         float     opacity = 1.0f, bounce = 0.0f, friction = 0.4f, fadeIn = 0.0f;
         int       kind    = 0;
         bool      collide = false, resting = false, dieOnHit = false;
+        bool      stain = true;  // a drop: it leaves a mark where it lands
+        float     reach = 0.0f;  // a tracer: m from where it began (pos) to where the round ended; its speed is |vel|
     };
     P&        Add(int kind);
     float     R(float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng_); }
