@@ -1155,7 +1155,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         take  = drawTakeUse_ > 0.005f ? drawTakeUse_ : 0.0f;
         leave = drawLeaveUse_ > 0.005f ? drawLeaveUse_ : 0.0f;
         if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f), holsterPoleWas_ = false;
-        debug_.drawTake = take, debug_.drawLeave = leave, debug_.foreShare = 0.0f;
+        debug_.drawTake = take, debug_.drawLeave = leave, debug_.foreShare = 0.0f, debug_.overShoulder = debug_.headPush = debug_.headWant = debug_.headGap = 0.0f;
         if (take + leave > 0.005f) {
             // To the back: over the shoulder, the elbow up, out to the side and a little forward.
             // (Up, out and forward of the trunk as it leans, not of the upright: crouched, the trunk is bent over.)
@@ -1267,22 +1267,40 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
                     const float     want = gap + kEase * (kBand - ahead) * (kBand - ahead);
                     const glm::vec3 from = h0 - SafeNormalize(h1 - h0, kUp) * 0.25f;
                     const glm::vec3 ray  = onRifle - from;
-                    float           in = 1.0f, out = 1.0f;
-                    while (out < 8.0f && gapTo(from + ray * out) < want) out *= 1.5f;
+                    // (The whole weapon off the head, not only the point of it that was nearest: pushed
+                    // till that point was clear, another came as near, and a turn of the head into
+                    // it left 0.09 m of the 0.12 wanted.)
+                    auto            clearBy = [&](float k) {
+                        float g = 1e9f;
+                        for (int i = 0; i <= 16; ++i) g = std::min(g, gapTo(glm::mix(a, b, static_cast<float>(i) / 16.0f) + ray * (k - 1.0f)));
+                        return g;
+                    };
+                    float in = 1.0f, out = 1.0f;
+                    while (out < 8.0f && clearBy(out) < want) out *= 1.5f;
                     for (int i = 0; i < 20; ++i) {
                         const float mid = 0.5f * (in + out);
-                        (gapTo(from + ray * mid) < want ? in : out) = mid;
+                        (clearBy(mid) < want ? in : out) = mid;
                     }
                     wanted = ray * (out - 1.0f);
                 }
+                // (The push as the hand is given it, the share over the shoulder in it, is what turns
+                // on no faster than kPushSpeed: put on after the limit, the share fading out at the end
+                // of a draw took up to 0.09 m of push off in a tick.)
+                wanted *= overShoulder;
                 const glm::vec3 was  = head.rot * headPush_;
                 const glm::vec3 to   = wanted - was;
-                const float     most = kPushSpeed * dt, len = glm::length(to);
+                // (Let go of at half the speed while the weapon is still coming at the head: the push
+                // given back then as fast as it came went the same way as the hand, 0.128 m in a tick
+                // together. Once it is going away, at the full speed: held longer, it was still there
+                // as the reach faded out at the end, and the upper arm turned 13.7 degrees in a tick.)
+                const bool      slow = glm::length(wanted) < glm::length(was) && closing < 0.0f;
+                const float     most = (slow ? 0.5f : 1.0f) * kPushSpeed * dt, len = glm::length(to);
                 const glm::vec3 push = was + (len > most ? to * (most / len) : to);
                 headPush_            = glm::conjugate(head.rot) * push;
+                debug_.overShoulder = overShoulder, debug_.headPush = glm::length(push), debug_.headWant = glm::length(wanted), debug_.headGap = gap;
                 if (glm::length(push) > 1e-4f) {
                     const glm::quat keep = hand.rot;
-                    reach(kRight, palm + push * overShoulder, 1.0f, &keep);
+                    reach(kRight, palm + push, 1.0f, &keep);
                 }
             } else {
                 headGapPrev_ = -1.0f;

@@ -248,6 +248,7 @@ struct CharacterDebug {
     float                                       strafeAlpha = 0.0f;
     float                                       drawTake = 0.0f, drawLeave = 0.0f;  // the hand's reach to the holster, as used
     float                                       foreShare = 0.0f;                   // degrees the right forearm took of the hand's turn, last reach
+    float                                       overShoulder = 0.0f, headPush = 0.0f, headWant = 0.0f, headGap = 0.0f;  // the rifle kept off the head: share, m pushed (wanted), m from the head
     int                                         switches = 0;  // locomotion clips replaced at once (lane, gear, reversed cycle), running count
     int                                         resteps = 0;   // corrective steps of a planted foot while moving, running count
     int                                         turns = 0;     // turning clips played on the move, running count

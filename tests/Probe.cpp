@@ -1267,10 +1267,22 @@ int RunProbe(int argc, char** argv) {
         Run(sim, 1.5f, nullptr);
         glm::vec3 prevW = sim.Physics().GetPose(sim.Props()[idx].body).pos, prevP = p.PalmWorld(kRight);
         glm::quat upWas, foreWas;
-        for (int i = 0; i < 110; ++i) {
+        // `jogturn`: jogging with the camera swung 5 rad/s one way and back every 0.8 s, as
+        // weapon_draw_holster's turning mode (put away at tick 0, drawn at 72).
+        // `stand`: standing, with weapon_draw_holster's timing.
+        const bool jogTurn = argc > 4 && std::string(argv[4]) == "jogturn";
+        const bool stand   = argc > 4 && std::string(argv[4]) == "stand";
+        const bool jog     = argc > 4 && std::string(argv[4]) == "jog";  // jogging, no turn
+        const int  drawAt  = jogTurn || stand || jog ? 72 : 45;
+        for (int i = 0; i < (jogTurn || stand || jog ? 150 : 110); ++i) {
             PlayerControls k;
+            if (jogTurn || jog) {
+                const float t = static_cast<float>(i < drawAt ? i : i - drawAt) * kDt;
+                k             = Move(1.0f);
+                k.lookYaw     = jogTurn ? (std::fmod(t, 0.8f) < 0.4f ? 1.0f : -1.0f) * 5.0f * kDt : 0.0f;
+            }
             if (i == 0) k.equip = 0;
-            if (i == 45) k.equip = std::string(argv[3]) == "rifle" ? 2 : 1;
+            if (i == drawAt) k.equip = std::string(argv[3]) == "rifle" ? 2 : 1;
             sim.Step(k, kDt);
             glm::vec3 w = sim.Physics().GetPose(sim.Props()[idx].body).pos, palm = p.PalmWorld(kRight);
             // The arm as weapon_draw_holster judges it: upper arm and forearm wrung, wrist bent; and
@@ -1292,6 +1304,20 @@ int RunProbe(int argc, char** argv) {
             const float     upSpin   = i ? TwistStep(upWas, upNow, glm::conjugate(sk[hm.upperArm[kRight]].bindGlobal.rot) * up) : 0.0f;
             const float     foreSpin = i ? TwistStep(foreWas, foreNow, glm::conjugate(sk[hm.lowerArm[kRight]].bindGlobal.rot) * fore) : 0.0f;
             upWas = upNow, foreWas = foreNow;
+            {
+                // The rifle off the head, as weapon_draw_holster measures it, and as the hand's push saw it.
+                const Xform      pose = sim.Physics().GetPose(sim.Props()[idx].body);
+                const WeaponDef& wd   = sim.Props()[idx].def.weapon;
+                const glm::vec3  hd   = p.BoneWorld(hm.head).pos;
+                const glm::vec3  top  = hd + (p.BoneWorld(hm.head).rot * glm::conjugate(sk[hm.head].bindGlobal.rot)) * glm::vec3(0.0f, 0.09f, 0.02f);
+                float            gap  = 9.0f;
+                for (int n = 0; n <= 32; ++n) {
+                    const glm::vec3 x  = glm::mix(pose.Apply(wd.butt), pose.Apply(wd.muzzle), static_cast<float>(n) / 32.0f);
+                    const glm::vec3 hh = top - hd;
+                    gap = std::min(gap, glm::distance(x, hd + hh * std::clamp(glm::dot(x - hd, hh) / std::max(glm::dot(hh, hh), 1e-6f), 0.0f, 1.0f)));
+                }
+                std::printf("## %3d head gap %.3f (hand saw %.3f) over shoulder %.2f push %.3f of %.3f yaw %6.1f | ", i, gap, p.Debug().headGap, p.Debug().overShoulder, p.Debug().headPush, p.Debug().headWant, Degrees(p.Yaw()));
+            }
             std::printf("## %3d spin up %4.1f fore %4.1f | take %.3f leave %.3f share %6.2f | ", i, upSpin, foreSpin, p.Debug().drawTake, p.Debug().drawLeave, p.Debug().foreShare);
             std::printf("## %3d eq=%d drawing=%d attachT=%.3f weaponStep=%.3f palmStep=%.3f | upper wrung %5.1f swung %5.1f | fore wrung %5.1f | wrist bent %5.1f | upper (%5.2f %5.2f %5.2f) fore (%5.2f %5.2f %5.2f)\n",
                         i, static_cast<int>(p.Equipped()), p.Drawing() ? 1 : 0, sim.Props()[idx].attachT, glm::length(w - prevW), glm::length(palm - prevP), uTw, uSw, fTw, hSw,

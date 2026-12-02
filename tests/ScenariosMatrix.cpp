@@ -671,11 +671,15 @@ void DrawHolster(Simulation& sim, Report& r) {
         const char* name;
         bool        crouch;
         float       move;
-        bool        jog = false;
+        bool        jog  = false;
+        float       turn = 0.0f;  // rad/s the camera is swung, one way and back every 0.8 s
     };
     // (Jogging: the arm's swing took the reach over the shoulder past half a turn from where it was
     // going, and the elbow went from in front of the shoulder to behind it in a tick.)
-    for (const Mode& mode : {Mode{"standing", false, 0.0f}, Mode{"walking", false, 1.0f}, Mode{"crouched", true, 0.0f}, Mode{"jogging", false, 1.0f, true}}) {
+    // (Turning: the mouse swung at some 290 degrees a second as the weapon goes away or comes out;
+    // the body turns under the reach, and the arm's limits on how fast it turns are the body's.)
+    for (const Mode& mode : {Mode{"standing", false, 0.0f}, Mode{"walking", false, 1.0f}, Mode{"crouched", true, 0.0f}, Mode{"jogging", false, 1.0f, true},
+                             Mode{"walking, camera turning", false, 1.0f, false, 5.0f}, Mode{"jogging, camera turning", false, 1.0f, true, 5.0f}}) {
         for (WeaponKind kind : {WeaponKind::Pistol, WeaponKind::Rifle}) {
             r.prefix = std::string(kind == WeaponKind::Pistol ? "pistol " : "rifle ") + mode.name;
             sim.Reset();
@@ -683,10 +687,11 @@ void DrawHolster(Simulation& sim, Report& r) {
             Run(sim, 0.3f, nullptr);
             int        prop = Give(sim, kind == WeaponKind::Pistol ? PropLibrary::Pistol() : PropLibrary::Rifle());
             Character& p    = sim.Player();
-            auto base = [&]() {
+            auto base = [&](float t) {
                 PlayerControls c = Move(mode.move);
                 c.walk           = !mode.jog;
                 c.crouch         = mode.crouch;
+                c.lookYaw        = (std::fmod(t, 0.8f) < 0.4f ? 1.0f : -1.0f) * mode.turn * kDt;
                 return c;
             };
             // What an arm can do, read off the right arm on every tick the hand is going to the
@@ -705,8 +710,16 @@ void DrawHolster(Simulation& sim, Report& r) {
             glm::quat upperWas, foreWas;
             bool      spinPrev = false;
             float clock = 0.0f;
+            // How much the body turned while the weapon went away or came out (the turning modes
+            // have to turn it, or they test nothing the others do not).
+            float yawWas = p.Yaw(), turned = 0.0f, turnRate = 0.0f;
             auto  arm = [&]() {
                 clock += kDt;
+                {
+                    const float d = std::abs(AngleDiff(p.Yaw(), yawWas));
+                    if (p.Drawing()) turned += d, turnRate = std::max(turnRate, d / kDt);
+                    yawWas = p.Yaw();
+                }
                 if (!p.Drawing()) {
                     spinPrev = false;
                     return;
@@ -808,7 +821,7 @@ void DrawHolster(Simulation& sim, Report& r) {
                 prev = now;
             };
             Run(sim, 1.2f, [&](float t) {
-                PlayerControls c = base();
+                PlayerControls c = base(t);
                 c.equip          = t < kDt * 1.5f ? 0 : -1;
                 return c;
             }, &rec, [&](float t) {
@@ -821,7 +834,7 @@ void DrawHolster(Simulation& sim, Report& r) {
             // Draw.
             float drawTime = -1.0f, handToHolster = 10.0f;
             Run(sim, 1.4f, [&](float t) {
-                PlayerControls c = base();
+                PlayerControls c = base(t);
                 c.equip          = t < kDt * 1.5f ? (kind == WeaponKind::Pistol ? 1 : 2) : -1;
                 return c;
             }, &rec, [&](float t) {
@@ -855,6 +868,8 @@ void DrawHolster(Simulation& sim, Report& r) {
             // a throw goes to 26), the forearm no faster than some 700 degrees a second (it flipped
             // 25 degrees in a tick as the hand's wrist limits opened in a tick, and 12 as its wring
             // fell through none near half a turn).
+            // (Standing, the body does not follow the camera: the turning modes move, so that it turns.)
+            if (mode.turn > 0.0f) r.Min("body turned while the weapon went away or came out", Degrees(turned), 90.0f, "deg");
             r.Max("upper arm spun about itself in a tick", upperSpin, 13.0f, "deg");
             r.Max("forearm spun about itself in a tick", foreSpin, 12.0f, "deg");
             // (The upper arm's turn about itself is printed, not held to a limit: counted off the bind
@@ -863,6 +878,7 @@ void DrawHolster(Simulation& sim, Report& r) {
             // reaches behind the head to say what a person goes to: `loco_tests probe twist all` has
             // 89.5 at most, a climb. The rifle at the back reads 150 here, a hand behind the head.)
             std::printf("##   %-28s spun per tick: upper arm %4.1f (%.2fs), forearm %4.1f (%.2fs)\n", r.prefix.c_str(), upperSpin, armSpinAt[0], foreSpin, armSpinAt[1]);
+            std::printf("##   %-28s body turned while drawing or putting away: %4.0f deg, at most %4.0f deg/s\n", r.prefix.c_str(), Degrees(turned), Degrees(turnRate));
             std::printf("##   %-28s wrist bent %3.0f (%.2fs) wrung %3.0f (%.2fs), forearm wrung %3.0f (%.2fs), upper arm wrung %3.0f (%.2fs) | weapon turn %4.1f deg/tick (%.2fs), to the head %.3f m (%.2fs), to the spine %.3f m (%.2fs), hand %.3f m/tick (%.2fs), upper arm behind %.0f (%.2fs)\n",
                         r.prefix.c_str(), wristBend, worstAt[0], wristTwist, worstAt[1], foreTwist, worstAt[2], upperTwist, worstAt[3], spinMost, spinAt, headGap, headAt, spineGap, spineAt, handMost, handAt, armBehind, behindAt);
             // Reaching over the shoulder for a slung rifle is a big, quick arm movement.
