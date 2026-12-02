@@ -698,10 +698,37 @@ void DrawHolster(Simulation& sim, Report& r) {
             // way, the forearm turned some 90 from its rest, the upper arm about its own length 90).
             float wristBend = 0.0f, wristTwist = 0.0f, foreTwist = 0.0f, upperTwist = 0.0f, worstAt[4] = {};
             float elbowBack = 0.0f;  // degrees folded the wrong way about the upper arm's hinge (a broken arm)
+            // How fast the upper arm and the forearm turn about themselves, degrees in a tick: a tick's
+            // turn is small and means one thing whichever way the arm went (the turn counted off the
+            // bind pose does not, below). An arm spun round is what a contorted reach looks like.
+            float     upperSpin = 0.0f, foreSpin = 0.0f, armSpinAt[2] = {};
+            glm::quat upperWas, foreWas;
+            bool      spinPrev = false;
             float clock = 0.0f;
             auto  arm = [&]() {
                 clock += kDt;
-                if (!p.Drawing()) return;
+                if (!p.Drawing()) {
+                    spinPrev = false;
+                    return;
+                }
+                {
+                    const auto&     sk = p.Skel();
+                    const auto&     hm = sk.Map();
+                    const auto&     g  = p.Globals();
+                    auto            rel = [&](int j) { return glm::conjugate(g[static_cast<size_t>(sk[j].parent)].rot) * g[static_cast<size_t>(j)].rot; };
+                    auto            spin = [&](const glm::quat& was, const glm::quat& now, int j, int child) {
+                        const glm::vec3 along = glm::conjugate(sk[j].bindGlobal.rot) * SafeNormalize(sk[child].bindGlobal.pos - sk[j].bindGlobal.pos, glm::vec3(1.0f, 0.0f, 0.0f));
+                        glm::quat       d     = glm::normalize(glm::conjugate(was) * now);
+                        if (d.w < 0.0f) d = -d;
+                        return Degrees(std::abs(2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), along), d.w)));
+                    };
+                    const glm::quat upperNow = rel(hm.upperArm[kRight]), foreNow = rel(hm.lowerArm[kRight]);
+                    if (spinPrev) {
+                        if (const float a = spin(upperWas, upperNow, hm.upperArm[kRight], hm.lowerArm[kRight]); a > upperSpin) upperSpin = a, armSpinAt[0] = clock;
+                        if (const float a = spin(foreWas, foreNow, hm.lowerArm[kRight], hm.hand[kRight]); a > foreSpin) foreSpin = a, armSpinAt[1] = clock;
+                    }
+                    upperWas = upperNow, foreWas = foreNow, spinPrev = true;
+                }
                 const auto&     hm = p.Skel().Map();
                 const auto&     g  = p.Globals();
                 {
@@ -823,11 +850,19 @@ void DrawHolster(Simulation& sim, Report& r) {
             r.Min("elbow, the most folded", elbowLeast, 22.0f, "deg");
             r.Max("hand past the spine behind the back", handAcross, 0.03f, "m");
             r.Max("elbow folded the wrong way", elbowBack, 0.0f, "deg");
+            // An arm spun round about itself: the upper arm no faster than recorded people turn it
+            // in a run's turn or a mantle (12 to 15 degrees a tick, `loco_tests probe twist all rate`;
+            // a throw goes to 26), the forearm no faster than some 700 degrees a second (it flipped
+            // 25 degrees in a tick as the hand's wrist limits opened in a tick, and 12 as its wring
+            // fell through none near half a turn).
+            r.Max("upper arm spun about itself in a tick", upperSpin, 13.0f, "deg");
+            r.Max("forearm spun about itself in a tick", foreSpin, 12.0f, "deg");
             // (The upper arm's turn about itself is printed, not held to a limit: counted off the bind
             // pose, a hand put behind the head with the elbow up reads some 136 degrees on its own
             // (Codman's paradox: the turn depends on the way the arm went up), and no recorded clip
             // reaches behind the head to say what a person goes to: `loco_tests probe twist all` has
             // 89.5 at most, a climb. The rifle at the back reads 150 here, a hand behind the head.)
+            std::printf("##   %-28s spun per tick: upper arm %4.1f (%.2fs), forearm %4.1f (%.2fs)\n", r.prefix.c_str(), upperSpin, armSpinAt[0], foreSpin, armSpinAt[1]);
             std::printf("##   %-28s wrist bent %3.0f (%.2fs) wrung %3.0f (%.2fs), forearm wrung %3.0f (%.2fs), upper arm wrung %3.0f (%.2fs) | weapon turn %4.1f deg/tick (%.2fs), to the head %.3f m (%.2fs), to the spine %.3f m (%.2fs), hand %.3f m/tick (%.2fs), upper arm behind %.0f (%.2fs)\n",
                         r.prefix.c_str(), wristBend, worstAt[0], wristTwist, worstAt[1], foreTwist, worstAt[2], upperTwist, worstAt[3], spinMost, spinAt, headGap, headAt, spineGap, spineAt, handMost, handAt, armBehind, behindAt);
             // Reaching over the shoulder for a slung rifle is a big, quick arm movement.

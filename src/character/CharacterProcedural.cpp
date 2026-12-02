@@ -955,7 +955,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         const glm::vec3 ub = (*sk_)[m.lowerArm[s]].bindGlobal.pos - (*sk_)[m.upperArm[s]].bindGlobal.pos;
         hingeIn[s]         = glm::conjugate((*sk_)[m.upperArm[s]].bindGlobal.rot) * SafeNormalize(glm::cross(SafeNormalize(ub, kAxisX), kFwd), kUp);
         // A riding reach (below) not run last tick starts its blends afresh.
-        if (!rideRan_[s]) rideKeep_[s][0].valid = rideKeep_[s][1].valid = false;
+        if (!rideRan_[s]) rideKeep_[s][0].valid = rideKeep_[s][1].valid = false, rideOpenWas_[s] = false;
         rideRan_[s] = false;
     }
     // `ride`: the hand is carried by the forearm, the wrist turning by no more than a wrist does
@@ -1008,10 +1008,22 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         // than the limits (opened over the last third of the reach: the bend to what a wrist does,
         // some 80 degrees, the turn to all of it), and turned that way from the pose's own over the
         // first third. (Bent all the way, crouched, the hand on the rifle at the back bent 93.)
+        // The limits open no faster than over a fifth of a second: the reach's weight can take its
+        // last third in a tick or two where the palm hardly moves, and the hand went round 50 degrees
+        // in a tick, the forearm taking half, 25. (Holding the hand's whole turn back instead left it
+        // behind as the reach faded, and it sprang to the pose's as the reach let go: 0.17 m.)
+        constexpr float kOpenRate = 5.0f;
+        float           open      = SmoothStep01((progress - 0.67f) / 0.33f);
+        if (ride && rideOpenWas_[s]) open = std::clamp(open, rideOpen_[s] - kOpenRate * dt, rideOpen_[s] + kOpenRate * dt);
+        // ... and the hand is wrung round on its forearm no faster than a quick hand turns, some 570
+        // degrees a second, the short way round, from the pose's own wring as the reach starts.
+        // (Wanted near half a turn, the wring falls to none and comes back the other way, below: as
+        // fast as the arm went, the forearm turned 12 degrees a tick, down and up again in four.)
+        constexpr float kHandTurn = 10.0f;
+        float           twisted   = 0.0f;
         auto rideWrist = [&]() {
             glm::quat d = glm::normalize(glm::conjugate(bindRel) * glm::conjugate(globals_[la].rot) * *handRot);
             if (d.w < 0.0f) d = -d;
-            const float open  = SmoothStep01((progress - 0.67f) / 0.33f);
             float       twist = 2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), handAlong), d.w);
             twist             = WrapAngle(twist);
             const float twMost = Lerp(Radians(75.0f), kPi, open), swMost = Lerp(Radians(45.0f), Radians(80.0f), open);
@@ -1023,6 +1035,9 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             // degrees a tick). Not at the end of the reach, where the hand takes all of it.
             const float offHalf = SmoothStep01((kPi - std::abs(twist)) / Radians(45.0f));
             twist               = std::clamp(twist, -twMost, twMost) * Lerp(offHalf, 1.0f, open);
+            const float was = rideOpenWas_[s] ? rideTwist_[s] : twistBefore;
+            twist           = WrapAngle(was + std::clamp(WrapAngle(twist - was), -kHandTurn * dt, kHandTurn * dt));
+            twisted = twist;
             glm::quat       sw = glm::normalize(d * glm::conjugate(tw));
             if (sw.w < 0.0f) sw = -sw;
             const float bend = 2.0f * std::acos(std::clamp(sw.w, 0.0f, 1.0f));
@@ -1038,6 +1053,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             SolveTwoBone(*sk_, pose_, globals_, m.upperArm[s], m.lowerArm[s], hand, wrist, pole, weight, ride ? nullptr : handRot, 0.995f, &hingeIn[s], ride ? &rideKeep_[s][iter] : nullptr);
             if (ride) rideWrist();
         }
+        if (ride) rideOpen_[s] = open, rideTwist_[s] = twisted, rideOpenWas_[s] = true;
         // A hand turned to something: the forearm takes half of what that turned it about itself
         // (its two bones roll over each other; the wrist itself hardly twists).
         if (handRot && ownWrist) {
@@ -1045,6 +1061,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             if (std::abs(t) > 1e-3f) {
                 const glm::quat keep = globals_[hand].rot;
                 RotateGlobal(*sk_, pose_, globals_, la, glm::angleAxis(0.5f * t, SafeNormalize(globals_[hand].pos - globals_[la].pos, kAxisX)));
+                if (s == kRight) debug_.foreShare = Degrees(0.5f * t);
                 pose_.local[static_cast<size_t>(hand)].rot = glm::normalize(glm::conjugate(globals_[static_cast<size_t>(la)].rot) * keep);
                 UpdateSubtree(*sk_, pose_, globals_, hand);
             }
@@ -1137,7 +1154,8 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         }
         take  = drawTakeUse_ > 0.005f ? drawTakeUse_ : 0.0f;
         leave = drawLeaveUse_ > 0.005f ? drawLeaveUse_ : 0.0f;
-        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f);
+        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f), holsterPoleWas_ = false;
+        debug_.drawTake = take, debug_.drawLeave = leave, debug_.foreShare = 0.0f;
         if (take + leave > 0.005f) {
             // To the back: over the shoulder, the elbow up, out to the side and a little forward.
             // (Up, out and forward of the trunk as it leans, not of the upright: crouched, the trunk is bent over.)
@@ -1181,7 +1199,17 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
                 const glm::vec3 wrist    = to - rot * gripInHand_[kRight].pos;
                 const glm::vec3 straight = wrist - (rot * fore) * l2;
                 const glm::vec3 sh       = globals_[m.upperArm[kRight]].pos;
-                const glm::vec3 pole     = SafeNormalize(glm::mix(elbowUp, SafeNormalize(straight - sh, elbowUp), SmoothStep01(w)), elbowUp);
+                glm::vec3       pole     = SafeNormalize(glm::mix(elbowUp, SafeNormalize(straight - sh, elbowUp), SmoothStep01(w)), elbowUp);
+                // The elbow's way out turned on from last tick's no faster than an arm swings round,
+                // some 460 degrees a second. (Mixed by the weight's ease, it swung 13 degrees in the
+                // tick the weight jumped near the end of the reach, the upper arm rolling with it.)
+                constexpr float kSwivel = 8.0f;
+                if (holsterPoleWas_) {
+                    const float ang = std::acos(std::clamp(glm::dot(holsterPole_, pole), -1.0f, 1.0f)), most = kSwivel * dt;
+                    const glm::vec3 axis = glm::cross(holsterPole_, pole);
+                    if (ang > most && glm::length(axis) > 1e-6f) pole = glm::angleAxis(most, glm::normalize(axis)) * holsterPole_;
+                }
+                holsterPole_ = pole, holsterPoleWas_ = true;
                 reach(kRight, to, w, &rot, &pole, true);
             };
             const glm::vec3 palmBefore = (globals_[hd] * gripInHand_[kRight]).pos;

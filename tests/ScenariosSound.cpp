@@ -439,6 +439,9 @@ void SoundRooms(Simulation& sim, Report& r) {
     SoundDirector director;
     auto          shotAt = [&](const char* marker) {
         sim.Reset();
+        // (The player afresh: a reset makes the people again, and the one from before is gone. Held
+        // over the reset, this read freed memory and missed the bang when the suite ran before it.)
+        Character& p = sim.Player();
         sim.TeleportPlayerTo(marker);
         sim.GiveWeapon(p, WeaponModel::Pistol, true);
         Run(sim, 1.2f, nullptr);
@@ -449,6 +452,8 @@ void SoundRooms(Simulation& sim, Report& r) {
         shot.shooter = 0;
         shot.from    = p.ChestWorld() + p.Forward() * 0.6f;
         shot.dir     = p.Forward();
+        r.True((std::string("the pistol in the hand to fire, ") + marker).c_str(), p.WeaponProp(p.Equipped()) >= 0);
+        if (p.WeaponProp(p.Equipped()) < 0) return std::pair<float, float>(0.0f, 0.0f);
         shot.weapon  = sim.Props()[static_cast<size_t>(p.WeaponProp(p.Equipped()))].def.weapon;
         sim.Step(PlayerControls{}, kDt);
         sim.Fire(shot);
@@ -468,14 +473,15 @@ void SoundRooms(Simulation& sim, Report& r) {
     r.Min("... its outdoor tail", outside.second, 0.9f);
     // A wall between: from inside the apartment to the track.
     sim.Reset();
+    Character& q = sim.Player();
     sim.TeleportPlayerTo("apartment");
     Run(sim, 0.2f, nullptr);
-    const glm::vec3 inside = p.Position();
+    const glm::vec3 inside = q.Position();
     sim.TeleportPlayerTo("track");
     Run(sim, 0.2f, nullptr);
-    const glm::vec3 ear = p.HeadWorld();
+    const glm::vec3 ear = q.HeadWorld();
     r.Min("from inside the apartment to the track: behind walls", SoundDirector::Occlusion(sim, inside, ear), 0.5f);
-    r.Near("... and in the open, 10 m off: nothing between", SoundDirector::Occlusion(sim, p.Position() + p.Forward() * 10.0f, ear), 0.0f, 0.0f);
+    r.Near("... and in the open, 10 m off: nothing between", SoundDirector::Occlusion(sim, q.Position() + q.Forward() * 10.0f, ear), 0.0f, 0.0f);
     r.Max("through a wall: quieter", OccludedGain(1.0f), 0.35f);
     r.True("... and duller (a cut-off, lower the more is in the way)", OccludedCutoff(1.0f) > 0.0f && OccludedCutoff(1.0f) < OccludedCutoff(0.35f));
     r.Near("nothing in the way: no cut-off", OccludedCutoff(0.0f), 0.0f, 0.0f);

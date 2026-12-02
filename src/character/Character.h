@@ -246,6 +246,8 @@ struct CharacterDebug {
     mutable int                                 coverUnder = 0;  // FindFaceUnder: 1 nothing, 2 floor, 3 no top, 4 top out of sight, 5 a face (y of the line in coverUnderY)
     mutable float                               coverUnderY = 0.0f;
     float                                       strafeAlpha = 0.0f;
+    float                                       drawTake = 0.0f, drawLeave = 0.0f;  // the hand's reach to the holster, as used
+    float                                       foreShare = 0.0f;                   // degrees the right forearm took of the hand's turn, last reach
     int                                         switches = 0;  // locomotion clips replaced at once (lane, gear, reversed cycle), running count
     int                                         resteps = 0;   // corrective steps of a planted foot while moving, running count
     int                                         turns = 0;     // turning clips played on the move, running count
@@ -762,6 +764,14 @@ class Character {
     // round from tick to tick (per pass of the solve), and whether it ran this tick.
     TwoBoneKeep rideKeep_[2][2];
     bool        rideRan_[2] = {false, false};
+    // ... how far the riding wrist's limits were open last tick, and the elbow's way out for the
+    // rifle reach: each going on from there no faster than a hand and an arm turn
+    // (`rideOpenWas_[s]` / `holsterPoleWas_` false: start afresh).
+    float       rideOpen_[2] = {0.0f, 0.0f};
+    float       rideTwist_[2] = {0.0f, 0.0f};  // radians the riding hand was wrung round on its forearm
+    bool        rideOpenWas_[2] = {false, false};
+    glm::vec3   holsterPole_{0.0f};
+    bool        holsterPoleWas_ = false;
     // Obstacle in front of the muzzle: pull the weapon in.
     glm::vec3   lastAimPoint_{0.0f, 1.5f, 50.0f};
     float       prePelvis_ = 0.0f;

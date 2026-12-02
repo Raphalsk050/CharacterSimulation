@@ -15,6 +15,14 @@ namespace {
 
 // A joint's turn off its bind pose, in its parent's frame, split into the twist about `along` (in the
 // joint's own bind frame) and the swing, degrees: as weapon_draw_holster measures the arm.
+// How far a joint turned about its own length between two of its parent-relative rotations, degrees
+// (`alongLocal`: the bone's length in its own frame). For a tick's turn: small, so it has one meaning.
+float TwistStep(const glm::quat& before, const glm::quat& after, const glm::vec3& alongLocal) {
+    glm::quat d = glm::normalize(glm::conjugate(before) * after);
+    if (d.w < 0.0f) d = -d;
+    return Degrees(std::abs(2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), glm::normalize(alongLocal)), d.w)));
+}
+
 void ArmTwistSwing(const Skeleton& sk, const std::vector<Xform>& g, int joint, const glm::vec3& along, float& tw, float& sw) {
     const int       parent = sk[joint].parent;
     const glm::quat rel    = glm::conjugate(g[static_cast<size_t>(parent)].rot) * g[static_cast<size_t>(joint)].rot;
@@ -1196,17 +1204,29 @@ int RunProbe(int argc, char** argv) {
         auto twistSwing = [&](const std::vector<Xform>& g, int joint, const glm::vec3& along, float& tw, float& sw) { ArmTwistSwing(sk, g, joint, along, tw, sw); };
         const glm::vec3 fore = sk[m.hand[kRight]].bindGlobal.pos - sk[m.lowerArm[kRight]].bindGlobal.pos;
         const glm::vec3 up   = sk[m.lowerArm[kRight]].bindGlobal.pos - sk[m.upperArm[kRight]].bindGlobal.pos;
-        struct Row { std::string slot; float upper, upperAt, raise, fore, wrist; };
+        struct Row { std::string slot; float upper, upperAt, raise, fore, wrist, upperRate, foreRate; };
         std::vector<Row> rows;
         Pose               pose;
         std::vector<Xform> g;
         for (const auto& slot : sim.Anims().Slots()) {
             if (!slot.clip || (std::string(argv[3]) != "all" && slot.name.find(argv[3]) == std::string::npos)) continue;
-            Row r{slot.name, 0, 0, 0, 0, 0};
-            for (int i = 0; i <= 40; ++i) {
-                const float t = slot.clip->duration * static_cast<float>(i) / 40.0f;
-                slot.clip->Sample(t, pose, sk);
+            Row r{slot.name, 0, 0, 0, 0, 0, 0, 0};
+            // The turn about itself per sixtieth of a second, as a tick sees it.
+            const glm::vec3 upLocal   = glm::conjugate(sk[m.upperArm[kRight]].bindGlobal.rot) * up;
+            const glm::vec3 foreLocal = glm::conjugate(sk[m.lowerArm[kRight]].bindGlobal.rot) * fore;
+            glm::quat       upPrev, forePrev;
+            for (int i = 0; i * kDt <= slot.clip->duration; ++i) {
+                slot.clip->Sample(static_cast<float>(i) * kDt, pose, sk);
                 ComputeGlobals(sk, pose, g);
+                const glm::quat upRel   = glm::conjugate(g[static_cast<size_t>(sk[m.upperArm[kRight]].parent)].rot) * g[static_cast<size_t>(m.upperArm[kRight])].rot;
+                const glm::quat foreRel = glm::conjugate(g[static_cast<size_t>(sk[m.lowerArm[kRight]].parent)].rot) * g[static_cast<size_t>(m.lowerArm[kRight])].rot;
+                if (i > 0) {
+                    r.upperRate = std::max(r.upperRate, TwistStep(upPrev, upRel, upLocal));
+                    r.foreRate  = std::max(r.foreRate, TwistStep(forePrev, foreRel, foreLocal));
+                }
+                upPrev = upRel, forePrev = foreRel;
+                if (i % 4) continue;
+                const float t = static_cast<float>(i) * kDt;
                 float tw, sw;
                 twistSwing(g, m.upperArm[kRight], up, tw, sw);
                 if (tw > r.upper) {
@@ -1222,12 +1242,15 @@ int RunProbe(int argc, char** argv) {
             }
             rows.push_back(r);
         }
-        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.upper > b.upper; });
+        // Fastest turns about itself first (`probe twist all rate`), else the furthest.
+        const bool byRate = argc > 4 && std::string(argv[4]) == "rate";
+        std::sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) { return byRate ? a.upperRate > b.upperRate : a.upper > b.upper; });
         for (size_t i = 0; i < rows.size() && i < 25; ++i)
-            std::printf("## %-26s upper arm wrung %5.1f (t %.2f, elbow raised %3.0f) | forearm wrung %5.1f | wrist bent %5.1f\n", rows[i].slot.c_str(), rows[i].upper,
-                        rows[i].upperAt, rows[i].raise, rows[i].fore, rows[i].wrist);
-        float fm = 0.0f, wm = 0.0f;
-        for (const Row& r : rows) fm = std::max(fm, r.fore), wm = std::max(wm, r.wrist);
+            std::printf("## %-26s upper arm wrung %5.1f (t %.2f, elbow raised %3.0f) | forearm wrung %5.1f | wrist bent %5.1f | per tick: upper arm %4.1f forearm %4.1f\n",
+                        rows[i].slot.c_str(), rows[i].upper, rows[i].upperAt, rows[i].raise, rows[i].fore, rows[i].wrist, rows[i].upperRate, rows[i].foreRate);
+        float fm = 0.0f, wm = 0.0f, ur = 0.0f, fr = 0.0f;
+        for (const Row& r : rows) fm = std::max(fm, r.fore), wm = std::max(wm, r.wrist), ur = std::max(ur, r.upperRate), fr = std::max(fr, r.foreRate);
+        std::printf("## per tick, the most: upper arm %.1f, forearm %.1f deg\n", ur, fr);
         std::printf("## %zu clips | most: upper arm %.1f, forearm %.1f, wrist %.1f\n", rows.size(), rows.empty() ? 0.0f : rows[0].upper, fm, wm);
         return 0;
     }
@@ -1243,6 +1266,7 @@ int RunProbe(int argc, char** argv) {
         sim.Step(c, kDt);
         Run(sim, 1.5f, nullptr);
         glm::vec3 prevW = sim.Physics().GetPose(sim.Props()[idx].body).pos, prevP = p.PalmWorld(kRight);
+        glm::quat upWas, foreWas;
         for (int i = 0; i < 110; ++i) {
             PlayerControls k;
             if (i == 0) k.equip = 0;
@@ -1263,6 +1287,12 @@ int RunProbe(int argc, char** argv) {
             const glm::quat chest = g[static_cast<size_t>(hm.chest)].rot * glm::conjugate(sk[hm.chest].bindGlobal.rot);
             const glm::vec3 el    = glm::conjugate(chest) * SafeNormalize(g[static_cast<size_t>(hm.lowerArm[kRight])].pos - g[static_cast<size_t>(hm.upperArm[kRight])].pos, -kUp);
             const glm::vec3 fa    = glm::conjugate(chest) * SafeNormalize(g[static_cast<size_t>(hm.hand[kRight])].pos - g[static_cast<size_t>(hm.lowerArm[kRight])].pos, -kUp);
+            auto rel = [&](int j) { return glm::conjugate(g[static_cast<size_t>(sk[j].parent)].rot) * g[static_cast<size_t>(j)].rot; };
+            const glm::quat upNow = rel(hm.upperArm[kRight]), foreNow = rel(hm.lowerArm[kRight]);
+            const float     upSpin   = i ? TwistStep(upWas, upNow, glm::conjugate(sk[hm.upperArm[kRight]].bindGlobal.rot) * up) : 0.0f;
+            const float     foreSpin = i ? TwistStep(foreWas, foreNow, glm::conjugate(sk[hm.lowerArm[kRight]].bindGlobal.rot) * fore) : 0.0f;
+            upWas = upNow, foreWas = foreNow;
+            std::printf("## %3d spin up %4.1f fore %4.1f | take %.3f leave %.3f share %6.2f | ", i, upSpin, foreSpin, p.Debug().drawTake, p.Debug().drawLeave, p.Debug().foreShare);
             std::printf("## %3d eq=%d drawing=%d attachT=%.3f weaponStep=%.3f palmStep=%.3f | upper wrung %5.1f swung %5.1f | fore wrung %5.1f | wrist bent %5.1f | upper (%5.2f %5.2f %5.2f) fore (%5.2f %5.2f %5.2f)\n",
                         i, static_cast<int>(p.Equipped()), p.Drawing() ? 1 : 0, sim.Props()[idx].attachT, glm::length(w - prevW), glm::length(palm - prevP), uTw, uSw, fTw, hSw,
                         el.x, el.y, el.z, fa.x, fa.y, fa.z);
