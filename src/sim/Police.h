@@ -334,6 +334,13 @@ class PoliceSquad {
     float                   SinceSeen() const { return sinceSeen_; }
     glm::vec3               LastKnown() const { return lastKnown_; }
     float                   LastThinkMs() const { return thinkMs_; }  // the slowest officer's decision this step
+    // Where the slowest decision this step went: ms finding ways (how many, and the most cells one
+    // search looked at), ms choosing cover, ms choosing a place with a line of fire.
+    struct ThinkCost {
+        float ms = 0.0f, pathMs = 0.0f, coverMs = 0.0f, vantageMs = 0.0f;
+        int   paths = 0, expanded = 0;
+    };
+    const ThinkCost&        SlowestThink() const { return slowest_; }
     static const char*      Name(Cop::State s);
 
     PoliceTuning tuning;
@@ -384,6 +391,7 @@ class PoliceSquad {
     glm::vec3        lastKnown_{0.0f}, lastVel_{0.0f};
     uint32_t         seed_ = 0x51ed270bu;
     float            thinkMs_ = 0.0f;
+    ThinkCost        thinking_, slowest_;  // the decision being made; the slowest this step
     float            standDown_ = 0.0f;
     std::vector<Spot> spots_;
     bool             searching_ = false;

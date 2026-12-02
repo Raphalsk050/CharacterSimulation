@@ -96,6 +96,27 @@ void NavGrid::Build(const Level& level, float ground, const Options& o) {
         const glm::vec2 half = car.car == "truck" ? glm::vec2(1.35f, 4.0f) : glm::vec2(1.05f, 2.45f);
         Shut({car.pos.x, car.pos.z}, half, -car.yaw, o.agentRadius);  // (a car's nose points along its z)
     }
+    // The pieces of floor, once. (Side by side only: a step across a corner is taken only where
+    // both cells beside it are open, so what touches at a corner alone is not one piece.)
+    region_.assign(open_.size(), 0);
+    regions_ = 0;
+    std::vector<int> stack;
+    for (int start = 0; start < static_cast<int>(open_.size()); ++start) {
+        if (!open_[static_cast<size_t>(start)] || region_[static_cast<size_t>(start)]) continue;
+        region_[static_cast<size_t>(start)] = ++regions_;
+        stack.push_back(start);
+        while (!stack.empty()) {
+            const int cell = stack.back();
+            stack.pop_back();
+            const int x = cell % nx_, z = cell / nx_;
+            const int ax[4] = {x + 1, x - 1, x, x}, az[4] = {z, z, z + 1, z - 1};
+            for (int k = 0; k < 4; ++k) {
+                if (!Open(ax[k], az[k]) || region_[static_cast<size_t>(Index(ax[k], az[k]))]) continue;
+                region_[static_cast<size_t>(Index(ax[k], az[k]))] = regions_;
+                stack.push_back(Index(ax[k], az[k]));
+            }
+        }
+    }
     cost_.assign(open_.size(), 0.0f);
     from_.assign(open_.size(), -1);
     seen_.assign(open_.size(), 0);
@@ -133,6 +154,12 @@ bool NavGrid::Nearest(const glm::vec3& p, glm::vec3& out, float reach) const {
     return found;
 }
 
+int NavGrid::Region(const glm::vec3& p) const {
+    int x, z;
+    ToCell(p, x, z);
+    return Open(x, z) ? region_[static_cast<size_t>(Index(x, z))] : 0;
+}
+
 bool NavGrid::LineClear(const glm::vec3& a, const glm::vec3& b) const {
     if (open_.empty()) return false;
     const glm::vec3 d   = Flatten(b - a);
@@ -159,6 +186,8 @@ bool NavGrid::FindPath(const glm::vec3& from, const glm::vec3& to, std::vector<g
     int sx, sz, gx, gz;
     ToCell(start, sx, sz);
     ToCell(goal, gx, gz);
+    // On two pieces of floor there is no way: known now, not after every cell of this one.
+    if (region_[static_cast<size_t>(Index(sx, sz))] != region_[static_cast<size_t>(Index(gx, gz))]) return false;
     ++stamp_;
     struct Node {
         float f;

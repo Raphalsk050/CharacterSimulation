@@ -484,6 +484,29 @@ void Nav(Simulation&, Report& r) {
         none_.Build(flat->GetLevel(), bare, 0.0f);
         r.Max("bare ground: places of cover", static_cast<float>(none_.Points().size()), 0.0f);
     }
+    // A room with no door, on bare ground: no way in, and that is known without looking at the
+    // whole floor outside it first. (The yard's soak had officers give 3 ms to one search for a
+    // place off their piece of floor: A* gave up only after every cell of it.)
+    if (flat) {
+        Level room = flat->GetLevel();
+        for (int k = 0; k < 4; ++k) {
+            LevelBox wall;
+            const float a = 1.5707963f * static_cast<float>(k);
+            wall.center   = glm::vec3(10.0f + 4.0f * std::cos(a), 1.5f, 10.0f + 4.0f * std::sin(a));
+            wall.half     = k % 2 ? glm::vec3(4.5f, 1.5f, 0.15f) : glm::vec3(0.15f, 1.5f, 4.5f);
+            room.boxes.push_back(wall);
+        }
+        NavGrid walled;
+        walled.Build(room, 0.0f);
+        std::vector<glm::vec3> path;
+        int                    looked = -1;
+        const glm::vec3        outside{-20.0f, 0.0f, -20.0f}, inside{10.0f, 0.0f, 10.0f};
+        r.True("a room with no door: inside it is floor", walled.Walkable(inside));
+        r.True("... a piece of floor of its own", walled.Region(inside) != 0 && walled.Region(inside) != walled.Region(outside));
+        r.True("... no way in", !walled.FindPath(outside, inside, path, &looked));
+        r.Max("... cells looked at to know it", static_cast<float>(looked), 0.0f);
+        r.True("... and outside it, ways as before", walled.FindPath(outside, {25.0f, 0.0f, 10.0f}, path));
+    }
 }
 
 // ---- e2e -------------------------------------------------------------------------------------
@@ -987,9 +1010,10 @@ void Soak(Simulation&, Report& r) {
             state = state * 1664525u + 1013904223u;
             return static_cast<float>((state >> 8) & 0xffffffu) / 16777216.0f;
         };
-        Watch w;
-        float slowest = 0.0f;
-        int   jumps = 0, answered = 0;
+        Watch                  w;
+        float                  slowest = 0.0f;
+        PoliceSquad::ThinkCost cost;
+        int                    jumps = 0, answered = 0;
         for (int round = 0; round < 9; ++round) {
             glm::vec3 at;
             if (!nav.Nearest({rnd() * 96.0f - 48.0f, 0.0f, rnd() * 96.0f - 48.0f}, at, 6.0f)) continue;
@@ -1001,7 +1025,7 @@ void Soak(Simulation&, Report& r) {
             bool changed = false;
             Run(*sim, 5.0f, {}, nullptr, [&](float) {
                 w.Step(*sim);
-                slowest = std::max(slowest, squad.LastThinkMs());
+                if (squad.LastThinkMs() > slowest) slowest = squad.LastThinkMs(), cost = squad.SlowestThink();
                 for (size_t k = 0; k < squad.Cops().size(); ++k) changed = changed || squad.Cops()[k].cover != covers[k] || squad.Cops()[k].state != states[k];
             });
             answered += changed ? 1 : 0;
@@ -1017,7 +1041,14 @@ void Soak(Simulation&, Report& r) {
         r.Max(label("an officer standing in a wall (ticks)"), static_cast<float>(w.offFloor), 0.0f);
         r.Min(label("the nearest two officers ever were"), w.nearestPair, 0.45f, "m");
         if (w.nearestPair < 0.45f) r.Info(w.pairNote.c_str(), w.nearestPair);
-        r.Max(label("an officer's slowest decision"), slowest, 4.0f, "ms");
+        // (1.5 ms: 0.2 to 0.35 here once a way off one's piece of floor is known to be none at once;
+        // the search that looked at the whole yard first made it 3 ms, and that is not to come back.)
+        r.Max(label("an officer's slowest decision"), slowest, 1.5f, "ms");
+        r.Info(label("... of it finding ways"), cost.pathMs, "ms");
+        r.Info(label("... ways found in it"), static_cast<float>(cost.paths));
+        r.Info(label("... most cells one search looked at"), static_cast<float>(cost.expanded));
+        r.Info(label("... of it choosing cover"), cost.coverMs, "ms");
+        r.Info(label("... of it choosing a line of fire"), cost.vantageMs, "ms");
         int stuck = 0;
         for (const Cop& cop : squad.Cops()) stuck += cop.timesStuck;
         r.Max(label("times an officer got nowhere for over a second"), static_cast<float>(stuck), 12.0f);

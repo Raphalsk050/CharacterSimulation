@@ -16,6 +16,12 @@ namespace {
 constexpr float kArrive = 0.45f;  // m: there
 constexpr float kApart  = 1.25f;  // m between two officers' middles: nearer, they step apart
 float           Flat(const glm::vec3& a, const glm::vec3& b) { return glm::length(Flatten(a - b)); }
+// Adds the ms from here to the end of the scope to `into`.
+struct Clock {
+    float&                                      into;
+    std::chrono::steady_clock::time_point       t0 = std::chrono::steady_clock::now();
+    ~Clock() { into += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+};
 
 }  // namespace
 
@@ -153,6 +159,7 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
 // A place to shoot from when no cover gives a line of fire: open floor round where the player
 // is, with a clear sight of them, near this officer and not where the others stand.
 bool PoliceSquad::ChooseVantage(Cop& cop, const Character& c, glm::vec3& out) {
+    Clock           clock{thinking_.vantageMs};
     const glm::vec3 pos = c.Position(), chest = lastKnown_ + kUp * 1.2f;
     struct Candidate {
         float     cost;
@@ -447,7 +454,7 @@ void PoliceSquad::Enter(Cop& cop, Cop::State state) {
 
 // ---- once a step: what the squad knows -------------------------------------------------------
 void PoliceSquad::Update(float dt) {
-    thinkMs_ = 0.0f;
+    thinkMs_ = 0.0f, slowest_ = {};
     if (cops_.empty()) return;
     const Character& player = sim_.Player();
     sinceSeen_  += dt;
@@ -1146,7 +1153,14 @@ bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal) {
     cop.leg = 0;
     cop.path.clear();
     ++cop.repaths;
-    if (!nav_.FindPath(c.Position(), goal, cop.path)) return false;
+    int  looked = 0;
+    bool found;
+    {
+        Clock clock{thinking_.pathMs};
+        found = nav_.FindPath(c.Position(), goal, cop.path, &looked);
+    }
+    ++thinking_.paths, thinking_.expanded = std::max(thinking_.expanded, looked);
+    if (!found) return false;
     cop.goal         = cop.path.back();
     cop.longWay      = NavGrid::Length(cop.path, c.Position()) > 14.0f;
     cop.progressFrom = c.Position();
@@ -1157,6 +1171,7 @@ bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal) {
 // The best place of cover for where the danger is. `mustSee`: only places with a line of fire.
 // `closer`: nearer the player than it is now (the squad is closing in).
 bool PoliceSquad::ChooseCover(Cop& cop, const Character& c, bool mustSee, bool closer) {
+    Clock           clock{thinking_.coverMs};
     const auto&     points = covers_.Points();
     const glm::vec3 pos    = c.Position(), eye = ThreatEye(), chest = lastKnown_ + kUp * 1.2f;
     const float     mine   = Flat(pos, lastKnown_);
@@ -1236,11 +1251,15 @@ bool PoliceSquad::ChooseCover(Cop& cop, const Character& c, bool mustSee, bool c
 // ---- what to do -------------------------------------------------------------------------------
 void PoliceSquad::Think(Cop& cop, Character& c) {
     const auto t0 = std::chrono::steady_clock::now();
+    thinking_     = {};
     cop.thinkIn   = Rand(0.30f, 0.45f);
     const auto&     points = covers_.Points();
     const glm::vec3 pos    = c.Position();
     const bool      knows  = sinceSeen_ < tuning.lostAfter;
-    auto done = [&] { thinkMs_ = std::max(thinkMs_, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count()); };
+    auto done = [&] {
+        thinking_.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (thinking_.ms > thinkMs_) thinkMs_ = thinking_.ms, slowest_ = thinking_;
+    };
 
     if (!knows) {
         // Nobody has seen them for a while: to where they were last, each from a side of its own.

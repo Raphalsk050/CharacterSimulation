@@ -53,6 +53,11 @@ class NavGrid {
     static float Length(const std::vector<glm::vec3>& path, const glm::vec3& from);
     // The share of the grid that is open (the tests: a level is neither all wall nor all floor).
     float OpenShare() const;
+    // Which piece of floor p is on: two places on the same piece have a way between them, on two
+    // pieces none. 0: p is not on open floor. (A search for a way off its piece would look at every
+    // cell of the piece before giving up: 40000 of them, 3 ms, in the yard.)
+    int Region(const glm::vec3& p) const;
+    int Regions() const { return regions_; }
 
    private:
     int       Index(int x, int z) const { return z * nx_ + x; }
@@ -62,6 +67,8 @@ class NavGrid {
     void      Shut(const glm::vec2& centre, const glm::vec2& half, float yaw, float grow);
 
     std::vector<uint8_t> open_;
+    std::vector<int32_t> region_;  // per cell: its piece of floor, 1.. (0 shut)
+    int                  regions_ = 0;
     glm::vec2            lo_{0.0f};
     float                cell_ = 0.5f, ground_ = 0.0f;
     int                  nx_ = 0, nz_ = 0;
