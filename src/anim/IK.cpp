@@ -94,7 +94,12 @@ TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& g
         if (keep->valid) {
             if (glm::dot(a, keep->from[k]) < 0.0f) a = -a;
             if (glm::dot(b, keep->to[k]) < 0.0f) b = -b;
-        } else if (k == 0 && sk[upper].parent >= 0) {
+        } else if (k == 0 && sk[upper].parent >= 0 && !(keep->shortNear && std::abs(glm::dot(a, b)) >= 0.7071f)) {
+            // (Asked for, only where the two are more than a quarter turn apart; nearer, the short
+            // way: half way round the long way the arm can point anywhere, and taken for "in front"
+            // it swung the arm right round over the head, 0.9 m in a tick, as the reach for a rifle
+            // on the back began close to the pose. Not asked for by every reach: the police's aim
+            // and carry, taken the short way, changed their poses 11% faster at the worst.)
             const glm::quat& above = g[sk[upper].parent].rot;
             const glm::vec3  along = SafeNormalize(sk[mid].bindLocal.pos, kFwd);
             auto             front = [&](const glm::quat& q) { return glm::length(q) > 1e-4f ? (above * (glm::normalize(q) * along)).z : -2.0f; };

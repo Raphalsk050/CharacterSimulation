@@ -25,6 +25,9 @@ struct AnimSlot {
     std::string           take;  // empty = the only/longest take
     ClipImportSettings    settings;
     float                 rate = 1.0f;  // playback rate multiplier
+    // Its elbows and knees teach the body which way they fold (Ragdoll::Calibrate): false for a
+    // clip made on another rig (a pack's), whose joints fold about axes of their own.
+    bool                  hinges = true;
     std::shared_ptr<Clip> clip;         // null when the import failed
     std::string           error;
     ClipImportReport      report;  // what the importer measured (conversion audit included)

@@ -673,13 +673,15 @@ void DrawHolster(Simulation& sim, Report& r) {
         float       move;
         bool        jog  = false;
         float       turn = 0.0f;  // rad/s the camera is swung, one way and back every 0.8 s
+        bool        sprint = false;
     };
     // (Jogging: the arm's swing took the reach over the shoulder past half a turn from where it was
     // going, and the elbow went from in front of the shoulder to behind it in a tick.)
     // (Turning: the mouse swung at some 290 degrees a second as the weapon goes away or comes out;
     // the body turns under the reach, and the arm's limits on how fast it turns are the body's.)
     for (const Mode& mode : {Mode{"standing", false, 0.0f}, Mode{"walking", false, 1.0f}, Mode{"crouched", true, 0.0f}, Mode{"jogging", false, 1.0f, true},
-                             Mode{"walking, camera turning", false, 1.0f, false, 5.0f}, Mode{"jogging, camera turning", false, 1.0f, true, 5.0f}}) {
+                             Mode{"walking, camera turning", false, 1.0f, false, 5.0f}, Mode{"jogging, camera turning", false, 1.0f, true, 5.0f},
+                             Mode{"sprinting", false, 1.0f, true, 0.0f, true}}) {
         for (WeaponKind kind : {WeaponKind::Pistol, WeaponKind::Rifle}) {
             r.prefix = std::string(kind == WeaponKind::Pistol ? "pistol " : "rifle ") + mode.name;
             sim.Reset();
@@ -691,6 +693,7 @@ void DrawHolster(Simulation& sim, Report& r) {
                 PlayerControls c = Move(mode.move);
                 c.walk           = !mode.jog;
                 c.crouch         = mode.crouch;
+                c.sprint         = mode.sprint;  // (as the police draw, running after someone)
                 c.lookYaw        = (std::fmod(t, 0.8f) < 0.4f ? 1.0f : -1.0f) * mode.turn * kDt;
                 return c;
             };
@@ -709,6 +712,13 @@ void DrawHolster(Simulation& sim, Report& r) {
             float     upperSpin = 0.0f, foreSpin = 0.0f, armSpinAt[2] = {};
             glm::quat upperWas, foreWas;
             bool      spinPrev = false;
+            // ... and the other arm, all the while: its hand lets go of the weapon as it goes away and
+            // takes it as it comes out, after the draw if the weapon is still on its way. (It took a
+            // rifle off the back while it was still 0.84 m away, crouched: the forearm turned 30
+            // degrees in a tick, the arm flung round to it on the little of the reach it had.)
+            float     supportSpin[2] = {}, supportSpinAt[2] = {};
+            glm::quat supportWas[2];
+            bool      supportPrev = false;
             float clock = 0.0f;
             // How much the body turned while the weapon went away or came out (the turning modes
             // have to turn it, or they test nothing the others do not).
@@ -719,6 +729,23 @@ void DrawHolster(Simulation& sim, Report& r) {
                     const float d = std::abs(AngleDiff(p.Yaw(), yawWas));
                     if (p.Drawing()) turned += d, turnRate = std::max(turnRate, d / kDt);
                     yawWas = p.Yaw();
+                }
+                {
+                    const auto& sk  = p.Skel();
+                    const auto& hm  = sk.Map();
+                    const auto& g   = p.Globals();
+                    const int   j[2] = {hm.upperArm[kLeft], hm.lowerArm[kLeft]}, child[2] = {hm.lowerArm[kLeft], hm.hand[kLeft]};
+                    for (int b = 0; b < 2; ++b) {
+                        const glm::quat now = glm::conjugate(g[static_cast<size_t>(sk[j[b]].parent)].rot) * g[static_cast<size_t>(j[b])].rot;
+                        if (supportPrev) {
+                            const glm::vec3 along = glm::conjugate(sk[j[b]].bindGlobal.rot) * SafeNormalize(sk[child[b]].bindGlobal.pos - sk[j[b]].bindGlobal.pos, glm::vec3(1.0f, 0.0f, 0.0f));
+                            glm::quat       d     = glm::normalize(glm::conjugate(supportWas[b]) * now);
+                            if (d.w < 0.0f) d = -d;
+                            if (const float a = Degrees(std::abs(2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), along), d.w))); a > supportSpin[b]) supportSpin[b] = a, supportSpinAt[b] = clock;
+                        }
+                        supportWas[b] = now;
+                    }
+                    supportPrev = true;
                 }
                 if (!p.Drawing()) {
                     spinPrev = false;
@@ -872,6 +899,9 @@ void DrawHolster(Simulation& sim, Report& r) {
             if (mode.turn > 0.0f) r.Min("body turned while the weapon went away or came out", Degrees(turned), 90.0f, "deg");
             r.Max("upper arm spun about itself in a tick", upperSpin, 13.0f, "deg");
             r.Max("forearm spun about itself in a tick", foreSpin, 12.0f, "deg");
+            r.Max("other arm: upper arm spun about itself in a tick", supportSpin[0], 13.0f, "deg");
+            r.Max("other arm: forearm spun about itself in a tick", supportSpin[1], 12.0f, "deg");
+            std::printf("##   %-28s other arm spun per tick: upper arm %4.1f (%.2fs), forearm %4.1f (%.2fs)\n", r.prefix.c_str(), supportSpin[0], supportSpinAt[0], supportSpin[1], supportSpinAt[1]);
             // (The upper arm's turn about itself is printed, not held to a limit: counted off the bind
             // pose, a hand put behind the head with the elbow up reads some 136 degrees on its own
             // (Codman's paradox: the turn depends on the way the arm went up), and no recorded clip

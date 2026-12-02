@@ -534,6 +534,16 @@ void Simulation::Fire(const BulletShot& shot) {
             range -= travelled;
             continue;
         }
+        // Nor is what anyone carries: in the hand, in a holster or on its strap it is on the layer
+        // bullets go through (Layer::Held), and on its strap with the body fallen (jointed to the
+        // ragdoll, on the props' layer to lie on the ground) it is the same gun. (A rifle on the
+        // back of a body fallen sitting, hunched over, took the round meant for the body.)
+        if (hit.tag.kind == BodyKind::Prop && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(props_.size()) && props_[static_cast<size_t>(hit.tag.owner)].heldBy >= 0) {
+            float travelled = glm::distance(start, hit.point) + 0.02f;
+            start += shot.dir * travelled;
+            range -= travelled;
+            continue;
+        }
         found = true;
         break;
     }

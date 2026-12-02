@@ -604,6 +604,13 @@ PlayerControls GameLayer::TourControls(float t) {
         {40.0f, "", "Polícia reage ao jogador: arma apontada para um deles (aos 6 s), depois corrida para cima de outro (aos 18 s). Perfil | papel | o que faz | humor"},
         // Putting the weapons away and drawing them on the move (segment 46)
         {35.0f, "back34", "Guardar e sacar: rifle nas costas e pistola no coldre, parado, andando, trotando, agachado e com a camera girando"},
+        // The long gun on its sling (segment 47)
+        {44.0f, "back34", "Fuzil na bandoleira: balanca com o corpo, e cai com ele"},
+        // Firing from the hip, the left button only (segment 48); sharp changes of direction (segment 49)
+        {24.0f, "front34", "Tiro do quadril, so o botao esquerdo (sem mirar): pistola e rifle"},
+        {30.0f, "", "Mudanca brusca de direcao: 180 e 90 graus andando, trotando e correndo"},
+        // The rifle on its sling and the pistol in its holster through everything brusque (segment 50)
+        {62.0f, "back34", "Fuzil nas costas e pistola no coldre: arrancadas, viradas, desvios, pulos e quedas"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -631,7 +638,7 @@ PlayerControls GameLayer::TourControls(float t) {
         arrowUntil_          = -1.0f;
         state_.draw.feet     = false;  // a clean picture: only the aim line stays
         state_.draw.velocity = false;
-        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46) sim_.TeleportPlayerTo("track");
+        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46 || index == 47 || index == 48 || index == 49 || index == 50) sim_.TeleportPlayerTo("track");
         auto seat = [&](const char* car, const char* marker) {
             if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
         };
@@ -1124,6 +1131,153 @@ PlayerControls GameLayer::TourControls(float t) {
                 c.move        = {0.0f, b.y};
                 c.walk        = b.walk;
                 c.lookYaw     = (std::fmod(lt - b.from, 0.8f) < 0.4f ? 1.0f : -1.0f) * b.turn / 60.0f;
+                crouchToggle_ = b.crouch;
+                dev_.camera   = b.camera;
+                caption_      = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
+            break;
+        }
+        case 47: {  // the long gun on its sling: still, walking, jogging, sprinting, turning, crouched; knocked down on it and over
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            c.interact = at(0.6f);
+            if (at(2.0f)) c.equip = 0;
+            struct Beat {
+                float       from, to, y;
+                bool        walk, sprint, crouch;
+                const char* camera;
+                const char* what;
+                float       turn = 0.0f;
+            };
+            static const Beat beats[] = {
+                {3.0f, 6.0f, 0, true, false, false, "back34", "parado"},
+                {6.0f, 10.0f, 1, true, false, false, "back34", "andando"},
+                {10.0f, 14.0f, 1, false, false, false, "back34", "trotando"},
+                {14.0f, 18.0f, 1, false, true, false, "back34", "correndo"},
+                {18.0f, 21.0f, 1, false, false, false, "back34", "trotando, camera girando", 5.0f},
+                {21.0f, 23.0f, 0, true, false, true, "back34", "agachado"},
+                {23.0f, 31.0f, 0, true, false, false, "side", "empurrado de frente: cai de costas em cima do fuzil, levanta"},
+                {31.0f, 33.0f, 1, true, false, false, "back34", "andando de novo"},
+                {33.0f, 41.0f, 0, true, false, false, "side", "empurrado por tras: cai de brucos, levanta"},
+                {41.0f, 44.0f, 1, true, false, false, "back34", "andando de novo"},
+            };
+            if (at(23.5f)) p->ForceRagdoll(-p->Forward() * 70.0f + kUp * 10.0f);
+            if (at(33.5f)) p->ForceRagdoll(p->Forward() * 70.0f + kUp * 10.0f);
+            for (const Beat& b : beats) {
+                if (lt < b.from || lt >= b.to) continue;
+                c.move        = {0.0f, b.y};
+                c.walk        = b.walk;
+                c.sprint      = b.sprint;
+                c.lookYaw     = (std::fmod(lt - b.from, 0.8f) < 0.4f ? 1.0f : -1.0f) * b.turn / 60.0f;
+                crouchToggle_ = b.crouch;
+                dev_.camera   = b.camera;
+                caption_      = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
+            break;
+        }
+        case 48: {  // firing from the hip: the left button alone, never the right
+            if (at(0.3f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f) || at(1.6f);
+            if (at(1.4f)) spawn(PropLibrary::Rifle(), 0.9f);
+            if (at(2.2f)) c.equip = 1;
+            if (at(12.0f)) c.equip = 2;
+            struct Beat {
+                float       from, to, y, pitch;  // pitch: rad/s the camera is tipped (+ up)
+                bool        burst;                // the rifle: held down in bursts; the pistol: a shot a tap
+                const char* what;
+            };
+            static const Beat beats[] = {
+                {3.0f, 5.0f, 0, 0.0f, false, "pistola, parado: tiros do quadril"},
+                {5.0f, 7.0f, 0, -0.30f, false, "pistola: mirando mais para baixo"},
+                {7.0f, 9.0f, 0, 0.55f, false, "pistola: mirando para cima"},
+                {9.0f, 12.0f, 1, -0.25f, false, "pistola, andando: tiros do quadril"},
+                {13.5f, 16.0f, 0, 0.0f, true, "rifle, parado: rajadas do quadril"},
+                {16.0f, 18.0f, 0, -0.30f, true, "rifle: mais para baixo"},
+                {18.0f, 20.0f, 0, 0.55f, true, "rifle: para cima"},
+                {20.0f, 24.0f, 1, -0.25f, true, "rifle, andando: rajadas do quadril"},
+            };
+            for (const Beat& b : beats) {
+                if (lt < b.from || lt >= b.to) continue;
+                const float in = lt - b.from;
+                c.move      = {0.0f, b.y};
+                c.walk      = true;
+                c.aim       = false;
+                c.lookPitch = b.pitch / 60.0f;
+                c.fire      = b.burst ? std::fmod(in, 0.9f) < 0.35f : std::fmod(in, 0.5f) < 0.05f;
+                caption_    = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
+            break;
+        }
+        case 49: {  // sharp changes of direction on the move, seen from the game's own camera
+            struct Beat {
+                float       from, to;
+                glm::vec2   move;  // x: right, y: forward (the camera's)
+                int         gait;  // 0 walk, 1 jog, 2 sprint
+                const char* what;
+            };
+            static const Beat beats[] = {
+                {1.0f, 3.5f, {0, 1}, 0, "andando para frente"},     {3.5f, 6.0f, {0, -1}, 0, "andando: vira 180"},
+                {6.0f, 8.0f, {1, 0}, 0, "andando: vira 90 a direita"}, {8.0f, 10.0f, {0, 1}, 0, "andando: vira 90 a esquerda"},
+                {10.0f, 12.5f, {0, 1}, 1, "trotando"},              {12.5f, 15.0f, {0, -1}, 1, "trotando: vira 180"},
+                {15.0f, 17.0f, {1, 0}, 1, "trotando: vira 90"},     {17.0f, 19.0f, {-1, 0}, 1, "trotando: vira 180"},
+                {19.0f, 21.5f, {0, 1}, 2, "correndo"},              {21.5f, 24.0f, {0, -1}, 2, "correndo: vira 180"},
+                {24.0f, 26.0f, {1, 0}, 2, "correndo: vira 90"},     {26.0f, 28.0f, {0, 1}, 2, "correndo: vira 90"},
+                {28.0f, 30.0f, {0, 0}, 0, "para"},
+            };
+            for (const Beat& b : beats) {
+                if (lt < b.from || lt >= b.to) continue;
+                c.move   = b.move;
+                c.walk   = b.gait == 0;
+                c.sprint = b.gait == 2;
+                caption_ = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
+            break;
+        }
+        case 50: {  // both guns carried on the body through starts, stops, turns, dodges, jumps and falls
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            if (at(1.2f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f) || at(1.5f);
+            if (at(2.2f)) c.equip = 0;
+            struct Beat {
+                float       from, to;
+                glm::vec2   move;  // x: right, y: forward (the camera's)
+                int         gait;  // 0 walk, 1 jog, 2 sprint
+                const char* camera;
+                const char* what;
+                float       flip = 0.0f, dodge = 0.0f, turn = 0.0f;  // s between turns right round; s between dodges; rad/s camera swing
+                bool        crouch = false;
+            };
+            static const Beat beats[] = {
+                {3.0f, 5.0f, {0, 0}, 0, "back34", "parado"},
+                {5.0f, 7.0f, {0, 1}, 2, "back34", "arranca correndo"},
+                {7.0f, 8.0f, {0, 0}, 0, "back34", "para de golpe"},
+                {8.0f, 9.5f, {0, 1}, 2, "back34", "arranca de novo"},
+                {9.5f, 14.0f, {0, 1}, 2, "back34", "correndo, vira 180 sem parar", 1.1f},
+                {14.0f, 18.0f, {0, 1}, 1, "back34", "trotando, desvia esquerda e direita", 0.0f, 0.5f},
+                {18.0f, 21.0f, {0, 1}, 1, "back34", "trotando e pulando"},
+                {21.0f, 24.0f, {0, 1}, 1, "back34", "trotando, camera girando", 0.0f, 0.0f, 5.0f},
+                {24.0f, 26.0f, {0, 1}, 0, "back34", "agachado, andando", 0.0f, 0.0f, 0.0f, true},
+                {26.0f, 34.0f, {0, 0}, 0, "side", "empurrado de frente: cai de costas em cima do fuzil, levanta"},
+                {34.0f, 42.0f, {0, 0}, 0, "side", "empurrado por tras: cai de brucos, levanta"},
+                {42.0f, 50.0f, {0, 0}, 0, "back34", "empurrado pela esquerda: cai de lado, levanta"},
+                {50.0f, 52.0f, {0, 1}, 2, "side", "correndo..."},
+                {52.0f, 59.0f, {0, 0}, 0, "side", "derrubado correndo, levanta"},
+                {59.0f, 62.0f, {0, 1}, 0, "back34", "andando de novo"},
+            };
+            if (at(26.5f)) p->ForceRagdoll(-p->Forward() * 70.0f + kUp * 10.0f);
+            if (at(34.5f)) p->ForceRagdoll(p->Forward() * 70.0f + kUp * 10.0f);
+            if (at(42.5f)) p->ForceRagdoll(glm::cross(kUp, p->Forward()) * -70.0f + kUp * 10.0f);
+            if (at(52.0f)) p->ForceRagdoll(-p->Forward() * 110.0f + kUp * 15.0f);
+            for (const Beat& b : beats) {
+                if (lt < b.from || lt >= b.to) continue;
+                const float in = lt - b.from;
+                glm::vec2   mv = b.move;
+                if (b.flip > 0.0f && std::fmod(in, 2.0f * b.flip) >= b.flip) mv = -mv;
+                if (b.dodge > 0.0f) mv = {std::fmod(in, 2.0f * b.dodge) < b.dodge ? 1.0f : -1.0f, 0.4f};
+                c.move        = mv;
+                c.walk        = b.gait == 0;
+                c.sprint      = b.gait == 2;
+                c.jump        = lt >= 18.0f && lt < 21.0f && (at(18.4f) || at(19.6f) || at(20.8f));
+                c.lookYaw     = (std::fmod(in, 0.8f) < 0.4f ? 1.0f : -1.0f) * b.turn / 60.0f;
                 crouchToggle_ = b.crouch;
                 dev_.camera   = b.camera;
                 caption_      = std::string(kSegments[index].caption) + "   |   " + b.what;

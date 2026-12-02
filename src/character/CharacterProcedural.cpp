@@ -40,6 +40,7 @@ Xform Character::WeaponWorld() const {
 // Where a weapon rides when it is not in the hand.
 Xform Character::HolsterWorld(bool rifle) const {
     const auto& m = sk_->Map();
+    if (rifle && sling_.Ready() && sling_.For() == sk_) return sling_.Hung(World(), globals_);  // on its strap (Sling.h)
     if (rifle) {
         // Across the back, the stock up behind the right shoulder, the muzzle down by the left
         // hip: its grip lies just over and behind the top of the right shoulder, where a hand
@@ -56,6 +57,7 @@ Xform Character::HolsterWorld(bool rifle) const {
         Xform           bind{shoulder + glm::vec3(0.03f, 0.12f, -0.11f) - rot * grip, rot};
         return World() * globals_[m.chest] * (chest.Inverse() * bind);
     }
+    if (holster_.Ready() && holster_.For() == sk_) return holster_.Hung(World(), globals_);  // swinging on the belt
     // On the right thigh, muzzle down.
     const Xform& thigh = (*sk_)[m.thigh[kRight]].bindGlobal;
     glm::vec3    z     = -kUp;
@@ -63,6 +65,47 @@ Xform Character::HolsterWorld(bool rifle) const {
     glm::vec3    x     = glm::cross(y, z);
     Xform        bind{thigh.pos + glm::vec3(-0.115f, -0.10f, 0.0f), glm::normalize(glm::quat_cast(glm::mat3(x, y, z)))};
     return World() * globals_[m.thigh[kRight]] * (thigh.Inverse() * bind);
+}
+
+// The pistol in its holster: on the outside of the right thigh, muzzle down, the grip up by the
+// belt, hanging from the belt loop at the top of the holster and strapped round the thigh lower
+// down. It rides the thigh and swings a little on it: a holster is snug and leather is stiff,
+// quick back to its lie and losing a swing at once.
+// (Carried by the hips, the thigh going out under it in a dodge knocked it past its stop, the
+// stop put it back into the thigh, and it shook 60 degrees a tick.)
+void Character::SetupHolster() {
+    const auto& m = sk_->Map();
+    if (m.thigh[kRight] < 0) return;
+    const Xform&    thigh = (*sk_)[m.thigh[kRight]].bindGlobal;
+    const glm::vec3 z     = -kUp;
+    const glm::vec3 y     = kFwd;
+    const glm::vec3 x     = glm::cross(y, z);
+    PendulumDesc    d;
+    d.bone       = m.thigh[kRight];
+    d.restBind   = {thigh.pos + glm::vec3(-0.115f, -0.10f, 0.0f), glm::normalize(glm::quat_cast(glm::mat3(x, y, z)))};
+    d.pivot      = {0.0f, -0.01f, -0.07f};  // the belt loop, above the back of the slide
+    d.centre     = {0.0f, -0.02f, 0.02f};   // pistol and holster
+    d.away       = kRightDir;
+    // (Feeling 0.6 of the thigh's swing on a 3 Hz hold it sat at its stops at a walk: the strap
+    // round the thigh carries most of it with the leg.)
+    // Along the leg it is held stiffer, by the thigh strap: on 4 Hz both ways the strides of a
+    // sprint (some 3 a second) rocked it to and fro along the leg, 0.17 rad each way, 3.4 degrees a
+    // tick through the middle.
+    d.lieHz      = 4.0f;
+    d.sideHz     = 6.0f;
+    d.gravity    = 0.3f;
+    d.damping    = 14.0f;
+    d.inertia    = 0.35f;
+    d.turnFollow = 0.95f;
+    d.outMin     = -0.02f;
+    d.outMax     = 0.15f;
+    d.sideMax    = 0.18f;
+    d.bounce     = 0.1f;
+    d.giveHz     = 6.0f;
+    d.giveRatio  = 0.5f;
+    d.giveMost   = 0.004f;
+    d.halfWidth  = 0.022f;
+    holster_.Setup(*sk_, d);
 }
 
 void Character::ApplyProcedural(const CharacterInput& in, float dt) {
@@ -1139,32 +1182,49 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         // The hand no faster than a quick hand goes, some 5 m/s: the weight is the arm's turn, and
         // over the shoulder the hand covers most of its way in a narrow part of it (followed as they
         // were, the weights took the hand past the ear at 12 m/s, 0.2 m in a tick). How far the
-        // palm goes per unit of weight is last tick's.
+        // palm goes per unit of weight is last tick's, or what the rifle's path says it is about where
+        // the weight goes next if that is more (measured alone, it was half of the next tick's near
+        // the end of the path: crouched, the hand went 0.145 m in a tick as the rifle came out).
         constexpr float kHandSpeed = 5.0f;
+        // ... and the rifle's elbow no faster than an arm swings round, some 460 degrees a second.
+        constexpr float kSwivel = 8.0f;
         if (WeaponProp(drawHandKind_) < 0) drawTakeUse_ = take = 0.0f;
         if (WeaponProp(drawLeaveKind_) < 0) drawLeaveUse_ = leave = 0.0f;
         float moved = 0.0f;
         {
             const float dTake = take - drawTakeUse_, dLeave = leave - drawLeaveUse_;
             const float dw    = std::abs(dTake) + std::abs(dLeave);
-            const float scale = dw > 1e-5f && drawRate_ * dw > kHandSpeed * dt ? kHandSpeed * dt / (drawRate_ * dw) : 1.0f;
+            const float rate  = std::max(drawRate_, drawRateAhead_);
+            float       scale = dw > 1e-5f && rate * dw > kHandSpeed * dt ? kHandSpeed * dt / (rate * dw) : 1.0f;
+            if (dw > 1e-5f && drawTurnAhead_ * dw * scale > kSwivel * dt) scale = kSwivel * dt / (drawTurnAhead_ * dw);
             drawTakeUse_ += dTake * scale;
             drawLeaveUse_ += dLeave * scale;
             moved = dw * scale;
         }
         take  = drawTakeUse_ > 0.005f ? drawTakeUse_ : 0.0f;
         leave = drawLeaveUse_ > 0.005f ? drawLeaveUse_ : 0.0f;
-        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f), holsterPoleWas_ = false;
+        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f), holsterPoleWas_ = pistolPoleWas_ = false, drawRateAhead_ = drawTurnAhead_ = 0.0f;
         debug_.drawTake = take, debug_.drawLeave = leave, debug_.foreShare = 0.0f, debug_.overShoulder = debug_.headPush = debug_.headWant = debug_.headGap = 0.0f;
+        drawAway_ = 0.0f;
         if (take + leave > 0.005f) {
-            // To the back: over the shoulder, the elbow up, out to the side and a little forward.
-            // (Up, out and forward of the trunk as it leans, not of the upright: crouched, the trunk is bent over.)
+            // To the back: the hand goes round the right flank and in behind the back for the grip (the
+            // gun hangs muzzle down on its strap, Sling.h). Out, down and so on of the trunk as it
+            // leans, not of the upright: crouched, the trunk is bent over. (elbowUp: which way the
+            // elbow goes where the pose's says nothing, its arm straight.)
             const glm::quat lean    = glm::normalize(globals_[m.chest].rot * glm::conjugate((*sk_)[m.chest].bindGlobal.rot));
-            const glm::vec3 elbowUp = lean * glm::normalize(glm::vec3(-0.45f, 0.62f, 0.64f));
+            const glm::vec3 elbowUp = lean * glm::normalize(glm::vec3(-0.6f, -0.75f, -0.25f));
+            // At the grip the elbow is out at the flank and further behind the shoulder than the grip,
+            // the forearm coming in along the back to it, behind it (an upper arm some 30 degrees
+            // behind the trunk). (Behind by 0.20, it went 60 to 84 degrees behind; level with the
+            // shoulder, the forearm came from in front, through the side of the body.)
+            const glm::vec3 backElbow = lean * (glm::vec3(-0.17f, -0.17f, -0.14f) * (sk_->Height() / 1.8f));
             // Where the hand goes for a weapon in its holster, and how it is turned there: put
             // away, the weapon is in its place and its way round as the hand lets go (it turned on
             // by itself afterwards, a rifle right over, through the body); drawn, the hand closes on
             // it as it lies.
+            // The forearm's way in the hand's frame (from the elbow to the wrist).
+            const glm::vec3 foreInHand = glm::conjugate((*sk_)[m.hand[kRight]].bindGlobal.rot) *
+                                         SafeNormalize((*sk_)[m.hand[kRight]].bindGlobal.pos - (*sk_)[m.lowerArm[kRight]].bindGlobal.pos, kAxisX);
             auto holsterHand = [&](WeaponKind kind, glm::vec3& pos, glm::quat& rot) {
                 const PropDef& def  = host_->Props()[WeaponProp(kind)].def;
                 const bool     back = kind == WeaponKind::Rifle;
@@ -1172,9 +1232,24 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
                 pos                 = yawInv * (h.Apply(def.grip) - W.pos);
                 rot                 = glm::normalize(yawInv * h.rot * glm::conjugate(weaponRotInHand_[static_cast<int>(kind)]));
                 if (back) {
+                    // Hanging muzzle down, the gun held as it is held to shoot would put the forearm
+                    // straight up the back from the grip. The hand closes on the grip turned about
+                    // it instead, the forearm coming to it from the elbow out at the flank, along the
+                    // back (the gun turns the rest of the way in the hand as it comes off the back:
+                    // UpdateAttachments).
+                    const glm::vec3 axis  = SafeNormalize(yawInv * (h.rot * glm::vec3(0.0f, -1.0f, -0.3f)), kAxisX);
+                    const glm::vec3 sh    = globals_[m.upperArm[kRight]].pos;
+                    const glm::vec3 elbow = sh + backElbow;
+                    const glm::vec3 now   = -(rot * foreInHand);                     // from the hand to its elbow
+                    const glm::vec3 want  = SafeNormalize(elbow - pos, now);
+                    const glm::vec3 a0 = now - axis * glm::dot(now, axis), b0 = want - axis * glm::dot(want, axis);
+                    if (glm::length(a0) > 1e-4f && glm::length(b0) > 1e-4f) {
+                        const glm::vec3 na = glm::normalize(a0), nb = glm::normalize(b0);
+                        const float     ang = std::atan2(glm::dot(glm::cross(na, nb), axis), glm::dot(na, nb));
+                        rot                 = glm::normalize(glm::angleAxis(ang, axis) * rot);
+                    }
                     // No nearer the shoulder than an arm folds without shutting (however the trunk is
                     // bent: crouched, the shoulder comes forward over the weapon's place).
-                    const glm::vec3 sh  = globals_[m.upperArm[kRight]].pos;
                     const glm::vec3 d   = pos - sh;
                     const float     len = glm::length(d), least = 0.275f;
                     if (len < least) pos = sh + (len > 1e-4f ? d / len : kUp) * least;
@@ -1183,42 +1258,137 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             // The reach let go of first, then the new one from where that leaves the hand: each by
             // its own weight, so the hand goes on smoothly from one to the other. (The two places
             // mixed by the share of each slid the hand from one holster to the other in a few ticks.)
-            // To the back, the elbow goes where the forearm points along the weapon as it lies
-            // (the wrist straight at the end), and up and out on the way there.
-            const int       la   = m.lowerArm[kRight], hd = m.hand[kRight];
-            const glm::vec3 fore = glm::conjugate((*sk_)[hd].bindGlobal.rot) * SafeNormalize((*sk_)[hd].bindGlobal.pos - (*sk_)[la].bindGlobal.pos, kAxisX);
-            const float     l2   = glm::distance((*sk_)[hd].bindGlobal.pos, (*sk_)[la].bindGlobal.pos);
+            const int la = m.lowerArm[kRight], hd = m.hand[kRight];
+            // Which way off the line from the shoulder to the hand the pose's elbow is: taken only
+            // where the arm is bent (hanging straight, its way out is nowhere, and the reach bent the
+            // elbow the wrong way, the arm rolling half round).
+            auto poseElbow = [&]() {
+                glm::vec3       own = elbowUp;
+                const glm::vec3 a = globals_[m.upperArm[kRight]].pos, b = globals_[la].pos, ac = globals_[hd].pos - a;
+                const float     len2 = glm::dot(ac, ac);
+                if (len2 > 1e-8f) {
+                    const glm::vec3 off = b - (a + ac * (glm::dot(b - a, ac) / len2));
+                    const float     d   = glm::length(off);
+                    if (d > 1e-5f) own = SafeNormalize(glm::mix(elbowUp, off / d, SmoothStep01((d - 0.01f) / 0.03f)), elbowUp);
+                }
+                return own;
+            };
             auto go = [&](WeaponKind kind, float w) {
                 glm::vec3 to;
                 glm::quat rot;
                 holsterHand(kind, to, rot);
                 if (kind != WeaponKind::Rifle) {
-                    reach(kRight, to, w, &rot);
+                    // The elbow's way out: the pose's own as the reach starts, then back and a little
+                    // out as the hand comes down to the hip (a hand goes to a pistol on the belt with
+                    // the elbow going back), each across the line from the shoulder to where the hand
+                    // goes, and turned on from last tick's no faster than an arm swings round. (Left to
+                    // the pose's, sprinting, its elbow lay near that line, the pose's arm pumping out in
+                    // front, and what of it lay across the line turned fast: the upper arm turned about
+                    // itself 17 degrees in a tick as the pistol came into the hand; with the pose's way
+                    // held to an arm's swing, 13.)
+                    const glm::vec3 sh     = globals_[m.upperArm[kRight]].pos;
+                    const glm::vec3 line   = SafeNormalize(to - sh, -kUp);
+                    auto            across = [&](const glm::vec3& e, const glm::vec3& alt) { return SafeNormalize(e - line * glm::dot(e, line), alt); };
+                    const glm::vec3 back   = across(lean * glm::normalize(glm::vec3(-0.35f, 0.0f, -0.94f)), elbowUp);
+                    glm::vec3       pole   = across(glm::mix(poseElbow(), back, SmoothStep01(w / 0.5f)), back);
+                    if (pistolPoleWas_) {
+                        const float     ang  = std::acos(std::clamp(glm::dot(pistolPole_, pole), -1.0f, 1.0f)), most = kSwivel * dt;
+                        const glm::vec3 axis = glm::cross(pistolPole_, pole);
+                        if (ang > most && glm::length(axis) > 1e-6f) pole = glm::angleAxis(most, glm::normalize(axis)) * pistolPole_;
+                    }
+                    pistolPole_ = pole, pistolPoleWas_ = true;
+                    debug_.drawPole = glm::conjugate(lean) * pole;
+                    reach(kRight, to, w, &rot, &pole);
                     return;
                 }
-                const glm::vec3 wrist    = to - rot * gripInHand_[kRight].pos;
-                const glm::vec3 straight = wrist - (rot * fore) * l2;
-                const glm::vec3 sh       = globals_[m.upperArm[kRight]].pos;
-                glm::vec3       pole     = SafeNormalize(glm::mix(elbowUp, SafeNormalize(straight - sh, elbowUp), SmoothStep01(w)), elbowUp);
+                const glm::vec3 sh = globals_[m.upperArm[kRight]].pos;
+                // The hand's way: from where the pose has it down to the waist at the right hip, and
+                // behind it and up the back to the grip, as a hand goes to a back pocket and up from
+                // there (and the same way back, the gun in the hand). The weight is how far along it
+                // the hand is; the arm is the pose's only at the very start. (Left to the weight's
+                // blend of the pose's arm and the reach's, the hand went up over the shoulder, 0.44 m
+                // above it with the gun as it came off the back, the gun going 0.19 m a tick. Out
+                // round the flank at the height of the chest, the elbow had to go back past the hand,
+                // the upper arm 60 to 73 degrees behind the trunk. With the hand 6 cm behind the
+                // shoulder at the hip, the upper arm was still 55 behind there as the gun came out.)
+                // Halfway along the weight, the hand is at `via`.
+                const glm::vec3 from = (globals_[hd] * gripInHand_[kRight]).pos;
+                const glm::vec3 via  = sh + lean * (glm::vec3(-0.13f, -0.38f, -0.02f) * (sk_->Height() / 1.8f));
+                const glm::vec3 ctrl = 2.0f * via - 0.5f * (from + to);
+                const float     s = w, r = 1.0f - w;
+                const glm::vec3 at   = r * r * from + 2.0f * s * r * ctrl + s * s * to;
+                // How far the palm goes per unit of weight about here, for the hand's governor: along
+                // the path as the arm takes it, and from the pose's hand to the path as the arm's
+                // weight comes in over the first fifth (the palm about where the two mix). Looked at
+                // a tick's weight either side too, as the weight goes on.
+                auto rateAt = [&](float x) {
+                    x                  = Saturate(x);
+                    const float     q  = 1.0f - x, u = std::min(x / 0.2f, 1.0f);
+                    const glm::vec3 p  = q * q * from + 2.0f * x * q * ctrl + x * x * to;
+                    const glm::vec3 dp = 2.0f * q * (ctrl - from) + 2.0f * x * (to - ctrl);
+                    return glm::length(SmoothStep01(u) * dp + (6.0f * u * (1.0f - u) / 0.2f) * (p - from));
+                };
+                drawRateAhead_ = std::max({drawRateAhead_, rateAt(w), rateAt(w - 0.04f), rateAt(w + 0.04f)});
+                debug_.drawFrom = glm::conjugate(lean) * (from - sh), debug_.drawAt = glm::conjugate(lean) * (at - sh), debug_.drawArm = SmoothStep01(w / 0.2f);
+                const glm::vec3 own = poseElbow();
+                // Which way off the line from the shoulder to the hand the elbow goes, along the way:
+                // the pose's own while the arm is still near the pose (to a fifth of the way, where the
+                // arm's weight comes in: the reach and the pose then bend the arm the same way); back
+                // and out, as the hand comes to the hip; out, as it goes behind and up the back; and
+                // out at the flank behind the back at the grip (backElbow). Each lies well across the
+                // line of its part of the way, and each is less than a quarter turn from the next.
+                // (Ways that ran near the line: what of them lay across it was short and turned about
+                // fast, or pointed forward; the elbow came round in front, the forearm through the side
+                // of the body, the upper arm turning about itself up to 50 degrees a tick. Mixed with
+                // the pose's from the start, the arm's weight blended two arms bent different ways,
+                // and it went right round over the head.)
+                // (More back than out, the upper arm went 53 degrees behind the trunk at the hip; as
+                // much back as 0.6 to 0.8 out, still 55 as the gun came out, crouched or jogging.)
+                const glm::vec3 backOut = lean * glm::normalize(glm::vec3(-0.9f, 0.0f, -0.44f));
+                const glm::vec3 out     = lean * glm::normalize(glm::vec3(-0.98f, 0.0f, -0.2f));
+                auto            poleAt  = [&](float x) {
+                    x                    = Saturate(x);
+                    const float     q    = 1.0f - x;
+                    const glm::vec3 line = SafeNormalize(q * q * from + 2.0f * x * q * ctrl + x * x * to - sh, -kUp);
+                    auto            across = [&](const glm::vec3& e) { return SafeNormalize(e - line * glm::dot(e, line), own); };
+                    glm::vec3       way;
+                    if (x < 0.5f) way = glm::mix(own, across(backOut), SmoothStep01((x - 0.2f) / 0.3f));
+                    else if (x < 0.75f) way = glm::mix(backOut, out, SmoothStep01((x - 0.5f) / 0.25f));
+                    else way = glm::mix(out, SafeNormalize(backElbow, out), SmoothStep01((x - 0.75f) / 0.25f));
+                    return across(way);
+                };
+                glm::vec3 pole = poleAt(s);
+                // How fast that way turns per unit of weight about here, for the governor: the weight
+                // goes on no faster than the elbow swings round. (Drawn from the arm hanging, its elbow
+                // back, the way turned 80 degrees in 4 ticks; the elbow, held to its swing below,
+                // stayed back, the upper arm 52 degrees behind the trunk.)
+                {
+                    auto turn = [](const glm::vec3& a, const glm::vec3& b) { return std::acos(std::clamp(glm::dot(a, b), -1.0f, 1.0f)); };
+                    drawTurnAhead_ = std::max({drawTurnAhead_, turn(poleAt(w - 0.04f), pole) / 0.04f, turn(pole, poleAt(w + 0.04f)) / 0.04f});
+                }
                 // The elbow's way out turned on from last tick's no faster than an arm swings round,
                 // some 460 degrees a second. (Mixed by the weight's ease, it swung 13 degrees in the
                 // tick the weight jumped near the end of the reach, the upper arm rolling with it.)
-                constexpr float kSwivel = 8.0f;
                 if (holsterPoleWas_) {
                     const float ang = std::acos(std::clamp(glm::dot(holsterPole_, pole), -1.0f, 1.0f)), most = kSwivel * dt;
                     const glm::vec3 axis = glm::cross(holsterPole_, pole);
                     if (ang > most && glm::length(axis) > 1e-6f) pole = glm::angleAxis(most, glm::normalize(axis)) * holsterPole_;
                 }
                 holsterPole_ = pole, holsterPoleWas_ = true;
-                reach(kRight, to, w, &rot, &pole, true);
+                debug_.drawPole = glm::conjugate(lean) * pole;
+                rideKeep_[kRight][0].shortNear = rideKeep_[kRight][1].shortNear = true;
+                reach(kRight, at, SmoothStep01(w / 0.2f), &rot, &pole, true, w);
+                rideKeep_[kRight][0].shortNear = rideKeep_[kRight][1].shortNear = false;
             };
             const glm::vec3 palmBefore = (globals_[hd] * gripInHand_[kRight]).pos;
+            drawRateAhead_ = drawTurnAhead_ = 0.0f;
             if (leave > 0.0f) go(drawLeaveKind_, leave);
             if (take > 0.0f) go(drawHandKind_, take);
             const glm::vec3 offset = (globals_[hd] * gripInHand_[kRight]).pos - palmBefore;
             // (Measured on the reaches' own share: the pose's swing under them is no part of it.)
             if (moved > 0.004f) drawRate_ = std::clamp(glm::distance(offset, drawOffsetPrev_) / moved, 0.2f, 6.0f);
             drawOffsetPrev_ = offset;
+            drawAway_       = glm::length(offset);
             // The rifle in the hand kept off the head on its way over the shoulder. The hand brings
             // it level across the head, muzzle to the left, from in front of the face to behind it
             // (and back, drawn): followed as it was, the weapon went through the head for some 3
@@ -1228,7 +1398,11 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             // weapon goes from in front of the face to behind it (pushed out sideways, it did).
             // Only on the way over the shoulder: a rifle brought up to the eye lies along the cheek
             // (pushed off it as the reach faded out after a draw, the aim over a wall missed the board).
-            const float overShoulder = SmoothStep01((take + leave) / 0.2f) * (1.0f - std::max(aimAlpha_, hipAlpha_));
+            // Nor at the back, where the weapon lies as its strap hangs it, the butt up by the head:
+            // pushed off the head there, the hand was taken up to 0.3 m off the grip, the arm folded
+            // shut and the upper arm turned 99 degrees in a tick.
+            const float toBack       = (drawHandKind_ == WeaponKind::Rifle ? take : 0.0f) + (drawLeaveKind_ == WeaponKind::Rifle ? leave : 0.0f);
+            const float overShoulder = SmoothStep01((take + leave) / 0.2f) * (1.0f - SmoothStep01((toBack - 0.55f) / 0.3f)) * (1.0f - std::max(aimAlpha_, hipAlpha_));
             if (equipped_ == WeaponKind::Rifle && WeaponProp(equipped_) >= 0 && overShoulder > 0.0f) {
                 const Prop&     prop = host_->Props()[WeaponProp(equipped_)];
                 const PropDef&  def  = prop.def;
@@ -1433,7 +1607,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     }
 
     // --- Support hand on the weapon --------------------------------------------------------------
-    supportW_      = 0.0f;
+    supportW_ = debug_.supportW = debug_.supportGap = 0.0f;
     int weaponProp = WeaponProp(equipped_);
     if (weaponProp >= 0 && item_[kLeft] < 0 && weaponAlpha_ > 0.01f && reachWeight_ < 0.5f) {
         int   k = static_cast<int>(equipped_);
@@ -1443,6 +1617,11 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         // once it has nearly arrived, and lets go of it at once when it is put away.)
         const float joins = drawKind_ == WeaponKind::Rifle ? 0.84f : 0.6f, leaves = drawKind_ == WeaponKind::Rifle ? 0.16f : 0.3f;
         if (drawT_ >= 0.0f) w *= drawOut_ ? SmoothStep01(Saturate((drawT_ - joins) / (1.0f - joins))) : 1.0f - Saturate(drawT_ / leaves);
+        // ... and not before the weapon has come to it: by how far the weapon hand still has to bring
+        // it to where the hold has it, after the draw too if it is still on its way. (By the draw's
+        // time alone, it took a rifle off the back 0.53 m away, 0.84 m crouched: the little of the
+        // reach it had flung the arm round to it, the forearm turning 30 degrees in a tick.)
+        if (!(drawT_ >= 0.0f && !drawOut_)) w *= SmoothStep01((0.3f - drawAway_) / 0.22f);
         Xform     hand = globals_[m.hand[kRight]];
         glm::quat rot  = hand.rot * GunInHand();
         Xform     weapon{(hand * gripInHand_[kRight]).pos, rot};
@@ -1466,7 +1645,8 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         const glm::vec3 target = weapon.Apply(supportNow_);
         // Turned on the weapon as in the hold, not rolled with the forearm.
         const glm::quat onIt = glm::normalize(weapon.rot * supportRotNow_);
-        supportW_ = w;
+        debug_.supportGap = glm::distance(target, (globals_[m.hand[kLeft]] * gripInHand_[kLeft]).pos);
+        supportW_ = debug_.supportW = w;
         reach(kLeft, target, w, &onIt);
         // A long gun's support hand is out at the end of the arm: the shoulder goes out after it.
         const int lua = m.upperArm[kLeft], lcl = m.clavicle[kLeft];
@@ -1911,8 +2091,10 @@ void Character::UpdateAttachments(float dt) {
         Prop& p = props[prop];
         if (p.attachT <= 1e-6f) p.attachRel = target.Inverse() * p.attachFrom;
         p.attachT += dt;
-        float k = SmoothStep01(p.attachT / seconds);
-        phys.MoveKinematic(p.body, k >= 1.0f ? target : target * XformLerp(p.attachRel, Xform{}, k));
+        float       k    = SmoothStep01(p.attachT / seconds);
+        const Xform pose = k >= 1.0f ? target : target * XformLerp(p.attachRel, Xform{}, k);
+        phys.MoveKinematic(p.body, pose);
+        return pose;
     };
 
     // The bag on the back: between the shoulder blades, hanging a little below them.
@@ -1923,12 +2105,34 @@ void Character::UpdateAttachments(float dt) {
         if (prop >= 0) place(prop, HolsterWorld(rifle), rifle ? 0.36f : 0.16f);  // (to the back it turns right over: given longer)
     };
     if (pistolProp_ >= 0) {
+        // In its holster it swings on the belt (held still at its lie while a hand goes for it).
+        if (holster_.For() != sk_) SetupHolster();
+        holster_.Step(dt, W, globals_, equipped_ != WeaponKind::Pistol, Drawing() && drawKind_ == WeaponKind::Pistol);
         if (equipped_ == WeaponKind::Pistol) place(pistolProp_, WeaponWorld());
         else holster(pistolProp_, false);
     }
     if (rifleProp_ >= 0) {
-        if (equipped_ == WeaponKind::Rifle) place(rifleProp_, WeaponWorld(), kRifleIntoHand);
-        else holster(rifleProp_, true);
+        // On its strap: it swings on the back (held still at its lie while a hand goes for it or
+        // has just let it go); the strap is held at the gun wherever it is, on the body while the
+        // gun is on the back and settled there.
+        if (sling_.For() != sk_) sling_.Setup(*sk_);
+        const bool onBack = equipped_ != WeaponKind::Rifle;
+        if (slingJoint_ >= 0) {
+            // Down: the gun is a body on its joint (SlingPhysics), the strap held at it as it lies,
+            // the ground under them both.
+            sling_.Swing(dt, W, globals_, false, false);
+            float           floorY = -1e9f;
+            const glm::vec3 chest  = BoneWorld(m.chest).pos;
+            RayHit          hit;
+            if (phys.Raycast(chest + kUp * 0.5f, chest - kUp * 2.5f, hit, Layer::Static | Layer::Vehicle)) floorY = hit.point.y;
+            sling_.Strap(dt, W, globals_, phys.GetPose(props[rifleProp_].body), true, false, floorY);
+        } else {
+            sling_.Swing(dt, W, globals_, onBack, Drawing() && drawKind_ == WeaponKind::Rifle);
+            const Xform gun = equipped_ == WeaponKind::Rifle ? place(rifleProp_, WeaponWorld(), kRifleIntoHand) : place(rifleProp_, HolsterWorld(true), 0.36f);
+            sling_.Strap(dt, W, globals_, gun, onBack && props[rifleProp_].attachT >= 0.36f, Drawing() && drawKind_ == WeaponKind::Rifle);
+        }
+    } else {
+        sling_.Hide();
     }
     for (int s = 0; s < 2; ++s) {
         if (item_[s] < 0) continue;

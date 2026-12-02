@@ -52,8 +52,10 @@ bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const Ani
         // The elbows and knees of the body fold about the axes the clips fold them about.
         std::vector<std::vector<Xform>> samples;
         Pose                            p;
+        // (Not a pack's clips made on another rig: ALS's two pistol sweeps moved the axes enough
+        // that a shove from behind took 8 steps to catch, not 2.)
         for (const auto& slot : anims->Slots()) {
-            if (!slot.clip) continue;
+            if (!slot.clip || !slot.hinges) continue;
             for (int f = 0; f <= 20; ++f) {
                 slot.clip->Sample(slot.clip->duration * static_cast<float>(f) / 20.0f, p, *sk);
                 samples.emplace_back();
@@ -221,6 +223,8 @@ void Character::TakeWeapon(int prop, bool equip) {
     if (kind == WeaponKind::Pistol) pistolProp_ = prop;
     else rifleProp_ = prop;
     p.heldBy     = id_;
+    if (kind == WeaponKind::Rifle && sling_.For() != sk_) sling_.Setup(*sk_);
+    if (kind == WeaponKind::Pistol && holster_.For() != sk_) SetupHolster();
     p.attachFrom = HolsterWorld(kind == WeaponKind::Rifle);
     p.attachT    = 1.0f;
     phys.SetKinematic(p.body, true);
@@ -252,6 +256,10 @@ void Character::SetState(BodyState s) {
     if (state_ == s) return;
     state_     = s;
     stateTime_ = 0.0f;
+    // Down, the slung gun falls with the body as a body of its own (on its swivel, on the ground);
+    // up again, back on its strap. (Dead, it is let go of below.)
+    if (host_ && s == BodyState::Ragdoll) SlingPhysics(true);
+    else if (host_ && s != BodyState::Dead) SlingPhysics(false);
     // The dead hold nothing: what was in a hand, across the back or at the hip is let go of,
     // however they came to die. (It was let go of only by someone killed on their feet: knocked
     // down first and finished on the ground, or killed by the fall, they lay there with the
@@ -448,6 +456,7 @@ void Character::ReleaseProp(int prop, const glm::vec3& velocity, const glm::vec3
     Prop& p    = host_->Props()[prop];
     auto& phys = host_->Physics();
     if (p.heldBy != id_) return;
+    if (prop == rifleProp_ && slingJoint_ >= 0) phys.RemoveConstraint(slingJoint_), slingJoint_ = -1;
     if (reloadRun_.prop == prop) EndReload();
     p.heldBy         = -1;
     p.noCollideTimer = 0.4f;   // the thrower's own capsule is ignored while the object clears the body
@@ -522,6 +531,7 @@ void Character::StartDraw() {
     }
     drawSwapped_ = false;
     drawT_       = 0.0f;
+    drawHold_    = 0.0f;
     if (equipped_ != WeaponKind::None) {
         drawOut_      = false;  // put away what is in the hand first
         drawKind_     = equipped_;
@@ -530,8 +540,8 @@ void Character::StartDraw() {
         drawOut_      = true;
         drawKind_     = equipGoal_;
         // (A trained hand: the pistol out of its holster and up in a little over half a second, the
-        // rifle off the back in eight tenths: the hand goes over the shoulder for it, a metre and a
-        // half of arc, at no more than some 6 m/s.)
+        // rifle off the back in eight tenths: the hand goes round the flank for it, near a metre of
+        // way there and back, at no more than some 5 m/s.)
         drawDuration_ = equipGoal_ == WeaponKind::Rifle ? 0.80f : 0.58f;
     }
 }
@@ -1052,6 +1062,48 @@ void Character::ForceRagdoll(const glm::vec3& impulse) {
     hit.impulse = glm::length(impulse);
     hit.bullet  = false;
     EnterRagdoll(&hit);
+}
+
+// The slung gun while the body is down: a rigid body of its own, joined at its rear swivel to the
+// chest by a ball joint whose cone (35 degrees each way about its lie, a little twist) is what the
+// strap allows. It lands on the ground and on the body (not on the chest it hangs from, which it
+// rests against), so a body falling on its back rolls off it, never through it. Up again, it is
+// eased from where it lies back onto the strap.
+void Character::SlingPhysics(bool on) {
+    auto& phys  = host_->Physics();
+    if (!on) {
+        if (slingJoint_ < 0) return;
+        phys.RemoveConstraint(slingJoint_);
+        slingJoint_ = -1;
+        if (rifleProp_ < 0) return;
+        Prop&       p    = host_->Props()[rifleProp_];
+        const Xform pose = phys.GetPose(p.body);
+        phys.SetKinematic(p.body, true);
+        phys.SetLayer(p.body, Layer::Held, 0);
+        p.attachFrom = pose;
+        p.attachT    = 0.0f;
+        return;
+    }
+    if (slingJoint_ >= 0 || rifleProp_ < 0 || equipped_ == WeaponKind::Rifle || !sling_.Ready() || sling_.For() != sk_) return;
+    const int torso = ragdoll_.Parts().size() > Ragdoll::Torso ? ragdoll_.Parts()[Ragdoll::Torso].body : -1;
+    if (torso < 0) return;
+    Prop&       p   = host_->Props()[rifleProp_];
+    const Xform gun = phys.GetPose(p.body);
+    // The joint's frames: on the gun at the rear swivel, X along the gun's hang (swivel to its
+    // centre of mass); on the chest the same frame where the gun lies at rest.
+    const glm::vec3 hang = SafeNormalize(Sling::CentreOfMass() - Sling::RearSwivel(), -kFwd);
+    const Xform     onGun{Sling::RearSwivel(), FromTo(glm::vec3(1.0f, 0.0f, 0.0f), hang)};
+    const Xform     rest = sling_.Trunk(World(), globals_) * sling_.RestBind();
+    const Xform     onChest = phys.GetPose(torso).Inverse() * (rest * onGun);
+    phys.SetKinematic(p.body, false, p.def.mass);
+    phys.SetLayer(p.body, Layer::Prop, Layer::Static | Layer::Ragdoll | Layer::Vehicle);
+    phys.IgnorePair(p.body, torso, true);
+    phys.SetPose(p.body, gun);
+    phys.SetVelocity(p.body, ragdoll_.ComVelocity(), glm::vec3(0.0f));
+    JointDesc d;
+    d.swingY = d.swingZ = Radians(35.0f);
+    d.twistLo = Radians(-15.0f), d.twistHi = Radians(15.0f);
+    slingJoint_ = phys.AddJoint(torso, p.body, onChest, onGun, d);
 }
 
 void Character::EnterRagdoll(const HitInfo* hit, float severity) {

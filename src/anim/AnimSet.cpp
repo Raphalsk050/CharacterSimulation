@@ -73,6 +73,7 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
         s.take                = c["take"].Str();
         s.rate                = c["rate"].Float(1.0f);
         s.settings.loop       = c["loop"].Bool(true);
+        s.hinges              = c["hinges"].Bool(true);
         s.settings.rootMotion = ParseRoot(c["root"].Str("auto"));
         s.settings.rootYaw    = c["rootYaw"].Bool(true);
         s.settings.trimStart  = c["trimStart"].Float(0.0f);
@@ -112,6 +113,7 @@ bool AnimSet::Save(const std::string& jsonPath) const {
         c.Set("file", Json(s.file));
         if (!s.take.empty()) c.Set("take", Json(s.take));
         if (!s.settings.loop) c.Set("loop", Json(false));
+        if (!s.hinges) c.Set("hinges", Json(false));
         if (s.settings.rootMotion != RootMotionMode::Auto) c.Set("root", Json(std::string(RootName(s.settings.rootMotion))));
         if (!s.settings.rootYaw) c.Set("rootYaw", Json(false));
         if (s.settings.trimStart > 0.0f) c.Set("trimStart", Json(static_cast<double>(s.settings.trimStart)));

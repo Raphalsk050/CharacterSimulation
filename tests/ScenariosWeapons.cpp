@@ -495,6 +495,55 @@ void HipFire(Simulation& sim, Report& r) {
         }
         r.prefix.clear();
     }
+    // The pistol from the hip aimed up and down, standing and crouched: the one-handed hold is
+    // played at the frame of its sweep for the aim's pitch (ALS's, 68 up to 68 down), and the
+    // muzzle is on the line and the arm out at each. (Played by time, the arm went up and down
+    // on its own once a second.)
+    for (int crouch = 0; crouch < 2; ++crouch) {
+        for (float deg : {-30.0f, 25.0f}) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "pistol from the hip %s, aimed %.0f %s", crouch ? "crouched" : "standing", std::abs(deg), deg < 0.0f ? "down" : "up");
+            r.prefix = name;
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            Character& p         = sim.Player();
+            p.tuning.endlessAmmo = true;
+            sim.GiveWeapon(p, WeaponModel::Pistol, true);
+            Run(sim, 1.2f, [&](float) {
+                PlayerControls c;
+                c.crouch = crouch != 0;
+                return c;
+            });
+            const auto& m      = p.Skel().Map();
+            const auto  bindAt = [&](int b) { return p.Skel()[b].bindGlobal.pos; };
+            const float armLen = glm::length(bindAt(m.lowerArm[kRight]) - bindAt(m.upperArm[kRight])) + glm::length(bindAt(m.hand[kRight]) - bindAt(m.lowerArm[kRight]));
+            const float yaw0   = sim.Camera().Yaw();
+            float       worstErr = 0.0f, out = 0.0f, minHip = 1.0f, sweepT = -1.0f;
+            int         n = 0;
+            Run(sim, 1.4f, [&](float t) {
+                sim.Camera().SetAngles(yaw0, Radians(deg));
+                PlayerControls c;
+                c.crouch = crouch != 0;
+                c.fire   = t > 0.2f && std::fmod(t, 0.25f) < 0.05f;
+                return c;
+            }, nullptr, [&](float t) {
+                if (t < 0.8f) return;
+                worstErr = std::max(worstErr, p.Metrics().aimErrorDeg);
+                minHip   = std::min(minHip, p.Debug().hipAlpha);
+                sweepT   = p.Debug().hipSweepT;
+                out += glm::length(p.BoneWorld(m.hand[kRight]).pos - p.BoneWorld(m.upperArm[kRight]).pos) / armLen;
+                ++n;
+            });
+            out /= static_cast<float>(std::max(n, 1));
+            std::printf("##   %s: off the line %.1f deg, gun hand out %.2f of the arm, hip %.2f, sweep at %.2f s\n", name, worstErr, out, minHip, sweepT);
+            // (The sweep goes from aiming high at its start to low at its end: aimed down, past its middle.)
+            r.True("played at the sweep's frame for the pitch", sweepT >= 0.0f && (deg < 0.0f ? sweepT > 0.6f : sweepT < 0.5f));
+            r.Min("up from the hip while firing", minHip, 0.8f);
+            r.Max("muzzle off the line to the target", worstErr, 3.0f, "deg");
+            r.Min("gun hand out from the shoulder (of the arm's length)", out, 0.8f);
+        }
+    }
+    r.prefix.clear();
 }
 
 std::vector<kit::Scenario> WeaponScenarios() {

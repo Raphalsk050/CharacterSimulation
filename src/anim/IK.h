@@ -31,6 +31,8 @@ struct TwoBoneResult {
 struct TwoBoneKeep {
     glm::quat from[2], to[2];  // upper, middle bone
     bool      valid = false;
+    // Starting within a quarter turn of the pose, the shortest way after all (see SolveTwoBone).
+    bool      shortNear = false;
 };
 TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& globals, int upper, int mid, int end, const glm::vec3& target,
                            const glm::vec3& poleDir, float weight, const glm::quat* endRotation = nullptr, float maxStretch = 0.995f,

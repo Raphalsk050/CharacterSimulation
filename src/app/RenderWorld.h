@@ -118,7 +118,13 @@ class RenderWorld {
     struct CharacterVisual {
         se::Entity                        entity;
         std::shared_ptr<se::SkinnedModel> model;
+        // The long gun's strap: a flat ribbon along the rope, its vertices written every frame.
+        se::Entity                        strap;
+        std::shared_ptr<se::VertexBuffer> strapVb;
+        int                               strapPoints = 0;
+        std::vector<float>                strapVerts;
     };
+    void SyncStrap(CharacterVisual& v, const Character& c);
     std::shared_ptr<se::Texture>         Grid(const glm::vec3& color, float line, float checker);
     std::shared_ptr<se::TextureMaterial> Material(const glm::vec3& color, float metallic, float roughness, float gridLine = 0.0f, float checker = 0.0f,
                                                   const glm::vec3& emissive = glm::vec3(0.0f));

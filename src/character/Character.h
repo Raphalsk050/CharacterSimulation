@@ -23,6 +23,7 @@
 #include "anim/Traversal.h"
 #include "physics/CharacterMover.h"
 #include "character/ActiveBody.h"
+#include "character/Sling.h"
 #include "physics/Ragdoll.h"
 #include "world/Props.h"
 #include "world/Weapons.h"
@@ -247,7 +248,14 @@ struct CharacterDebug {
     mutable float                               coverUnderY = 0.0f;
     float                                       strafeAlpha = 0.0f;
     float                                       drawTake = 0.0f, drawLeave = 0.0f;  // the hand's reach to the holster, as used
-    float                                       foreShare = 0.0f;                   // degrees the right forearm took of the hand's turn, last reach
+    // The rifle reach's way: where the pose had the palm and where on the way it was sent, from the
+    // right shoulder in the trunk's frame (m); the arm's weight to it; which way off the line to
+    // the hand the elbow was sent (the trunk's frame).
+    glm::vec3                                   drawFrom{0.0f}, drawAt{0.0f}, drawPole{0.0f};
+    float                                       drawArm = 0.0f;
+    float                                       supportW = 0.0f, supportGap = 0.0f;  // the support hand's weight on the weapon; m from its place on it, as posed
+    float                                       foreShare = 0.0f;                 // degrees the right forearm took of the hand's turn, last reach
+    float                                       hipSweepT = -1.0f;  // s into the one-handed pistol sweep played (-1: none played)
     float                                       overShoulder = 0.0f, headPush = 0.0f, headWant = 0.0f, headGap = 0.0f;  // the rifle kept off the head: share, m pushed (wanted), m from the head
     int                                         switches = 0;  // locomotion clips replaced at once (lane, gear, reversed cycle), running count
     int                                         resteps = 0;   // corrective steps of a planted foot while moving, running count
@@ -339,6 +347,9 @@ class Character {
     bool                      ReadyToFire() const;
     WeaponKind                Equipped() const { return equipped_; }
     bool                      Drawing() const { return drawT_ >= 0.0f; }  // drawing or holstering right now
+    // The long gun's sling: its swing on the back and its strap (Sling.h).
+    const Sling&              GunSling() const { return sling_; }
+    const Pendulum&           PistolHolster() const { return holster_; }
     // The share of a draw spent getting the hand to the weapon (the rest brings it up): less for a
     // rifle off the back, which has further to come round.
     float                     DrawSplit() const { return drawKind_ == WeaponKind::Rifle ? 0.45f : 0.5f; }
@@ -446,6 +457,8 @@ class Character {
         std::vector<float> lift;
     };
     const std::vector<TraverseMove>& TraverseMoves() const { return travMoves_; }
+    // Where a holstered weapon rides (the rifle on the back, the pistol on the thigh), in the world.
+    Xform HolsterPlace(bool rifle) const { return HolsterWorld(rifle); }
 
     CharacterTuning tuning;
 
@@ -493,6 +506,8 @@ class Character {
     void SolveFeet(float dt);
     void SolveHands(const CharacterInput& in, float dt);
     void UpdateAttachments(float dt);
+    void SetupHolster();  // the pistol in its holster on the belt (Pendulum)
+    void SlingPhysics(bool on);  // the slung gun made a body of its own (down) or put back on the strap (up)
     void UpdateMetrics(float dt);
     // Weapon in the eye line and the shoulder (CharacterProcedural.cpp).
     glm::vec3 EyeChar() const;  // the right eye, character space
@@ -540,6 +555,9 @@ class Character {
     void               MarkCut();
     ICharacterHost*    host_ = nullptr;
     const Skeleton*    sk_   = nullptr;
+    Sling              sling_;  // the long gun on its strap (mutable state: swing, strap)
+    Pendulum           holster_;  // the pistol in its holster, swinging on the belt
+    int                slingJoint_ = -1;  // while the body is down: the slung gun is a body of its own on a joint to the chest
     const AnimSet*     anims_ = nullptr;
     int                animVersion_ = -1;
     CharacterMover     mover_;
@@ -585,6 +603,14 @@ class Character {
         float                  yaw[3]{}, pitch[3]{};
         bool                   ok = false;
     } aimGrid_[3], hipGrid_[3];  // (hipGrid_: the same about the hip-fire hold, the "_hip_ao_" slots)
+    // A one-handed pistol hold swept from aiming high to aiming low over its frames ("pistol_hip",
+    // "pistol_hip_crouch"): the weapon's pitch at each frame (rad; empty: no such clip, or one that
+    // is not a sweep), and the frames between which it goes one way only.
+    struct HipSweep {
+        std::vector<float> pitch;
+        int                lo = 0, hi = -1;
+    } hipSweep_[2];
+    float SweepTime(int which, float pitch) const;  // the time in that sweep that points at `pitch`
     glm::vec2 gaitVel_{0.0f};  // what the legs are playing: local (x, z), m/s
     float     swayAlpha_ = 0.0f, carryRun_ = 0.0f;
     float        builtFor_[7] = {};
@@ -746,6 +772,9 @@ class Character {
     WeaponKind  equipGoal_ = WeaponKind::None, drawKind_ = WeaponKind::None;
     float       drawT_ = -1.0f, drawDuration_ = 0.4f;
     bool        drawOut_ = true, drawSwapped_ = false;
+    // How long the draw (or holster) has waited where the hand takes (or lets go of) the weapon for
+    // the hand to get there, s.
+    float       drawHold_ = 0.0f;
     float       drawHandW_ = 0.0f, holsterFrom_ = 0.0f;
     WeaponKind  drawHandKind_ = WeaponKind::None;
     // ... and the reach it took over from (another weapon's holster, or the same one again before
@@ -755,7 +784,10 @@ class Character {
     // The weights the two reaches are given: they follow the two above no faster than a hand
     // moves. drawRate_ is how far the reaches moved the palm per unit of weight last tick (m), and
     // drawOffsetPrev_ where they had it then (character space, from where the pose had it).
-    float       drawTakeUse_ = 0.0f, drawLeaveUse_ = 0.0f, drawRate_ = 0.0f;
+    // drawRateAhead_ is the same worked out from the rifle's path about where the weight is going
+    // next (m per unit of weight; 0: none), and drawTurnAhead_ how fast the way the elbow is sent
+    // turns about there (rad per unit of weight).
+    float       drawTakeUse_ = 0.0f, drawLeaveUse_ = 0.0f, drawRate_ = 0.0f, drawRateAhead_ = 0.0f, drawTurnAhead_ = 0.0f;
     glm::vec3   drawOffsetPrev_{0.0f};
     // The rifle's gap to the head last tick (-1: none), and the push keeping it off the head (in
     // the head's frame).
@@ -773,6 +805,9 @@ class Character {
     bool        rideOpenWas_[2] = {false, false};
     glm::vec3   holsterPole_{0.0f};
     bool        holsterPoleWas_ = false;
+    float       drawAway_ = 0.0f;   // m the reaches to the holsters have the weapon hand off where the pose has it
+    glm::vec3   pistolPole_{0.0f};  // ... and for the pistol's reach to the hip
+    bool        pistolPoleWas_ = false;
     // Obstacle in front of the muzzle: pull the weapon in.
     glm::vec3   lastAimPoint_{0.0f, 1.5f, 50.0f};
     float       prePelvis_ = 0.0f;

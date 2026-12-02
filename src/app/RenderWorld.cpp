@@ -961,6 +961,7 @@ void RenderWorld::RebuildProps(Simulation& sim) {
 void RenderWorld::Rebuild(Simulation& sim) {
     for (auto& c : characters_) {
         if (c.entity.IsValid()) scene_->DestroyEntity(c.entity);
+        if (c.strap.IsValid()) scene_->DestroyEntity(c.strap);
     }
     characters_.clear();
     RebuildProps(sim);
@@ -1647,6 +1648,77 @@ void RenderWorld::UpdateFx(Simulation& sim, float dt) {
     }
 }
 
+// The strap as a flat webbing ribbon 38 mm wide along the rope's points: its face lies on the body
+// where the strap is on it (turned to face out of the nearest capsule), and elsewhere carries on
+// the way it lay at the point before (no twist of its own). Both faces are drawn.
+void RenderWorld::SyncStrap(CharacterVisual& v, const Character& c) {
+    const Sling& sling = c.GunSling();
+    const bool   shown = sling.StrapShown();
+    if (!shown) {
+        if (v.strap.IsValid()) v.strap.GetComponent<se::MeshRenderComponent>().IsVisible = false;
+        return;
+    }
+    const std::vector<glm::vec3>& pts = sling.Rope().Points();
+    const int                     n   = static_cast<int>(pts.size());
+    if (n < 2) return;
+    if (!v.strap.IsValid() || v.strapPoints != n) {
+        if (v.strap.IsValid()) scene_->DestroyEntity(v.strap);
+        v.strapPoints = n;
+        v.strapVerts.assign(static_cast<size_t>(n) * 4 * 8, 0.0f);
+        v.strapVb = std::make_shared<se::VertexBuffer>(static_cast<uint32_t>(v.strapVerts.size() * sizeof(float)));
+        v.strapVb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"}}));
+        std::vector<uint32_t> idx;
+        for (int i = 0; i + 1 < n; ++i) {
+            const uint32_t a = static_cast<uint32_t>(i * 4), b = static_cast<uint32_t>((i + 1) * 4);
+            idx.insert(idx.end(), {a, b, a + 1, a + 1, b, b + 1});              // the face out (+n)
+            idx.insert(idx.end(), {a + 2, a + 3, b + 2, a + 3, b + 3, b + 2});  // the face in (-n)
+        }
+        auto ib = std::make_shared<se::IndexBuffer>(idx.data(), static_cast<uint32_t>(idx.size()));
+        auto va = std::make_shared<se::VertexArray>();
+        va->AddVertexBuffer(v.strapVb);
+        va->SetIndexBuffer(ib);
+        v.strap = Spawn("gun_strap", va, Material({0.13f, 0.12f, 0.09f}, 0.0f, 0.88f));
+    }
+    v.strap.GetComponent<se::MeshRenderComponent>().IsVisible = true;
+    glm::vec3 mid(0.0f);
+    for (const glm::vec3& p : pts) mid += p;
+    mid /= static_cast<float>(n);
+    const std::vector<se::RopeCapsule>& body = sling.Body();
+    constexpr float kHalfWidth = 0.019f, kHalfThick = 0.0015f;
+    glm::vec3       face(0.0f);
+    float           along = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const glm::vec3 t = SafeNormalize(pts[static_cast<size_t>(std::min(i + 1, n - 1))] - pts[static_cast<size_t>(std::max(i - 1, 0))], kUp);
+        // Out of the nearest capsule it lies on (within 3 cm of it), else as it lay before.
+        glm::vec3 out(0.0f);
+        float     nearest = 0.03f;
+        for (const se::RopeCapsule& cap : body) {
+            const glm::vec3 ab = cap.b - cap.a;
+            const float     l2 = glm::dot(ab, ab);
+            const glm::vec3 on = l2 > 1e-12f ? cap.a + ab * std::clamp(glm::dot(pts[static_cast<size_t>(i)] - cap.a, ab) / l2, 0.0f, 1.0f) : cap.a;
+            const glm::vec3 d  = pts[static_cast<size_t>(i)] - on;
+            const float     gap = glm::length(d) - cap.radius;
+            if (gap < nearest && glm::length(d) > 1e-5f) nearest = gap, out = glm::normalize(d);
+        }
+        if (glm::length(out) < 0.5f) out = glm::length(face) > 0.5f ? face : SafeNormalize(glm::cross(t, kUp), kFwd);
+        out  = SafeNormalize(out - t * glm::dot(out, t), SafeNormalize(glm::cross(t, kUp), kFwd));
+        face = out;
+        const glm::vec3 w = glm::cross(t, out) * kHalfWidth;
+        if (i > 0) along += glm::distance(pts[static_cast<size_t>(i)], pts[static_cast<size_t>(i - 1)]);
+        const glm::vec3 p = pts[static_cast<size_t>(i)] - mid;
+        auto put = [&](int k, const glm::vec3& at, const glm::vec3& nrm, float u) {
+            float* f = &v.strapVerts[(static_cast<size_t>(i) * 4 + static_cast<size_t>(k)) * 8];
+            f[0] = at.x, f[1] = at.y, f[2] = at.z, f[3] = nrm.x, f[4] = nrm.y, f[5] = nrm.z, f[6] = along * 8.0f, f[7] = u;
+        };
+        put(0, p + w + out * kHalfThick, out, 0.0f);
+        put(1, p - w + out * kHalfThick, out, 1.0f);
+        put(2, p + w - out * kHalfThick, -out, 0.0f);
+        put(3, p - w - out * kHalfThick, -out, 1.0f);
+    }
+    v.strapVb->SetData(v.strapVerts.data(), static_cast<uint32_t>(v.strapVerts.size() * sizeof(float)));
+    SetWorld(v.strap, glm::translate(glm::mat4(1.0f), mid));
+}
+
 void RenderWorld::Sync(Simulation& sim) {
     PollBake(sim);
     fxData_.clear();
@@ -1773,6 +1845,7 @@ void RenderWorld::Sync(Simulation& sim) {
     for (size_t i = 0; i < characters_.size(); ++i) {
         Character& c = *sim.Characters()[i];
         SetWorld(characters_[i].entity, c.World().ToMat4());
+        SyncStrap(characters_[i], c);
         auto& anim = characters_[i].entity.GetComponent<se::AnimatorComponent>();
         if (!anim.animator) continue;
         ToEnginePose(sim.Skel(), c.FinalPose(), enginePose);

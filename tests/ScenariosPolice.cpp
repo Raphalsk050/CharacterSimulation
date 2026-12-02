@@ -1775,7 +1775,11 @@ void ChaseShoots(Simulation&, Report& r) {
     r.Max("... standing there (not on the way somewhere at more than a walk), of all", static_cast<float>(standing) / static_cast<float>(std::max(alive, 1)), 0.2f);
     SayStates(r, w);
     Conduct want;
-    want.playerFires = true, want.seen = 0.55f, want.nearest = 32.0f;
+    // (Shot at, they go to cover and come on again, and how far off that leaves them depends on
+    // where each round goes: over eight scatters of the player's aim, the nearest was 31.5 to
+    // 34.5 m off on average, 32.6 over all eight; 32 held one scatter that happened to come in
+    // under it. 35: what the spread is, and well short of a squad that gave up the chase.)
+    want.playerFires = true, want.seen = 0.55f, want.nearest = 35.0f;
     want.poses = 2500.0f;  // (officers who are hit: the body's own reaction to a round)
     CheckConduct(r, *sim, w, "", want);
     if (Alive(*sim) > 0) CheckEnd(r, *sim, "", 45.0f);

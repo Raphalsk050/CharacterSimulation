@@ -548,7 +548,17 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     // --- Draw / holster ----------------------------------------------------------------------
     if (drawT_ >= 0.0f) {
         drawT_ += dt / drawDuration_;
+        // The hand goes no faster than a hand goes (SolveHands): still on its way to the weapon as
+        // the draw gets to where it takes it (or the holster to where it lets go), the draw waits
+        // for it, a quarter of a second at the most. (Taken on time, the rifle on the back was 0.27 m
+        // off the hand, and flew to it at 0.19 m a tick.)
+        const float handsOn = drawOut_ && !drawSwapped_ ? DrawSplit() : !drawOut_ ? 1.0f : 2.0f;
+        if (drawT_ >= handsOn && drawHandKind_ == drawKind_ && drawTakeUse_ < 0.97f && drawHold_ < 0.25f) {
+            drawT_ = handsOn - 1e-4f;
+            drawHold_ += dt;
+        }
         if (drawOut_ && !drawSwapped_ && drawT_ >= DrawSplit()) {
+            drawHold_ = 0.0f;
             // The hand is on the holstered weapon: from here on it comes with the hand.
             drawSwapped_ = true;
             int w = WeaponProp(drawKind_);
@@ -562,6 +572,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
             }
         }
         if (drawT_ >= 1.0f) {
+            drawHold_ = 0.0f;
             if (!drawOut_) {
                 // Weapon is at its holster: let go of it there.
                 int w = WeaponProp(equipped_);
@@ -595,8 +606,13 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     // (With a top to get over, a little slower than in the clear, not half as slow: the lift that
     // takes the weapon over it keeps up now.)
     aimAlpha_    = Approach(aimAlpha_, (armed && wantAim_) ? 1.0f : 0.0f, careful_ && wantAim_ ? 5.5f : 7.5f, dt);
-    // Up from the hip: quicker than to the eye (it goes less far).
-    hipAlpha_    = Approach(hipAlpha_, (armed && wantHip_) ? 1.0f : 0.0f, 9.0f, dt);
+    // Up from the hip: quicker than to the eye (it goes less far). The pistol's one-handed hold
+    // (ALS's sweep) has the arm right out, about 0.6 m from where it hangs: at the rifle's rate
+    // the gun went 0.17 m in a tick on the way up. It comes up as fast as the hand comes up from
+    // low (pistolLow_), the two one movement (twice that, the arm's swing out on top of the hand's
+    // rise took the gun 0.14 m in a tick); the shot waits on the hand anyway, so this costs it nothing.
+    const float hipRate = equipped_ == WeaponKind::Pistol ? 3.6f : 9.0f;
+    hipAlpha_    = Approach(hipAlpha_, (armed && wantHip_) ? 1.0f : 0.0f, hipRate, dt);
     carryAlpha_  = Approach(carryAlpha_, (twoHand_ >= 0 && mobile) ? 1.0f : 0.0f, 5.0f, dt);
     const bool lowPistol = !wantAim_ && !wantHip_ && !crouched_ && reloadTime_ < 0.0f;
     if (equipped_ != WeaponKind::Pistol) pistolLow_ = lowPistol ? 1.0f : 0.0f;  // drawn, it comes out as it will be held
@@ -613,6 +629,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
 
     // --- Weapon pose -----------------------------------------------------------------------
     if (weaponAlpha_ <= 0.0f) chestFixKnown_ = false;
+    debug_.hipSweepT = -1.0f;
     if (weaponAlpha_ > 0.0f) {
         Pose& weapon = scratch2_;
         bool  have   = false;
@@ -652,15 +669,25 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
                     }
                 } else {
                     // A one-handed hold of its own if the set has one; else the aimed hold, whose
-                    // other arm is left out below and whose gun arm the IK puts out.
+                    // other arm is left out below and whose gun arm the IK puts out. A sweep (ALS's,
+                    // high to low over its frames) is played at the frame that points at the aim's
+                    // pitch, its crouched one mixed in as the body goes down; IK takes the turn.
                     const Clip* one = anims_->Get("pistol_hip");
                     const Clip* src = one ? one : aimC;
                     if (src) {
-                        Pose hipPose;
-                        src->Sample(upperTime_, hipPose, *sk_);
+                        Pose        hipPose;
+                        const bool  sweep = one && !hipSweep_[0].pitch.empty();
+                        const float at    = sweep ? SweepTime(0, pitch) : upperTime_;
+                        debug_.hipSweepT  = sweep ? at : -1.0f;
+                        src->Sample(at, hipPose, *sk_);
+                        if (sweep && crouchAlpha_ > 0.0f && !hipSweep_[1].pitch.empty()) {
+                            Pose low;
+                            anims_->Get("pistol_hip_crouch")->Sample(SweepTime(1, pitch), low, *sk_);
+                            BlendPose(hipPose, hipPose, low, crouchAlpha_);
+                        }
                         if (!one && aimGrid_[static_cast<int>(WeaponKind::Pistol)].ok) AimOffset(hipPose, yawTo, pitch);
                         BlendPose(weapon, weapon, hipPose, hip);
-                        MixSocket(src, upperTime_, hip);
+                        MixSocket(src, at, hip);
                     }
                 }
             }

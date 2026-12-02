@@ -568,6 +568,8 @@ std::vector<kit::Scenario> SoundScenarios();
 std::vector<kit::Scenario> SoundDeviceScenarios();
 std::vector<kit::Scenario> CapsuleScenarios();
 std::vector<kit::Scenario> TurnScenarios();
+std::vector<kit::Scenario> RopeScenarios();
+std::vector<kit::Scenario> SlingScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -588,6 +590,8 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : SoundDeviceScenarios()) all.push_back(sc);
     for (auto& sc : CapsuleScenarios()) all.push_back(sc);
     for (auto& sc : TurnScenarios()) all.push_back(sc);
+    for (auto& sc : RopeScenarios()) all.push_back(sc);
+    for (auto& sc : SlingScenarios()) all.push_back(sc);
     return all;
 }
 

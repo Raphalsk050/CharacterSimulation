@@ -123,6 +123,48 @@ void Character::BuildArmedLayers() {
         grid.ok = true;
         }
     }
+    // --- The one-handed pistol sweeps --------------------------------------------------------
+    // Played by the aim's pitch, not by time: each frame's pitch, measured as the grids measure
+    // theirs, and the run of frames about the level one over which it only goes down. (ALS's goes
+    // from 68 degrees up to 68 down over a second; at its ends the arm goes on over the head.)
+    for (int i = 0; i < 2; ++i) {
+        HipSweep&   sw = hipSweep_[i];
+        const Clip* c  = anims_->Get(i ? "pistol_hip_crouch" : "pistol_hip");
+        sw             = HipSweep{};
+        if (!c || c->loop || c->frames < 3) continue;
+        Pose               pose;
+        std::vector<Xform> gs;
+        for (int f = 0; f < c->frames; ++f) {
+            c->Sample(c->duration * static_cast<float>(f) / static_cast<float>(c->frames - 1), pose, *sk_);
+            ComputeGlobals(*sk_, pose, gs);
+            const glm::vec3 dir = (gs[m.hand[kRight]].rot * weaponRotInHand_[static_cast<int>(WeaponKind::Pistol)]) * kFwd;
+            sw.pitch.push_back(std::asin(std::clamp(dir.y, -1.0f, 1.0f)));
+        }
+        int level = 0;
+        for (int f = 1; f < c->frames; ++f)
+            if (std::abs(sw.pitch[static_cast<size_t>(f)]) < std::abs(sw.pitch[static_cast<size_t>(level)])) level = f;
+        sw.lo = sw.hi = level;
+        while (sw.lo > 0 && sw.pitch[static_cast<size_t>(sw.lo - 1)] > sw.pitch[static_cast<size_t>(sw.lo)]) --sw.lo;
+        while (sw.hi + 1 < c->frames && sw.pitch[static_cast<size_t>(sw.hi + 1)] < sw.pitch[static_cast<size_t>(sw.hi)]) ++sw.hi;
+        // (Not a sweep at all, one that does not go both ways from level: played as a clip.)
+        if (sw.hi - sw.lo < 2 || sw.pitch[static_cast<size_t>(sw.lo)] < Radians(20.0f) || sw.pitch[static_cast<size_t>(sw.hi)] > -Radians(20.0f)) sw = HipSweep{};
+    }
+}
+
+float Character::SweepTime(int which, float pitch) const {
+    const HipSweep& sw = hipSweep_[which];
+    const Clip*     c  = anims_->Get(which ? "pistol_hip_crouch" : "pistol_hip");
+    if (sw.pitch.empty() || !c) return 0.0f;
+    // (Beyond either end: held at it, the IK takes the rest.)
+    float frame = static_cast<float>(pitch >= sw.pitch[static_cast<size_t>(sw.lo)] ? sw.lo : sw.hi);
+    for (int f = sw.lo; f < sw.hi; ++f) {
+        const float a = sw.pitch[static_cast<size_t>(f)], b = sw.pitch[static_cast<size_t>(f + 1)];
+        if (pitch <= a && pitch >= b) {
+            frame = static_cast<float>(f) + (a - pitch) / std::max(a - b, 1e-5f);
+            break;
+        }
+    }
+    return c->duration * frame / static_cast<float>(c->frames - 1);
 }
 
 glm::quat Character::GunInHand() const {

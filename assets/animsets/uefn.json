@@ -117,6 +117,10 @@
 
     // Holding weapons: Epic's Lyra poses (UE5 mannequin; the clavicles are matched to this one).
     // The up and down aim poses are read for how far they point.
+    // One-handed pistol from the hip: ALS's aim sweeps (68 degrees up to 68 down over their frames),
+    // played at the frame for the aim's pitch (Character::SweepTime).
+    "pistol_hip":        { "file": "packs/als/ALS_Props_Pistol_1H_Aim_Sweep.FBX", "root": "none", "loop": false, "hinges": false },
+    "pistol_hip_crouch": { "file": "packs/als/ALS_Props_Pistol_1H_Aim_Sweep_Crouched.FBX", "root": "none", "loop": false, "hinges": false },
     "pistol_idle":     { "file": "packs/lyra/MM_Pistol_Idle_Hipfire.FBX", "root": "none" },
     "pistol_aim":      { "file": "packs/lyra/MM_Pistol_Idle_ADS.FBX", "root": "none" },
     "pistol_aim_up":   { "file": "packs/lyra/MM_Pistol_Idle_ADS_AO_CU.FBX", "root": "none", "loop": false },
