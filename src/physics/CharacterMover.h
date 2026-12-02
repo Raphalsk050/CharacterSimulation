@@ -61,6 +61,8 @@ class CharacterMover {
     int              BodyId() const { return body_; }
     const MoverConfig& Config() const { return cfg_; }
     float            BlockedFraction() const { return blocked_; }  // 0 free .. 1 pushing straight into a wall
+    int              BlockedBody() const { return blockedBody_; }  // ... the body the last move first ran into (-1: none)
+    const BodyTag&   BlockedBy() const { return blockedBy_; }      // ... and what it is
     const glm::vec3& Ahead() const { return ahead_; }  // the knees' capsule from the feet's (flat; nought standing)
     float            KneesRadius() const;                // ... its radius (grows from the standing one as it comes out)
 
@@ -75,6 +77,8 @@ class CharacterMover {
     float         vy_ = 0.0f, airTime_ = 0.0f, landingSpeed_ = 0.0f, jumpGrace_ = 0.0f, blocked_ = 0.0f;
     bool          grounded_ = true, justLanded_ = false, crouched_ = false, enabled_ = true;
     int           body_ = -1, owner_ = -1;
+    BodyTag       blockedBy_;
+    int           blockedBody_ = -1;
 };
 
 }  // namespace loco

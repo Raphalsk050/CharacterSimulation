@@ -792,6 +792,75 @@ void TraverseGlued(Simulation& sim, Report& r) {
     r.Min("walls tried", static_cast<float>(tried), 9.0f);
 }
 
+// Sprinting along a wall, a few degrees into it: the body slides along at the sprint, and never
+// stops dead for a tick. (Officers running along the container stopped for a tick every few: the
+// mover left them a hair off the wall, under what Bullet's sweep counts as touching, and the next
+// move met it at once. From 6 m/s to nothing and back, the gun in the hand jerking the arm about,
+// 14000 rad/s2.)
+void SprintAlongWall(Simulation& sim, Report& r) {
+    int tried = 0;
+    // A wall of the level's kind (static, as the container is), 16 m long and 2.6 m high, on the
+    // open track, its face half a metre to one side of where the run starts.
+    for (int side = -1; side <= 1; side += 2) {
+        for (float deg : {3.0f, 8.0f, 15.0f}) {
+            for (int armed = 0; armed < 2; ++armed) {
+                char label[96];
+                std::snprintf(label, sizeof(label), "wall on the %s, %2.0f deg in%s", side < 0 ? "left" : "right", deg, armed ? ", pistol" : "");
+                r.prefix = label;
+                sim.Reset();
+                sim.TeleportPlayerTo("track");
+                Run(sim, 0.3f, nullptr);
+                Character&      c     = sim.Player();
+                const glm::vec3 start = c.Position();
+                const glm::vec3 along = SafeNormalize(Flatten(c.Forward()), kFwd);
+                const glm::vec3 out   = glm::normalize(glm::cross(along, kUp)) * static_cast<float>(side);  // towards the wall
+                if (armed) {
+                    // (Picked up off a stand in front of the body, as the matrix scenarios give it.)
+                    const int idx = sim.AddProp(PropLibrary::Pistol(), {c.Position() + c.Forward() * 0.55f + kUp * 0.9f, kQuatIdentity});
+                    sim.Physics().SetKinematic(sim.Props()[static_cast<size_t>(idx)].body, true);
+                    PlayerControls take;
+                    take.interact = true;
+                    sim.Step(take, kDt);
+                    Run(sim, 1.5f, nullptr);
+                    r.True("pistol in hand", c.Equipped() == WeaponKind::Pistol);
+                }
+                ShapeDesc wall;
+                wall.type = ShapeDesc::Box;
+                wall.half = {0.25f, 1.3f, 8.0f};
+                sim.Physics().AddBody(wall, {start + out * 0.75f + along * 7.5f + kUp * 1.3f, FromTo(kFwd, along)}, 0.0f, Layer::Static, Layer::All, {BodyKind::World, -1, -1, true}, 0.9f, 0.05f);
+                const glm::vec3 dir = glm::normalize(along * std::cos(Radians(deg)) + out * std::sin(Radians(deg)));
+                sim.TeleportPlayer(start, YawOf(dir));
+                Run(sim, 0.3f, nullptr);
+                const float end = 14.5f;  // m along it: a metre short of its end
+                Recorder    rec;
+                bool        fast = false;
+                int         stalls = 0, ticks = 0;
+                float       ran = 0.0f;
+                for (float t = 0.0f; t < 4.0f; t += kDt) {
+                    PlayerControls in;
+                    in.move   = {0.0f, 1.0f};
+                    in.sprint = true;
+                    sim.Step(in, kDt);
+                    rec.Sample(c);
+                    const float speed = glm::length(Flatten(c.Velocity()));
+                    fast              = fast || speed > 4.5f;
+                    if (fast) ++ticks, stalls += speed < 1.5f ? 1 : 0;
+                    ran = glm::dot(c.Position() - start, along);
+                    if (ran > end) break;
+                }
+                ++tried;
+                r.True("got up to a sprint along it", fast);
+                r.Max("ticks stopped dead once at a sprint", static_cast<float>(stalls), 0.0f);
+                r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), 1900.0f, "rad/s2");
+                r.Info("pose accel max", rec.poseAccel.Max(), "rad/s2");
+                r.Min("ran along it, sliding (not held at the wall)", ran, 12.0f, "m");
+            }
+        }
+    }
+    r.prefix.clear();
+    r.Min("runs along walls", static_cast<float>(tried), 12.0f);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> TraverseScenarios() {
@@ -804,5 +873,6 @@ std::vector<kit::Scenario> TraverseScenarios() {
         {"traverse_exit_feet", TraverseExitFeet},
         {"climb_edges", ClimbEdges},
         {"traverse_glued", TraverseGlued},
+        {"sprint_along_wall", SprintAlongWall},
     };
 }

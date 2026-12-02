@@ -4,6 +4,7 @@ namespace loco {
 
 namespace {
 constexpr float kSkin      = 0.015f;
+constexpr float kGap       = 0.004f;  // m: the least gap across to a wall slid along (Bullet's sweep touches at 1 mm)
 constexpr int   kWorldMask = Layer::Static | Layer::Walkway | Layer::Prop | Layer::Vehicle;
 constexpr int   kSolidMask = Layer::Static | Layer::Walkway | Layer::Vehicle;
 // m/s the knees' capsule moves at, out or round (crouching down takes some 0.3 s; a crouched body
@@ -131,6 +132,7 @@ void CharacterMover::Move(const glm::vec3& horizontalVelocity, float dt) {
     glm::vec3 remaining = Flatten(horizontalVelocity) * dt;
     float     wanted    = glm::length(remaining);
     glm::vec3 pos       = feet_;
+    blockedBody_        = -1;
     // The feet's capsule and, crouched, the knees' ahead of it: the first either meets stops both.
     auto sweep = [&](const glm::vec3& from, const glm::vec3& to, RayHit& hit) {
         bool got = world_->SweepCapsule(from, to, cfg_.radius, seg, hit, kWorldMask, body_);
@@ -150,17 +152,34 @@ void CharacterMover::Move(const glm::vec3& horizontalVelocity, float dt) {
             pos += remaining;
             break;
         }
-        float travel = std::max(hit.fraction * (len + kSkin) - kSkin, 0.0f);
+        // Stop short by the skin, and by more at a grazing angle, so that the gap across to the wall
+        // is kGap at least. The skin alone, taken along the way, left a hair across (0.8 mm at 3
+        // degrees), under the 1 mm Bullet's sweep already counts as touching: the next sweep met the
+        // wall at once, with a normal it could not tell, and the character running along it stopped
+        // dead every few ticks. (What is held back here is slid along the wall below, not lost.)
+        glm::vec3   n      = Flatten(hit.normal);
+        const float nLen   = glm::length(n);
+        n                  = nLen > 1e-4f ? n / nLen : glm::vec3(0.0f);
+        if (glm::dot(n, dir) > 0.0f) n = -n;
+        const float across = -glm::dot(dir, n);  // 1 head on, 0 alongside
+        const float reach  = hit.fraction * (len + kSkin);
+        float       travel = std::max(reach - (across > 1e-3f ? std::max(kSkin, kGap / across) : kSkin), 0.0f);
         pos += dir * travel;
+        // Already nearer than that when the sweep began (it met the wall at once): step out to it.
+        if (const float gap = (reach - travel) * across; nLen > 1e-4f && gap < kGap) {
+            RayHit          side;
+            const float     out = kGap - gap;
+            const glm::vec3 c   = CapsuleCentre(pos);
+            pos += n * (sweep(c, c + n * (out + kSkin), side) ? std::max(side.fraction * (out + kSkin) - kSkin, 0.0f) : out);
+        }
+        if (blockedBody_ < 0) blockedBody_ = hit.body, blockedBy_ = hit.tag;
         // Shove dynamic props out of the way; they are not walls.
         if (hit.tag.kind == BodyKind::Prop && world_->Mass(hit.body) > 0.0f) {
             float m = world_->Mass(hit.body);
             float k = std::min(1.0f, cfg_.mass / (m * 4.0f)) * cfg_.pushStrength;
             world_->ApplyImpulse(hit.body, dir * (glm::length(Flatten(horizontalVelocity)) * m * 0.35f * k), hit.point);
         }
-        glm::vec3 n = Flatten(hit.normal);
-        if (glm::length(n) < 1e-4f) break;
-        n         = glm::normalize(n);
+        if (nLen < 1e-4f) break;
         remaining = dir * (len - travel);
         remaining -= n * glm::dot(remaining, n);  // slide along the wall
         if (glm::dot(remaining, Flatten(horizontalVelocity)) <= 0.0f) break;  // never slide backwards

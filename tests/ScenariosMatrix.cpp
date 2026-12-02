@@ -875,7 +875,11 @@ void DrawHolster(Simulation& sim, Report& r) {
                 if (drawTime < 0.0f && p.Equipped() == kind && !p.Drawing()) drawTime = t;
             });
             (void)t0;
-            r.Max("draw time", drawTime < 0.0f ? 9.0f : drawTime, 1.0f, "s");
+            // Asked for quicker draws, they went from 0.66 s (pistol) and 0.92 s (rifle) to 0.58 and 0.80:
+            // kept there, two ticks over. Crouched, the rifle waits up to a tenth more for the hand to
+            // come round the back (0.90 s): no slower than the old draw even so.
+            const float drawMost = kind == WeaponKind::Pistol ? 0.60f : mode.crouch ? 0.92f : 0.84f;
+            r.Max("draw time", drawTime < 0.0f ? 9.0f : drawTime, drawMost, "s");
             r.True("weapon in hand", p.Equipped() == kind);
             r.Max("hand to holstered weapon", handToHolster, kind == WeaponKind::Pistol ? 0.07f : 0.16f, "m");
             r.Max("weapon travel per tick", weaponJump, 0.13f, "m");  // under 8 m/s: a fast hand, not a teleport

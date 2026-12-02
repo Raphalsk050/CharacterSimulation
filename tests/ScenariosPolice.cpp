@@ -646,17 +646,25 @@ void Hunts(Simulation&, Report& r) {
     r.Max("an officer standing in a wall (ticks)", static_cast<float>(after.offFloor), 0.0f);
     r.Min("the nearest two officers ever were", after.nearestPair, 0.45f, "m");
     if (found < 0.0f) Say(*sim, r, "not found");
-    // Found, and no longer safe from harm: the room is no shelter.
-    player.tuning.god = false;
+    // Found: where their rounds go, the player still unharmed for 8 s (taken as it came, the fight
+    // could be over in two rounds, found at 2 m, and nothing to judge them by) ...
     Watch fight;
+    for (int i = 0; i < 8 * 60; ++i) {
+        sim->Step(PlayerControls{}, kDt);
+        fight.Step(*sim);
+    }
+    CheckWalls(r, fight, "player in the back room");
+    // ... and then no longer safe from harm: the room is no shelter.
+    player.tuning.god = false;
+    Watch end;
     float died = -1.0f;
     for (int i = 0; i < 60 * 60 && died < 0.0f; ++i) {
         sim->Step(PlayerControls{}, kDt);
-        fight.Step(*sim);
-        if (!player.Alive()) died = fight.time;
+        end.Step(*sim);
+        if (!player.Alive()) died = end.time;
     }
     r.Max("cornered in the back room, the player is dead after", died < 0.0f ? 999.0f : died, 60.0f, "s");
-    CheckWalls(r, fight, "player in the back room");
+    fight.offFloor += end.offFloor;
     if (died < 0.0f) Say(*sim, r, "not dead");
     r.Max("an officer standing in a wall (ticks)", static_cast<float>(fight.offFloor), 0.0f);
 }
@@ -1397,7 +1405,11 @@ void Moves(Simulation&, Report& r) {
         const float       minutes = static_cast<float>(w.aliveTicks) * kDt / 60.0f;
         r.Min((at + "shots fired").c_str(), static_cast<float>(w.lastShots), 10.0f);
         r.Max((at + "... fired at more than a walk with the player over 8 m off, of all").c_str(), static_cast<float>(w.shotsRunning) / static_cast<float>(std::max(w.lastShots, 1)), 0.03f);
-        r.Max((at + "times an officer sets off from standing, a minute").c_str(), static_cast<float>(w.starts) / std::max(minutes, 1e-3f), 16.0f);
+        // (Most of these, the player standing, are officers stepping out from cover to fire and back:
+        // two starts a look. Sliding along the cover's wall since, where they caught on it, they look
+        // out a little more often: 16.0 to 17.0 over five widths of the mover's skin, against 15.0 to
+        // 15.5 before. 17.5, still well under the 18 of a pursuit.)
+        r.Max((at + "times an officer sets off from standing, a minute").c_str(), static_cast<float>(w.starts) / std::max(minutes, 1e-3f), 17.5f);
         r.Max((at + "sharp turns at speed, a minute of each officer").c_str(), static_cast<float>(w.sharpTurns) / std::max(minutes, 1e-3f), 10.0f);  // (as in every pursuit: Conduct)
         r.Max((at + "gait changed twice within a second and a half, a minute of each officer").c_str(), static_cast<float>(w.gaitChanges) / std::max(minutes, 1e-3f), 5.0f);
         r.Max((at + "the officers' poses: how fast they change at the worst hundredth (as the player's own are judged)").c_str(), w.copAccel.Pct(0.99f), 1900.0f, "rad/s2");
