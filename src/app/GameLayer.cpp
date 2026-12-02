@@ -603,7 +603,7 @@ PlayerControls GameLayer::TourControls(float t) {
         {40.0f, "", "Polícia: granada no meio deles (correm); depois, com medo, atiram por cima da cobertura sem olhar"},
         {40.0f, "", "Polícia reage ao jogador: arma apontada para um deles (aos 6 s), depois corrida para cima de outro (aos 18 s). Perfil | papel | o que faz | humor"},
         // Putting the weapons away and drawing them on the move (segment 46)
-        {30.0f, "back34", "Guardar e sacar: rifle nas costas e pistola no coldre, parado, andando, trotando e agachado"},
+        {35.0f, "back34", "Guardar e sacar: rifle nas costas e pistola no coldre, parado, andando, trotando, agachado e com a camera girando"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -1100,6 +1100,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 int         equip;  // what is wanted in the hands at `from` (-1: no change)
                 const char* camera;
                 const char* what;
+                float       turn = 0.0f;  // rad/s the camera is swung, one way and back every 0.8 s (weapon_draw_holster's turning modes)
             };
             static const Beat beats[] = {
                 {3.0f, 5.0f, 0, true, false, 0, "back34", "parado: rifle para as costas"},
@@ -1114,12 +1115,15 @@ PlayerControls GameLayer::TourControls(float t) {
                 {24.0f, 26.0f, 1, true, false, 0, "near", "andando: pistola no coldre"},
                 {26.0f, 28.0f, 1, false, false, 1, "near", "trotando: saca a pistola"},
                 {28.0f, 30.0f, 0, true, false, 2, "back34", "troca de volta para o rifle"},
+                {30.0f, 32.5f, 1, false, false, 0, "back34", "trotando, camera girando: guarda o rifle", 5.0f},
+                {32.5f, 35.0f, 1, false, false, 2, "back34", "trotando, camera girando: saca o rifle", 5.0f},
             };
             for (const Beat& b : beats) {
                 if (at(b.from) && b.equip >= 0) c.equip = b.equip;
                 if (lt < b.from || lt >= b.to) continue;
                 c.move        = {0.0f, b.y};
                 c.walk        = b.walk;
+                c.lookYaw     = (std::fmod(lt - b.from, 0.8f) < 0.4f ? 1.0f : -1.0f) * b.turn / 60.0f;
                 crouchToggle_ = b.crouch;
                 dev_.camera   = b.camera;
                 caption_      = std::string(kSegments[index].caption) + "   |   " + b.what;
