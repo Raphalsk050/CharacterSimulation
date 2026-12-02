@@ -823,6 +823,11 @@ void DrawHolster(Simulation& sim, Report& r) {
             r.Min("elbow, the most folded", elbowLeast, 22.0f, "deg");
             r.Max("hand past the spine behind the back", handAcross, 0.03f, "m");
             r.Max("elbow folded the wrong way", elbowBack, 0.0f, "deg");
+            // (The upper arm's turn about itself is printed, not held to a limit: counted off the bind
+            // pose, a hand put behind the head with the elbow up reads some 136 degrees on its own
+            // (Codman's paradox: the turn depends on the way the arm went up), and no recorded clip
+            // reaches behind the head to say what a person goes to: `loco_tests probe twist all` has
+            // 89.5 at most, a climb. The rifle at the back reads 150 here, a hand behind the head.)
             std::printf("##   %-28s wrist bent %3.0f (%.2fs) wrung %3.0f (%.2fs), forearm wrung %3.0f (%.2fs), upper arm wrung %3.0f (%.2fs) | weapon turn %4.1f deg/tick (%.2fs), to the head %.3f m (%.2fs), to the spine %.3f m (%.2fs), hand %.3f m/tick (%.2fs), upper arm behind %.0f (%.2fs)\n",
                         r.prefix.c_str(), wristBend, worstAt[0], wristTwist, worstAt[1], foreTwist, worstAt[2], upperTwist, worstAt[3], spinMost, spinAt, headGap, headAt, spineGap, spineAt, handMost, handAt, armBehind, behindAt);
             // Reaching over the shoulder for a slung rifle is a big, quick arm movement.

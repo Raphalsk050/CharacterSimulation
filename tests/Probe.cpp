@@ -2,6 +2,7 @@
 //   loco_tests probe move <marker> [seconds]     player position/state while holding forward
 //   loco_tests probe clip <slot>                 per-frame foot data of an animset slot
 #include "engine/resources/ModelData.h"
+#include <algorithm>
 #include <cstring>
 
 #include "anim/ClipImporter.h"
@@ -11,6 +12,20 @@
 using namespace kit;
 
 namespace {
+
+// A joint's turn off its bind pose, in its parent's frame, split into the twist about `along` (in the
+// joint's own bind frame) and the swing, degrees: as weapon_draw_holster measures the arm.
+void ArmTwistSwing(const Skeleton& sk, const std::vector<Xform>& g, int joint, const glm::vec3& along, float& tw, float& sw) {
+    const int       parent = sk[joint].parent;
+    const glm::quat rel    = glm::conjugate(g[static_cast<size_t>(parent)].rot) * g[static_cast<size_t>(joint)].rot;
+    const glm::quat bind   = glm::conjugate(sk[parent].bindGlobal.rot) * sk[joint].bindGlobal.rot;
+    glm::quat       d      = glm::normalize(glm::conjugate(bind) * rel);
+    if (d.w < 0.0f) d = -d;
+    const glm::vec3 a = glm::normalize(along);
+    const float     t = 2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), a), d.w);
+    tw                = Degrees(std::abs(WrapAngle(t)));
+    sw                = Degrees(2.0f * std::acos(std::clamp(std::abs(glm::normalize(d * glm::conjugate(glm::angleAxis(t, a))).w), 0.0f, 1.0f)));
+}
 
 void PrintHand(const Skeleton& sk, const std::vector<Xform>& g, const std::vector<Xform>* authored, int side) {
     static const char* names[5] = {"thumb", "index", "middle", "ring", "pinky"};
@@ -1172,6 +1187,50 @@ int RunProbe(int argc, char** argv) {
         }
         return 0;
     }
+    if (what == "twist") {
+        // How far recorded people turn the right upper arm and forearm about their own length and bend
+        // the wrist, measured as weapon_draw_holster measures the character (off the bind pose, in the
+        // parent's frame): a person's range to judge the IK by. `probe twist all` or a slot filter.
+        const Skeleton& sk = sim.Skel();
+        const auto&     m  = sk.Map();
+        auto twistSwing = [&](const std::vector<Xform>& g, int joint, const glm::vec3& along, float& tw, float& sw) { ArmTwistSwing(sk, g, joint, along, tw, sw); };
+        const glm::vec3 fore = sk[m.hand[kRight]].bindGlobal.pos - sk[m.lowerArm[kRight]].bindGlobal.pos;
+        const glm::vec3 up   = sk[m.lowerArm[kRight]].bindGlobal.pos - sk[m.upperArm[kRight]].bindGlobal.pos;
+        struct Row { std::string slot; float upper, upperAt, raise, fore, wrist; };
+        std::vector<Row> rows;
+        Pose               pose;
+        std::vector<Xform> g;
+        for (const auto& slot : sim.Anims().Slots()) {
+            if (!slot.clip || (std::string(argv[3]) != "all" && slot.name.find(argv[3]) == std::string::npos)) continue;
+            Row r{slot.name, 0, 0, 0, 0, 0};
+            for (int i = 0; i <= 40; ++i) {
+                const float t = slot.clip->duration * static_cast<float>(i) / 40.0f;
+                slot.clip->Sample(t, pose, sk);
+                ComputeGlobals(sk, pose, g);
+                float tw, sw;
+                twistSwing(g, m.upperArm[kRight], up, tw, sw);
+                if (tw > r.upper) {
+                    r.upper = tw, r.upperAt = t;
+                    // How high the elbow is then: degrees of the upper arm above hanging straight down.
+                    const glm::vec3 u = SafeNormalize(g[static_cast<size_t>(m.lowerArm[kRight])].pos - g[static_cast<size_t>(m.upperArm[kRight])].pos, -kUp);
+                    r.raise           = Degrees(std::acos(std::clamp(glm::dot(u, -kUp), -1.0f, 1.0f)));
+                }
+                twistSwing(g, m.lowerArm[kRight], fore, tw, sw);
+                r.fore = std::max(r.fore, tw);
+                twistSwing(g, m.hand[kRight], glm::conjugate(sk[m.hand[kRight]].bindGlobal.rot) * fore, tw, sw);
+                r.wrist = std::max(r.wrist, sw);
+            }
+            rows.push_back(r);
+        }
+        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.upper > b.upper; });
+        for (size_t i = 0; i < rows.size() && i < 25; ++i)
+            std::printf("## %-26s upper arm wrung %5.1f (t %.2f, elbow raised %3.0f) | forearm wrung %5.1f | wrist bent %5.1f\n", rows[i].slot.c_str(), rows[i].upper,
+                        rows[i].upperAt, rows[i].raise, rows[i].fore, rows[i].wrist);
+        float fm = 0.0f, wm = 0.0f;
+        for (const Row& r : rows) fm = std::max(fm, r.fore), wm = std::max(wm, r.wrist);
+        std::printf("## %zu clips | most: upper arm %.1f, forearm %.1f, wrist %.1f\n", rows.size(), rows.empty() ? 0.0f : rows[0].upper, fm, wm);
+        return 0;
+    }
     if (what == "draw") {
         // Per-tick trace of a pistol holster + draw.
         sim.TeleportPlayerTo("track");
@@ -1190,9 +1249,23 @@ int RunProbe(int argc, char** argv) {
             if (i == 45) k.equip = std::string(argv[3]) == "rifle" ? 2 : 1;
             sim.Step(k, kDt);
             glm::vec3 w = sim.Physics().GetPose(sim.Props()[idx].body).pos, palm = p.PalmWorld(kRight);
-            std::printf("## %3d eq=%d drawing=%d attachT=%.3f weaponStep=%.3f palmStep=%.3f gripErr=%.3f weaponAlpha=%.2f accel=%5.0f\n", i, static_cast<int>(p.Equipped()),
-                        p.Drawing() ? 1 : 0, sim.Props()[idx].attachT, glm::length(w - prevW), glm::length(palm - prevP), p.Metrics().gripError, p.Debug().weaponAlpha,
-                        p.Metrics().poseAccel);
+            // The arm as weapon_draw_holster judges it: upper arm and forearm wrung, wrist bent; and
+            // which way the upper arm and the forearm point, in the chest's frame (x out to the right, y up, z forward).
+            const Skeleton& sk = p.Skel();
+            const auto&     hm = sk.Map();
+            const auto&     g  = p.Globals();
+            const glm::vec3 fore = sk[hm.hand[kRight]].bindGlobal.pos - sk[hm.lowerArm[kRight]].bindGlobal.pos;
+            const glm::vec3 up   = sk[hm.lowerArm[kRight]].bindGlobal.pos - sk[hm.upperArm[kRight]].bindGlobal.pos;
+            float uTw, uSw, fTw, fSw, hTw, hSw;
+            ArmTwistSwing(sk, g, hm.upperArm[kRight], up, uTw, uSw);
+            ArmTwistSwing(sk, g, hm.lowerArm[kRight], fore, fTw, fSw);
+            ArmTwistSwing(sk, g, hm.hand[kRight], glm::conjugate(sk[hm.hand[kRight]].bindGlobal.rot) * fore, hTw, hSw);
+            const glm::quat chest = g[static_cast<size_t>(hm.chest)].rot * glm::conjugate(sk[hm.chest].bindGlobal.rot);
+            const glm::vec3 el    = glm::conjugate(chest) * SafeNormalize(g[static_cast<size_t>(hm.lowerArm[kRight])].pos - g[static_cast<size_t>(hm.upperArm[kRight])].pos, -kUp);
+            const glm::vec3 fa    = glm::conjugate(chest) * SafeNormalize(g[static_cast<size_t>(hm.hand[kRight])].pos - g[static_cast<size_t>(hm.lowerArm[kRight])].pos, -kUp);
+            std::printf("## %3d eq=%d drawing=%d attachT=%.3f weaponStep=%.3f palmStep=%.3f | upper wrung %5.1f swung %5.1f | fore wrung %5.1f | wrist bent %5.1f | upper (%5.2f %5.2f %5.2f) fore (%5.2f %5.2f %5.2f)\n",
+                        i, static_cast<int>(p.Equipped()), p.Drawing() ? 1 : 0, sim.Props()[idx].attachT, glm::length(w - prevW), glm::length(palm - prevP), uTw, uSw, fTw, hSw,
+                        el.x, el.y, el.z, fa.x, fa.y, fa.z);
             prevW = w;
             prevP = palm;
         }
