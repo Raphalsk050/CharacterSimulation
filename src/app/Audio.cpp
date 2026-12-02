@@ -161,7 +161,7 @@ struct Audio::Impl {
         if (set.empty()) return;
         const CueInfo& info = Info(s.cue);
         const Heard    h    = Hear(glm::distance(s.pos, ear), info.ref);
-        const float    gain = std::min(info.gain * s.gain * h.gain, 1.5f);
+        const float    gain = std::min(info.gain * s.gain * h.gain * OccludedGain(s.occluded), 1.5f);
         if (gain < 0.003f) return;
         // One of its recordings, not the one it played last.
         int which = static_cast<int>(dice.Next() * static_cast<float>(set.size())) % static_cast<int>(set.size());
@@ -172,9 +172,13 @@ struct Audio::Impl {
         d.position  = s.pos;
         d.volume    = gain;
         d.pitch     = std::clamp(s.pitch * (1.0f + info.jitter * (dice.Next() * 2.0f - 1.0f)), 0.25f, 4.0f);
-        d.lowpass   = AirLowpass(h.cutoff);
+        // The air and a wall between both take the top: the lower of the two cut-offs.
+        const float wall = OccludedCutoff(s.occluded);
+        d.lowpass   = AirLowpass(h.cutoff <= 0.0f ? wall : wall <= 0.0f ? h.cutoff : std::min(h.cutoff, wall));
         d.delay     = s.delay + h.delay;  // its own delay, and the way from there to the ear
         d.attenuate = false;              // Hear() has said how loud it arrives
+        // A sound in the listener's space rings in it; one beyond a wall, less.
+        d.reverbSend = 1.0f - 0.7f * Saturate(s.occluded);
         Sys()->Play(d);
     }
 
@@ -323,6 +327,23 @@ void Audio::Engines(const std::vector<EngineSound>& engines) {
     for (int k = 0; k < kEngines; ++k) {
         if (!used[k] && a.cars[k].car >= 0) a.StopCar(a.cars[k]);
     }
+}
+
+void Audio::SetRoom(const Acoustics& room) {
+    if (!Ready()) return;
+    se::ReverbDesc r;
+    r.gain         = room.wet;
+    r.decayTime    = room.decay;
+    r.decayHFRatio = 0.7f;   // (furnishings, people and the air take the treble sooner)
+    r.gainHF       = 0.85f;
+    r.density      = 0.3f + 0.7f * Saturate(room.size / 8.0f);  // a small room: its echoes few and apart
+    r.diffusion    = 0.9f;
+    // Walls near: strong first reflections, soon.
+    r.reflectionsGain  = std::clamp(1.2f - room.size / 12.0f, 0.1f, 1.0f) * room.closed;
+    r.reflectionsDelay = room.early;
+    r.lateGain         = 1.26f;
+    r.lateDelay        = std::clamp(room.size / 343.0f, 0.004f, 0.1f);
+    Impl::Sys()->SetReverb(r);
 }
 
 void Audio::SetVolume(float volume) {

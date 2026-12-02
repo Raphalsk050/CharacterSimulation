@@ -86,6 +86,9 @@ void Simulation::Reset() {
     keptRounds_.clear();
     events_.clear();
     time_        = 0.0;
+    reinforceIn_ = 0.0f;
+    playerAimed_ = false;
+    reinforced_ = reusedBodies_ = 0, lastReinforcement_ = -1;
     portalTrips_ = 0;
     levelAsked_.clear();
     lastPortal_.clear();
@@ -207,16 +210,32 @@ int Simulation::Launch(const PropDef& def, const glm::vec3& from, const glm::vec
     return idx;
 }
 
-int Simulation::SpawnNpc(const NpcSpawn& spawn) {
-    int  id  = static_cast<int>(characters_.size());
+int Simulation::SpawnNpc(const NpcSpawn& spawn) { return MakeNpc(static_cast<int>(characters_.size()), spawn); }
+
+int Simulation::MakeNpc(int id, const NpcSpawn& spawn) {
     auto npc = std::make_unique<Character>();
     npc->tuning.immortal = spawn.immortal;
-    npc->Init(id, this, &skeleton_, &anims_, spawn.pos, spawn.yaw);
-    npc->tuning.bulletShock = options_.npcBulletShock;
-    // Bystanders do not all stand the same way.
+    // (The turning clips are the player's: a clip's turn takes its own path round a corner, and the
+    // brains steer along theirs.)
+    npc->tuning.turnClips = false;
+    // (Officers and bystanders fire aimed: from the hip is the player's, fire without the aim button.)
+    npc->tuning.hipFire = false;
+    // Bystanders do not all stand the same way; an officer is on its feet and alert (no idle
+    // fidget). (Said before it is made: made once, not again for each.)
     const char* idles[] = {"fold_arms", "phone", "idle", "talk"};
-    npc->SetIdleSlot(spawn.behaviour == NpcBehaviour::Talk ? "talk" : idles[id % 4]);
-    characters_.push_back(std::move(npc));
+    npc->SetIdleSlot(spawn.behaviour == NpcBehaviour::Police ? "idle" : spawn.behaviour == NpcBehaviour::Talk ? "talk" : idles[id % 4]);
+    npc->Init(id, this, &skeleton_, &anims_, spawn.pos, spawn.yaw, characters_.empty() ? nullptr : characters_[0].get());
+    npc->tuning.bulletShock = options_.npcBulletShock;
+    const bool anew = id < static_cast<int>(characters_.size());
+    if (anew) {
+        // (Whoever was in this place before: its body and its mover leave the physics world, and
+        // the rounds it had put away go with it.)
+        characters_[static_cast<size_t>(id)]->Shutdown();
+        characters_[static_cast<size_t>(id)] = std::move(npc);
+        keptRounds_.erase(std::remove_if(keptRounds_.begin(), keptRounds_.end(), [&](const KeptRounds& k) { return k.character == id; }), keptRounds_.end());
+    } else {
+        characters_.push_back(std::move(npc));
+    }
     NpcBrain b;
     b.behaviour = spawn.behaviour;
     b.waypoints = spawn.waypoints;
@@ -231,17 +250,94 @@ int Simulation::SpawnNpc(const NpcSpawn& spawn) {
         };
         b.who = Persona::From(part(1), part(2), part(3), part(4));
     }
-    brains_.push_back(b);
+    if (anew) brains_[static_cast<size_t>(id - 1)] = b;
+    else brains_.push_back(b);
+    Character& made = *characters_[static_cast<size_t>(id)];
     if (spawn.behaviour == NpcBehaviour::Police) {
-        // An officer: on its feet and alert (no idle fidget), armed, one of the squad.
-        characters_.back()->SetIdleSlot("idle");
+        // An officer: armed, one of the squad.
         // Backing away from someone, it cannot sprint off backwards: it turns first.
-        characters_.back()->tuning.backPush = 2.5f;
-        if (spawn.weapon != WeaponModel::None) GiveWeapon(*characters_.back(), spawn.weapon, true);
+        made.tuning.backPush = 2.5f;
+        if (spawn.weapon != WeaponModel::None) GiveWeapon(made, spawn.weapon, true);
         if (!police_) police_ = std::make_unique<PoliceSquad>(*this);
-        police_->Add(id, spawn.weapon);
+        if (police_->Has(id)) police_->Renew(id, spawn.weapon);
+        else police_->Add(id, spawn.weapon);
     }
     return id;
+}
+
+namespace {
+constexpr float kReinforceFirst = 6.0f;  // s after an officer falls before the first one comes in
+}
+
+// The police yard is never empty for long (SimOptions::policeKeep): with fewer officers on their
+// feet than that, one more comes in a few seconds after one falls, and every few seconds after
+// that while they are short. Each comes in by a way in the player cannot see from where they are
+// (markers police_in*), not too near them: the one nearest to the fight's own range of them. It
+// knows what the squad knows (it was called in). It comes in the body of a fallen officer that
+// has lain a while out of the player's sight, made somebody new (its own nerve and hand, its own
+// weapon): the yard does not fill up with bodies, nor the frame with their cost. A new body only
+// when no such one is there, and never more bodies than twice the number kept.
+void Simulation::Reinforce(float dt) {
+    if (options_.policeKeep <= 0 || !police_) return;
+    int alive = 0;
+    for (const Cop& cop : police_->Cops()) {
+        const Character* c = GetCharacter(cop.character);
+        alive += c && c->Alive() ? 1 : 0;
+    }
+    if (alive >= options_.policeKeep) {
+        reinforceIn_ = kReinforceFirst;
+        return;
+    }
+    if ((reinforceIn_ -= dt) > 0.0f) return;
+    reinforceIn_         = 1.0f;  // (nowhere to come in, or no body to come in: looked at again in a second)
+    Character&      player = Player();
+    const glm::vec3 eye    = player.HeadWorld();
+    // (Cars hide what is behind them, but not the one the player sits in: the ray starts in it.)
+    const int       walls  = player.InVehicle() ? Layer::Static : Layer::Static | Layer::Vehicle;
+    auto            unseen = [&](const glm::vec3& at) {
+        RayHit hit;
+        return physics_->Raycast(eye, at, hit, walls);
+    };
+    // The way in.
+    const Level::Marker* way  = nullptr;
+    float                best = 1e9f;
+    for (const Level::Marker& m : level_.markers) {
+        if (m.name.rfind("police_in", 0) != 0) continue;
+        const float d = glm::length(Flatten(m.pos - player.Position()));
+        if (d < 25.0f || !unseen(m.pos + kUp * 1.6f) || !unseen(m.pos + kUp * 0.4f)) continue;
+        bool taken = false;  // somebody standing on it (the one who came in before has not moved off yet)
+        for (const auto& c : characters_) taken = taken || (c->Alive() && glm::length(Flatten(c->Position() - m.pos)) < 1.5f);
+        if (taken) continue;
+        const float cost = std::abs(d - 35.0f);
+        if (cost < best) best = cost, way = &m;
+    }
+    if (!way) return;
+    // The body: the one that has lain longest out of the player's sight (eight seconds at least,
+    // unless the squad already has all the bodies it may have).
+    int        body    = -1;
+    float      longest = 0.0f;
+    const bool full    = static_cast<int>(police_->Cops().size()) >= 2 * options_.policeKeep;
+    for (const Cop& cop : police_->Cops()) {
+        Character* c = GetCharacter(cop.character);
+        if (!c || c->State() != BodyState::Dead || cop.state != Cop::State::Down || (cop.stateTime < 8.0f && !full)) continue;
+        if (!unseen(c->GetRagdoll().BoneWorld(Ragdoll::Pelvis).pos + kUp * 0.2f)) continue;
+        if (cop.stateTime > longest) longest = cop.stateTime, body = cop.character;
+    }
+    if (body < 0 && full) return;
+    const WeaponModel arms[6] = {WeaponModel::Pistol, WeaponModel::Rifle, WeaponModel::Smg, WeaponModel::Pistol, WeaponModel::Shotgun, WeaponModel::Rifle};
+    NpcSpawn          spawn;
+    spawn.pos       = way->pos;
+    spawn.yaw       = YawOf(Flatten(player.Position() - way->pos));
+    spawn.behaviour = NpcBehaviour::Police;
+    spawn.weapon    = arms[reinforced_ % 6];
+    spawn.tint      = {0.07f, 0.11f, 0.30f};
+    lastReinforcement_ = MakeNpc(body >= 0 ? body : static_cast<int>(characters_.size()), spawn);
+    ++reinforced_;
+    reusedBodies_ += body >= 0 ? 1 : 0;
+    // The next in three and a half to five and a half seconds, if they are still short.
+    uint32_t h = static_cast<uint32_t>(reinforced_) * 2654435761u;
+    h ^= h >> 15, h *= 2246822519u, h ^= h >> 13;
+    reinforceIn_ = 3.5f + 2.0f * static_cast<float>(h & 0xffffu) / 65535.0f;
 }
 
 int Simulation::AddPolice(const glm::vec3& pos, float yaw, WeaponModel weapon) {
@@ -929,6 +1025,11 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     in.crouch    = controls.crouch;
     in.aim       = controls.aim;
     in.fire      = controls.fire;
+    // The aim button let go of: the weapon comes down now. (Shots fired while aiming keep it up a
+    // moment after the last of them only for someone who goes on holding it, or who fires from the
+    // hip without aiming.)
+    in.dropAim   = playerAimed_ && !controls.aim;
+    playerAimed_ = controls.aim;
     in.jump      = controls.jump;
     in.interact  = controls.interact;
     // A handle or a button in reach takes the interact key before a prop does (unless the prop
@@ -1012,6 +1113,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     player.Update(in, dt);
     const auto t2 = Clock::now();
     times_.npcMax = 0.0f, times_.npcSlowest = -1;
+    Reinforce(dt);
     if (police_) police_->Update(dt);
     for (size_t i = 0; i + 1 < characters_.size(); ++i) {
         const auto a = Clock::now();

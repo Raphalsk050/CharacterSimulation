@@ -64,6 +64,8 @@ struct DevOptions {
 
 struct DebugDrawFlags {
     bool skeleton = false, feet = true, capsule = false, velocity = true, aim = true, ragdoll = false, labels = true, npcs = false, camera = false;
+    // Where the feet are going to be put down, and the limits a planted foot is held to (see DrawDebug).
+    bool footPlan = false;
 };
 
 // Shared between the layer and the debug panels.

@@ -27,11 +27,12 @@ const char* ToString(ActionKind a) {
         case ActionKind::Knockback: return "Knockback";
         case ActionKind::Interact: return "Interact";
         case ActionKind::Vault: return "Vault";
+        case ActionKind::Turn: return "Turn";
     }
     return "?";
 }
 
-bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const AnimSet* anims, const glm::vec3& feet, float yaw) {
+bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const AnimSet* anims, const glm::vec3& feet, float yaw, const Character* like) {
     MarkCut();
     id_    = id;
     host_  = host;
@@ -42,7 +43,12 @@ bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const Ani
     MoverConfig cfg;
     cfg.height = sk->Height();
     mover_.Init(&host->Physics(), cfg, feet, id);
-    {
+    if (like && like->sk_ == sk && like->anims_ == anims && like->animVersion_ == anims->Version() && like->travVersion_ == anims->Version()) {
+        ragdollCal_  = like->ragdollCal_;
+        travMoves_   = like->travMoves_;
+        turns_       = like->turns_;
+        travVersion_ = like->travVersion_;
+    } else {
         // The elbows and knees of the body fold about the axes the clips fold them about.
         std::vector<std::vector<Xform>> samples;
         Pose                            p;
@@ -54,10 +60,10 @@ bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const Ani
                 ComputeGlobals(*sk, p, samples.back());
             }
         }
-        RagdollCalibration cal = Ragdoll::Calibrate(*sk, samples);
-        cal.hinges             = anims->HingesClean();
-        ragdoll_.Build(&host->Physics(), *sk, id, 78.0f, &cal);
+        ragdollCal_        = Ragdoll::Calibrate(*sk, samples);
+        ragdollCal_.hinges = anims->HingesClean();
     }
+    ragdoll_.Build(&host->Physics(), *sk, id, 78.0f, &ragdollCal_);
 
     pose_.SetBind(*sk);
     prevPose_     = pose_;
@@ -107,6 +113,11 @@ void Character::Teleport(const glm::vec3& feet, float yaw) {
     MarkCut();
     followT_   = 0.0f;
     matchGait_ = false;
+    if (turn_ >= 0 && action_ == ActionKind::Turn) {
+        action_ = ActionKind::None;
+        SetState(BodyState::Locomotion);
+    }
+    turn_ = -1, turnSeen_ = -1.0f, turnRest_ = 0.0f;
     if (travMove_ >= 0) {
         CancelTraverse();
         mover_.SetEnabled(true);
@@ -486,7 +497,7 @@ void Character::EquipNow(WeaponKind kind) {
     equipped_   = kind;
     equipGoal_  = kind;
     drawT_      = -1.0f;
-    aimHold_    = 0.0f;
+    aimHold_    = hipHold_ = 0.0f;
     shotQueued_ = false;
     TransitionNow(0.13f);
 }
@@ -499,7 +510,7 @@ void Character::Equip(WeaponKind kind) {
     if (reloadTime_ >= 0.0f) EndReload();  // putting the weapon away breaks the reload off
     if (kind != WeaponKind::None) FreeWeaponHand();
     equipGoal_  = kind;
-    aimHold_    = 0.0f;
+    aimHold_    = hipHold_ = 0.0f;
     shotQueued_ = false;
     if (drawT_ < 0.0f) StartDraw();
 }
@@ -518,7 +529,10 @@ void Character::StartDraw() {
     } else {
         drawOut_      = true;
         drawKind_     = equipGoal_;
-        drawDuration_ = equipGoal_ == WeaponKind::Rifle ? 0.92f : 0.66f;
+        // (A trained hand: the pistol out of its holster and up in a little over half a second, the
+        // rifle off the back in eight tenths: the hand goes over the shoulder for it, a metre and a
+        // half of arc, at no more than some 6 m/s.)
+        drawDuration_ = equipGoal_ == WeaponKind::Rifle ? 0.80f : 0.58f;
     }
 }
 
@@ -567,6 +581,10 @@ void Character::TryFire(const CharacterInput& in, float dt) {
             const bool       braced = equipped_ != WeaponKind::Rifle || item_[kLeft] < 0;
             const float      moving = glm::smoothstep(0.15f, 0.9f, speed);  // (a shift of the feet is not moving)
             want = Radians(def.spreadDeg) * (braced ? 1.0f : 2.2f) * (1.0f + speed * 0.12f) * moving;
+            // From the hip the weapon is pointed, not sighted: wider on the move, and some of it
+            // standing still too.
+            const float hip = SmoothStep01(hipAlpha_) * (1.0f - SmoothStep01(aimAlpha_));
+            want = want * (1.0f + 0.3f * hip) + Radians(def.spreadDeg) * 0.6f * hip * (1.0f - moving);
         }
         aimSpread_ += (want - aimSpread_) * (1.0f - std::exp(-dt * (want > aimSpread_ ? 9.0f : 5.0f)));
         if (aimSpread_ < 1e-5f && want <= 0.0f) aimSpread_ = 0.0f;
@@ -575,7 +593,7 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     bool pressed    = in.fire && !triggerHeld_;
     triggerHeld_    = in.fire;
     {  // the finger squeezes with the button (once the weapon is up), and at least for each shot
-        const bool squeeze = WeaponProp(equipped_) >= 0 && ((in.fire && aimAlpha_ > 0.8f) || (fireAnim_ >= 0.0f && fireAnim_ < 0.09f));
+        const bool squeeze = WeaponProp(equipped_) >= 0 && ((in.fire && std::max(aimAlpha_, hipAlpha_) > 0.8f) || (fireAnim_ >= 0.0f && fireAnim_ < 0.09f));
         const float step   = (squeeze ? 30.0f : 12.0f) * dt;
         triggerPull_ += std::clamp((squeeze ? 1.0f : 0.0f) - triggerPull_, -step, step);
     }
@@ -596,9 +614,12 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     if (pressed) shotQueued_ = true;
     bool want = w.automatic ? in.fire : shotQueued_;
     if (!want) return;
-    aimHold_ = 1.1f;  // raises the weapon and keeps it up for a moment after the last shot
+    // Raises the weapon and keeps it up for a moment after the last shot: to the eye when aiming
+    // (or for a character that only fires aimed), from the hip otherwise.
+    if (in.aim || !tuning.hipFire) aimHold_ = 1.1f;
+    else hipHold_ = 1.1f;
     // With the muzzle against a wall the weapon is pulled in: no shot until it can point again.
-    if (aimAlpha_ < 0.82f || weaponAlpha_ < 0.9f || CarriedLow() > 0.03f || fireCooldown_ > 0.0f || wallBlock_ > 0.35f) return;
+    if (std::max(aimAlpha_, hipAlpha_) < 0.82f || weaponAlpha_ < 0.9f || CarriedLow() > 0.03f || fireCooldown_ > 0.0f || wallBlock_ > 0.35f) return;
     shotQueued_ = false;
     if (prop.ammo <= 0) {
         // Empty: a pull on the trigger only clicks. With rounds to spare the reload starts; without,
@@ -674,7 +695,7 @@ void Character::TryFire(const CharacterInput& in, float dt) {
 }
 
 bool Character::ReadyToFire() const {
-    return WeaponProp(equipped_) >= 0 && twoHand_ < 0 && state_ == BodyState::Locomotion && reloadTime_ < 0.0f && drawT_ < 0.0f && aimAlpha_ >= 0.82f && weaponAlpha_ >= 0.9f && CarriedLow() <= 0.03f &&
+    return WeaponProp(equipped_) >= 0 && twoHand_ < 0 && state_ == BodyState::Locomotion && reloadTime_ < 0.0f && drawT_ < 0.0f && std::max(aimAlpha_, hipAlpha_) >= 0.82f && weaponAlpha_ >= 0.9f && CarriedLow() <= 0.03f &&
            fireCooldown_ <= 0.0f && wallBlock_ <= 0.35f;
 }
 
@@ -692,13 +713,17 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
     }
     mover_.SetCrouched(crouched_);
     crouched_ = mover_.Crouched();
+    mover_.Fit(Forward(), dt);
 
     if (in.equip >= 0 && canAct) Equip(in.equip == 1 ? WeaponKind::Pistol : in.equip == 2 ? WeaponKind::Rifle : WeaponKind::None);
     if (in.reload) StartReload();  // refused when full, out of spare rounds or the hands are busy
     aimHold_ = in.dropAim && !in.aim ? 0.0f : std::max(0.0f, aimHold_ - dt);
+    hipHold_ = in.aim ? 0.0f : std::max(0.0f, hipHold_ - dt);  // (aimed now: to the eye)
     if (in.dropAim && !in.aim) shotQueued_ = false;  // (and a pull not yet answered is let go of)
     wantAim_ = (in.aim || aimHold_ > 0.0f) && twoHand_ < 0 && (equipped_ != WeaponKind::None || throwTime_ >= 0.0f) && state_ != BodyState::Action &&
                state_ != BodyState::GetUp && !(in.sprint && !in.aim && aimHold_ <= 0.0f);
+    // Fired without aiming, and not aiming now: up from the hip for a moment after the last shot.
+    wantHip_ = !wantAim_ && hipHold_ > 0.0f && twoHand_ < 0 && equipped_ != WeaponKind::None && state_ != BodyState::Action && state_ != BodyState::GetUp;
 
     if (canAct && mover_.Grounded() && !Reaching()) {
         if (in.interact) {
@@ -744,10 +769,12 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     glm::vec3 dir    = mag > 1e-3f ? moveIn / glm::length(moveIn) : glm::vec3(0.0f);
     moveHeld_        = mag > 0.15f;
 
-    bool  strafe = wantAim_;
+    // Firing from the hip the body faces the target as it does aiming, and goes on at a run (the
+    // strafing one) unless walked.
+    bool  strafe = wantAim_ || wantHip_;
     float speed  = in.walk ? tuning.walkSpeed : tuning.jogSpeed;
     if (in.sprint && !crouched_ && !strafe && twoHand_ < 0) speed = tuning.sprintSpeed;
-    if (strafe) speed = in.sprint ? tuning.aimJogSpeed : tuning.aimSpeed;
+    if (strafe) speed = in.sprint || (!wantAim_ && !in.walk) ? tuning.aimJogSpeed : tuning.aimSpeed;
     if (twoHand_ >= 0) speed = std::min(speed, tuning.carrySpeed);
     // Crouched: a slow, quiet walk; with the sprint key a crouched run, bent low, every way (and
     // with a weapon up: the legs run, the shoulders hold the aim).
@@ -812,6 +839,9 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
         SpringDamper(offset, yawVel_, 0.0f, halflife, dt);
         yaw_ = WrapAngle(target + offset);
     };
+
+    // A sharp swing of the stick on the move: a turning clip (CharacterTurn.cpp).
+    TryTurn(desired, mag, strafe, dt);
 
     switch (state_) {
         case BodyState::Locomotion:
@@ -892,6 +922,10 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
         case BodyState::GetUp: {
             if (travMove_ >= 0) {
                 UpdateTraverse(dt);
+                break;
+            }
+            if (action_ == ActionKind::Turn && turn_ >= 0) {
+                UpdateTurn(desired, mag, in.aim || in.fire, dt);
                 break;
             }
             float t0 = actionTime_;

@@ -111,6 +111,14 @@ struct CharacterTuning {
     // Procedural layers
     bool  footIK = true, footLock = true, lookAt = true, lean = true, orientationWarp = true, aimIK = true, handIK = true, hitSprings = true;
     bool  traverse = true;  // jump in front of a wall climbs or vaults it (CharacterTraverse.cpp)
+    // A sharp change of direction on the move (the stick swung 65 degrees or more) plays a turning
+    // clip, the turn_* slots: the body slows, plants a foot and turns over it, as people do. Off,
+    // or with no such clips, the body swings round on the spring of turnHalflife.
+    bool  turnClips = true;
+    // Fire pressed without aiming: the weapon comes up only to the hip (a rifle at the waist, a
+    // pistol out in the gun hand alone), not to the eye, and the camera stays as it is. Off, a shot
+    // raises it to the sights for a moment (characters that only fire aimed).
+    bool  hipFire = true;
     float aimPoseAngle = 50.0f;  // degrees the "_aim_up" / "_aim_down" poses were made for, if they cannot be measured
     float leanAmount = 1.0f, pelvisHalflife = 0.07f, footLockMaxDist = 0.22f;
     // Physical reactions
@@ -156,7 +164,7 @@ enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp,
 // Where a character is in getting into, driving or leaving a car.
 enum class CarPhase { None, Approach, OpenDoor, PullOut, GetIn, ShutIn, Seated, OpenOut, GetOut, ShutOut };
 const char* ToString(CarPhase p);
-enum class ActionKind { None, Roll, Pickup, Climb, Knockback, Interact, Vault };
+enum class ActionKind { None, Roll, Pickup, Climb, Knockback, Interact, Vault, Turn };
 const char* ToString(BodyState s);
 const char* ToString(ActionKind a);
 
@@ -227,6 +235,7 @@ struct CharacterDebug {
     glm::vec3                                   footTarget[2]{}, footLockPos[2]{}, handTarget[2]{};
     glm::vec3                                   desiredVelocity{0.0f}, aimDirChar{0.0f, 0.0f, 1.0f}, muzzleWorld{0.0f}, muzzleDirWorld{0.0f, 0.0f, 1.0f};
     float                                       weaponAlpha = 0.0f, aimAlpha = 0.0f, carryAlpha = 0.0f, crouchAlpha = 0.0f, muscle = 0.0f;
+    float                                       hipAlpha = 0.0f;  // up from the hip (fired without aiming)
     float                                       wallAhead = 0.0f, wallExt = 0.0f, wallFree = -1.0f, wallPull = 0.0f, wallLift = 0.0f;  // obstacle solve
     float                                       coverNeed = 0.0f, coverEyeOver = 0.0f, coverDist = -1.0f, coverEye = 0.0f;   // FindCover as aimed (eye: above the feet)
     float                                       coverLowNeed = 0.0f, coverLowEyeOver = 0.0f, coverLowDist = -1.0f;            // ... with the crouched eyes
@@ -239,16 +248,28 @@ struct CharacterDebug {
     float                                       strafeAlpha = 0.0f;
     int                                         switches = 0;  // locomotion clips replaced at once (lane, gear, reversed cycle), running count
     int                                         resteps = 0;   // corrective steps of a planted foot while moving, running count
+    int                                         turns = 0;     // turning clips played on the move, running count
+    // Where each foot is going to be put down (SetPlanFeet): the clips' foot at its next plant, carried
+    // on with the body (world, ankle), and in how long (s; -1 none: standing, or no plant ahead).
+    glm::vec3                                   footPlan[2]{};
+    float                                       footPlanIn[2] = {-1.0f, -1.0f};
+    float                                       footPlanStride = 0.0f;  // m the body goes in one gait cycle at this speed
+    bool                                        gaitReversed = false;   // the gait cycle playing backwards (going against the facing)
+    glm::vec3                                   hipWorld[2]{};          // the hip joints (world), for the reach a planted foot is held to
 };
 
 class Character {
    public:
-    bool Init(int id, ICharacterHost* host, const Skeleton* sk, const AnimSet* anims, const glm::vec3& feet, float yaw);
+    // `like`: a character already made on the same skeleton and clips. What is read off the clips
+    // for the body (the elbows' and knees' axes, the climbing moves) is the same for both and is
+    // taken from it rather than worked out again (tens of milliseconds: a hitch for someone
+    // brought into a running game).
+    bool Init(int id, ICharacterHost* host, const Skeleton* sk, const AnimSet* anims, const glm::vec3& feet, float yaw, const Character* like = nullptr);
     void Shutdown();
     void Rebind();  // call after the AnimSet changed
     void SetIdleSlot(const std::string& slot) {  // which animset slot is this character's standing idle
         idleSlot_ = slot;
-        Rebind();
+        if (anims_) Rebind();  // (before Init: Init does it)
     }
 
     void Update(const CharacterInput& in, float dt);
@@ -259,6 +280,9 @@ class Character {
     void Push(int part, const glm::vec3& impulse, const glm::vec3& point);
     void Teleport(const glm::vec3& feet, float yaw);
     // Debug: play one clip on the whole body instead of the locomotion blend (null = off).
+    // Debug: work out where the feet will be put down (CharacterDebug::footPlan). Costs some
+    // samples of the blend every tick, so off unless it is being looked at.
+    void SetPlanFeet(bool on) { planFeet_ = on; }
     void SetPreview(const Clip* clip, float time) {
         previewClip_ = clip;
         previewTime_ = time;
@@ -314,7 +338,7 @@ class Character {
     bool                      Drawing() const { return drawT_ >= 0.0f; }  // drawing or holstering right now
     // The share of a draw spent getting the hand to the weapon (the rest brings it up): less for a
     // rifle off the back, which has further to come round.
-    float                     DrawSplit() const { return drawKind_ == WeaponKind::Rifle ? 0.39f : 0.5f; }
+    float                     DrawSplit() const { return drawKind_ == WeaponKind::Rifle ? 0.45f : 0.5f; }
     int                       WeaponProp(WeaponKind k) const { return k == WeaponKind::Pistol ? pistolProp_ : k == WeaponKind::Rifle ? rifleProp_ : -1; }
     int                       ItemInHand(Side s) const { return item_[s]; }
     int                       TwoHandItem() const { return twoHand_; }
@@ -369,6 +393,22 @@ class Character {
     int                       WornBag() const { return wornBag_; }  // the bag on the back (a prop), or -1
     const CharacterMetrics&   Metrics() const { return metrics_; }
     const CharacterDebug&     Debug() const { return debug_; }
+    // Turning on the move (turn_* slots): what each clip does, read off its root and its steps.
+    struct TurnClip {
+        const Clip* clip      = nullptr;
+        float       angle     = 0.0f;   // rad it turns in all (positive: left)
+        float       from      = 0.0f;   // s: the turn begins (the body slows down or swings round)
+        float       to        = 0.0f;   // s: ... and is done
+        float       speedIn   = 0.0f;   // m/s it runs in at
+        float       stride    = 0.0f;   // s per gait cycle of the run-in (0: no steps found)
+        float       leftPlant = -1.0f;  // s: the run-in's last left plant before `from`
+        float       family    = 0.0f;   // the gait it is in: 0 walking, 1 jogging, 1.5 running, 2 sprinting
+        std::vector<glm::vec3> feet;    // the run-in, frame by frame up to `from`: left and right foot (pose space)
+        std::vector<float> yaw;          // rad, per frame, unwrapped (a turn of 190 degrees is not one of -170)
+        float       YawAt(float t) const;
+    };
+    const std::vector<TurnClip>& Turns() const { return turns_; }
+    int                          TurnPlaying() const { return turn_; }  // the one playing (-1: none)
     CharacterMover&           Mover() { return mover_; }
     const CharacterMover&     Mover() const { return mover_; }
     const BlendSpace2D&       StandSpace() const { return standSpace_; }  // for the blend audit
@@ -441,7 +481,7 @@ class Character {
     void WrapFingers(Side side, const Xform& weapon, float weight, float dt);
     // The trigger finger: its pad inside the guard on the trigger's face (weapon in character space).
     void TriggerFinger(const Xform& weapon, const glm::vec3& trigger, float weight);
-    void AimOffset(Pose& pose, float yaw, float pitch) const;
+    void AimOffset(Pose& pose, float yaw, float pitch, bool hip = false) const;  // hip: the hip-fire hold's offsets
     void ApplySway(float weight, float dt);
     std::vector<int> UpperBones() const;  // spine, neck, arms (no fingers)
     void EvaluateBase(float dt, Pose& out);
@@ -470,6 +510,14 @@ class Character {
     // Climbing and vaulting (CharacterTraverse.cpp)
     struct ObstacleProbe;
     void  BuildTraverseMoves();
+    void BuildTurns();
+    // Every tick on the move: a sharp swing of the stick starts a turn (StartTurn).
+    void TryTurn(const glm::vec3& desired, float mag, bool strafe, float dt);
+    // Starts the turn that fits a swing of the stick to `desired` (m/s, world) best, if one does.
+    bool StartTurn(const glm::vec3& desired);
+    // While one plays: its root motion, the turn bent to where the stick points; false when it is over.
+    bool UpdateTurn(const glm::vec3& desired, float mag, bool strafe, float dt);
+    void EndTurn(float halflife);
     bool  ProbeObstacle(ObstacleProbe& out) const;
     static bool ProbeAt(PhysicsWorld& pw, int self, const glm::vec3& feet, const glm::vec3& fwd, ObstacleProbe& out);
     static int  Classify(const ObstacleProbe& o, const char** why);
@@ -507,7 +555,7 @@ class Character {
     // moment over it, as a body does, the leg reaching the step first (SolveFeet).
     float      yaw_ = 0.0f, yawVel_ = 0.0f, visualOffsetY_ = 0.0f, visualOffsetVel_ = 0.0f, lastFeetY_ = 0.0f;
     bool       lastOnFeet_ = false;
-    bool       crouched_ = false, wantAim_ = false, jumpQueued_ = false;
+    bool       crouched_ = false, wantAim_ = false, wantHip_ = false, jumpQueued_ = false;
     glm::vec3  simVel_{0.0f}, simAcc_{0.0f};  // spring-smoothed desired velocity (world)
     glm::vec3  airVel_{0.0f};
 
@@ -533,7 +581,7 @@ class Character {
         std::vector<glm::quat> turn[3][3];
         float                  yaw[3]{}, pitch[3]{};
         bool                   ok = false;
-    } aimGrid_[3];
+    } aimGrid_[3], hipGrid_[3];  // (hipGrid_: the same about the hip-fire hold, the "_hip_ao_" slots)
     glm::vec2 gaitVel_{0.0f};  // what the legs are playing: local (x, z), m/s
     float     swayAlpha_ = 0.0f, carryRun_ = 0.0f;
     float        builtFor_[7] = {};
@@ -544,6 +592,7 @@ class Character {
     float        phase_ = 0.0f, idleTime_ = 0.0f, crouchAlpha_ = 0.0f, playRate_ = 1.0f, warp_ = 0.0f;
     float        crouchVel_ = 0.0f;  // how fast the crouch is going down or up (per s)
     int          stride_ = 0;  // gait cycles gone by (which stride of a many-stride clip plays)
+    float        cycleTime_ = 0.0f;  // s a gait cycle takes as it is played now (0: standing)
     bool         reverse_ = false, wasMoving_ = false;
     // Out of a climb or a vault: the gait picks up where the clip left the feet (character space).
     bool         matchGait_ = false;
@@ -560,6 +609,7 @@ class Character {
     int        item_[2] = {-1, -1};  // one-hand items per hand
     int        twoHand_ = -1;
     float      weaponAlpha_ = 0.0f, aimAlpha_ = 0.0f, carryAlpha_ = 0.0f, itemAlpha_[2] = {0.0f, 0.0f}, aimHold_ = 0.0f;
+    float      hipHold_ = 0.0f, hipAlpha_ = 0.0f;  // fired without aiming: how long it stays up, and how far up it is
     // A pistol not being aimed rides in one hand by the side (1), the body moving as it does
     // empty-handed; aiming, firing or crouching brings it to the two-handed hold (0).
     float      pistolLow_     = 0.0f;
@@ -695,6 +745,23 @@ class Character {
     bool        drawOut_ = true, drawSwapped_ = false;
     float       drawHandW_ = 0.0f, holsterFrom_ = 0.0f;
     WeaponKind  drawHandKind_ = WeaponKind::None;
+    // ... and the reach it took over from (another weapon's holster, or the same one again before
+    // the hand had got back), fading as the new one comes in.
+    float       drawLeaveW_ = 0.0f;
+    WeaponKind  drawLeaveKind_ = WeaponKind::None;
+    // The weights the two reaches are given: they follow the two above no faster than a hand
+    // moves. drawRate_ is how far the reaches moved the palm per unit of weight last tick (m), and
+    // drawOffsetPrev_ where they had it then (character space, from where the pose had it).
+    float       drawTakeUse_ = 0.0f, drawLeaveUse_ = 0.0f, drawRate_ = 0.0f;
+    glm::vec3   drawOffsetPrev_{0.0f};
+    // The rifle's gap to the head last tick (-1: none), and the push keeping it off the head (in
+    // the head's frame).
+    float       headGapPrev_ = -1.0f;
+    glm::vec3   headPush_{0.0f};
+    // A hand riding its forearm over the shoulder (SolveHands): each arm's blends kept the same way
+    // round from tick to tick (per pass of the solve), and whether it ran this tick.
+    TwoBoneKeep rideKeep_[2][2];
+    bool        rideRan_[2] = {false, false};
     // Obstacle in front of the muzzle: pull the weapon in.
     glm::vec3   lastAimPoint_{0.0f, 1.5f, 50.0f};
     float       prePelvis_ = 0.0f;
@@ -747,6 +814,7 @@ class Character {
     float       gunTwist_ = 0.0f, gunTwistVel_ = 0.0f, gunCarrierYaw_ = 0.0f, gunFree_ = 0.0f;
     bool        gripPosed_[3]{};  // the hold clips already close the fingers around this weapon
     float       shouldered_ = 0.0f;  // how far the stock is in the shoulder this tick (0..1)
+    float       holdHip_    = 0.0f;  // of the weapon laid on the line this tick, the share held from the hip (HoldOnTarget)
     glm::vec3   eyeInChest_{0.0f};   // where the right eye was last, in the chest bone's frame
     float       aimTilt_[3][2]{};  // the pitch the up and the down aim poses point at, per WeaponKind (rad)
     bool        reachApproach_ = false;  // still walking up to the thing being picked up
@@ -764,6 +832,15 @@ class Character {
 
     // Climbing and vaulting
     std::vector<TraverseMove> travMoves_;
+    std::vector<TurnClip>     turns_;
+    int                       turn_ = -1;            // the turn playing (index into turns_)
+    float                     turnScale_ = 1.0f;     // the clip's turn, bent to the stick's
+    float                     turnSeen_  = -1.0f;    // s the stick has been swung round for (-1: it is not)
+    float                     turnSeenAngle_ = 0.0f, turnRest_ = 0.0f;  // the swing last tick; s before another
+    int                       travVersion_ = -1;     // the clips' version they were read off
+    bool                      planFeet_    = false;  // SetPlanFeet
+    Pose                      planPose_;             // (scratch for it)
+    RagdollCalibration        ragdollCal_;           // the body's joint axes, read off the clips
     TraverseStatus            travStatus_;
     int                       travMove_ = -1;        // index into travMoves_ while one plays
     float                     travWant_ = 0.0f;      // s left of a jump press waiting to fit a clip

@@ -138,7 +138,9 @@ void Turn180(Simulation& sim, Report& r) {
     Run(sim, 2.0f, [](float) { return Move(-1.0f); }, &rec, [&](float t) {
         if (turned < 0.0f && std::abs(AngleDiff(sim.Player().Yaw(), yaw0)) > Radians(165.0f)) turned = t;
     });
-    r.Max("time to turn around", turned < 0.0f ? 9.0f : turned, 0.9f, "s");
+    // (A jogging body turned about plants, turns over the foot and runs on: the recorded turns
+    // take 1.1 to 1.3 s. The 0.9 s this asked for before was a body swung round on its feet.)
+    r.Max("time to turn around", turned < 0.0f ? 9.0f : turned, 1.45f, "s");
     r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), 1100.0f, "rad/s2");
     r.Max("head tilt p95", rec.headTilt.Pct(0.95f), 30.0f, "deg");
     r.Min("foot penetration min", rec.penetration.Min(), -0.05f, "m");
@@ -564,6 +566,8 @@ std::vector<kit::Scenario> CityScenarios();
 std::vector<kit::Scenario> PoliceScenarios();
 std::vector<kit::Scenario> SoundScenarios();
 std::vector<kit::Scenario> SoundDeviceScenarios();
+std::vector<kit::Scenario> CapsuleScenarios();
+std::vector<kit::Scenario> TurnScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -582,6 +586,8 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : PoliceScenarios()) all.push_back(sc);
     for (auto& sc : SoundScenarios()) all.push_back(sc);
     for (auto& sc : SoundDeviceScenarios()) all.push_back(sc);
+    for (auto& sc : CapsuleScenarios()) all.push_back(sc);
+    for (auto& sc : TurnScenarios()) all.push_back(sc);
     return all;
 }
 

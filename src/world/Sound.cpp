@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "physics/PhysicsWorld.h"
 #include "sim/Simulation.h"
 
 namespace loco {
@@ -59,9 +60,119 @@ const CueInfo kInfo[static_cast<int>(Cue::Count)] = {
     {"", 18.0f, 1.00f, 0.08f},              // CarCrash (made)
 };
 
+// The 26 ways out of a point: towards the faces, edges and corners of a cube round it.
+struct Ways {
+    glm::vec3 d[26];
+    Ways() {
+        int n = 0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                for (int z = -1; z <= 1; ++z)
+                    if (x || y || z) d[n++] = glm::normalize(glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)));
+    }
+};
+const Ways& AllWays() {
+    static const Ways w;
+    return w;
+}
+constexpr float kReach = 60.0f;  // m a ray looks for a wall
+constexpr float kFar   = 25.0f;  // m: a way that runs this far is open air (what a shot echoes in)
+// What a wall takes of the sound that meets it (plaster, brick, a few furnishings): the share not
+// sent back. Bare concrete is some 0.05, a furnished room on average 0.2 to 0.3.
+constexpr float kWall = 0.2f;
+
 }  // namespace
 
 const CueInfo& Info(Cue cue) { return kInfo[static_cast<int>(cue)]; }
+
+float TailIn(const Acoustics& at) { return Saturate((at.open - 0.15f) / 0.45f); }
+// Through a wall: some 11 dB down, and dull. (A wall passes the low end and takes the top.)
+float OccludedGain(float occluded) { return Lerp(1.0f, 0.28f, Saturate(occluded)); }
+float OccludedCutoff(float occluded) { return occluded <= 0.01f ? 0.0f : Lerp(6000.0f, 650.0f, Saturate(occluded)); }
+
+Acoustics SoundDirector::Space(Simulation& sim, const glm::vec3& at) {
+    Acoustics a;
+    int       hits = 0, up = 0, upHits = 0, wide = 0, level = 0;  // (not `far`: a Windows macro)
+    float     sum = 0.0f, cube = 0.0f, nearest = kReach;
+    for (const glm::vec3& d : AllWays().d) {
+        RayHit      hit;
+        const bool  got  = sim.Physics().Raycast(at, at + d * kReach, hit, Layer::Static);
+        const float dist = got ? glm::distance(hit.point, at) : kReach;
+        if (d.y > 0.5f) {
+            ++up;
+            upHits += got ? 1 : 0;
+        }
+        if (got) {
+            ++hits;
+            sum += dist, cube += dist * dist * dist;
+            nearest = std::min(nearest, dist);
+        }
+        // (Open is counted level and upwards: the ground is under everyone, in or out.)
+        if (d.y > -0.1f) {
+            ++level;
+            if (!got || dist >= kFar) ++wide;
+        }
+    }
+    const float n = static_cast<float>(std::size(AllWays().d));
+    a.closed      = static_cast<float>(hits) / n;
+    a.roof        = up > 0 ? static_cast<float>(upHits) / static_cast<float>(up) : 0.0f;
+    a.open        = level > 0 ? static_cast<float>(wide) / static_cast<float>(level) : 0.0f;
+    // The mean free way between walls (Sabine's l = 4 V / S) is longer than the mean distance to
+    // them from one point in the room: 1.1 times from the middle of a box, 1.5 from anywhere in it
+    // on average. (From r^3 over r^2 instead, one ray out of a door into a hall made a closet a
+    // concert hall.)
+    a.size        = hits > 0 ? 1.3f * sum / static_cast<float>(hits) : kReach;
+    // The ways out with nothing in them take all of the sound that goes that way: openings are
+    // perfect absorbers (a room with its windows open, a yard, the street).
+    const float absorb = kWall + (1.0f - kWall) * (1.0f - a.closed);
+    // Sabine: T60 = 0.161 V / (S a). With the mean free way between walls l = 4 V / S, that is
+    // 0.04 l / a.
+    a.decay = std::clamp(0.04f * a.size / absorb, 0.1f, 8.0f);
+    // The reverberant level against the sound itself a metre off: 4 / R against 1 / (4 pi), R the
+    // room constant S a / (1 - a). (V from the distances to the walls, S from V and l.)
+    if (hits > 0 && absorb < 0.98f) {
+        const float V = 4.18879f * cube / static_cast<float>(hits);
+        const float S = 4.0f * V / std::max(a.size, 0.3f);
+        const float R = S * absorb / (1.0f - absorb);
+        // (Half open, the reverberation is weaker still than the openings alone make it: what is
+        // left is a scatter off the nearest walls, not a field.)
+        a.wet = Saturate(0.8f * std::sqrt(4.0f * kPi / std::max(R, 1e-3f))) * a.closed * a.closed;
+    }
+    a.early = std::clamp(2.0f * nearest / 343.0f, 0.0f, 0.3f);
+    return a;
+}
+
+float SoundDirector::Occlusion(Simulation& sim, const glm::vec3& from, const glm::vec3& ear) {
+    auto clear = [&](const glm::vec3& a, const glm::vec3& b) {
+        RayHit h;
+        return !sim.Physics().Raycast(a, b, h, Layer::Static);
+    };
+    // (From a little above where it is: a step is on the floor, a ray along it could graze it.)
+    const glm::vec3 src = from + kUp * 0.3f;
+    if (glm::distance(src, ear) < 1.0f || clear(src, ear)) return 0.0f;
+    // A way round: past the edge of what is between, near the ear or near the sound (a metre or so
+    // to either side, or over the top). Sound bends round an edge and loses less than through it.
+    const glm::vec3 along = SafeNormalize(ear - src, kFwd);
+    const glm::vec3 side  = SafeNormalize(glm::cross(along, kUp), glm::vec3(1.0f, 0.0f, 0.0f));
+    int             ways  = 0;
+    for (const glm::vec3& off : {side * 1.2f, -side * 1.2f, kUp * 1.1f}) {
+        for (const glm::vec3& p : {ear + off, src + off}) {
+            if (clear(src, p) && clear(p, ear)) {
+                ++ways;
+                break;
+            }
+        }
+    }
+    return ways >= 2 ? 0.35f : ways == 1 ? 0.6f : 1.0f;
+}
+
+const Acoustics& SoundDirector::SpaceAt(Simulation& sim, const glm::vec3& at) {
+    auto cell = [](float v) { return static_cast<int64_t>(std::floor(v / 2.0f)) + (1 << 20); };
+    const int64_t key = (cell(at.x) << 42) ^ (cell(at.y) << 21) ^ cell(at.z);
+    auto          it  = spaces_.find(key);
+    if (it == spaces_.end()) it = spaces_.emplace(key, Space(sim, glm::floor(at / 2.0f) * 2.0f + glm::vec3(1.0f, 1.2f, 1.0f))).first;
+    return it->second;
+}
 
 Heard Hear(float dist, float ref) {
     Heard h;
@@ -87,6 +198,8 @@ float SoundDirector::Rand() {
 void SoundDirector::Reset() {
     bodies_.clear();
     crashSeen_.clear();
+    spaces_.clear();
+    roomKnown_ = false;
     tick_ = 0;
     steps = shots = impacts = whizzes = blasts = landings = falls = handling = 0;
 }
@@ -95,10 +208,24 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
     ++tick_;
     const auto& people = sim.Characters();
     if (bodies_.size() != people.size()) bodies_.assign(people.size(), Body{});
+    // The listener's space, ten times a second, eased from one place to the next (through a door
+    // the room's ring comes up over a fraction of a second, as it does).
+    if (!roomKnown_ || tick_ % 6 == 0) {
+        const Acoustics now = Space(sim, ear);
+        if (!roomKnown_) {
+            room_      = now;
+            roomKnown_ = true;
+        } else {
+            const float k = Damp(5.0f, dt * 6.0f);
+            room_.closed += (now.closed - room_.closed) * k, room_.roof += (now.roof - room_.roof) * k, room_.open += (now.open - room_.open) * k;
+            room_.size += (now.size - room_.size) * k, room_.decay += (now.decay - room_.decay) * k, room_.wet += (now.wet - room_.wet) * k;
+            room_.early += (now.early - room_.early) * k;
+        }
+    }
     auto say = [&](Cue cue, const glm::vec3& at, float gain, int who, float pitch = 1.0f, float delay = 0.0f) {
         // (Nothing nobody could hear.)
         if (Hear(glm::distance(at, ear), Info(cue).ref).gain * gain < 0.004f) return;
-        out.push_back({cue, at, gain, pitch, delay, who});
+        out.push_back({cue, at, gain, pitch, delay, who, Occlusion(sim, at, ear)});
     };
 
     // ---- feet, hands, bodies --------------------------------------------------------------------
@@ -220,7 +347,9 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                 } else {
                     say(shot, e.a, 1.0f, who, pitch);
                     // (From far off the shot has no crack left: what is heard is its rumble.)
-                    say(dist > 55.0f ? Cue::TailFar : tail, e.a, 1.0f, who, pitch);
+                    // The tail is the shot's echo off buildings in the open: none in a room (the room
+                    // rings instead, Room()), some in a yard, all of it in the street.
+                    say(dist > 55.0f ? Cue::TailFar : tail, e.a, TailIn(SpaceAt(sim, e.a)), who, pitch);
                     say(mech, e.a, 1.0f, who, pitch, 0.03f);
                 }
                 ++shots;

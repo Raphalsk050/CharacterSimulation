@@ -6,6 +6,11 @@
  * probe underneath it. That lets the character walk over kerbs, stairs and rubble without the
  * capsule catching on edges, and gives a ground height that changes smoothly, which the foot IK
  * then refines per foot.
+ *
+ * Crouched, the knees and the leading foot are well ahead of the feet's point and the seat a little
+ * behind (capsule_fits_body: 0.64 m ahead, 0.21 m behind); sprinting, the head leans 0.5 m ahead. A
+ * second capsule as tall, ahead along the facing (Fit), meets a wall before they do; turned or
+ * crouched facing a wall, the body goes back to make room.
  */
 
 #include "physics/PhysicsWorld.h"
@@ -16,6 +21,11 @@ struct MoverConfig {
     float radius       = 0.30f;
     float height       = 1.80f;   // standing
     float crouchHeight = 1.25f;
+    float crouchAhead  = 0.36f;   // m: crouched, the knees' capsule this far ahead of the feet's (the leading foot at 0.64 ahead, 0.20 aside)
+    float leanAhead    = 0.20f;   // m: sprinting (6 m/s), the capsule ahead for the leaning head (0.50 m ahead of the feet)
+    // ... and its radius: the crouched feet are spread (0.33 m to either side); two capsules of the
+    // standing radius would leave them out where the two meet.
+    float kneesRadius  = 0.33f;
     float stepHeight   = 0.38f;   // highest step walked over without jumping
     float maxSlopeDeg  = 46.0f;   // steeper ground is not walkable
     float gravity      = -22.0f;  // game gravity: snappier than 9.81, like most action games
@@ -33,6 +43,8 @@ class CharacterMover {
     void Jump(float height);
     void Teleport(const glm::vec3& feet);
     void SetCrouched(bool crouched);
+    // Every tick: the knees' capsule follows the facing (crouched), or comes back in (standing).
+    void Fit(const glm::vec3& facing, float dt);
     bool CanStand() const;
     void SetEnabled(bool enabled);  // disabled while ragdolled
 
@@ -49,6 +61,8 @@ class CharacterMover {
     int              BodyId() const { return body_; }
     const MoverConfig& Config() const { return cfg_; }
     float            BlockedFraction() const { return blocked_; }  // 0 free .. 1 pushing straight into a wall
+    const glm::vec3& Ahead() const { return ahead_; }  // the knees' capsule from the feet's (flat; nought standing)
+    float            KneesRadius() const;                // ... its radius (grows from the standing one as it comes out)
 
    private:
     glm::vec3 CapsuleCentre(const glm::vec3& feet) const;
@@ -57,7 +71,7 @@ class CharacterMover {
 
     PhysicsWorld* world_ = nullptr;
     MoverConfig   cfg_;
-    glm::vec3     feet_{0.0f}, velocity_{0.0f}, groundNormal_{0.0f, 1.0f, 0.0f};
+    glm::vec3     feet_{0.0f}, velocity_{0.0f}, groundNormal_{0.0f, 1.0f, 0.0f}, ahead_{0.0f};
     float         vy_ = 0.0f, airTime_ = 0.0f, landingSpeed_ = 0.0f, jumpGrace_ = 0.0f, blocked_ = 0.0f;
     bool          grounded_ = true, justLanded_ = false, crouched_ = false, enabled_ = true;
     int           body_ = -1, owner_ = -1;

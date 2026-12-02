@@ -213,6 +213,7 @@ struct Cop {
     float    foundIn = 0.0f;     // s before it can be surprised again
     float    pinned = 0.0f;      // s it goes for anything that hides it, at a run
     float    duckIn = 0.0f;      // s before a weapon held on it can put it down again
+    float    keepDown = 0.0f;    // s it stays down for whoever calls it up: a round just went past its head
     float    dodgeFor = 0.0f, dodgeIn = 0.0f;  // s it is getting out of a car's way; s before it can again
     glm::vec3 dodgeDir{0.0f};
     bool     dodgeRoll = false, backing = false;
@@ -271,6 +272,9 @@ class PoliceSquad {
     void Rebuild();
     // Makes an officer of a character already in the simulation.
     int  Add(int character, WeaponModel weapon = WeaponModel::None);
+    // The officer that was this character is somebody new (the body was handed out again, the
+    // character made anew): its own nerve, hand and temper, nothing of what the last one knew or did.
+    void Renew(int character, WeaponModel weapon = WeaponModel::None);
     void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f; }
     // Once a step, before the officers' inputs are asked for.
     void Update(float dt);
@@ -337,6 +341,8 @@ class PoliceSquad {
    private:
     const Cop* Find(int character) const;
     Cop*       Find(int character);
+    Cop        Fresh(int character, WeaponModel weapon, size_t number);  // an officer as Add makes one; `number` picks who it is
+    size_t     renewed_ = 0;
     float      Rand();                       // 0..1, its own sequence (the same run gives the same fight)
     float      Rand(float a, float b) { return a + (b - a) * Rand(); }
     void       Think(Cop& cop, Character& c);

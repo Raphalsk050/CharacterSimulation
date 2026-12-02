@@ -97,6 +97,7 @@ class RenderWorld {
     void       UpdateFx(Simulation& sim, float dt);
     // Props and characters are recreated (after Simulation::Reset or when counts change).
     void Rebuild(Simulation& sim);
+    bool AddCharacter(Simulation& sim, size_t c);
     void ApplySettings();
     int  DrawnCharacters() const { return static_cast<int>(characters_.size()); }
     int  CarTriangles() const { return carTriangles_; }

@@ -1,6 +1,7 @@
 // The weapon roster: every model in the hand. A long gun's butt plate goes on the skin of the
 // shoulder and the eye comes behind its sights in every stance and aim.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -369,8 +370,137 @@ int RunWeaponTools(int argc, char** argv) {
     return 1;
 }
 
+// Let go of the aim button and the weapon comes down at once, shots fired or not. (Each shot kept
+// it up 1.1 s after it, so a player who had fired let go and waited.) Fired from the hip, never
+// aimed, it stays up at the hip a moment after the last shot, and never goes to the eye.
+void AimRelease(Simulation& sim, Report& r) {
+    for (WeaponModel model : {WeaponModel::Pistol, WeaponModel::Rifle}) {
+        const bool pistol = model == WeaponModel::Pistol;
+        r.prefix         = pistol ? "pistol" : "rifle";
+        for (int fired = 0; fired < 2; ++fired) {
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            Character& p = sim.Player();
+            p.tuning.endlessAmmo = true;
+            sim.GiveWeapon(p, model, true);
+            Run(sim, 1.2f, [&](float) {
+                PlayerControls c;
+                c.aim = true;
+                return c;
+            });
+            Run(sim, 0.8f, [&](float t) {
+                PlayerControls c;
+                c.aim  = true;
+                c.fire = fired && std::fmod(t, 0.25f) < 0.05f;
+                return c;
+            });
+            float down = -1.0f;
+            Run(sim, 1.0f, [&](float) { return PlayerControls{}; }, nullptr, [&](float t) {
+                if (down < 0.0f && p.Debug().aimAlpha < 0.1f) down = t;
+            });
+            std::printf("##   %s, %s: aim let go of, the weapon down after %.2f s\n", pistol ? "pistol" : "rifle", fired ? "after shooting" : "no shot", down);
+            r.Max(fired ? "down after aimed shots, aim let go of (s)" : "down, aim let go of (s)", down < 0.0f ? 9.0f : down, 0.3f, "s");
+        }
+        // From the hip: a moment up after the last shot (the body does not snap the weapon down
+        // between rounds).
+        sim.Reset();
+        sim.TeleportPlayerTo("track");
+        Character& p = sim.Player();
+        p.tuning.endlessAmmo = true;
+        sim.GiveWeapon(p, model, true);
+        Run(sim, 1.0f, [&](float) { return PlayerControls{}; });
+        Run(sim, 0.6f, [&](float t) {
+            PlayerControls c;
+            c.fire = std::fmod(t, 0.25f) < 0.05f;
+            return c;
+        });
+        float up = 0.0f, eye = 0.0f, down = -1.0f;
+        Run(sim, 1.5f, [&](float) { return PlayerControls{}; }, nullptr, [&](float t) {
+            if (p.Debug().hipAlpha > 0.8f) up = t;
+            if (down < 0.0f && p.Debug().hipAlpha < 0.1f) down = t;
+            eye = std::max(eye, p.Debug().aimAlpha);
+        });
+        r.Min("from the hip: still up a moment after the last shot (s)", up, 0.3f, "s");
+        r.Max("from the hip: down once the moment is over (s)", down < 0.0f ? 9.0f : down, 1.3f, "s");
+        r.Max("from the hip: raised to the eye", eye, 0.05f);
+        r.prefix.clear();
+    }
+}
+
+// Fired without aiming, the weapon comes up from the hip, not to the eye: a rifle at the waist,
+// turned on the target by the hip hold's own aim offsets; a pistol out in the gun hand alone, the
+// other arm left to the body. The rounds still go where the crosshair is (the muzzle on the line
+// to it), and the camera does not close in as it does for the sights.
+void HipFire(Simulation& sim, Report& r) {
+    for (WeaponModel model : {WeaponModel::Pistol, WeaponModel::Rifle}) {
+        const bool pistol = model == WeaponModel::Pistol;
+        r.prefix          = pistol ? "pistol" : "rifle";
+        float aimedMuzzle = 0.0f;  // m above the feet, aimed (to compare with)
+        for (int hip = 0; hip < 2; ++hip) {
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            Character& p         = sim.Player();
+            p.tuning.endlessAmmo = true;
+            sim.GiveWeapon(p, model, true);
+            Run(sim, 1.2f, [&](float) { return PlayerControls{}; });
+            const auto& m      = p.Skel().Map();
+            const auto  bindAt = [&](int b) { return p.Skel()[b].bindGlobal.pos; };
+            const float armLen = glm::length(bindAt(m.lowerArm[kRight]) - bindAt(m.upperArm[kRight])) + glm::length(bindAt(m.hand[kRight]) - bindAt(m.lowerArm[kRight]));
+            const float fov0   = sim.Camera().Fov();
+            const float shots0 = p.ShotsFired();
+            float       maxAim = 0.0f, minHip = 1.0f, worstErr = 0.0f, muzzle = 0.0f, apart = 9.0f, out = 0.0f, fovOff = 0.0f, cheek = 0.0f;
+            int         n      = 0;
+            Run(sim, 1.2f, [&](float t) {
+                PlayerControls c;
+                c.aim  = !hip;
+                c.fire = t > 0.2f && std::fmod(t, 0.25f) < 0.05f;
+                return c;
+            }, nullptr, [&](float t) {
+                if (t < 0.6f) return;
+                const auto& d = p.Debug();
+                maxAim        = std::max(maxAim, d.aimAlpha);
+                minHip        = std::min(minHip, d.hipAlpha);
+                worstErr      = std::max(worstErr, p.Metrics().aimErrorDeg);
+                fovOff        = std::max(fovOff, std::abs(sim.Camera().Fov() - fov0));
+                cheek         = std::max(cheek, p.Metrics().cheekNeckDeg);
+                muzzle += d.muzzleWorld.y - p.Mover().Feet().y;
+                apart = std::min(apart, glm::length(p.PalmWorld(kLeft) - p.PalmWorld(kRight)));
+                out += glm::length(p.BoneWorld(m.hand[kRight]).pos - p.BoneWorld(m.upperArm[kRight]).pos) / armLen;
+                ++n;
+            });
+            muzzle /= static_cast<float>(std::max(n, 1));
+            out /= static_cast<float>(std::max(n, 1));
+            std::printf("##   %s %s: aim %.2f, hip %.2f, muzzle %.2f m up, off the line %.1f deg, palms %.2f m apart, gun hand out %.2f of the arm, camera %.1f deg, %d rounds\n", pistol ? "pistol" : "rifle",
+                        hip ? "from the hip" : "aimed", maxAim, minHip, muzzle, worstErr, apart, out, fovOff, static_cast<int>(p.ShotsFired() - shots0));
+            if (!hip) {
+                aimedMuzzle = muzzle;
+                continue;
+            }
+            r.Max("raised to the eye, fired without aiming", maxAim, 0.05f);
+            r.Min("up from the hip while firing", minHip, 0.8f);
+            r.Min("rounds fired", p.ShotsFired() - shots0, 3.0f);
+            r.Max("muzzle off the line to the target", worstErr, 3.0f, "deg");
+            r.Max("camera closed in", fovOff, 0.5f, "deg");
+            // (Aimed, the sights are on the eye line. From the hip the head stays up, off the stock,
+            // and the weapon is lower: a pistol at the shoulder, a rifle where the hip-fire hold
+            // has it, the stock under the arm at the chest, 0.11 m under the aimed line.)
+            r.Min("muzzle under where it is aimed", aimedMuzzle - muzzle, 0.08f, "m");
+            r.Max("head brought down to the sights", cheek, 1.0f, "deg");
+            if (pistol) {
+                r.Min("other hand off the pistol (palms apart)", apart, 0.25f, "m");
+                r.Min("gun hand out from the shoulder (of the arm's length)", out, 0.8f);
+            } else {
+                r.Info("palms apart (support hand on the handguard)", apart, "m");
+            }
+        }
+        r.prefix.clear();
+    }
+}
+
 std::vector<kit::Scenario> WeaponScenarios() {
     return {
+        {"aim_release", AimRelease},
+        {"hip_fire", HipFire},
         {"weapon_shoulder", WeaponShoulder},
         {"weapon_bakes", WeaponBakeCheck},
         {"weapon_reload", WeaponReload},

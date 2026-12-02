@@ -6,6 +6,13 @@ namespace {
 constexpr float kSkin      = 0.015f;
 constexpr int   kWorldMask = Layer::Static | Layer::Walkway | Layer::Prop | Layer::Vehicle;
 constexpr int   kSolidMask = Layer::Static | Layer::Walkway | Layer::Vehicle;
+// m/s the knees' capsule moves at, out or round (crouching down takes some 0.3 s; a crouched body
+// turning about, some 0.6 s: an arc of 1.07 m).
+constexpr float kAheadRate = 2.0f;
+// ... and back in, upright: no faster than the body that leant comes up. (A sprint stopped by a wall
+// drew the capsule in at once while the sprint's lean still came out of the pose: the head went 3 cm
+// and the swinging arms 20 into the wall.)
+constexpr float kAheadInRate = 0.7f;
 }  // namespace
 
 float CharacterMover::CapsuleSegment() const {
@@ -50,6 +57,7 @@ void CharacterMover::SetEnabled(bool enabled) {
 
 void CharacterMover::Teleport(const glm::vec3& feet) {
     feet_     = feet;
+    ahead_    = glm::vec3(0.0f);  // (Fit brings it out again, making room for it)
     velocity_ = glm::vec3(0.0f);
     vy_       = 0.0f;
     grounded_ = true;
@@ -68,6 +76,40 @@ void CharacterMover::SetCrouched(bool crouched) {
     if (crouched == crouched_) return;
     if (!crouched && !CanStand()) return;
     crouched_ = crouched;
+}
+
+float CharacterMover::KneesRadius() const {
+    return Lerp(cfg_.radius, cfg_.kneesRadius, Saturate(glm::length(ahead_) / std::max(cfg_.crouchAhead, 1e-3f)));
+}
+
+void CharacterMover::Fit(const glm::vec3& facing, float dt) {
+    if (!enabled_ || dt <= 0.0f) return;
+    // (The lean comes in from a run, 4.5 m/s, to a sprint, 6.)
+    const float     lean = cfg_.leanAhead * Saturate((glm::length(Flatten(velocity_)) - 4.5f) / 1.5f);
+    const glm::vec3 want = SafeNormalize(Flatten(facing), kFwd) * (crouched_ ? cfg_.crouchAhead : lean);
+    glm::vec3       step = want - ahead_;
+    const float     need = glm::length(step);
+    if (need < 1e-5f) return;
+    const float rate = !crouched_ && glm::length(want) < glm::length(ahead_) ? kAheadInRate : kAheadRate;
+    if (need > rate * dt) step *= rate * dt / need;
+    const float seg = CapsuleSegment();
+    // The knees' capsule moves by `step`; what of it a wall stops, the feet go back instead.
+    auto room = [&](const glm::vec3& from, const glm::vec3& by, float radius) {
+        const float len = glm::length(by);
+        if (len < 1e-6f) return 0.0f;
+        RayHit hit;
+        if (!world_->SweepCapsule(from, from + by / len * (len + kSkin), radius, seg, hit, kSolidMask, body_)) return len;
+        return std::max(hit.fraction * (len + kSkin) - kSkin, 0.0f);
+    };
+    const float     len  = glm::length(step);
+    const glm::vec3 got  = step * (room(CapsuleCentre(feet_) + ahead_, step, KneesRadius()) / len);
+    const glm::vec3 back = got - step;
+    ahead_ += step;
+    if (glm::length(back) > 1e-5f) {
+        // (Both capsules go back with the feet, as far as the one behind can.)
+        feet_ += back * (room(CapsuleCentre(feet_), back, cfg_.radius) / glm::length(back));
+        SyncBody();
+    }
 }
 
 bool CharacterMover::CanStand() const {
@@ -89,12 +131,22 @@ void CharacterMover::Move(const glm::vec3& horizontalVelocity, float dt) {
     glm::vec3 remaining = Flatten(horizontalVelocity) * dt;
     float     wanted    = glm::length(remaining);
     glm::vec3 pos       = feet_;
+    // The feet's capsule and, crouched, the knees' ahead of it: the first either meets stops both.
+    auto sweep = [&](const glm::vec3& from, const glm::vec3& to, RayHit& hit) {
+        bool got = world_->SweepCapsule(from, to, cfg_.radius, seg, hit, kWorldMask, body_);
+        RayHit knees;
+        if (glm::length(ahead_) > 1e-3f && world_->SweepCapsule(from + ahead_, to + ahead_, KneesRadius(), seg, knees, kWorldMask, body_) && (!got || knees.fraction < hit.fraction)) {
+            hit = knees;
+            got = true;
+        }
+        return got;
+    };
     for (int iter = 0; iter < 4 && glm::length(remaining) > 1e-5f; ++iter) {
         RayHit    hit;
         glm::vec3 from = CapsuleCentre(pos);
         glm::vec3 dir  = glm::normalize(remaining);
         float     len  = glm::length(remaining);
-        if (!world_->SweepCapsule(from, from + dir * (len + kSkin), cfg_.radius, seg, hit, kWorldMask, body_)) {
+        if (!sweep(from, from + dir * (len + kSkin), hit)) {
             pos += remaining;
             break;
         }

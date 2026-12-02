@@ -2142,6 +2142,13 @@ Level BuildPoliceLevel() {
         cop.tint      = {0.07f, 0.11f, 0.30f};
         L.npcs.push_back(cop);
     }
+    // The ways the squad's reinforcements come in (SimOptions::policeKeep): along the wall, a few
+    // metres in, all round the yard (the one used is out of the player's sight).
+    {
+        const glm::vec2 ways[] = {{-30.0f, 46.0f}, {0.0f, 46.5f}, {30.0f, 46.0f}, {-46.0f, 22.0f}, {46.0f, 22.0f},
+                                  {-46.0f, -30.0f}, {46.0f, -12.0f}, {-38.0f, -46.0f}, {38.0f, -46.0f}};
+        for (size_t i = 0; i < std::size(ways); ++i) b.Marker("police_in_" + std::to_string(i + 1), {ways[i].x, 0.0f, ways[i].y}, 0.0f);
+    }
     L.playerSpawn = {0.0f, 0.0f, -38.0f};
     L.playerYaw   = 0.0f;
     b.Marker("spawn", L.playerSpawn, L.playerYaw);

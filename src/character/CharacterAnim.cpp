@@ -93,7 +93,12 @@ void Character::BuildBlendSpaces() {
 void Character::Rebind() {
     animVersion_ = anims_->Version();
     BuildBlendSpaces();
-    BuildTraverseMoves();
+    // (Read off the clips alone: again only when they change, not for a new idle.)
+    if (travVersion_ != animVersion_) {
+        BuildTraverseMoves();
+        BuildTurns();
+        travVersion_ = animVersion_;
+    }
     const auto& m = sk_->Map();
     // The body parts that touch in a standing pose (arm against the chest) do not collide.
     if (const Clip* idle = anims_->Get(idleSlot_.c_str())) {
@@ -387,6 +392,7 @@ void Character::EvaluateBase(float dt, Pose& out) {
     }
     wasMoving_ = moving;
     if (!moving) matchGait_ = false;
+    cycleTime_ = freq > 0.0f && rate > 0.0f ? 1.0f / (rate * freq) : 0.0f;
     if (freq > 0.0f) {
         phase_ += (reverse_ ? -1.0f : 1.0f) * dt * rate * freq;
         const float whole = std::floor(phase_);
@@ -409,6 +415,39 @@ void Character::EvaluateBase(float dt, Pose& out) {
     } else {
         contact_[0] = contactA[0];
         contact_[1] = contactA[1];
+    }
+
+    // Debug (SetPlanFeet): where each foot is going to be put down. The blend is sampled ahead along
+    // its cycle to the foot's next plant; the body carries on at its velocity until then. (The clips
+    // decide where a foot lands; the foot IK only holds it there, or steps it again when it cannot.)
+    debug_.footPlanIn[0] = debug_.footPlanIn[1] = -1.0f;
+    debug_.footPlanStride = freq > 0.0f ? speed / (rate * freq) : 0.0f;
+    debug_.gaitReversed   = reverse_ && speed > 0.3f;
+    if (planFeet_ && moving && freq > 0.0f) {
+        const BlendSpace2D& space    = crouchMix > 0.5f ? crouchSpace_ : standSpace_;
+        const float         dir      = reverse_ ? -1.0f : 1.0f, perSecond = rate * freq;
+        const Xform         W        = World();
+        const glm::quat     warpRot  = glm::angleAxis(warp_, kUp);
+        const glm::vec3     carried  = Flatten(Velocity());
+        float               was[2]   = {contact_[0], contact_[1]}, c[2];
+        bool                found[2] = {false, false};
+        glm::vec3           at[2];
+        constexpr int       kSteps = 40;  // per cycle (a plant is found to within 1/40 of it)
+        for (int i = 1; i <= kSteps && !(found[0] && found[1]); ++i) {
+            const float ahead = static_cast<float>(i) / kSteps;
+            float       ph    = phase_ + dir * ahead;
+            const int   st    = stride_ + static_cast<int>(std::floor(ph));
+            ph -= std::floor(ph);
+            space.Sample(ph, idleTime_, *sk_, planPose_, c, at, st);
+            for (int s = 0; s < 2; ++s) {
+                if (!found[s] && was[s] <= 0.5f && c[s] > 0.5f) {
+                    found[s]              = true;
+                    debug_.footPlanIn[s]  = ahead / perSecond;
+                    debug_.footPlan[s]    = W.Apply(warpRot * at[s]) + carried * debug_.footPlanIn[s];
+                }
+                was[s] = c[s];
+            }
+        }
     }
 
     // Orientation warp: the lower body turns to the direction of travel and the spine turns back,
@@ -556,8 +595,10 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     // (With a top to get over, a little slower than in the clear, not half as slow: the lift that
     // takes the weapon over it keeps up now.)
     aimAlpha_    = Approach(aimAlpha_, (armed && wantAim_) ? 1.0f : 0.0f, careful_ && wantAim_ ? 5.5f : 7.5f, dt);
+    // Up from the hip: quicker than to the eye (it goes less far).
+    hipAlpha_    = Approach(hipAlpha_, (armed && wantHip_) ? 1.0f : 0.0f, 9.0f, dt);
     carryAlpha_  = Approach(carryAlpha_, (twoHand_ >= 0 && mobile) ? 1.0f : 0.0f, 5.0f, dt);
-    const bool lowPistol = !wantAim_ && !crouched_ && reloadTime_ < 0.0f;
+    const bool lowPistol = !wantAim_ && !wantHip_ && !crouched_ && reloadTime_ < 0.0f;
     if (equipped_ != WeaponKind::Pistol) pistolLow_ = lowPistol ? 1.0f : 0.0f;  // drawn, it comes out as it will be held
     // Up in a bit over a quarter of a second (a fast hand), down more gently; being put away or taken out,
     // the hand goes from where it is.
@@ -576,6 +617,9 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
         Pose& weapon = scratch2_;
         bool  have   = false;
         float aim    = SmoothStep01(aimAlpha_) * (1.0f - wallBlock_);  // an obstacle ahead brings the weapon down to low ready
+        // From the hip (fired without aiming): a rifle's hold turned towards the target by its own
+        // aim offsets, at the waist; a pistol out in the gun hand alone (HoldOnTarget lays it on).
+        const float hip = SmoothStep01(hipAlpha_) * (1.0f - SmoothStep01(aimAlpha_)) * (1.0f - wallBlock_);
         const bool  rifle = equipped_ == WeaponKind::Rifle;
         const Clip* idle  = anims_->Get(rifle ? "rifle_lower" : "pistol_idle");
         const Clip* aimC  = anims_->Get(rifle ? "rifle_aim" : "pistol_aim");
@@ -598,6 +642,28 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
                 BlendPose(weapon, weapon, aimPose, aim);
                 MixSocket(aimC, upperTime_, aim);
             }
+            if (hip > 0.0f) {
+                const float yawTo = std::atan2(aimDir.x, aimDir.z);
+                if (rifle) {
+                    if (hipGrid_[static_cast<int>(WeaponKind::Rifle)].ok) {
+                        Pose hipPose = weapon;
+                        AimOffset(hipPose, yawTo, pitch, true);
+                        BlendPose(weapon, weapon, hipPose, hip);
+                    }
+                } else {
+                    // A one-handed hold of its own if the set has one; else the aimed hold, whose
+                    // other arm is left out below and whose gun arm the IK puts out.
+                    const Clip* one = anims_->Get("pistol_hip");
+                    const Clip* src = one ? one : aimC;
+                    if (src) {
+                        Pose hipPose;
+                        src->Sample(upperTime_, hipPose, *sk_);
+                        if (!one && aimGrid_[static_cast<int>(WeaponKind::Pistol)].ok) AimOffset(hipPose, yawTo, pitch);
+                        BlendPose(weapon, weapon, hipPose, hip);
+                        MixSocket(src, upperTime_, hip);
+                    }
+                }
+            }
             ReadSupport(weapon);
             have = true;
         }
@@ -606,6 +672,9 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
             BoneMask mask = maskUpper_;
             if (item_[kLeft] >= 0) {
                 for (size_t i = 0; i < mask.size(); ++i) mask[i] *= 1.0f - maskArm_[kLeft][i];
+            } else if (!rifle && hip > 0.0f) {
+                // A pistol from the hip is in one hand: the other arm goes on with the body's motion.
+                for (size_t i = 0; i < mask.size(); ++i) mask[i] *= 1.0f - maskArm_[kLeft][i] * hip;
             }
             // Carried low, the body walks and runs as it does empty-handed. The gun arm is laid out
             // as for the hold and brought back to its own swing afterwards (BlendFreeArm), by one
@@ -638,7 +707,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
                 glm::quat delta = glm::normalize(authoredChest * glm::conjugate(g[m.chest].rot));
                 chestFix_       = chestFixKnown_ ? NLerp(chestFix_, delta, 1.0f - std::exp(-dt / 0.3f)) : delta;
                 chestFixKnown_  = true;
-                RotateGlobal(*sk_, pose, g, m.spineChain.front(), NLerp(kQuatIdentity, NLerp(chestFix_, delta, 0.35f + 0.65f * aim), stabilise));
+                RotateGlobal(*sk_, pose, g, m.spineChain.front(), NLerp(kQuatIdentity, NLerp(chestFix_, delta, 0.35f + 0.65f * std::max(aim, hip)), stabilise));
             }
         }
     }
@@ -728,6 +797,7 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     (void)m;
     debug_.weaponAlpha = weaponAlpha_;
     debug_.aimAlpha    = aimAlpha_;
+    debug_.hipAlpha    = hipAlpha_;
     debug_.carryAlpha  = carryAlpha_;
     debug_.crouchAlpha = crouchAlpha_;
     debug_.strafeAlpha = strafeAlpha_;

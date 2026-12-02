@@ -143,6 +143,10 @@ struct SimOptions {
     // at them, and do something about it, each by who it is (the game: yes; a test that stands
     // someone down a range to be aimed at: no).
     bool        npcsReact = false;
+    // The police yard: officers kept on their feet. While fewer stand, one more comes in every
+    // few seconds, by a way in the player cannot see (the game: 6; 0: none come, and a test's
+    // fight stays as it was set up).
+    int         policeKeep = 0;
 };
 
 class Simulation : public ICharacterHost {
@@ -173,6 +177,11 @@ class Simulation : public ICharacterHost {
     PoliceSquad*       Police() { return police_.get(); }
     // One more officer, armed, put down there (the squad is made if there is none yet).
     int                AddPolice(const glm::vec3& pos, float yaw, WeaponModel weapon);
+    // Officers brought in to keep the yard's numbers up (SimOptions::policeKeep); of them, how
+    // many came in a body a fallen one had left; and the character the last one came in.
+    int                Reinforced() const { return reinforced_; }
+    int                ReusedBodies() const { return reusedBodies_; }
+    int                LastReinforcement() const { return lastReinforcement_; }
     // The weapon menu: takes this model out (None puts the weapon in hand away). Each model keeps
     // its rounds while it is put away, so taking it out again finds it as it was left. Refused
     // (false) while the body cannot act: in the air, down, at the wheel, carrying with two hands.
@@ -256,6 +265,13 @@ class Simulation : public ICharacterHost {
 
    private:
     CharacterInput NpcInput(int index, float dt);
+    // Makes the character `id` from a spawn: a new one at the end of the list (id == its size), or
+    // anew in the place of the one there.
+    int            MakeNpc(int id, const NpcSpawn& spawn);
+    void           Reinforce(float dt);
+    bool           playerAimed_ = false;  // the aim button was held last tick
+    float          reinforceIn_ = 0.0f;
+    int            reinforced_ = 0, reusedBodies_ = 0, lastReinforcement_ = -1;
     void           ProcessContacts();
     void ProcessFlying(float dt);
     void ProcessRunOver(float dt);

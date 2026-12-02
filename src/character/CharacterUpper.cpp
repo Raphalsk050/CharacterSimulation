@@ -80,10 +80,13 @@ void Character::BuildArmedLayers() {
                 sway_[k][stance][d] = std::move(delta);
             }
         }
-        // --- The aim offsets ----------------------------------------------------------------
-        AimGrid& grid = aimGrid_[k];
+        // --- The aim offsets, aimed and from the hip -----------------------------------------
+        for (int set = 0; set < 2; ++set) {
+        AimGrid& grid = set ? hipGrid_[k] : aimGrid_[k];
         grid          = AimGrid{};
-        const std::string names[3][3] = {{"_ao_rd", "_aim_down", "_ao_ld"}, {"_ao_rc", "_ao_cc", "_ao_lc"}, {"_ao_ru", "_aim_up", "_ao_lu"}};
+        const std::string aimed[3][3] = {{"_ao_rd", "_aim_down", "_ao_ld"}, {"_ao_rc", "_ao_cc", "_ao_lc"}, {"_ao_ru", "_aim_up", "_ao_lu"}};
+        const std::string hip[3][3]   = {{"_hip_ao_rd", "_hip_ao_cd", "_hip_ao_ld"}, {"_hip_ao_rc", "_hip_ao_cc", "_hip_ao_lc"}, {"_hip_ao_ru", "_hip_ao_cu", "_hip_ao_lu"}};
+        const auto&       names       = set ? hip : aimed;
         Pose              poses[3][3];
         float             yaw[3][3]{}, pitch[3][3]{};
         bool              all = true;
@@ -118,6 +121,7 @@ void Character::BuildArmedLayers() {
             grid.pitch[i]    = t * sign > Radians(25.0f) ? t : sign * Radians(80.0f);
         }
         grid.ok = true;
+        }
     }
 }
 
@@ -174,7 +178,8 @@ void Character::SampleCarry(float speed, float dt, Pose& out) {
     if (idle && idle->loop && state_ == BodyState::Locomotion) {
         // Walking keeps the ready hold (ApplySway moves it); the run's carry comes in from there,
         // no faster than arms can swing a weapon across (a sprint's start crosses the band at once).
-        const float goal = Saturate((speed - tuning.walkSpeed * 1.1f) / std::max(tuning.jogSpeed - tuning.walkSpeed * 1.1f, 0.1f));
+        // (Firing from the hip it stays the ready hold, turned on the target: not carried.)
+        const float goal = wantHip_ ? 0.0f : Saturate((speed - tuning.walkSpeed * 1.1f) / std::max(tuning.jogSpeed - tuning.walkSpeed * 1.1f, 0.1f));
         carryRun_        = std::clamp(goal, carryRun_ - 3.0f * dt, carryRun_ + 3.0f * dt);
         const float w    = SmoothStep01(carryRun_);
         if (w > 0.0f) {
@@ -209,8 +214,8 @@ void Character::SampleCarry(float speed, float dt, Pose& out) {
     }
 }
 
-void Character::AimOffset(Pose& pose, float yaw, float pitch) const {
-    const AimGrid& grid = aimGrid_[static_cast<int>(equipped_)];
+void Character::AimOffset(Pose& pose, float yaw, float pitch, bool hip) const {
+    const AimGrid& grid = (hip ? hipGrid_ : aimGrid_)[static_cast<int>(equipped_)];
     const int      py = pitch >= 0.0f ? 2 : 0, yy = yaw >= 0.0f ? 2 : 0;
     const float    tp = Saturate(pitch / grid.pitch[py]), ty = Saturate(yaw / grid.yaw[yy]);
     for (int b : UpperBones()) {
@@ -253,7 +258,7 @@ void Character::ApplySway(float weight, float dt) {
     // The walks the guns came with are aiming walks, made to keep the weapon still. Walking
     // without aiming, the arms are loose: some of the armed run's own swing goes on top.
     const float carried = SmoothStep01(carryRun_);
-    const float loose   = 0.3f * (1.0f - SmoothStep01(aimAlpha_)) * (1.0f - carried) * (1.0f - 0.5f * crouchAlpha_) * Saturate(speed / std::max(tuning.walkSpeed, 0.1f));
+    const float loose   = 0.3f * (1.0f - SmoothStep01(std::max(aimAlpha_, hipAlpha_))) * (1.0f - carried) * (1.0f - 0.5f * crouchAlpha_) * Saturate(speed / std::max(tuning.walkSpeed, 0.1f));
     std::vector<glm::quat> run(static_cast<size_t>(sk_->Count()), glm::quat(0.0f, 0.0f, 0.0f, 0.0f));
     float                  ran = 0.0f;
     for (int d = 0; d < 4 && loose > 1e-3f; ++d) {
@@ -268,7 +273,7 @@ void Character::ApplySway(float weight, float dt) {
     }
     if (amount <= 1e-3f && ran <= 1e-3f) return;
     // (Over the run that carries the gun, the walk's sway does not belong: the run has its own.)
-    const float own  = 1.0f - carried * (1.0f - aimAlpha_);
+    const float own  = 1.0f - carried * (1.0f - std::max(aimAlpha_, hipAlpha_));
     const float w    = std::min(amount, 1.0f) * weight * own * SmoothStep01(swayAlpha_);
     const float wRun = ran > 1e-3f ? loose * weight * SmoothStep01(swayAlpha_) : 0.0f;
     for (int b : upper) {

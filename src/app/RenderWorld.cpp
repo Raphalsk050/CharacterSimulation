@@ -964,16 +964,22 @@ void RenderWorld::Rebuild(Simulation& sim) {
     }
     characters_.clear();
     RebuildProps(sim);
-
-    const std::string stem = std::filesystem::path(sim.ModelPath()).stem().string();
     for (size_t c = 0; c < sim.Characters().size(); ++c) {
+        if (!AddCharacter(sim, c)) break;
+    }
+}
+
+// The look of character `c` (the next one: there is one for each before it).
+bool RenderWorld::AddCharacter(Simulation& sim, size_t c) {
+    const std::string stem = std::filesystem::path(sim.ModelPath()).stem().string();
+    {
         // Dropping the cache entry makes each load a fresh model, so every character owns
         // materials it can tint.
         auto model = se::SkinnedModelManager::Load(sim.ModelPath());
         se::SkinnedModelManager::Unload(stem);
         if (!model) {
             SE_LOG_ERROR("[loco] could not load the character model for rendering");
-            break;
+            return false;
         }
         glm::vec3 body = c == 0 ? glm::vec3(0.80f, 0.79f, 0.76f) : sim.Brains()[c - 1].tint;
         glm::vec3 trim = c == 0 ? glm::vec3(0.92f, 0.44f, 0.08f) : body * 0.45f;
@@ -1010,6 +1016,7 @@ void RenderWorld::Rebuild(Simulation& sim) {
         v.entity.AddComponent<se::AnimatorComponent>().Init(model->GetModelData());
         characters_.push_back(v);
     }
+    return true;
 }
 
 void RenderWorld::ShowArrow(const glm::vec3& from, const glm::vec3& to, bool visible) {
@@ -1713,7 +1720,12 @@ void RenderWorld::Sync(Simulation& sim) {
     for (size_t f = 0; f < fixtureEntities_.size() && f < sim.Fixtures().size(); ++f) {
         for (size_t p = 0; p < fixtureEntities_[f].size(); ++p) SetWorld(fixtureEntities_[f][p], sim.FixturePartPose(static_cast<int>(f), static_cast<int>(p)).ToMat4());
     }
-    if (characters_.size() != sim.Characters().size()) Rebuild(sim);
+    // One more person (an officer called in): that one is added; fewer (a new level), all again.
+    // (Every one again for one more, the whole game stopped for as long as a model takes to load
+    // for each person in it.)
+    if (characters_.size() > sim.Characters().size()) Rebuild(sim);
+    while (characters_.size() < sim.Characters().size() && AddCharacter(sim, characters_.size())) {
+    }
     bool propsChanged = props_.size() != sim.Props().size();
     for (size_t i = 0; i < props_.size() && !propsChanged; ++i) propsChanged = props_[i].name != sim.Props()[i].def.name;
     if (propsChanged) RebuildProps(sim);

@@ -46,11 +46,12 @@ using namespace loco;
 
 namespace {
 
-std::unique_ptr<Simulation> Make(Report& r, const char* level, bool flat = false) {
+std::unique_ptr<Simulation> Make(Report& r, const char* level, bool flat = false, int keep = 0) {
     auto        sim = std::make_unique<Simulation>();
     SimOptions  opt;
     std::string err;
     opt.level      = level;
+    opt.policeKeep = keep;
     opt.flatLevel  = flat;
     opt.playerBulletShock = 75.0f, opt.npcBulletShock = 45.0f;  // (as the game has them: GameLayer)
     opt.spawnNpcs  = !flat;
@@ -123,10 +124,9 @@ struct Watch {
         if (!squad) return;
         const auto&      cops   = squad->Cops();
         const Character& player = sim.Player();
-        if (start.empty()) {
-            for (const Cop& cop : cops) start.push_back(sim.GetCharacter(cop.character)->Position());
-            moved.assign(cops.size(), 0.0f);
-        }
+        // (Officers who came in later are measured from where they came in.)
+        while (start.size() < cops.size()) start.push_back(sim.GetCharacter(cops[start.size()].character)->Position());
+        moved.resize(cops.size(), 0.0f);
         ++ticks;
         time += kDt;
         std::vector<int> fired;  // who has fired this tick (a shotgun's load is one shot, not eight)
@@ -851,6 +851,81 @@ void Losses(Simulation&, Report& r) {
     RunWatched(*sim, none, 3.0f);
     r.Near("officers alive at the end", static_cast<float>(Alive(*sim)), 0.0f, 0.0f);
     r.Max("shots by the dead", static_cast<float>(none.lastShots - fight.lastShots), 0.0f);
+}
+
+// The yard is never empty for long (SimOptions::policeKeep): officers who fall are made up for, by
+// ways in the player cannot see, and the bodies of the fallen are used again once out of sight,
+// so the yard does not fill up with them, nor the step with their cost.
+void Reinforce(Simulation&, Report& r) {
+    auto sim = Make(r, "police", false, 6);
+    if (!sim) return;
+    PoliceSquad& squad  = *sim->Police();
+    Character&   player = sim->Player();
+    player.tuning.god   = true;
+    Watch w;
+    RunWatched(*sim, w, 6.0f);
+    const size_t start = sim->Characters().size();
+    int          kills = 0, came = 0, inSight = 0, tooNear = 0, unarmed = 0, roundsLate = 0;
+    float        slowestCame = 0.0f, slowestOther = 0.0f, waiting = 0.0f, longestWait = 0.0f, lastKill = 0.0f;
+    int          seen = sim->Reinforced();
+    // For a minute and a half the player shoots down the officer nearest them every five seconds
+    // (faster than anyone comes in), then stops for half a minute.
+    for (int i = 0; i < 120 * 60; ++i) {
+        if (i % (5 * 60) == 0 && i < 90 * 60) {
+            Character* nearest = nullptr;
+            for (const Cop& cop : squad.Cops()) {
+                Character* c = sim->GetCharacter(cop.character);
+                if (c && c->Alive() && (!nearest || glm::distance(c->Position(), player.Position()) < glm::distance(nearest->Position(), player.Position()))) nearest = c;
+            }
+            if (nearest) nearest->SetHealth(0.0f), ++kills, lastKill = static_cast<float>(i) * kDt;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        sim->Step(PlayerControls{}, kDt);
+        const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        w.Step(*sim);
+        for (const SimEvent& e : sim->Events()) {
+            if (e.type != SimEvent::Shot || e.character <= 0) continue;
+            roundsLate += i > 60 * 60 ? 1 : 0;
+        }
+        // How long the squad has been short since the last one came in (or since it fell short).
+        waiting     = Alive(*sim) < 6 ? waiting + kDt : 0.0f;
+        if (sim->Reinforced() != seen) {
+            seen = sim->Reinforced();
+            ++came;
+            waiting = 0.0f;
+            slowestCame = std::max(slowestCame, ms);
+            const Character* c = sim->GetCharacter(sim->LastReinforcement());
+            RayHit           hit;
+            if (!sim->Physics().Raycast(player.HeadWorld(), c->HeadWorld(), hit, Layer::Static | Layer::Vehicle)) {
+                ++inSight;
+                std::printf("## came in in sight at %.1f s: character %d at %.1f %.1f\n", static_cast<float>(i) * kDt, sim->LastReinforcement(), c->Position().x, c->Position().z);
+            }
+            tooNear += glm::length(Flatten(c->Position() - player.Position())) < 25.0f ? 1 : 0;
+            unarmed += c->WeaponProp(WeaponKind::Pistol) < 0 && c->WeaponProp(WeaponKind::Rifle) < 0 ? 1 : 0;
+        } else {
+            slowestOther = std::max(slowestOther, ms);
+        }
+        longestWait = std::max(longestWait, waiting);
+    }
+    std::printf("## %d officers shot down, %d came in (%d in a fallen one's body), %zu people at the start, %zu at the end\n", kills, came, sim->ReusedBodies(), start, sim->Characters().size());
+    r.Min("officers who came in, of those shot down", static_cast<float>(came) / static_cast<float>(std::max(kills, 1)), 0.95f);
+    // (Six seconds before the first, three and a half to five and a half between, and a second
+    // more now and then while no way in is out of sight.)
+    r.Max("the longest the squad waited, short, for the next one", longestWait, 8.0f, "s");
+    r.Near("officers on their feet half a minute after the last fell", static_cast<float>(Alive(*sim)), 6.0f, 0.0f);
+    r.Info("... the last fell at", lastKill, "s");
+    r.Max("... in the player's sight as they came in", static_cast<float>(inSight), 0.0f);
+    r.Max("... nearer the player than 25 m", static_cast<float>(tooNear), 0.0f);
+    r.Max("... without a weapon", static_cast<float>(unarmed), 0.0f);
+    r.Max("people more at the end than at the start (bodies are used again)", static_cast<float>(sim->Characters().size() - start), 6.0f);
+    r.Min("bodies used again", static_cast<float>(sim->ReusedBodies()), 8.0f);
+    // A body made anew: its physics, its blend spaces (what is read off the clips for the body is
+    // taken from someone already made: Character::Init's `like`). It was 92 ms, a hitch to see.
+    r.Max("the step in which one came in", slowestCame, 20.0f, "ms");
+    r.Info("the slowest other step", slowestOther, "ms");
+    r.Min("rounds the squad fired in the second minute (the ones who came in fight)", static_cast<float>(roundsLate), 20.0f);
+    r.Max("an officer standing in a wall (ticks)", static_cast<float>(w.offFloor), 0.0f);
+    r.True("every officer where a body can be (nothing infinite)", w.finite);
 }
 
 void MovingTarget(Simulation&, Report& r) {
@@ -1688,9 +1763,20 @@ void ChaseDeadEnd(Simulation&, Report& r) {
     Watch w;
     float span = 0.0f, least = 1e9f;
     int   samples = 0, standing = 0, firing = 0;
+    // How long an officer has stood in the open far off the cornered player (three stood fifty
+    // metres off for half a minute, one with a shotgun, with no straight way in).
+    std::vector<float> openFar(sim->Police()->Cops().size(), 0.0f);
+    float              openFarMost = 0.0f;
     for (int i = 0; i < 40 * 60; ++i) {
         sim->Step(way.Step(*sim), kDt);
         w.Step(*sim);
+        for (size_t k = 0; k < openFar.size() && k < sim->Police()->Cops().size(); ++k) {
+            const Cop&       cop = sim->Police()->Cops()[k];
+            const Character* c   = sim->GetCharacter(cop.character);
+            const bool off = way.Done() && c && c->Alive() && cop.state == Cop::State::Open && glm::length(Flatten(c->Position() - player.Position())) > 35.0f;
+            openFar[k]     = off ? openFar[k] + kDt : 0.0f;
+            openFarMost    = std::max(openFarMost, openFar[k]);
+        }
         if (i < 25 * 60) continue;
         for (const Cop& cop : sim->Police()->Cops()) {
             const Character* c = sim->GetCharacter(cop.character);
@@ -1711,6 +1797,8 @@ void ChaseDeadEnd(Simulation&, Report& r) {
     r.Min("the arc they stand off in, on average (a corner leaves a quarter of a circle)", span / static_cast<float>(std::max(samples, 1)), 25.0f, "deg");
     r.Max("... and no ring", span / static_cast<float>(std::max(samples, 1)), 120.0f, "deg");
     r.Min("the nearest an officer comes to a cornered player (they stand off)", least, 3.5f, "m");
+    // (A plant lasts up to 8 s once it has gone up to a fair range; half a minute is what it was.)
+    r.Max("the longest an officer stood in the open over 35 m off them", openFarMost, 10.0f, "s");
     r.Min("shots at them", static_cast<float>(w.lastShots), 20.0f);
     SayRoute(r, way);
     Conduct want;
@@ -3173,6 +3261,7 @@ std::vector<kit::Scenario> PoliceScenarios() {
         {"police_suppressed", Suppressed},
         {"police_high_ground", HighGround},
         {"police_losses", Losses},
+        {"police_reinforce", Reinforce},
         {"police_moving_target", MovingTarget},
         {"police_soak", Soak},
         {"police_surrounds", Surrounds},

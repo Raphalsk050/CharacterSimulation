@@ -5,6 +5,7 @@
 // engines by their revs; and what distance does to a sound.
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <filesystem>
 #include <string>
@@ -407,9 +408,82 @@ void SoundCost(Simulation&, Report& r) {
 
 }  // namespace
 
+// The space a sound is in (SoundDirector::Space): a room rings short and close, the open does
+// not ring at all; a shot's outdoor echo (its tail recording) is not heard in a room; a wall between
+// a sound and the ear takes it down and dulls it.
+void SoundRooms(Simulation& sim, Report& r) {
+    sim.Reset();
+    Character& p  = sim.Player();
+    auto       at = [&](const char* marker) {
+        sim.TeleportPlayerTo(marker);
+        Run(sim, 0.4f, nullptr);
+        return SoundDirector::Space(sim, p.HeadWorld());
+    };
+    const Acoustics room = at("apartment"), out = at("track");
+    std::printf("##   apartment: closed %.2f roof %.2f open %.2f size %.1f m decay %.2f s wet %.2f early %.3f s\n", room.closed, room.roof, room.open, room.size, room.decay, room.wet, room.early);
+    std::printf("##   track:     closed %.2f roof %.2f open %.2f size %.1f m decay %.2f s wet %.2f early %.3f s\n", out.closed, out.roof, out.open, out.size, out.decay, out.wet, out.early);
+    r.prefix = "apartment";
+    r.Min("closed in (share of ways that meet a wall)", room.closed, 0.9f);
+    r.Near("a roof over it", room.roof, 1.0f, 0.01f);
+    // (A furnished living room rings some 0.4 to 0.7 s; bare, a second.)
+    r.Near("rings (RT60)", room.decay, 0.6f, 0.35f, "s");
+    r.Min("... loud enough to hear the room", room.wet, 0.3f);
+    r.Max("first reflection (a wall a few metres off)", room.early, 0.03f, "s");
+    r.Max("a shot's outdoor echo in here", TailIn(room), 0.05f);
+    r.prefix = "track (open air)";
+    r.Min("open", out.open, 0.55f);
+    r.Max("no ring", out.wet, 0.08f);
+    r.Min("a shot's outdoor echo", TailIn(out), 0.9f);
+    r.prefix.clear();
+    // A shot in the room and one out on the track: the tail only outside.
+    SoundDirector director;
+    auto          shotAt = [&](const char* marker) {
+        sim.Reset();
+        sim.TeleportPlayerTo(marker);
+        sim.GiveWeapon(p, WeaponModel::Pistol, true);
+        Run(sim, 1.2f, nullptr);
+        director.Reset();
+        std::vector<Sound> now;
+        director.Step(sim, p.HeadWorld(), kDt, now);
+        BulletShot shot;
+        shot.shooter = 0;
+        shot.from    = p.ChestWorld() + p.Forward() * 0.6f;
+        shot.dir     = p.Forward();
+        shot.weapon  = sim.Props()[static_cast<size_t>(p.WeaponProp(p.Equipped()))].def.weapon;
+        sim.Step(PlayerControls{}, kDt);
+        sim.Fire(shot);
+        now.clear();
+        director.Step(sim, p.HeadWorld(), kDt, now);
+        float bang = 0.0f, tail = 0.0f;
+        for (const Sound& s : now) {
+            if (s.cue == Cue::ShotPistol) bang = s.gain;
+            if (s.cue == Cue::TailPistol) tail = s.gain;
+        }
+        return std::pair<float, float>(bang, tail);
+    };
+    const auto inRoom = shotAt("apartment"), outside = shotAt("track");
+    r.Near("a pistol fired in the apartment: the bang", inRoom.first, 1.0f, 0.0f);
+    r.Max("... its outdoor tail", inRoom.second, 0.05f);
+    r.Near("fired on the track: the bang", outside.first, 1.0f, 0.0f);
+    r.Min("... its outdoor tail", outside.second, 0.9f);
+    // A wall between: from inside the apartment to the track.
+    sim.Reset();
+    sim.TeleportPlayerTo("apartment");
+    Run(sim, 0.2f, nullptr);
+    const glm::vec3 inside = p.Position();
+    sim.TeleportPlayerTo("track");
+    Run(sim, 0.2f, nullptr);
+    const glm::vec3 ear = p.HeadWorld();
+    r.Min("from inside the apartment to the track: behind walls", SoundDirector::Occlusion(sim, inside, ear), 0.5f);
+    r.Near("... and in the open, 10 m off: nothing between", SoundDirector::Occlusion(sim, p.Position() + p.Forward() * 10.0f, ear), 0.0f, 0.0f);
+    r.Max("through a wall: quieter", OccludedGain(1.0f), 0.35f);
+    r.True("... and duller (a cut-off, lower the more is in the way)", OccludedCutoff(1.0f) > 0.0f && OccludedCutoff(1.0f) < OccludedCutoff(0.35f));
+    r.Near("nothing in the way: no cut-off", OccludedCutoff(0.0f), 0.0f, 0.0f);
+}
+
 std::vector<kit::Scenario> SoundScenarios() {
     return {
         {"sound_hear", SoundHear}, {"sound_steps", SoundSteps}, {"sound_weapons", SoundWeapons}, {"sound_impacts", SoundImpacts},
-        {"sound_engines", SoundEngines}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost},
+        {"sound_engines", SoundEngines}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost}, {"sound_rooms", SoundRooms},
     };
 }

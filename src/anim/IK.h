@@ -19,8 +19,22 @@ struct TwoBoneResult {
 // Places `end` at `target` by rotating `upper` and `mid`. The bend plane follows `poleDir`
 // (a character-space direction the middle joint should point towards). `weight` blends between
 // the incoming pose and the solved one. Optionally forces the end bone's global rotation.
+// `hinge`: the middle joint's hinge axis in the upper bone's own frame (as it is in the bind pose).
+// Given, the upper bone is rolled about its length so that the bend is about that axis: an elbow
+// folds one way only. (Turned onto the new plane by the shortest rotation, the upper arm kept
+// whatever roll it had, and an arm sent up over the shoulder folded its elbow backwards.)
+// `keep`: the turns a part weight blended between last tick, kept here from tick to tick. Each
+// is then taken the same way round as it was (its sign kept), and the blend between them never
+// turns over. (Taken the shortest way, it turned over as a jog swung the arm past half a turn from
+// the solution: the elbow went from in front of the shoulder to behind it in a tick.) A blend
+// starting afresh takes the upper bone the way round that has it further in front half way.
+struct TwoBoneKeep {
+    glm::quat from[2], to[2];  // upper, middle bone
+    bool      valid = false;
+};
 TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& globals, int upper, int mid, int end, const glm::vec3& target,
-                           const glm::vec3& poleDir, float weight, const glm::quat* endRotation = nullptr, float maxStretch = 0.995f);
+                           const glm::vec3& poleDir, float weight, const glm::quat* endRotation = nullptr, float maxStretch = 0.995f,
+                           const glm::vec3* hinge = nullptr, TwoBoneKeep* keep = nullptr);
 
 // Direction the middle joint currently points to, relative to the upper->end line. Using the
 // animation's own bend direction as the pole keeps knees and elbows where the animator put them.

@@ -31,7 +31,7 @@ glm::vec3 LimbPole(const Skeleton& sk, const std::vector<Xform>& g, int upper, i
 }
 
 TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& g, int upper, int mid, int end, const glm::vec3& target,
-                           const glm::vec3& poleDir, float weight, const glm::quat* endRotation, float maxStretch) {
+                           const glm::vec3& poleDir, float weight, const glm::quat* endRotation, float maxStretch, const glm::vec3* hinge, TwoBoneKeep* keep) {
     TwoBoneResult res;
     if (weight <= 0.0f || upper < 0 || mid < 0 || end < 0) return res;
     const glm::vec3 a  = g[upper].pos;
@@ -61,14 +61,56 @@ TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& g
     // Upper bone: rotate its current direction onto the new one.
     glm::quat rotUpper = FromTo(b0 - a, b1 - a);
     glm::quat upperG   = glm::normalize(rotUpper * g[upper].rot);
-    // Mid bone: after the upper rotation the forearm direction is rotUpper * (c0 - b0).
-    glm::quat rotMid = FromTo(rotUpper * (c0 - b0), c1 - b1);
-    glm::quat midG   = glm::normalize(rotMid * rotUpper * g[mid].rot);
+    if (hinge) {
+        // ... and roll it about itself until its hinge lies across the bend (the fold's normal,
+        // upper x lower, is the hinge's way round). Nearly straight, the fold says little about
+        // the plane: rolled in by how far it is bent.
+        const glm::vec3 u    = SafeNormalize(b1 - a, dir);
+        glm::vec3       want = glm::cross(b1 - a, c1 - b1);
+        const float     bent = glm::length(want) / std::max(l1 * l2, 1e-6f);  // sine of the fold
+        glm::vec3       now  = upperG * *hinge;
+        now -= u * glm::dot(now, u);
+        want -= u * glm::dot(want, u);
+        if (bent > 0.05f && glm::length(now) > 1e-4f && glm::length(want) > 1e-4f) {
+            now               = glm::normalize(now);
+            want              = glm::normalize(want);
+            const float angle = std::atan2(glm::dot(glm::cross(now, want), u), glm::dot(now, want));
+            const float k     = std::clamp((bent - 0.05f) / 0.25f, 0.0f, 1.0f);
+            upperG            = glm::normalize(glm::angleAxis(angle * k, u) * upperG);
+        }
+    }
+    const glm::quat turnUpper = glm::normalize(upperG * glm::conjugate(g[upper].rot));
+    // Mid bone: after the upper's turn the forearm direction is turnUpper * (c0 - b0).
+    glm::quat rotMid = FromTo(turnUpper * (c0 - b0), c1 - b1);
+    glm::quat midG   = glm::normalize(rotMid * turnUpper * g[mid].rot);
 
+    // A part weight: from the pose's turn to the solved one, the shortest way, or (kept) each the
+    // same way round as last tick.
+    // Starting, the upper bone goes the way round that has it further in front half way (an arm:
+    // not round behind the shoulder, where a jog had swung it); the middle one the shortest way.
+    auto blend = [&](int k, const glm::quat& from, const glm::quat& to) {
+        if (!keep) return NLerp(from, to, weight);
+        glm::quat a = from, b = to;
+        if (keep->valid) {
+            if (glm::dot(a, keep->from[k]) < 0.0f) a = -a;
+            if (glm::dot(b, keep->to[k]) < 0.0f) b = -b;
+        } else if (k == 0 && sk[upper].parent >= 0) {
+            const glm::quat& above = g[sk[upper].parent].rot;
+            const glm::vec3  along = SafeNormalize(sk[mid].bindLocal.pos, kFwd);
+            auto             front = [&](const glm::quat& q) { return glm::length(q) > 1e-4f ? (above * (glm::normalize(q) * along)).z : -2.0f; };
+            if (front(a - b) > front(a + b)) b = -b;
+        } else if (glm::dot(a, b) < 0.0f) {
+            b = -b;
+        }
+        keep->from[k]     = a;
+        keep->to[k]       = b;
+        const glm::quat q = a * (1.0f - weight) + b * weight;
+        return glm::length(q) > 1e-4f ? glm::normalize(q) : NLerp(from, to, weight);
+    };
     auto setGlobal = [&](int bone, const glm::quat& target_) {
         int       p     = sk[bone].parent;
         glm::quat local = p < 0 ? target_ : glm::normalize(glm::conjugate(g[p].rot) * target_);
-        pose.local[bone].rot = weight >= 1.0f ? local : NLerp(pose.local[bone].rot, local, weight);
+        pose.local[bone].rot = weight >= 1.0f ? local : blend(bone == upper ? 0 : 1, pose.local[bone].rot, local);
     };
     setGlobal(upper, upperG);
     // Bones between upper and mid (twist bones) are left alone; recompute globals down the chain.
@@ -79,9 +121,10 @@ TwoBoneResult SolveTwoBone(const Skeleton& sk, Pose& pose, std::vector<Xform>& g
     } else {
         glm::quat fullLocal = glm::normalize(glm::conjugate(upperG) * midG);
         // mid's parent may be upper itself or a chain below it; assume the direct-parent case.
-        pose.local[mid].rot = NLerp(pose.local[mid].rot, fullLocal, weight);
+        pose.local[mid].rot = blend(1, pose.local[mid].rot, fullLocal);
     }
     UpdateSubtree(sk, pose, g, mid);
+    if (keep) keep->valid = weight < 1.0f;
     if (endRotation) {
         int       p     = sk[end].parent;
         glm::quat local = glm::normalize(glm::conjugate(g[p].rot) * *endRotation);

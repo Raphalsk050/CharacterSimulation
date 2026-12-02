@@ -194,6 +194,19 @@ bool PoliceSquad::ChooseVantage(Cop& cop, const Character& c, glm::vec3& out) {
 
 int PoliceSquad::Add(int character, WeaponModel weapon) {
     if (nav_.Empty()) Rebuild();
+    cops_.push_back(Fresh(character, weapon, cops_.size()));
+    return static_cast<int>(cops_.size()) - 1;
+}
+
+void PoliceSquad::Renew(int character, WeaponModel weapon) {
+    Cop* cop = Find(character);
+    if (!cop) return;
+    Release(*cop);
+    // (Numbered past the squad's first members: not one of them over again.)
+    *cop = Fresh(character, weapon, cops_.size() + ++renewed_);
+}
+
+Cop PoliceSquad::Fresh(int character, WeaponModel weapon, size_t number) {
     Cop cop;
     cop.character = character;
     if (weapon != WeaponModel::None) {
@@ -208,17 +221,16 @@ int PoliceSquad::Add(int character, WeaponModel weapon) {
     // not change what the dice give everyone else.)
     {
         auto part = [&](uint32_t salt) {
-            uint32_t h = static_cast<uint32_t>(cops_.size() + 1) * 2654435761u + salt * 40503u;
+            uint32_t h = static_cast<uint32_t>(number + 1) * 2654435761u + salt * 40503u;
             h ^= h >> 15, h *= 2246822519u, h ^= h >> 13;
             return static_cast<float>(h & 0xffffu) / 65535.0f;
         };
         cop.temper     = 0.15f + 0.75f * part(1);
         cop.discipline = 0.2f + 0.7f * part(2);
     }
-    cop.thinkIn   = 0.05f * static_cast<float>(cops_.size() % 7);
-    cop.lookIn    = 0.013f * static_cast<float>(cops_.size() % 8);
-    cops_.push_back(cop);
-    return static_cast<int>(cops_.size()) - 1;
+    cop.thinkIn   = 0.05f * static_cast<float>(number % 7);
+    cop.lookIn    = 0.013f * static_cast<float>(number % 8);
+    return cop;
 }
 
 const Cop* PoliceSquad::Find(int character) const {
@@ -282,6 +294,7 @@ void PoliceSquad::Sense(Cop& cop, Character& c, float dt) {
     cop.foundIn = std::max(cop.foundIn - dt, 0.0f);
     cop.pinned  = std::max(cop.pinned - dt, 0.0f);
     cop.duckIn -= dt;
+    cop.keepDown = std::max(cop.keepDown - dt, 0.0f);
     cop.dodgeIn -= dt;
     if (c.State() != BodyState::Locomotion || cop.state == Cop::State::Drive || cop.state == Cop::State::Flee) {
         cop.aimedFor = cop.chargedFor = cop.coveredFor = 0.0f;
@@ -390,6 +403,7 @@ void PoliceSquad::ShotFired(const glm::vec3& from, const glm::vec3& dir) {
         const float     along = glm::dot(head - from, d);
         if (along < 1.0f || glm::length((head - from) - d * along) > tuning.duckWithin) continue;
         ++cop.ducks;
+        cop.keepDown = tuning.hideMin;
         Feel(cop, Stimulus::NearMiss);
         if (cop.state == Cop::State::Peek) {
             // Down behind what it has, and a little longer than usual.
@@ -629,6 +643,9 @@ void PoliceSquad::CallCover(Cop& mover) {
     for (int pass = 0; pass < 2 && called < 2; ++pass) {
         for (Cop& o : cops_) {
             if (&o == &mover || o.state != Cop::State::Hide || o.cover < 0 || called >= 2) continue;
+            // (Not one just put down by a round past its head: called up again at once, it was
+            // showing itself a fifth of a second later.)
+            if (o.keepDown > 0.0f) continue;
             if ((pass == 0) != (o.role == Cop::Role::Base)) continue;  // the base of fire first
             const Character* oc = sim_.GetCharacter(o.character);
             if (!oc || oc->Reloading() || oc->Ammo() <= 0 || Hurt(*oc)) continue;
@@ -1873,21 +1890,33 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
                     // Where to: back from someone on top of it, up to someone out of reach, to its own
                     // place in the arc, or a few steps to one side.
                     glm::vec3 spot = pos, place;
-                    bool      go   = false;
+                    bool      go = false, sideways = false;
                     if (crowded) spot = pos - to * 3.5f, go = true;
                     else if (outOfReach) spot = pos + to * std::min(d - cop.reach * 0.7f, 7.0f), go = true;
-                    else if (nav_.Nearest(cop.focus + cop.sector * std::clamp(d, tuning.nearest + 3.0f, range), place, 3.0f) && Flat(place, pos) > 2.5f &&
+                    else if (nav_.Nearest(cop.focus + cop.sector * std::clamp(d, tuning.nearest + 3.0f, range), place, 3.0f) && Flat(place, pos) > 2.5f && nav_.LineClear(pos, place) &&
                              (!tuning.mindWalls || CoverMap::Clear(place + kUp * 1.3f, lastKnown_ + kUp * 1.2f, sim_.Physics()))) {
                         spot = place, go = true;
                     } else if (!blind) {
                         cop.strafe = Rand() < 0.5f ? -1.0f : 1.0f;
                         for (int tries = 0; tries < 2 && !go; ++tries, cop.strafe = -cop.strafe) {
                             const glm::vec3 side = pos + across * (cop.strafe * Rand(2.0f, 3.4f));
-                            if (nav_.Walkable(side) && nav_.LineClear(pos, side) && (!tuning.mindWalls || CoverMap::Clear(side + kUp * 1.3f, lastKnown_ + kUp * 1.2f, sim_.Physics()))) spot = side, go = true;
+                            if (nav_.Walkable(side) && nav_.LineClear(pos, side) && (!tuning.mindWalls || CoverMap::Clear(side + kUp * 1.3f, lastKnown_ + kUp * 1.2f, sim_.Physics()))) spot = side, go = true, sideways = true;
                         }
                     }
-                    glm::vec3 open;
-                    if (go && nav_.Nearest(spot, open, 2.0f) && nav_.LineClear(pos, open)) {
+                    glm::vec3  open, at;
+                    const bool straight = go && nav_.Nearest(spot, open, 2.0f) && nav_.LineClear(pos, open);
+                    // Well off the range it shoots from with no straight way in, or only a step to the
+                    // side: round by the way there is, to a place with a sight of them. (Stood where it
+                    // was, stepping from side to side and firing on, officers spent half a minute fifty
+                    // metres off a cornered player, one with a shotgun it could not reach them with.)
+                    if ((!straight || sideways) && d > range + 6.0f && ChooseVantage(cop, c, at) && GoTo(cop, c, at)) {
+                        cop.plant   = false;
+                        cop.storm   = false;
+                        cop.pushing = true;
+                        Enter(cop, Cop::State::Advance);
+                        break;
+                    }
+                    if (straight) {
                         cop.plant   = false;
                         cop.shiftTo = open;
                         cop.timer   = 0.6f + Flat(open, pos) / 2.6f;  // (time enough to get there at a jog, and no more)

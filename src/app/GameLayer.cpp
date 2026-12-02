@@ -274,6 +274,9 @@ void GameLayer::OnAttach() {
         // burst, a load of shot, three rounds in the legs, and they are down.
         options.npcBulletShock = ParseFloat(Env("LOCO_NPC_SHOCK"), 45.0f);
         options.npcsReact      = Env("LOCO_NPCS_REACT") != "0";
+        // The police yard keeps six officers on their feet: each one who falls is made up for, a
+        // few seconds later, by one who comes in out of sight (LOCO_POLICE_KEEP: how many; 0, none).
+        options.policeKeep = options.level == "police" ? static_cast<int>(ParseFloat(Env("LOCO_POLICE_KEEP"), 6.0f)) : 0;
         return sim_.Init(options, &error_);
     });
 }
@@ -599,6 +602,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {58.0f, "", "Polícia: o jogador foge de carro; os mais próximos dos carros pegam um e vão atrás; ele para e desce, eles também"},
         {40.0f, "", "Polícia: granada no meio deles (correm); depois, com medo, atiram por cima da cobertura sem olhar"},
         {40.0f, "", "Polícia reage ao jogador: arma apontada para um deles (aos 6 s), depois corrida para cima de outro (aos 18 s). Perfil | papel | o que faz | humor"},
+        // Putting the weapons away and drawing them on the move (segment 46)
+        {30.0f, "back34", "Guardar e sacar: rifle nas costas e pistola no coldre, parado, andando, trotando e agachado"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -626,7 +631,7 @@ PlayerControls GameLayer::TourControls(float t) {
         arrowUntil_          = -1.0f;
         state_.draw.feet     = false;  // a clean picture: only the aim line stays
         state_.draw.velocity = false;
-        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30) sim_.TeleportPlayerTo("track");
+        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46) sim_.TeleportPlayerTo("track");
         auto seat = [&](const char* car, const char* marker) {
             if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
         };
@@ -1082,6 +1087,43 @@ PlayerControls GameLayer::TourControls(float t) {
             char cam[128];
             std::snprintf(cam, sizeof cam, "look:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f", seen.x, seen.y, seen.z, target.x, target.y, target.z);
             dev_.camera = cam;
+            break;
+        }
+        case 46: {  // the weapons put away and drawn again, still and on the move
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            if (at(1.4f)) spawn(PropLibrary::Pistol(), 0.9f);
+            c.interact = at(0.6f) || at(1.6f);
+            if (at(2.4f)) c.equip = 2;
+            struct Beat {
+                float       from, to, y;
+                bool        walk, crouch;
+                int         equip;  // what is wanted in the hands at `from` (-1: no change)
+                const char* camera;
+                const char* what;
+            };
+            static const Beat beats[] = {
+                {3.0f, 5.0f, 0, true, false, 0, "back34", "parado: rifle para as costas"},
+                {5.0f, 7.0f, 0, true, false, 2, "back34", "parado: saca o rifle"},
+                {7.0f, 9.5f, 1, true, false, 0, "back34", "andando: guarda o rifle"},
+                {9.5f, 12.0f, 1, true, false, 2, "back34", "andando: saca o rifle"},
+                {12.0f, 14.5f, 1, false, false, 0, "back34", "trotando: guarda o rifle"},
+                {14.5f, 17.0f, 1, false, false, 2, "back34", "trotando: saca o rifle"},
+                {17.0f, 19.5f, 0, true, true, 0, "back34", "agachado: guarda o rifle"},
+                {19.5f, 22.0f, 0, true, true, 2, "back34", "agachado: saca o rifle"},
+                {22.0f, 24.0f, 0, true, false, 1, "near", "troca para a pistola"},
+                {24.0f, 26.0f, 1, true, false, 0, "near", "andando: pistola no coldre"},
+                {26.0f, 28.0f, 1, false, false, 1, "near", "trotando: saca a pistola"},
+                {28.0f, 30.0f, 0, true, false, 2, "back34", "troca de volta para o rifle"},
+            };
+            for (const Beat& b : beats) {
+                if (at(b.from) && b.equip >= 0) c.equip = b.equip;
+                if (lt < b.from || lt >= b.to) continue;
+                c.move        = {0.0f, b.y};
+                c.walk        = b.walk;
+                crouchToggle_ = b.crouch;
+                dev_.camera   = b.camera;
+                caption_      = std::string(kSegments[index].caption) + "   |   " + b.what;
+            }
             break;
         }
         case 38:  // into a building's front
@@ -2114,6 +2156,7 @@ void GameLayer::OnUpdate(float ts) {
         soundDirector_.Step(sim_, camera_.GetPosition(), dt, heard_, &engines_);
         if (audio_.Ready()) {
             audio_.SetListener(camera_.GetPosition(), sim_.Camera().Forward());
+            audio_.SetRoom(soundDirector_.Room());
             audio_.Play(heard_);
             audio_.Engines(engines_);
             audio_.Update(dt);
@@ -2201,6 +2244,8 @@ void GameLayer::OnUpdate(float ts) {
 
 // ------------------------------------------------------------------------------------------
 void GameLayer::DrawDebug() {
+    // (Worked out in the next tick's animation, and only while it is drawn: it samples the blend.)
+    for (size_t ci = 0; ci < sim_.Characters().size(); ++ci) sim_.Characters()[ci]->SetPlanFeet(dev_.hud && state_.draw.footPlan && (ci == 0 || state_.draw.npcs));
     if (!dev_.hud) return;
     auto&       dbg = se::DebugRenderer::Get();
     const auto& d   = state_.draw;
@@ -2230,11 +2275,47 @@ void GameLayer::DrawDebug() {
                 if (db.locked[s]) dbg.DrawPoint(db.footLockPos[s], 0.03f, {0.2f, 1.0f, 0.3f});
             }
         }
+        if (d.footPlan && c.State() != BodyState::Ragdoll && c.State() != BodyState::Dead && !c.InVehicle()) {
+            // Where the feet will be put down. The clips decide it (a foot lands where the walk,
+            // jog or run being played puts it, at the speed it is played at); the foot IK holds a
+            // planted foot there, and steps it again once the body has gone past what it allows:
+            //   green ring  around a planted foot: the animated foot may get this far from it
+            //               (tuning.footLockMaxDist) before it is picked up and put down again;
+            //   orange ring under each hip: a planted foot further out than this (80 % of the
+            //               leg, flat) is stepped again too;
+            //   magenta     the next plant of a swinging foot, with the seconds to it.
+            const float ground = c.Position().y;
+            for (int s = 0; s < 2; ++s) {
+                const Side side = static_cast<Side>(s);
+                const char* name = s == 0 ? "L" : "R";
+                if (db.locked[s]) dbg.DrawCircle(Flatten(db.footLockPos[s]) + kUp * (db.footLockPos[s].y - sk.AnkleHeight(side) + 0.015f), c.tuning.footLockMaxDist, {0.25f, 0.8f, 0.35f});
+                const glm::vec3 hip = {db.hipWorld[s].x, ground + 0.02f, db.hipWorld[s].z};
+                dbg.DrawCircle(hip, sk.LegLength(side) * 0.80f, {0.95f, 0.55f, 0.15f});
+                if (db.footPlanIn[s] < 0.0f) continue;
+                glm::vec3 at = db.footPlan[s];
+                RayHit    hit;
+                if (sim_.Physics().Raycast(at + kUp * 0.6f, at - kUp * 1.2f, hit, loco::Layer::Static) && hit.normal.y > 0.5f) at.y = hit.point.y;
+                else at.y -= sk.AnkleHeight(side);
+                const glm::vec3 col = {1.0f, 0.25f, 0.85f};
+                dbg.DrawCircle(at + kUp * 0.012f, 0.07f, col);
+                dbg.DrawLine(at + glm::vec3(-0.06f, 0.012f, 0.0f), at + glm::vec3(0.06f, 0.012f, 0.0f), col);
+                dbg.DrawLine(at + glm::vec3(0.0f, 0.012f, -0.06f), at + glm::vec3(0.0f, 0.012f, 0.06f), col);
+                dbg.DrawLine(db.footTarget[s] - kUp * sk.AnkleHeight(side), at + kUp * 0.012f, col * 0.6f);
+                char text[48];
+                std::snprintf(text, sizeof(text), "%s %.2fs", name, db.footPlanIn[s]);
+                dbg.DrawText3D(at + kUp * 0.08f, text, col, 0.7f);
+            }
+            char text[96];
+            std::snprintf(text, sizeof(text), "stride %.2f m  rate %.2f  resteps %d", db.footPlanStride, db.playRate, db.resteps);
+            dbg.DrawText3D(c.Position() + kUp * 2.05f, text, {1.0f, 0.6f, 0.9f}, 0.8f);
+        }
         if (d.capsule) {
             const auto& m   = c.Mover();
             float       h   = m.CurrentHeight() - m.Config().stepHeight;
             float       seg = std::max(h - 2.0f * m.Config().radius, 0.02f);
             DrawCapsuleLines({m.Feet() + kUp * (m.Config().stepHeight + h * 0.5f), kQuatIdentity}, m.Config().radius, seg, {0.9f, 0.9f, 0.2f});
+            // Crouched: the knees' capsule ahead.
+            if (glm::length(m.Ahead()) > 1e-3f) DrawCapsuleLines({m.Feet() + m.Ahead() + kUp * (m.Config().stepHeight + h * 0.5f), kQuatIdentity}, m.KneesRadius(), seg, {0.9f, 0.75f, 0.2f});
             dbg.DrawCircle(m.Feet() + kUp * 0.01f, m.Config().radius * 0.75f, {0.9f, 0.6f, 0.2f});
         }
         if (d.velocity) {

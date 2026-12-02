@@ -20,6 +20,9 @@ glm::vec3 ClampLength(const glm::vec3& v, float maxLen) {
 const glm::vec3 kAxisX{1.0f, 0.0f, 0.0f};
 const glm::vec3 kAxisZ{0.0f, 0.0f, 1.0f};
 
+// How long a rifle taken off the back takes to settle into the hand (UpdateAttachments).
+constexpr float kRifleIntoHand = 0.32f;
+
 }  // namespace
 
 Xform Character::HandGripWorld(Side s) const { return World() * globals_[sk_->Map().hand[s]] * gripInHand_[s]; }
@@ -154,7 +157,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             // carried, the way the body faces, and not as far out. (It was probed along the camera
             // whatever the hands were doing: someone standing with their back to a wall had the
             // weapon swung up to the sky for looking at that wall over their shoulder.)
-            const float held  = wantAim_ ? 1.0f : SmoothStep01(aimAlpha_);
+            const float held  = wantAim_ || wantHip_ ? 1.0f : SmoothStep01(std::max(aimAlpha_, hipAlpha_));
             glm::vec3   dir   = SafeNormalize(glm::mix(Forward(), SafeNormalize(lastAimPoint_ - origin, Forward()), held), Forward());
             float     closing = std::max(glm::dot(Flatten(mover_.Velocity()), dir), 0.0f);
             float     reach   = (aimReach_[static_cast<int>(equipped_)] + 0.16f) * glm::mix(0.8f, 1.0f, held) + closing * 0.14f;
@@ -239,7 +242,11 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         metrics_.wallBlock = wallBlock_;
     }
     // Reloading, the hands work on the weapon as the clip has them: it is not held on the target.
-    float aimW = SmoothStep01(aimAlpha_) * weaponAlpha_ * (1.0f - wallBlock_) * (1.0f - reloadBlend_);
+    // From the hip the weapon is laid on the line as well, held where the hip hold has it.
+    const float aimS = SmoothStep01(aimAlpha_);
+    const float hipW = SmoothStep01(hipAlpha_) * (1.0f - aimS) * weaponAlpha_ * (1.0f - wallBlock_) * (1.0f - reloadBlend_);
+    float       aimW = aimS * weaponAlpha_ * (1.0f - wallBlock_) * (1.0f - reloadBlend_) + hipW;
+    holdHip_         = aimW > 1e-4f ? hipW / aimW : 0.0f;
     shouldered_ = 0.0f;
     if (weaponProp >= 0) {
         const PropDef& def = host_->Props()[weaponProp].def;
@@ -293,7 +300,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             gunPitch_         = gunPitchKnown_ ? gunPitch_ + (pitch - gunPitch_) * (1.0f - std::exp(-dt / 0.35f)) : pitch;
             gunPitchKnown_    = true;
             const float excess = std::max(0.0f, gunPitch_ - Radians(-5.0f));
-            const float w      = SmoothStep01(weaponAlpha_) * (1.0f - SmoothStep01(aimAlpha_)) * (1.0f - wallBlock_);
+            const float w      = SmoothStep01(weaponAlpha_) * (1.0f - SmoothStep01(std::max(aimAlpha_, hipAlpha_))) * (1.0f - wallBlock_);
             if (excess * w > 1e-4f) RotateGlobal(*sk_, pose_, globals_, m.hand[kRight], glm::angleAxis(excess * w, SafeNormalize(glm::cross(kUp, dir), kAxisX)));
         }
         // Something in the way that it cannot be aimed over: the forearm comes up with the weapon
@@ -466,7 +473,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         gunCarrierVel_       = vel;
         gunCarrierYaw_       = yaw_;
         const bool held = weaponProp >= 0 && state_ == BodyState::Locomotion && drawT_ < 0.0f;
-        gunFree_        = held ? weaponAlpha_ * (1.0f - SmoothStep01(aimAlpha_)) * (1.0f - wallBlock_) * (1.0f - CarriedLow()) : 0.0f;
+        gunFree_        = held ? weaponAlpha_ * (1.0f - SmoothStep01(std::max(aimAlpha_, hipAlpha_))) * (1.0f - wallBlock_) * (1.0f - CarriedLow()) : 0.0f;
         if (!held || glm::length(acc) > 40.0f) acc = glm::vec3(0.0f);  // a teleport is not a push
         acc *= std::min(1.0f, 12.0f / std::max(glm::length(acc), 1e-4f));
         glm::vec3 goal = yawInv * acc * -0.006f;
@@ -496,7 +503,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         float     weight = 0.0f;
         bool      canLook = state_ != BodyState::Action && state_ != BodyState::GetUp;
         if (tuning.lookAt && canLook) {
-            if (aimAlpha_ > 0.3f) {
+            if (aimAlpha_ > 0.3f || hipAlpha_ > 0.3f) {
                 want   = debug_.aimDirChar;
                 weight = 1.0f;
             } else if (in.hasLookPoint) {
@@ -551,7 +558,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         const Xform     weapon{(hand * gripInHand_[kRight]).pos - rot * host_->Props()[held].def.grip, rot};
         WrapFingers(kRight, weapon, SmoothStep01(weaponAlpha_), dt);
         // Aiming, the index goes into the guard; not aiming it lies along the side, off it.
-        const float inGuard = SmoothStep01(aimAlpha_) * SmoothStep01(weaponAlpha_) * (1.0f - wallBlock_) * (1.0f - CarriedLow());
+        const float inGuard = SmoothStep01(std::max(aimAlpha_, hipAlpha_)) * SmoothStep01(weaponAlpha_) * (1.0f - wallBlock_) * (1.0f - CarriedLow());
         const WeaponDef& gun = host_->Props()[held].def.weapon;
         if (inGuard > 0.01f) TriggerFinger(weapon, gun.trigger + glm::vec3(0.0f, 0.0f, 0.008f - 0.007f * triggerPull_), inGuard);
         // (the support hand round a pistol closes on the other hand, as the clip has it)
@@ -702,10 +709,11 @@ void Character::HoldOnTarget(const std::function<glm::vec3(const glm::vec3&)>& l
     const float      armLen = glm::length((*sk_)[la].bindGlobal.pos - (*sk_)[ua].bindGlobal.pos) + glm::length((*sk_)[hand].bindGlobal.pos - (*sk_)[la].bindGlobal.pos);
     const glm::vec3  pole    = CurrentPole(globals_, ua, la, hand, -kUp);
     const bool       rifle   = equipped_ == WeaponKind::Rifle;
+    const float      sighted = weight * (1.0f - holdHip_);  // (from the hip: not to the eye, not in the shoulder)
     if (rifle && cl >= 0) {  // the shoulder comes up and forward to meet the stock
         const glm::vec3 arm = globals_[ua].pos - globals_[cl].pos;
         const glm::vec3 to  = arm + chestQ * glm::vec3(0.0f, 0.045f, 0.025f);
-        RotateGlobal(*sk_, pose_, globals_, cl, glm::slerp(kQuatIdentity, FromTo(glm::normalize(arm), glm::normalize(to)), weight));
+        RotateGlobal(*sk_, pose_, globals_, cl, glm::slerp(kQuatIdentity, FromTo(glm::normalize(arm), glm::normalize(to)), sighted));
     }
     // The muzzle's place decides the line to the target, and the line the muzzle's place.
     const WeaponLook& look = Weapons::Look(def.weapon.model);
@@ -729,7 +737,13 @@ void Character::HoldOnTarget(const std::function<glm::vec3(const glm::vec3&)>& l
         rest = pocket - rot * def.weapon.butt;
         if (const float onSkin = PlateToSkin(look, rot, rest); std::isfinite(onSkin)) rest += aimDir * onSkin;
         centre      = rest - aimDir * recoilBack_;
-        shouldered_ = weight;
+        shouldered_ = sighted;
+        if (holdHip_ > 0.0f) {
+            // From the hip: the stock stays under the arm where the hold has it, the weapon turned
+            // about the gun hand onto the line.
+            const Xform h = globals_[hand];
+            centre        = glm::mix(centre, (h * gripInHand_[kRight]).pos - rot * def.grip - aimDir * recoilBack_, holdHip_);
+        }
     } else {
         // Arms out towards the target, no further than they comfortably reach.
         const Xform     h    = globals_[hand];
@@ -742,15 +756,21 @@ void Character::HoldOnTarget(const std::function<glm::vec3(const glm::vec3&)>& l
             if (over <= 0.0f) break;
             out -= over * 1.1f;
         }
+        if (holdHip_ > 0.0f) {
+            // From the hip, in one hand: the arm out at the target from the shoulder, the elbow a
+            // little bent, the pistol at shoulder height under the eyes (pointed, not sighted).
+            const glm::vec3 wrist = globals_[ua].pos + aimDir * (armLen * 0.9f);
+            centre                = glm::mix(centre, wrist + handRot * gripInHand_[kRight].pos - rot * def.grip, holdHip_);
+        }
     }
     // Over the top of what is in front: the weapon goes up as far as its line needs (FindCover),
     // a long gun's stock up off the shoulder with it.
     centre += kUp * coverLift_;
     muzzle = centre + rot * def.weapon.muzzle;
     }
-    if (rifle) shouldered_ = weight * (1.0f - Saturate(coverLift_ / 0.04f));
+    if (rifle) shouldered_ = sighted * (1.0f - Saturate(coverLift_ / 0.04f));
     SolveTwoBone(*sk_, pose_, globals_, ua, la, hand, centre + rot * def.grip - handRot * gripInHand_[kRight].pos, pole, weight, &handRot);
-    if (rifle && weight > 0.5f && coverLift_ < 0.01f) {
+    if (rifle && sighted > 0.5f && coverLift_ < 0.01f) {
         // The arm's solve moved the skin over the front of the shoulder (the deltoid goes with the
         // upper arm): once more onto where it is now.
         if (const float onSkin = PlateToSkin(look, rot, rest); std::isfinite(onSkin) && std::abs(onSkin) > 0.002f) {
@@ -928,7 +948,26 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     if (!tuning.handIK) return;
 
     // Wrist position that puts the palm centre on `palmTarget` (character space).
-    auto reach = [&](Side s, const glm::vec3& palmTarget, float weight, const glm::quat* handRot = nullptr, const glm::vec3* elbow = nullptr) {
+    // Each elbow's hinge in its upper arm's own frame: in the bind pose (arms out to the sides) the
+    // forearm folds forwards.
+    glm::vec3 hingeIn[2];
+    for (int s = 0; s < 2; ++s) {
+        const glm::vec3 ub = (*sk_)[m.lowerArm[s]].bindGlobal.pos - (*sk_)[m.upperArm[s]].bindGlobal.pos;
+        hingeIn[s]         = glm::conjugate((*sk_)[m.upperArm[s]].bindGlobal.rot) * SafeNormalize(glm::cross(SafeNormalize(ub, kAxisX), kFwd), kUp);
+        // A riding reach (below) not run last tick starts its blends afresh.
+        if (!rideRan_[s]) rideKeep_[s][0].valid = rideKeep_[s][1].valid = false;
+        rideRan_[s] = false;
+    }
+    // `ride`: the hand is carried by the forearm, the wrist turning by no more than a wrist does
+    // towards holding handRot, all the way only at the end of the reach (a rifle taken over the
+    // shoulder hangs from the hand, muzzle down, as the elbow comes up; turned to its place on the
+    // back by the hand alone, it went through the head, the wrist bent double and wrung round).
+    // Otherwise the hand is turned to handRot by the weight.
+    // (`progress`: how far along a riding reach is, when that is not its weight. `exact`: the hand
+    // turned to handRot whatever the wrist; otherwise it bends no further than a wrist does.)
+    auto reach = [&](Side s, const glm::vec3& palmTarget, float weight, const glm::quat* handRot = nullptr, const glm::vec3* elbow = nullptr, bool ride = false, float progress = -1.0f,
+                     bool exact = false) {
+        if (progress < 0.0f) progress = weight;
         if (weight <= 0.005f) return;
         int       hand = m.hand[s];
         glm::vec3 pole = CurrentPole(globals_, m.upperArm[s], m.lowerArm[s], hand, -kUp);
@@ -937,10 +976,91 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         // the pose's own elbow to this one as the weight changed, the elbow went through the line
         // from shoulder to hand on the way, and the arm span round in a tick.)
         if (elbow) pole = *elbow;
+        // The hand's twist about the forearm (from the bind pose's), radians.
+        const int la         = m.lowerArm[s];
+        auto      wristTwist = [&]() {
+            const glm::quat rel   = glm::conjugate(globals_[la].rot) * globals_[hand].rot;
+            const glm::quat bind  = glm::conjugate((*sk_)[la].bindGlobal.rot) * (*sk_)[hand].bindGlobal.rot;
+            const glm::quat d     = glm::normalize(glm::conjugate(bind) * rel);
+            const glm::vec3 along = glm::conjugate((*sk_)[hand].bindGlobal.rot) * SafeNormalize((*sk_)[hand].bindGlobal.pos - (*sk_)[la].bindGlobal.pos, kAxisX);
+            return WrapAngle(2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), along), d.w));
+        };
+        // ... and how far it is bent off the forearm (the swing, the twist split off), radians.
+        const glm::quat bindRel   = glm::conjugate((*sk_)[la].bindGlobal.rot) * (*sk_)[hand].bindGlobal.rot;
+        const glm::vec3 handAlong = glm::conjugate((*sk_)[hand].bindGlobal.rot) * SafeNormalize((*sk_)[hand].bindGlobal.pos - (*sk_)[la].bindGlobal.pos, kAxisX);
+        auto            wristBend = [&](glm::quat& tw, glm::quat& sw) {
+            glm::quat d = glm::normalize(glm::conjugate(bindRel) * glm::conjugate(globals_[la].rot) * globals_[hand].rot);
+            if (d.w < 0.0f) d = -d;
+            tw = glm::quat(d.w, handAlong * glm::dot(glm::vec3(d.x, d.y, d.z), handAlong));
+            tw = glm::length(tw) > 1e-4f ? glm::normalize(tw) : kQuatIdentity;
+            sw = glm::normalize(d * glm::conjugate(tw));
+            if (sw.w < 0.0f) sw = -sw;
+            return 2.0f * std::acos(std::clamp(sw.w, 0.0f, 1.0f));
+        };
+        const bool  ownWrist    = (*sk_)[hand].parent == la;
+        ride                    = ride && handRot && ownWrist;
+        if (ride) rideRan_[s] = true;
+        const float twistBefore = handRot ? wristTwist() : 0.0f;
+        glm::quat   twNow, swNow;
+        const float     bendBefore = handRot && ownWrist ? wristBend(twNow, swNow) : 0.0f;
+        const glm::quat ownLocal   = pose_.local[static_cast<size_t>(hand)].rot;
+        // Riding: the wrist as it would have to be to hold handRot now, bent and wrung no further
+        // than the limits (opened over the last third of the reach: the bend to what a wrist does,
+        // some 80 degrees, the turn to all of it), and turned that way from the pose's own over the
+        // first third. (Bent all the way, crouched, the hand on the rifle at the back bent 93.)
+        auto rideWrist = [&]() {
+            glm::quat d = glm::normalize(glm::conjugate(bindRel) * glm::conjugate(globals_[la].rot) * *handRot);
+            if (d.w < 0.0f) d = -d;
+            const float open  = SmoothStep01((progress - 0.67f) / 0.33f);
+            float       twist = 2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), handAlong), d.w);
+            twist             = WrapAngle(twist);
+            const float twMost = Lerp(Radians(75.0f), kPi, open), swMost = Lerp(Radians(45.0f), Radians(80.0f), open);
+            const glm::quat tw = glm::angleAxis(twist, handAlong);
+            // Wanted near half a turn either way, the wrist holds back towards straight: the two
+            // ways round meet there and the hand goes from one to the other without a jump (as it
+            // was, it went from one limit to the other in a tick, the forearm taking half; kept
+            // to one way round, it had all of it to unwind at the end, the rifle turning 27
+            // degrees a tick). Not at the end of the reach, where the hand takes all of it.
+            const float offHalf = SmoothStep01((kPi - std::abs(twist)) / Radians(45.0f));
+            twist               = std::clamp(twist, -twMost, twMost) * Lerp(offHalf, 1.0f, open);
+            glm::quat       sw = glm::normalize(d * glm::conjugate(tw));
+            if (sw.w < 0.0f) sw = -sw;
+            const float bend = 2.0f * std::acos(std::clamp(sw.w, 0.0f, 1.0f));
+            if (bend > swMost) sw = glm::slerp(kQuatIdentity, sw, swMost / bend);
+            const glm::quat goal = bindRel * sw * glm::angleAxis(twist, handAlong);
+            pose_.local[static_cast<size_t>(hand)].rot = NLerp(ownLocal, glm::normalize(goal), SmoothStep01(progress / 0.33f));
+            UpdateSubtree(*sk_, pose_, globals_, hand);
+        };
         // Twice: the wrist offset depends on the hand's orientation, which the solve changes.
         for (int iter = 0; iter < 2; ++iter) {
-            glm::vec3 wrist = palmTarget - (handRot ? NLerp(globals_[hand].rot, *handRot, weight) : globals_[hand].rot) * gripInHand_[s].pos;
-            SolveTwoBone(*sk_, pose_, globals_, m.upperArm[s], m.lowerArm[s], hand, wrist, pole, weight, handRot);
+            const glm::quat turn  = handRot && !ride ? NLerp(globals_[hand].rot, *handRot, weight) : globals_[hand].rot;
+            glm::vec3       wrist = palmTarget - turn * gripInHand_[s].pos;
+            SolveTwoBone(*sk_, pose_, globals_, m.upperArm[s], m.lowerArm[s], hand, wrist, pole, weight, ride ? nullptr : handRot, 0.995f, &hingeIn[s], ride ? &rideKeep_[s][iter] : nullptr);
+            if (ride) rideWrist();
+        }
+        // A hand turned to something: the forearm takes half of what that turned it about itself
+        // (its two bones roll over each other; the wrist itself hardly twists).
+        if (handRot && ownWrist) {
+            const float t = WrapAngle(wristTwist() - twistBefore);
+            if (std::abs(t) > 1e-3f) {
+                const glm::quat keep = globals_[hand].rot;
+                RotateGlobal(*sk_, pose_, globals_, la, glm::angleAxis(0.5f * t, SafeNormalize(globals_[hand].pos - globals_[la].pos, kAxisX)));
+                pose_.local[static_cast<size_t>(hand)].rot = glm::normalize(glm::conjugate(globals_[static_cast<size_t>(la)].rot) * keep);
+                UpdateSubtree(*sk_, pose_, globals_, hand);
+            }
+            // ... and the reach bends it off the forearm no further than a wrist bends (some 70
+            // degrees; or than the pose had it already: only what the reach adds is held back, so
+            // a light reach changes a light amount). What is left over, the weapon makes up as it settles.
+            // (Not with `exact`: a weapon held on its target as it is moved off a wall keeps its line,
+            // however the wrist comes out; held back, a rifle lifted over a wall tipped 5 degrees off.)
+            glm::quat   tw, sw;
+            const float bend = wristBend(tw, sw);
+            const float most = std::max(Radians(70.0f), bendBefore);
+            if (!ride && !exact && bend > most) {
+                sw = glm::slerp(kQuatIdentity, sw, most / bend);
+                pose_.local[static_cast<size_t>(hand)].rot = glm::normalize(bindRel * (sw * tw));
+                UpdateSubtree(*sk_, pose_, globals_, hand);
+            }
         }
         glm::vec3 palm = (globals_[hand] * gripInHand_[s]).pos;
         metrics_.handError[s]  = std::max(metrics_.handError[s], glm::distance(palm, palmTarget) * (weight > 0.95f ? 1.0f : 0.0f));
@@ -957,7 +1077,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         // Moved, not turned: the weapon keeps pointing where it did (a barrel lifted over a top
         // stays on the target; the swing away from a wall is wallRot_'s, at the wrist).
         const glm::quat keep = globals_[m.hand[kRight]].rot;
-        reach(kRight, (globals_[m.hand[kRight]] * gripInHand_[kRight]).pos + wallCorr_, 1.0f, &keep);
+        reach(kRight, (globals_[m.hand[kRight]] * gripInHand_[kRight]).pos + wallCorr_, 1.0f, &keep, nullptr, false, -1.0f, true);
     }
 
     // --- Recoil: the shot shoves the weapon hand back (the support hand follows the weapon) ----
@@ -970,36 +1090,195 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
 
     // --- Drawing / holstering: the hand travels to where the weapon rides --------------------
     {
-        float want = 0.0f;
+        // A reach let go of (another weapon wanted now) goes on fading from where it was, and the
+        // new one takes over from it: dropped at once, the hand jumped up to a metre in a tick.
+        // Let go of, the hand comes back in some 0.4 s, no faster than it went: the weight is the
+        // arm's turn from the pose's, and the arm turns most of the way over the shoulder in the
+        // low part of it (at 4.5/s the hand came down from the back at 0.2 m a tick).
+        const float letGo = 2.6f;
+        drawLeaveW_       = std::max(0.0f, drawLeaveW_ - dt * letGo);
         if (drawT_ >= 0.0f) {
             float t = Saturate(drawT_);
             // Draw: down to the holster in the first half, back up in the second. Holster: one way.
             const float split = DrawSplit();
-            want          = drawOut_ ? (t < split ? SmoothStep01(t / split) : 1.0f - SmoothStep01((t - split) / (1.0f - split))) : SmoothStep01(t);
+            const float want  = drawOut_ ? (t < split ? SmoothStep01(t / split) : 1.0f - SmoothStep01((t - split) / (1.0f - split))) : SmoothStep01(t);
+            if (drawHandW_ > 0.005f && drawHandKind_ != drawKind_ && drawHandW_ > drawLeaveW_) {
+                drawLeaveW_    = drawHandW_;
+                drawLeaveKind_ = drawHandKind_;
+                drawHandW_     = 0.0f;
+                drawLeaveUse_  = drawTakeUse_;
+                drawTakeUse_   = 0.0f;
+            }
+            // The same weapon again while the hand is still on its way back: it turns back from
+            // where it is (falling no faster than it was until the new reach takes over).
+            drawHandW_    = drawHandKind_ == drawKind_ ? std::max(want, drawHandW_ - dt * letGo) : want;
             drawHandKind_ = drawKind_;
-            drawHandW_    = want;
         } else {
             // The hand lets go of the holstered weapon and drifts back to where the animation has it.
-            drawHandW_ = std::max(0.0f, drawHandW_ - dt * 4.5f);
+            drawHandW_ = std::max(0.0f, drawHandW_ - dt * letGo);
         }
-        if (drawHandW_ > 0.005f && WeaponProp(drawHandKind_) >= 0) {
-            const PropDef& def  = host_->Props()[WeaponProp(drawHandKind_)].def;
-            const bool     back = drawHandKind_ == WeaponKind::Rifle;
-            glm::vec3      grip = HolsterWorld(back).Apply(def.grip);
+        float take  = drawHandW_ > 0.005f ? drawHandW_ : 0.0f;
+        float leave = drawLeaveW_ > 0.005f ? drawLeaveW_ : 0.0f;
+        // The hand no faster than a quick hand goes, some 5 m/s: the weight is the arm's turn, and
+        // over the shoulder the hand covers most of its way in a narrow part of it (followed as they
+        // were, the weights took the hand past the ear at 12 m/s, 0.2 m in a tick). How far the
+        // palm goes per unit of weight is last tick's.
+        constexpr float kHandSpeed = 5.0f;
+        if (WeaponProp(drawHandKind_) < 0) drawTakeUse_ = take = 0.0f;
+        if (WeaponProp(drawLeaveKind_) < 0) drawLeaveUse_ = leave = 0.0f;
+        float moved = 0.0f;
+        {
+            const float dTake = take - drawTakeUse_, dLeave = leave - drawLeaveUse_;
+            const float dw    = std::abs(dTake) + std::abs(dLeave);
+            const float scale = dw > 1e-5f && drawRate_ * dw > kHandSpeed * dt ? kHandSpeed * dt / (drawRate_ * dw) : 1.0f;
+            drawTakeUse_ += dTake * scale;
+            drawLeaveUse_ += dLeave * scale;
+            moved = dw * scale;
+        }
+        take  = drawTakeUse_ > 0.005f ? drawTakeUse_ : 0.0f;
+        leave = drawLeaveUse_ > 0.005f ? drawLeaveUse_ : 0.0f;
+        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f);
+        if (take + leave > 0.005f) {
             // To the back: over the shoulder, the elbow up, out to the side and a little forward.
             // (Up, out and forward of the trunk as it leans, not of the upright: crouched, the trunk is bent over.)
             const glm::quat lean    = glm::normalize(globals_[m.chest].rot * glm::conjugate((*sk_)[m.chest].bindGlobal.rot));
             const glm::vec3 elbowUp = lean * glm::normalize(glm::vec3(-0.45f, 0.62f, 0.64f));
-            glm::vec3       to      = yawInv * (grip - W.pos);
-            if (back) {
-                // No nearer the shoulder than an arm folds without shutting (however the trunk is
-                // bent: crouched, the shoulder comes forward over the weapon's place).
-                const glm::vec3 sh  = globals_[m.upperArm[kRight]].pos;
-                const glm::vec3 d   = to - sh;
-                const float     len = glm::length(d), least = 0.275f;
-                if (len < least) to = sh + (len > 1e-4f ? d / len : kUp) * least;
+            // Where the hand goes for a weapon in its holster, and how it is turned there: put
+            // away, the weapon is in its place and its way round as the hand lets go (it turned on
+            // by itself afterwards, a rifle right over, through the body); drawn, the hand closes on
+            // it as it lies.
+            auto holsterHand = [&](WeaponKind kind, glm::vec3& pos, glm::quat& rot) {
+                const PropDef& def  = host_->Props()[WeaponProp(kind)].def;
+                const bool     back = kind == WeaponKind::Rifle;
+                const Xform    h    = HolsterWorld(back);
+                pos                 = yawInv * (h.Apply(def.grip) - W.pos);
+                rot                 = glm::normalize(yawInv * h.rot * glm::conjugate(weaponRotInHand_[static_cast<int>(kind)]));
+                if (back) {
+                    // No nearer the shoulder than an arm folds without shutting (however the trunk is
+                    // bent: crouched, the shoulder comes forward over the weapon's place).
+                    const glm::vec3 sh  = globals_[m.upperArm[kRight]].pos;
+                    const glm::vec3 d   = pos - sh;
+                    const float     len = glm::length(d), least = 0.275f;
+                    if (len < least) pos = sh + (len > 1e-4f ? d / len : kUp) * least;
+                }
+            };
+            // The reach let go of first, then the new one from where that leaves the hand: each by
+            // its own weight, so the hand goes on smoothly from one to the other. (The two places
+            // mixed by the share of each slid the hand from one holster to the other in a few ticks.)
+            // To the back, the elbow goes where the forearm points along the weapon as it lies
+            // (the wrist straight at the end), and up and out on the way there.
+            const int       la   = m.lowerArm[kRight], hd = m.hand[kRight];
+            const glm::vec3 fore = glm::conjugate((*sk_)[hd].bindGlobal.rot) * SafeNormalize((*sk_)[hd].bindGlobal.pos - (*sk_)[la].bindGlobal.pos, kAxisX);
+            const float     l2   = glm::distance((*sk_)[hd].bindGlobal.pos, (*sk_)[la].bindGlobal.pos);
+            auto go = [&](WeaponKind kind, float w) {
+                glm::vec3 to;
+                glm::quat rot;
+                holsterHand(kind, to, rot);
+                if (kind != WeaponKind::Rifle) {
+                    reach(kRight, to, w, &rot);
+                    return;
+                }
+                const glm::vec3 wrist    = to - rot * gripInHand_[kRight].pos;
+                const glm::vec3 straight = wrist - (rot * fore) * l2;
+                const glm::vec3 sh       = globals_[m.upperArm[kRight]].pos;
+                const glm::vec3 pole     = SafeNormalize(glm::mix(elbowUp, SafeNormalize(straight - sh, elbowUp), SmoothStep01(w)), elbowUp);
+                reach(kRight, to, w, &rot, &pole, true);
+            };
+            const glm::vec3 palmBefore = (globals_[hd] * gripInHand_[kRight]).pos;
+            if (leave > 0.0f) go(drawLeaveKind_, leave);
+            if (take > 0.0f) go(drawHandKind_, take);
+            const glm::vec3 offset = (globals_[hd] * gripInHand_[kRight]).pos - palmBefore;
+            // (Measured on the reaches' own share: the pose's swing under them is no part of it.)
+            if (moved > 0.004f) drawRate_ = std::clamp(glm::distance(offset, drawOffsetPrev_) / moved, 0.2f, 6.0f);
+            drawOffsetPrev_ = offset;
+            // The rifle in the hand kept off the head on its way over the shoulder. The hand brings
+            // it level across the head, muzzle to the left, from in front of the face to behind it
+            // (and back, drawn): followed as it was, the weapon went through the head for some 3
+            // ticks. Pushed out of the head (its line from base to crown, by its half width and the
+            // weapon's) away from a point down in the neck: straight across the head that is up
+            // over the crown, by its edge hardly at all, and the way out never turns over as the
+            // weapon goes from in front of the face to behind it (pushed out sideways, it did).
+            // Only on the way over the shoulder: a rifle brought up to the eye lies along the cheek
+            // (pushed off it as the reach faded out after a draw, the aim over a wall missed the board).
+            const float overShoulder = SmoothStep01((take + leave) / 0.2f) * (1.0f - std::max(aimAlpha_, hipAlpha_));
+            if (equipped_ == WeaponKind::Rifle && WeaponProp(equipped_) >= 0 && overShoulder > 0.0f) {
+                const Prop&     prop = host_->Props()[WeaponProp(equipped_)];
+                const PropDef&  def  = prop.def;
+                const Xform&    hand = globals_[hd];
+                const glm::quat wr   = glm::normalize(hand.rot * GunInHand());
+                const glm::vec3 palm = (hand * gripInHand_[kRight]).pos;
+                // Where the weapon will be: still easing into the hand off the back (UpdateAttachments).
+                Xform gun{palm - wr * def.grip, wr};
+                if (prop.attachT > 1e-6f) gun = gun * XformLerp(prop.attachRel, Xform{}, SmoothStep01((prop.attachT + dt) / kRifleIntoHand));
+                const glm::vec3 a = gun.Apply(def.weapon.butt), b = gun.Apply(def.weapon.muzzle);
+                const Xform&    head = globals_[m.head];
+                const glm::vec3 h0 = head.pos, h1 = head.pos + (head.rot * glm::conjugate((*sk_)[m.head].bindGlobal.rot)) * glm::vec3(0.0f, 0.09f, 0.02f);
+                constexpr float kClear = 0.12f;
+                auto            gapTo = [&](const glm::vec3& x) {
+                    const glm::vec3 hh = h1 - h0;
+                    return glm::distance(x, h0 + hh * std::clamp(glm::dot(x - h0, hh) / std::max(glm::dot(hh, hh), 1e-6f), 0.0f, 1.0f));
+                };
+                float     gap = 1e9f;
+                glm::vec3 onRifle(0.0f);
+                for (int i = 0; i <= 16; ++i) {
+                    const glm::vec3 x = glm::mix(a, b, static_cast<float>(i) / 16.0f);
+                    if (const float g = gapTo(x); g < gap) gap = g, onRifle = x;
+                }
+                // Eased in from further off, and the push itself no faster than kPushSpeed: the
+                // weapon kept just clear (pushed out by as much as it went in) went up over the
+                // crown 0.1 m in a tick as a jog brought the head under it, and dropped back as fast
+                // once past. Wanted clear by the gap it would have plus a part of what it lacks of
+                // kBand, all of kClear at the head; the gap taken as it will be three ticks on while
+                // it closes, so the push starts before the head is near.
+                constexpr float kBand = 0.30f, kEase = kClear / (kBand * kBand), kPushSpeed = 3.0f;
+                const float closing = headGapPrev_ >= 0.0f ? std::min(0.0f, gap - headGapPrev_) : 0.0f;
+                const float ahead   = std::clamp(gap + 3.0f * closing, 0.0f, kBand);
+                headGapPrev_        = gap;
+                glm::vec3 wanted(0.0f);
+                if (ahead < kBand) {
+                    const float     want = gap + kEase * (kBand - ahead) * (kBand - ahead);
+                    const glm::vec3 from = h0 - SafeNormalize(h1 - h0, kUp) * 0.25f;
+                    const glm::vec3 ray  = onRifle - from;
+                    float           in = 1.0f, out = 1.0f;
+                    while (out < 8.0f && gapTo(from + ray * out) < want) out *= 1.5f;
+                    for (int i = 0; i < 20; ++i) {
+                        const float mid = 0.5f * (in + out);
+                        (gapTo(from + ray * mid) < want ? in : out) = mid;
+                    }
+                    wanted = ray * (out - 1.0f);
+                }
+                const glm::vec3 was  = head.rot * headPush_;
+                const glm::vec3 to   = wanted - was;
+                const float     most = kPushSpeed * dt, len = glm::length(to);
+                const glm::vec3 push = was + (len > most ? to * (most / len) : to);
+                headPush_            = glm::conjugate(head.rot) * push;
+                if (glm::length(push) > 1e-4f) {
+                    const glm::quat keep = hand.rot;
+                    reach(kRight, palm + push * overShoulder, 1.0f, &keep);
+                }
+            } else {
+                headGapPrev_ = -1.0f;
+                headPush_    = glm::vec3(0.0f);
             }
-            reach(kRight, to, drawHandW_, nullptr, back ? &elbowUp : nullptr);
+        }
+    }
+
+    // --- Empty hands kept out of walls ------------------------------------------------------------
+    // A hand the pose swings or holds out into a wall stops on its face (the arms of a run brought
+    // up short by a wall went 20 cm into it). From the shoulder out to the fingertips; a hand that
+    // holds something, reaches for something or goes for a weapon has its own way.
+    if ((state_ == BodyState::Locomotion || state_ == BodyState::Land) && WeaponProp(equipped_) < 0 && drawHandW_ <= 0.005f && drawLeaveW_ <= 0.005f && drawTakeUse_ <= 0.005f && drawLeaveUse_ <= 0.005f && reachWeight_ < 0.01f && carryAlpha_ < 0.01f) {
+        auto& phys = host_->Physics();
+        for (int s = 0; s < 2; ++s) {
+            if (itemAlpha_[s] > 0.01f) continue;
+            const glm::vec3 palm = (globals_[m.hand[s]] * gripInHand_[s]).pos;
+            const glm::vec3 sh   = W.Apply(globals_[m.upperArm[s]].pos);
+            const glm::vec3 tips = W.Apply(palm + (palm - globals_[m.hand[s]].pos) * 0.8f);
+            const float     len  = glm::length(tips - sh);
+            RayHit          hit;
+            if (len < 1e-3f || !phys.SweepSphere(sh, tips, 0.04f, hit, Layer::Static, mover_.BodyId()) || std::abs(hit.normal.y) > 0.5f) continue;
+            const glm::vec3 back = (tips - sh) / len * ((1.0f - hit.fraction) * len + 0.01f);
+            reach(static_cast<Side>(s), palm - yawInv * back, 1.0f);
         }
     }
 
@@ -1519,12 +1798,30 @@ void Character::SolveFeet(float dt) {
     for (int s = 0; s < 2; ++s) {
         FootState& f          = foot_[s];
         debug_.footTarget[s]  = W.Apply(target[s]);
+        debug_.hipWorld[s]    = W.Apply(globals_[m.thigh[s]].pos);
         debug_.footLockPos[s] = f.lockPos;
         debug_.locked[s]      = f.locked;
         debug_.contact[s]     = contact_[s];
         metrics_.legStretch[s] = 0.0f;
         if (footIKWeight_ <= 0.0f) continue;
         glm::vec3 pole = LimbPole(*sk_, globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
+        // A foot is not put down or swung into a wall: the stride on its way when the body is
+        // stopped by one ends short of it. (The capsule stops a walking body 0.32 m from a wall and
+        // the stride that was on its way reached 0.4 m ahead of the feet: the toes went 7 cm into a
+        // low wall.) Looked for from the capsule's axis out to the tip of the toes, above what the
+        // body steps up onto (a kerb, a stair: the foot goes onto those).
+        if (onFeet) {
+            const glm::vec3 ankle = W.Apply(target[s]);
+            const glm::vec3 tip   = ankle + heading[s] * (toeAlong[s] + kTip);
+            const float     y     = feetLevel + mover_.Config().stepHeight + 0.08f;
+            const glm::vec3 from(mover_.Feet().x, y, mover_.Feet().z), to(tip.x, y, tip.z);
+            const float     len = glm::length(to - from);
+            RayHit          hit;
+            if (len > 1e-3f && phys.SweepSphere(from, to, 0.05f, hit, Layer::Static, mover_.BodyId()) && std::abs(hit.normal.y) < 0.5f) {
+                const glm::vec3 back = (to - from) / len * ((1.0f - hit.fraction) * len + 0.01f);
+                target[s] -= glm::conjugate(W.rot) * back;
+            }
+        }
         // A leg is never asked for more than its length. A foot left behind at the end of a fast
         // stride (a sprint's push-off, with the hips a little late coming down) used to be asked
         // for two or three per cent more: the knee snapped straight and stayed locked until the
@@ -1584,7 +1881,7 @@ void Character::UpdateAttachments(float dt) {
         else holster(pistolProp_, false);
     }
     if (rifleProp_ >= 0) {
-        if (equipped_ == WeaponKind::Rifle) place(rifleProp_, WeaponWorld(), 0.32f);
+        if (equipped_ == WeaponKind::Rifle) place(rifleProp_, WeaponWorld(), kRifleIntoHand);
         else holster(rifleProp_, true);
     }
     for (int s = 0; s < 2; ++s) {

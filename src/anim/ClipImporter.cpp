@@ -1172,9 +1172,14 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
     } else if (mode == RootMotionMode::Smooth) {
         auto sp = Smooth(hipsXZ, 0.20f * c.sampleRate);
         auto sy = Smooth(facing, 0.20f * c.sampleRate);
+        // The root starts facing the file's forward axis, as a clip authored for a game does. A take
+        // that starts with the actor facing the other way (turns about recorded going back down the
+        // room: the walking and sprinting turn_*_180 clips) gets a root that faces the actor: else
+        // root and body are half a turn apart and the body is drawn backwards wherever the root goes.
+        const float about = std::abs(WrapAngle(sy[0])) > Radians(135.0f) ? kPi : 0.0f;
         for (int f = 0; f < c.frames; ++f) {
             raw[f].pos = sp[f];
-            raw[f].yaw = settings.rootYaw ? sy[f] - sy[0] : 0.0f;
+            raw[f].yaw = settings.rootYaw ? sy[f] - sy[0] + about : about;
         }
     } else {
         for (int f = 0; f < c.frames; ++f) raw[f] = RootSample{};

@@ -39,6 +39,8 @@ class Audio {
     void SetListener(const glm::vec3& pos, const glm::vec3& forward);
     void Play(const std::vector<Sound>& sounds);
     void Engines(const std::vector<EngineSound>& engines);
+    // The space the listener is in: its reverberation (SoundDirector::Room).
+    void SetRoom(const Acoustics& room);
     // Sounds on their way come due; loops are moved with the listener.
     void Update(float dt);
 

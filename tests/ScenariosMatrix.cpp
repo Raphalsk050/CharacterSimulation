@@ -636,14 +636,46 @@ void TriggerAndFireClip(Simulation& sim, Report& r) {
     }
 }
 
+// A joint's turn away from how it stands in the bind pose, split into the twist about `along` (the
+// bone that comes into it, in the joint's bind frame) and the swing of the rest, in degrees.
+void TwistSwing(const Character& p, int joint, const glm::vec3& along, float& twist, float& swing) {
+    const auto&     g      = p.Globals();
+    const auto&     sk     = p.Skel();
+    const int       parent = sk[joint].parent;
+    const glm::quat rel    = glm::conjugate(g[static_cast<size_t>(parent)].rot) * g[static_cast<size_t>(joint)].rot;
+    const glm::quat bind   = glm::conjugate(sk[parent].bindGlobal.rot) * sk[joint].bindGlobal.rot;
+    glm::quat       d      = glm::normalize(glm::conjugate(bind) * rel);
+    if (d.w < 0.0f) d = -d;
+    const glm::vec3 a  = glm::normalize(along);
+    const float     t  = 2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), a), d.w);
+    const glm::quat sw = glm::normalize(d * glm::conjugate(glm::angleAxis(t, a)));
+    twist              = Degrees(std::abs(WrapAngle(t)));
+    swing              = Degrees(2.0f * std::acos(std::clamp(std::abs(sw.w), 0.0f, 1.0f)));
+}
+
+// Nearest distance between the segments a0-a1 and b0-b1 (sampled: close enough for a check).
+float SegmentGap(const glm::vec3& a0, const glm::vec3& a1, const glm::vec3& b0, const glm::vec3& b1) {
+    float best = 1e9f;
+    for (int i = 0; i <= 16; ++i) {
+        const glm::vec3 a  = glm::mix(a0, a1, static_cast<float>(i) / 16.0f);
+        const glm::vec3 ab = b1 - b0;
+        const float     t  = std::clamp(glm::dot(a - b0, ab) / std::max(glm::dot(ab, ab), 1e-6f), 0.0f, 1.0f);
+        best               = std::min(best, glm::length(a - (b0 + ab * t)));
+    }
+    return best;
+}
+
 void DrawHolster(Simulation& sim, Report& r) {
     r.quiet = true;
     struct Mode {
         const char* name;
         bool        crouch;
         float       move;
+        bool        jog = false;
     };
-    for (const Mode& mode : {Mode{"standing", false, 0.0f}, Mode{"walking", false, 1.0f}, Mode{"crouched", true, 0.0f}}) {
+    // (Jogging: the arm's swing took the reach over the shoulder past half a turn from where it was
+    // going, and the elbow went from in front of the shoulder to behind it in a tick.)
+    for (const Mode& mode : {Mode{"standing", false, 0.0f}, Mode{"walking", false, 1.0f}, Mode{"crouched", true, 0.0f}, Mode{"jogging", false, 1.0f, true}}) {
         for (WeaponKind kind : {WeaponKind::Pistol, WeaponKind::Rifle}) {
             r.prefix = std::string(kind == WeaponKind::Pistol ? "pistol " : "rifle ") + mode.name;
             sim.Reset();
@@ -653,24 +685,54 @@ void DrawHolster(Simulation& sim, Report& r) {
             Character& p    = sim.Player();
             auto base = [&]() {
                 PlayerControls c = Move(mode.move);
-                c.walk           = true;
+                c.walk           = !mode.jog;
                 c.crouch         = mode.crouch;
                 return c;
             };
             // What an arm can do, read off the right arm on every tick the hand is going to the
             // weapon's place or back: the upper arm no further behind the body than a shoulder
             // lets it, the elbow not folded shut, the hand not past the spine behind the back.
-            float armBehind = 0.0f, elbowLeast = 180.0f, handAcross = -1.0f;
+            float armBehind = 0.0f, elbowLeast = 180.0f, handAcross = -1.0f, behindAt = 0.0f;
+            // ... and the wrist and the forearm: how far the hand is bent off the forearm and the
+            // forearm wrung round, against what they do in a person (wrist some 75 degrees either
+            // way, the forearm turned some 90 from its rest, the upper arm about its own length 90).
+            float wristBend = 0.0f, wristTwist = 0.0f, foreTwist = 0.0f, upperTwist = 0.0f, worstAt[4] = {};
+            float elbowBack = 0.0f;  // degrees folded the wrong way about the upper arm's hinge (a broken arm)
+            float clock = 0.0f;
             auto  arm = [&]() {
+                clock += kDt;
                 if (!p.Drawing()) return;
                 const auto&     hm = p.Skel().Map();
                 const auto&     g  = p.Globals();
+                {
+                    const auto&     sk   = p.Skel();
+                    const glm::vec3 fore = sk[hm.hand[kRight]].bindGlobal.pos - sk[hm.lowerArm[kRight]].bindGlobal.pos;
+                    {
+                        // (As the pose audit judges an elbow: the fold's normal against the hinge.)
+                        const size_t    ua = static_cast<size_t>(hm.upperArm[kRight]), la = static_cast<size_t>(hm.lowerArm[kRight]), hd = static_cast<size_t>(hm.hand[kRight]);
+                        const glm::vec3 u = g[la].pos - g[ua].pos, f = g[hd].pos - g[la].pos;
+                        const float     flex = Degrees(std::acos(std::clamp(glm::dot(SafeNormalize(u, kUp), SafeNormalize(f, kUp)), -1.0f, 1.0f)));
+                        const glm::vec3 ub = sk[hm.lowerArm[kRight]].bindGlobal.pos - sk[hm.upperArm[kRight]].bindGlobal.pos;
+                        const glm::vec3 hinge = (g[ua].rot * glm::conjugate(sk[hm.upperArm[kRight]].bindGlobal.rot)) * SafeNormalize(glm::cross(SafeNormalize(ub, kUp), kFwd), kUp);
+                        const glm::vec3 n     = glm::cross(SafeNormalize(u, kUp), SafeNormalize(f, kUp));
+                        if (flex > 25.0f && glm::length(n) > 1e-4f && glm::dot(glm::normalize(n), hinge) < -0.6f) elbowBack = std::max(elbowBack, flex);
+                    }
+                    const glm::vec3 up   = sk[hm.lowerArm[kRight]].bindGlobal.pos - sk[hm.upperArm[kRight]].bindGlobal.pos;
+                    float tw, sw;
+                    TwistSwing(p, hm.hand[kRight], glm::conjugate(sk[hm.hand[kRight]].bindGlobal.rot) * fore, tw, sw);
+                    if (sw > wristBend) wristBend = sw, worstAt[0] = clock;
+                    if (tw > wristTwist) wristTwist = tw, worstAt[1] = clock;
+                    TwistSwing(p, hm.lowerArm[kRight], glm::conjugate(sk[hm.lowerArm[kRight]].bindGlobal.rot) * fore, tw, sw);
+                    if (tw > foreTwist) foreTwist = tw, worstAt[2] = clock;
+                    TwistSwing(p, hm.upperArm[kRight], glm::conjugate(sk[hm.upperArm[kRight]].bindGlobal.rot) * up, tw, sw);
+                    if (tw > upperTwist) upperTwist = tw, worstAt[3] = clock;
+                }
                 const glm::vec3 sh = g[static_cast<size_t>(hm.upperArm[kRight])].pos, el = g[static_cast<size_t>(hm.lowerArm[kRight])].pos, ha = g[static_cast<size_t>(hm.hand[kRight])].pos;
                 const glm::vec3 u = SafeNormalize(el - sh, -kUp), f = SafeNormalize(ha - el, -kUp);
                 // (Behind the trunk as it is leaning, not behind the upright.)
                 const size_t    chest = static_cast<size_t>(hm.chest);
                 const glm::vec3 inTrunk = glm::conjugate(g[chest].rot * glm::conjugate(p.Skel()[hm.chest].bindGlobal.rot)) * u;
-                armBehind  = std::max(armBehind, Degrees(std::asin(std::clamp(-inTrunk.z, -1.0f, 1.0f))));
+                if (const float behind = Degrees(std::asin(std::clamp(-inTrunk.z, -1.0f, 1.0f))); behind > armBehind) armBehind = behind, behindAt = clock;
                 elbowLeast = std::min(elbowLeast, Degrees(std::acos(std::clamp(glm::dot(-u, f), -1.0f, 1.0f))));
                 if (ha.z < g[static_cast<size_t>(hm.chest)].pos.z - 0.05f) handAcross = std::max(handAcross, ha.x);
             };
@@ -679,8 +741,36 @@ void DrawHolster(Simulation& sim, Report& r) {
             float     holsterTime = -1.0f, weaponJump = 0.0f, t0 = 0.0f, jumpAt = 0.0f;
             int       tick = 0;
             glm::vec3 prev = sim.Physics().GetPose(sim.Props()[prop].body).pos;
+            // The weapon's turn per tick, and how near its length comes to the head and to the line
+            // of the spine (through them: the body would be cut by it).
+            glm::quat prevRot  = sim.Physics().GetPose(sim.Props()[prop].body).rot;
+            float     spinMost = 0.0f, headGap = 9.0f, spineGap = 9.0f, spinAt = 0.0f, headAt = 0.0f, spineAt = 0.0f;
+            // The hand's own travel per tick (before it has the weapon too).
+            glm::vec3 palmPrev = p.PalmWorld(kRight);
+            float     handMost = 0.0f, handAt = 0.0f;
             auto track = [&](float) {
-                glm::vec3 now = sim.Physics().GetPose(sim.Props()[prop].body).pos;
+                const Xform pose = sim.Physics().GetPose(sim.Props()[prop].body);
+                {
+                    const glm::vec3 palmNow = p.PalmWorld(kRight);
+                    const float     step    = glm::length(palmNow - palmPrev) - glm::length(p.Velocity()) * kDt;
+                    if (step > handMost) handMost = step, handAt = static_cast<float>(tick + 1) * kDt;
+                    palmPrev = palmNow;
+                }
+                {
+                    const float spin = Degrees(2.0f * std::acos(std::clamp(std::abs(glm::dot(pose.rot, prevRot)), 0.0f, 1.0f)));
+                    if (spin > spinMost) spinMost = spin, spinAt = static_cast<float>(tick + 1) * kDt;
+                    prevRot = pose.rot;
+                    const WeaponDef& w   = sim.Props()[prop].def.weapon;
+                    const glm::vec3  a   = pose.Apply(w.butt), b = pose.Apply(w.muzzle);
+                    const auto&      hm  = p.Skel().Map();
+                    const glm::vec3  hd  = p.BoneWorld(hm.head).Apply(glm::vec3(0.0f));
+                    const glm::vec3  top = p.BoneWorld(hm.head).pos + (p.BoneWorld(hm.head).rot * glm::conjugate(p.Skel()[hm.head].bindGlobal.rot)) * glm::vec3(0.0f, 0.09f, 0.02f);
+                    const float      gh  = SegmentGap(a, b, hd, top);
+                    if (gh < headGap) headGap = gh, headAt = static_cast<float>(tick + 1) * kDt;
+                    const float gs = SegmentGap(a, b, p.BoneWorld(hm.hips).pos, p.BoneWorld(hm.chest).pos);
+                    if (gs < spineGap) spineGap = gs, spineAt = static_cast<float>(tick + 1) * kDt;
+                }
+                glm::vec3 now = pose.pos;
                 // Movement of the weapon beyond what the character itself moved this tick.
                 float step = glm::length(now - prev) - glm::length(p.Velocity()) * kDt;
                 ++tick;
@@ -722,10 +812,19 @@ void DrawHolster(Simulation& sim, Report& r) {
             r.True("weapon in hand", p.Equipped() == kind);
             r.Max("hand to holstered weapon", handToHolster, kind == WeaponKind::Pistol ? 0.07f : 0.16f, "m");
             r.Max("weapon travel per tick", weaponJump, 0.13f, "m");  // under 8 m/s: a fast hand, not a teleport
+            r.Max("hand travel per tick", handMost, 0.13f, "m");
+            // The weapon past the head, not through it: off the line from the head's base to its
+            // crown by the head's half width and some of the weapon's.
+            if (kind == WeaponKind::Rifle) r.Min("weapon off the head", headGap, 0.10f, "m");
+            // A wrist bends some 80 degrees either way (the hand on a rifle at the back, crouched, went to 93).
+            r.Max("wrist bent, the most", wristBend, 82.0f, "deg");
             r.Max("grip error at the end", p.Metrics().gripError, 0.02f, "m");
             r.Max("upper arm behind the body, the most", armBehind, 45.0f, "deg");
             r.Min("elbow, the most folded", elbowLeast, 22.0f, "deg");
             r.Max("hand past the spine behind the back", handAcross, 0.03f, "m");
+            r.Max("elbow folded the wrong way", elbowBack, 0.0f, "deg");
+            std::printf("##   %-28s wrist bent %3.0f (%.2fs) wrung %3.0f (%.2fs), forearm wrung %3.0f (%.2fs), upper arm wrung %3.0f (%.2fs) | weapon turn %4.1f deg/tick (%.2fs), to the head %.3f m (%.2fs), to the spine %.3f m (%.2fs), hand %.3f m/tick (%.2fs), upper arm behind %.0f (%.2fs)\n",
+                        r.prefix.c_str(), wristBend, worstAt[0], wristTwist, worstAt[1], foreTwist, worstAt[2], upperTwist, worstAt[3], spinMost, spinAt, headGap, headAt, spineGap, spineAt, handMost, handAt, armBehind, behindAt);
             // Reaching over the shoulder for a slung rifle is a big, quick arm movement.
             r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), kind == WeaponKind::Rifle ? 2400.0f : 1900.0f, "rad/s2");
             r.Max("pose accel max", rec.poseAccel.Max(), 6000.0f, "rad/s2");
@@ -746,15 +845,59 @@ void DrawHolster(Simulation& sim, Report& r) {
     Character& p = sim.Player();
     float      swapTime = -1.0f;
     bool       bothOut  = false, emptyHanded = false;
+    // The hand's own travel in a tick (past what the body moved): from one holster to the other it
+    // goes, it is not put there.
+    glm::vec3  palmBefore = p.PalmWorld(kRight);
+    float      palmJump   = 0.0f, palmClock = 0.0f, palmAt = 0.0f;
+    auto       palm       = [&]() {
+        const glm::vec3 now  = p.PalmWorld(kRight);
+        const float     step = glm::length(now - palmBefore) - glm::length(p.Velocity()) * kDt;
+        palmClock += kDt;
+        if (step > palmJump) palmJump = step, palmAt = palmClock;
+        palmBefore = now;
+    };
     Run(sim, 2.0f, [&](float t) {
         PlayerControls c;
         c.equip = t < kDt * 1.5f ? 2 : -1;
         return c;
     }, nullptr, [&](float t) {
+        palm();
         if (p.Equipped() == WeaponKind::None) emptyHanded = true;
         if (p.Equipped() == WeaponKind::Rifle && !emptyHanded) bothOut = true;
         if (swapTime < 0.0f && p.Equipped() == WeaponKind::Rifle && !p.Drawing()) swapTime = t;
     });
+    r.Max("hand travel per tick", palmJump, 0.13f, "m");
+    // Put away and drawn again before the hand has got back from the holster.
+    for (int kind = 1; kind <= 2; ++kind) {
+        r.prefix   = kind == 1 ? "pistol, drawn again at once" : "rifle, drawn again at once";
+        palmJump   = 0.0f;
+        palmClock  = 0.0f;
+        palmBefore = p.PalmWorld(kRight);
+        float done = -1.0f;
+        Run(sim, 1.6f, [&](float t) {
+            PlayerControls c;
+            if (t < kDt * 1.5f) c.equip = kind;
+            if (done >= 0.0f && t > done + 0.12f && t < done + 0.12f + kDt * 1.5f) c.equip = 0;
+            return c;
+        }, nullptr, [&](float t) {
+            palm();
+            if (done < 0.0f && p.Equipped() == static_cast<WeaponKind>(kind) && !p.Drawing()) done = t;
+        });
+        float back = -1.0f;
+        Run(sim, 1.4f, [&](float t) {
+            PlayerControls c;
+            if (back >= 0.0f && t > back + 0.1f && t < back + 0.1f + kDt * 1.5f) c.equip = kind;
+            return c;
+        }, nullptr, [&](float t) {
+            palm();
+            if (back < 0.0f && p.Equipped() == WeaponKind::None && !p.Drawing()) back = t;
+        });
+        r.True("in hand again", p.Equipped() == static_cast<WeaponKind>(kind));
+        r.Max("hand travel per tick", palmJump, 0.13f, "m");
+        std::printf("##   %-28s hand travel %.3f m at %.2f s (drawn at %.2f, put away at %.2f, drawn again at %.2f)\n", r.prefix.c_str(), palmJump, palmAt, done, 1.6f + back,
+                    1.6f + back + 0.1f);
+    }
+    r.prefix = "swap pistol -> rifle";
     r.Max("swap time", swapTime < 0.0f ? 9.0f : swapTime, 1.9f, "s");
     r.True("pistol put away before the rifle comes out", emptyHanded && !bothOut);
     r.Max("holstered pistol to thigh", glm::distance(sim.Physics().GetPose(sim.Props()[p.WeaponProp(WeaponKind::Pistol)].body).pos,

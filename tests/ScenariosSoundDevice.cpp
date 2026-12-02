@@ -5,6 +5,7 @@
 // frequency, which sound gives its voice up when all are busy; and the game's own sounds (a car to
 // one side, a knock far off) arriving where, when and how they should. Nothing is heard.
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -303,12 +304,52 @@ void SoundDeviceGame(Simulation&, Report& r) {
     r.Near("... and the clips it made are gone", static_cast<float>(se::AudioManager::Count()), static_cast<float>(before), 0.0f);
 }
 
+// The room the listener is in (SetReverb): a click rings on after it stops, longer the longer the
+// room's decay; with the room's level at nought, or a voice that sends nothing to it, it does not.
+void SoundDeviceReverb(Simulation&, Report& r) {
+    Device d(r);
+    if (!d.ok) return;
+    r.True("a reverberation unit (EFX)", d->ReverbAvailable());
+    d->SetListener(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
+    se::PcmData pcm;
+    pcm.channels = 1, pcm.sampleRate = kRate;
+    pcm.samples.resize(kRate / 50);  // 20 ms of 1 kHz
+    for (size_t i = 0; i < pcm.samples.size(); ++i)
+        pcm.samples[i] = static_cast<int16_t>(std::lround(0.6f * 32767.0f * std::sin(kTwoPi * 1000.0f * static_cast<float>(i) / kRate)));
+    const se::AudioClip* click = se::AudioManager::FromPcm("t/click", pcm);
+    // What is heard from `from` to `to` seconds after the click starts.
+    auto after = [&](float gain, float decay, float send, float from, float to) {
+        se::ReverbDesc room;
+        room.gain = gain, room.decayTime = decay;
+        d->SetReverb(room);
+        Mix(*d, 0.05f);
+        se::SoundDesc s;
+        s.clip = click, s.position = {0.0f, 0.0f, -2.0f}, s.attenuate = false, s.reverbSend = send;
+        d->Play(s);
+        const Heard2 h = Mix(*d, 1.2f);
+        Mix(*d, 2.5f);  // (the room dies away before the next)
+        const size_t a = static_cast<size_t>(from * kRate), b = static_cast<size_t>(to * kRate);
+        return h.Rms(0, a, b) + h.Rms(1, a, b);
+    };
+    const float dry = after(0.0f, 1.0f, 1.0f, 0.1f, 0.4f), wet = after(0.5f, 1.0f, 1.0f, 0.1f, 0.4f), unsent = after(0.5f, 1.0f, 0.0f, 0.1f, 0.4f);
+    std::printf("##   after the click (0.1 to 0.4 s): dry %.6f, in a room %.6f, not sent %.6f\n", dry, wet, unsent);
+    r.Max("no room: nothing after the click", dry, 1e-4f);
+    r.Min("a room (decay 1 s): it rings on after the click", wet, 5e-3f);
+    r.Max("... a voice that sends nothing to it: nothing", unsent, 1e-4f);
+    const float shortRoom = after(0.5f, 0.3f, 1.0f, 0.5f, 0.9f), longRoom = after(0.5f, 2.0f, 1.0f, 0.5f, 0.9f);
+    std::printf("##   0.5 to 0.9 s on: decay 0.3 s %.6f, decay 2 s %.6f\n", shortRoom, longRoom);
+    r.Min("decay 2 s against 0.3 s: more left half a second on", longRoom / std::max(shortRoom, 1e-7f), 5.0f);
+    se::ReverbDesc none;
+    none.gain = 0.0f;
+    d->SetReverb(none);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> SoundDeviceScenarios() {
     return {
         {"sound_device_open", SoundDeviceOpen},         {"sound_device_pan", SoundDevicePan},   {"sound_device_distance", SoundDeviceDistance},
         {"sound_device_lowpass", SoundDeviceLowpass},   {"sound_device_time", SoundDeviceTime}, {"sound_device_voices", SoundDeviceVoices},
-        {"sound_device_game", SoundDeviceGame},
+        {"sound_device_game", SoundDeviceGame},       {"sound_device_reverb", SoundDeviceReverb},
     };
 }

@@ -485,6 +485,12 @@ void DebugUI::CameraRender(Simulation& sim, RenderWorld& render, GameState& stat
         ImGui::SameLine();
         ImGui::Checkbox("Feet", &d.feet);
         ImGui::SameLine();
+        ImGui::Checkbox("Foot plan", &d.footPlan);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Magenta: where each swinging foot will be put down (the clips' next plant) and in how long.\n"
+                              "Green ring: how far the animated foot may get from a planted one before it steps again (Foot lock max dist).\n"
+                              "Orange ring: how far from the hip a planted foot may stay while moving (80%% of the leg).");
+        ImGui::SameLine();
         ImGui::Checkbox("Capsule", &d.capsule);
         ImGui::Checkbox("Velocity", &d.velocity);
         ImGui::SameLine();

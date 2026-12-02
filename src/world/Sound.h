@@ -22,9 +22,22 @@
  * Distance does three things to a sound (Hear): it is quieter, by how loud a thing it is to begin
  * with (a step is gone at thirty metres, a shot is not at three hundred); its top end is lost in
  * the air; and it arrives late, at 343 m/s (a blast two hundred metres off is seen, then heard).
+ *
+ * The space does the rest (Space, Occlusion):
+ *   the listener's space    26 rays from the ear find the walls, floor and ceiling round it: how
+ *                           closed in it is, how big (the mean free way between its walls), and from
+ *                           that, by Sabine (the openings taken as perfect absorbers), how long it
+ *                           rings and how loud its reverberation is against the sound itself (the
+ *                           room constant). A small room rings briefly and close; a hall long; the
+ *                           open air hardly at all. The loudspeaker side plays that reverberation.
+ *   a shot's tail           the recorded tails are a shot's echo off buildings in the open: played
+ *                           as far as the shooter stands in the open (none in a room)
+ *   walls between           a sound with a wall between it and the ear comes through dulled and
+ *                           low, less so where it finds a way round (a ray past the wall's edge)
  */
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "core/Math.h"
@@ -72,7 +85,24 @@ struct Sound {
     float     pitch  = 1.0f;
     float     delay  = 0.0f;  // s before it is heard (its own, not the distance's)
     int       who    = -1;    // the character it is of, or -1
+    float     occluded = 0.0f;  // 0..1: walls between it and the ear (1: no way round them)
 };
+
+// The space round a point, read off the level with rays (SoundDirector::Space).
+struct Acoustics {
+    float closed = 0.0f;   // 0..1: the share of the ways out of it that a wall, floor or ceiling stops within 60 m
+    float roof   = 0.0f;   // 0..1: ... of the ways up
+    float open   = 1.0f;   // 0..1: the share of the level and upward ways that run 25 m or more: the open air a shot echoes in
+    float size   = 60.0f;  // m: the mean free way between its walls
+    float decay  = 0.1f;   // s: how long it rings (60 dB down)
+    float wet    = 0.0f;   // 0..1: how loud its reverberation is against the sound
+    float early  = 0.0f;   // s: the first reflection back
+};
+// What it does to the shot's recorded tail (an echo in the open), 0..1.
+float TailIn(const Acoustics& at);
+// What a wall between does to a sound: its level (x) and its top end (cutoff, Hz; 0: nothing lost).
+float OccludedGain(float occluded);
+float OccludedCutoff(float occluded);
 
 struct EngineSound {
     int       car = -1;
@@ -88,6 +118,12 @@ class SoundDirector {
     void Reset();
     // What there is to hear of the step the simulation has just made, for a listener at `ear`.
     void Step(Simulation& sim, const glm::vec3& ear, float dt, std::vector<Sound>& out, std::vector<EngineSound>* engines = nullptr);
+    // The listener's space, as last measured (eased from one place to the next).
+    const Acoustics& Room() const { return room_; }
+    // The space round `at` (26 rays against the level).
+    static Acoustics Space(Simulation& sim, const glm::vec3& at);
+    // Walls between `from` and the ear: 0 none, 1 no way round them (rays past their edges).
+    static float Occlusion(Simulation& sim, const glm::vec3& from, const glm::vec3& ear);
 
     // Counted since the last Reset (the tests).
     int steps = 0, shots = 0, impacts = 0, whizzes = 0, blasts = 0, landings = 0, falls = 0, handling = 0;
@@ -104,6 +140,11 @@ class SoundDirector {
     };
     std::vector<Body> bodies_;
     std::vector<int>  crashSeen_;
+    Acoustics         room_;
+    bool              roomKnown_ = false;
+    // The space round a shooter, by 2 m cell (the level's walls do not move).
+    std::unordered_map<int64_t, Acoustics> spaces_;
+    const Acoustics& SpaceAt(Simulation& sim, const glm::vec3& at);
     int               tick_ = 0;
     uint32_t          seed_ = 12345u;
     float             Rand();
