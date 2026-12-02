@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "app/Audio.h"
 #include "app/RenderWorld.h"
 #include "engine/Camera.h"
 #include "engine/Layer.h"
@@ -167,6 +168,11 @@ class GameLayer : public se::Layer {
         int       pick  = -1;     // the WeaponModel to take out on the next step, -1 none
         bool      pad   = false;  // opened from the controller (its left bumper): the right stick points
     } wheel_;
+    // What there is to hear (world/Sound.h), and the loudspeaker that plays it.
+    SoundDirector            soundDirector_;
+    std::vector<Sound>       heard_;
+    std::vector<EngineSound> engines_;
+    Audio                    audio_;
     bool fly_ = false;       // V: the player is carried where the camera looks, through anything (to look at a place)
     bool leaving_ = false;   // a pad to another level was stood on: the game is starting again there
     bool padRun_ = false, padThrow_ = false;  // the controller: running (a click of the left stick), a throw asked for

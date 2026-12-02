@@ -12,8 +12,10 @@ scripts\run.ps1
 ```
 
 O script compila e abre o jogo. A saída de build fica em `C:\dev\_build\gta-loco` (fora do
-OneDrive). A Monster Engine é lida de `C:\dev\jogos\Monster-Engine`; para outro caminho, configure
-o CMake com `-DMONSTER_ENGINE_DIR=<pasta>`. A engine precisa das correções listadas em
+OneDrive). A Monster Engine é lida de `C:\dev\jogos\Monster-Engine-dev` (a branch `dev` da
+engine: renderer OpenGL e som OpenAL); para outro caminho, configure o CMake com
+`-DMONSTER_ENGINE_DIR=<pasta>`. O som precisa do `OpenAL32.dll` ao lado do `loco_lab.exe` (o build
+copia); sem ele o jogo roda mudo. A engine precisa das correções listadas em
 [Correções feitas na Monster Engine](#correções-feitas-na-monster-engine).
 
 ## Repositório
@@ -1318,3 +1320,107 @@ frente; ninguém dentro de parede ou em cima de colega; sem arrancadas, guinadas
 toda hora.
 
 Trechos 43 (perseguição de carro) e 44 (granada, depois tiro sem olhar) do tour, com `LOCO_LEVEL=police`.
+
+## A mente da IA: quem é, como está, o que percebe (01/12/2026, noite)
+
+Três coisas separadas (`src/sim/Mind.h`):
+
+- **Quem é** (fixo): nervo, temperamento, disciplina, pontaria. Da mistura sai um nome: firme, novato,
+  veterano, esquentado, cauteloso.
+- **Como está** (muda): medo, raiva e o susto de uma surpresa. Sobem com o que acontece e passam com o
+  tempo (a raiva mais devagar; o esquentado nunca perde toda). Os dois juntos dão um número só, o
+  **impulso**: de -1 (fugir) a +1 (ir para cima).
+- **O que acontece**: tiro rente, ferido, colega caído, explosão, granada, **arma apontada**, **alguém
+  correndo para cima**, **carro vindo**, **ser descoberto**, errar tiros.
+
+A mesma coisa não é a mesma coisa para duas pessoas: arma apontada dá medo no novato tímido e raiva no
+veterano esquentado. Medido em `mind_persona`: tiro rente dá ao tímido mais de 2,5× o medo do corajoso;
+ao esquentado, mais de 2× a raiva do calmo.
+
+### O que cada estímulo faz na polícia
+
+| estímulo | quem tem medo | quem é corajoso ou está com raiva |
+|---|---|---|
+| arma apontada, ele aparecendo | abaixa em menos de 1,2 s; no aberto, corre para qualquer coisa que esconda | fica, e atira antes |
+| arma apontada no topo da cobertura dele | não sobe ali | sobe, depois de um instante |
+| jogador correndo para cima | atira recuando, de frente para ele | fica onde está e atira |
+| carro vindo | sai da frente, de lado, correndo (rola com menos de um segundo) | igual: ninguém fica |
+| descoberto atrás da cobertura | um instante parado (longo para o cru), depois foge para outro lugar | um instante curto, depois atira dali mesmo, os primeiros tiros abertos |
+
+A raiva faz o contrário do medo na tática: menos tempo abaixado, mais tempo aparecendo, mais perto, tiro
+mais rápido e mais aberto, mais disposto a avançar (`police_mood_tactics`: 2,8 m mais perto em média).
+
+Em cima de cada policial (tour, ou `LOCO_SHOW_POLICE=1`): perfil | papel | o que faz | humor e o que o
+causou. Exemplo: `esquentado | flanco | atirando | com raiva: na mira`.
+
+### Civis
+
+Com `SimOptions::npcsReact` (ligado no jogo): arma apontada ou tiro perto faz a maioria correr para
+longe do jogador e abaixar quando está longe ou encurralada; os corajosos e esquentados ficam e encaram.
+Carro vindo: saem da frente. Só olhar, sem arma erguida: ninguém liga. `npc_reacts`: de seis pessoas
+miradas uma a uma, pelo menos três correm 6 m ou mais.
+
+### Testes
+
+`mind_persona`, `police_aimed_at`, `police_charged`, `police_dodges_car` (com a regra desligada ele é
+atropelado: o teste tem dentes), `police_found`, `police_mood_tactics`, `npc_reacts`.
+
+## Som (01/12/2026, noite)
+
+A simulação não faz barulho. `src/world/Sound.cpp` lê cada passo dela e diz o que um ouvinte num lugar
+ouviria: qual som, onde, com que volume e tom, com que atraso e quanto abafado pela distância. Quem tem
+alto-falante toca a lista (`src/app/Audio.cpp`, XAudio2 do Windows, nada para instalar); os testes leem
+a lista como ela é.
+
+### De onde vem cada som
+
+- **Pés**: o pé que desce (o mesmo contato da animação que trava o pé) dá um passo do tipo que o corpo
+  está fazendo: andar, correr, de lado, de costas. Mais alto quanto mais rápido, mais baixo agachado.
+  Impulso do pulo, queda (pela velocidade), freada e giro no lugar (arrasto do tênis), mãos na borda,
+  corpo que cai.
+- **Armas**: cada tiro é o estampido, a cauda e o mecanismo. Uma carga de espingarda é um estampido só.
+  De longe (55 m em diante) a cauda é outra, um ronco. Carregador saindo, entrando, ferrolho; clique
+  de arma vazia; sacar e guardar. Submetralhadora e fuzil de precisão usam a gravação do rifle em
+  outro tom.
+- **Balas**: o que acertam (parede e o reboco que cai, vidro, carro, corpo) e as que passam perto do
+  ouvinte (até 3 m, e de 3 a 9 m).
+- **Explosões**: estouro, ruído e corpo; a mais de 80 m, só o ronco distante. Estilhaços depois.
+- **Carros**: motor pelas rotações e pelo pé no acelerador, pneus cantando, batidas.
+
+### O que a distância faz
+
+Volume cai com um sobre a distância a partir da distância própria de cada som (passo some a 60 m, tiro
+de rifle se ouve a 300 m, explosão a 1 km). O ar tira os agudos. E o som chega atrasado, a 343 m/s:
+uma explosão a 250 m é vista e só 0,7 s depois ouvida.
+
+### Quais gravações, e por quê
+
+Escolha feita por medida (ataque, cauda, quanto é ruído e quanto é tom), não de ouvido:
+
+- **Tiros**: as camadas `sfx_Weapon_*`. Sobem em 3 a 7 ms e são ruído largo, como tiro gravado. As
+  camadas "Punch" e "Sweetener" do Lyra ficaram de fora: graves sintéticos (quatro quintos da energia
+  abaixo de 250 Hz, em poucas frequências).
+- **Passos**: todos do pacote de foley (tênis no concreto). Nenhum do Lyra.
+- **Impactos**: reboco e detritos, vidro e cacos, corpo. "EnemyKilled" e "EnemyDestroyed" (confirmação
+  de abate) ficaram de fora.
+- **Zunidos**: o conjunto `sfx_AR_Whizbys`. Os "BulletIn/Out" do Lyra ficaram de fora.
+- Nada de música, interface, coleta ou emote.
+
+Três sons são **feitos**, porque nenhum pacote tinha: motor (dois laços, grave e agudo, cada um tocado
+no tom das rotações e misturados por elas), pneu cantando e lataria batendo.
+
+`scripts\sounds.ps1` copia as 290 gravações escolhidas (39 MB) para `assets\sounds\<som>\`. Elas são
+de terceiros e **não vão para o repositório**; sem elas o jogo roda mudo, só com motor e batidas.
+
+### Teclas e variáveis
+
+**M** silencia. `LOCO_VOLUME=0..1`, `LOCO_AUDIO=0` desliga. Execuções por script (tour, captura,
+gravação) ficam mudas, a não ser com `LOCO_AUDIO=1`.
+
+### Testes (`-Filter sound`)
+
+`sound_hear` (distância), `sound_steps` (parado: nada; andar e correr no ritmo dos pés; pulo: impulso
+antes da queda; agachado mais baixo), `sound_weapons` (um estampido por tiro, cauda certa para a
+distância, recarga na ordem), `sound_impacts` (impacto, zunido só de bala alheia e só perto, explosão
+perto e longe), `sound_engines` (rotações sobem com o pé, pneu canta com freio de mão, desligado em
+silêncio), `sound_assets`, `sound_cost`.

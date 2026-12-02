@@ -941,6 +941,7 @@ void Soak(Simulation&, Report& r) {
         r.True(label("every officer is somewhere (no place that is not a number, none under the floor)"), w.finite);
         r.Max(label("an officer standing in a wall (ticks)"), static_cast<float>(w.offFloor), 0.0f);
         r.Min(label("the nearest two officers ever were"), w.nearestPair, 0.45f, "m");
+        if (w.nearestPair < 0.45f) r.Info(w.pairNote.c_str(), w.nearestPair);
         r.Max(label("an officer's slowest decision"), slowest, 4.0f, "ms");
         int stuck = 0;
         for (const Cop& cop : squad.Cops()) stuck += cop.timesStuck;
@@ -2666,6 +2667,460 @@ void DeadDropItems(Simulation&, Report& r) {
     }
 }
 
+// ---- who they are, and what they notice ---------------------------------------------------------
+// The person (sim/Mind.h): the same thing is not the same thing to two people.
+void MindPersona(Simulation&, Report& r) {
+    Persona timid, bold, hot, cool, drilled, raw;
+    timid.nerve = 0.2f, bold.nerve = 0.9f;
+    hot.temper = 0.9f, cool.temper = 0.15f;
+    drilled.discipline = 0.9f, raw.discipline = 0.2f;
+    auto felt = [](const Persona& who, Stimulus what, float strength = 1.0f) {
+        Mood how;
+        Feel(who, how, what, strength);
+        return how;
+    };
+    r.Min("a round past the head: the timid one's fear, of the bold one's", felt(timid, Stimulus::NearMiss).fear / felt(bold, Stimulus::NearMiss).fear, 2.5f);
+    r.Min("... the hot-tempered one's anger, of the cool one's", felt(hot, Stimulus::NearMiss).anger / felt(cool, Stimulus::NearMiss).anger, 2.0f);
+    r.Min("found: the start it gives the raw one, of the drilled one's", felt(raw, Stimulus::Discovered).startle / felt(drilled, Stimulus::Discovered).startle, 1.5f);
+    r.Min("... and how much longer the raw one takes to do anything about it", Reaction(raw, Mood{}) - Reaction(drilled, Mood{}), 0.25f, "s");
+    r.Max("the drilled one's reaction", Reaction(drilled, Mood{}), 0.25f, "s");
+    // Every stimulus is felt by somebody, and none takes a mood out of its bounds.
+    for (int k = 1; k < static_cast<int>(Stimulus::Count); ++k) {
+        Mood how;
+        for (int n = 0; n < 40; ++n) Feel(timid, how, static_cast<Stimulus>(k), 1.0f);
+        const std::string name = std::string("forty times over, ") + Name(static_cast<Stimulus>(k)) + ": ";
+        r.True((name + "the mood is felt, and within its bounds").c_str(), how.fear >= 0.0f && how.fear <= 1.0f && how.anger >= 0.0f && how.anger <= 1.0f && how.startle >= 0.0f && how.startle <= 1.0f &&
+                                                                                  how.fear + how.anger + how.startle > 0.05f);
+    }
+    // A weapon held on it: fear for the timid, anger for the hot-tempered (two seconds of it).
+    {
+        Persona rookie, hothead;
+        rookie.nerve = 0.2f, rookie.temper = 0.2f;
+        hothead.nerve = 0.8f, hothead.temper = 0.9f;
+        Mood a, b;
+        for (int i = 0; i < 120; ++i) Feel(rookie, a, Stimulus::AimedAt, kDt), Feel(hothead, b, Stimulus::AimedAt, kDt);
+        r.Min("two seconds with a weapon on it: a timid rookie's fear", a.fear, 0.4f);
+        r.True("... is more than its anger", a.fear > a.anger);
+        r.True("a bold hothead: more angry than afraid", b.anger > b.fear);
+        r.Max("... which pushes the rookie away", Drive(rookie, a), -0.2f);
+        r.Min("... and the hothead at them", Drive(hothead, b), 0.1f);
+    }
+    // What each mood is called.
+    auto named = [](float fear, float anger, float startle) {
+        Mood how;
+        how.fear = fear, how.anger = anger, how.startle = startle;
+        return how.Read();
+    };
+    r.True("moods have their names", named(0.0f, 0.0f, 0.0f) == Mood::Kind::Calm && named(0.3f, 0.0f, 0.0f) == Mood::Kind::Wary && named(0.5f, 0.1f, 0.0f) == Mood::Kind::Afraid &&
+                                         named(0.8f, 0.2f, 0.0f) == Mood::Kind::Panicked && named(0.1f, 0.3f, 0.0f) == Mood::Kind::Irritated && named(0.2f, 0.5f, 0.0f) == Mood::Kind::Angry &&
+                                         named(0.1f, 0.8f, 0.0f) == Mood::Kind::Furious && named(0.2f, 0.2f, 0.8f) == Mood::Kind::Startled);
+    // Time: fear goes, anger goes slower, the hot-tempered keep some, a start is gone in a second.
+    {
+        Mood a, b;
+        a.fear = a.anger = b.fear = b.anger = 0.8f;
+        a.startle = 1.0f;
+        for (int i = 0; i < 10 * 60; ++i) Settle(hot, a, 0.0f, false, kDt), Settle(cool, b, 0.0f, false, kDt);
+        r.True("ten seconds on: more is left of the anger than of the fear", a.anger > a.fear + 0.05f);
+        r.Max("... and nothing of the start", a.startle, 0.01f);
+        for (int i = 0; i < 180 * 60; ++i) Settle(hot, a, 0.0f, false, kDt), Settle(cool, b, 0.0f, false, kDt);
+        r.Max("three minutes on: fear", a.fear, 0.01f);
+        r.Min("... the hot-tempered one's anger, still", a.anger, 0.03f);
+        r.Max("... the cool one's", b.anger, 0.02f);
+    }
+    // No two officers alike, in any of the four.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        float lo[2] = {1.0f, 1.0f}, hi[2] = {0.0f, 0.0f};
+        int   kinds[5] = {};
+        for (const Cop& cop : sim->Police()->Cops()) {
+            lo[0] = std::min(lo[0], cop.temper), hi[0] = std::max(hi[0], cop.temper);
+            lo[1] = std::min(lo[1], cop.discipline), hi[1] = std::max(hi[1], cop.discipline);
+            ++kinds[static_cast<int>(sim->Police()->Who(cop).Read())];
+        }
+        r.Min("the six: from the coolest to the hottest", hi[0] - lo[0], 0.2f);
+        r.Min("... from the least drilled to the most", hi[1] - lo[1], 0.2f);
+        int different = 0;
+        for (int k : kinds) different += k > 0 ? 1 : 0;
+        r.Min("... kinds of person among them", static_cast<float>(different), 2.0f);
+    }
+}
+
+// The camera, and with it the player's weapon, on a point.
+void LookAtPoint(Simulation& sim, const glm::vec3& at) {
+    const glm::vec3 d = at - sim.Camera().Position();
+    sim.Camera().SetAngles(std::atan2(d.x, d.z), std::atan2(d.y, glm::length(Flatten(d))));
+}
+
+// A weapon held on an officer that is showing itself: the ones it frightens get down; the bold and
+// the angry stand. Looked at with no weapon up, nobody minds.
+void AimedAt(Simulation&, Report& r) {
+    struct Case {
+        const char* name;
+        float       nerve, temper, anger;
+        bool        aim;
+    };
+    for (const Case& k : {Case{"a timid one", 0.15f, 0.15f, 0.0f, true}, Case{"a bold, angry one", 0.9f, 0.9f, 0.7f, true}, Case{"looked at, no weapon up", 0.15f, 0.15f, 0.0f, false}}) {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad  = *sim->Police();
+        Character&   player = sim->Player();
+        Unstoppable(player);
+        sim->GiveWeapon(player, WeaponModel::Pistol, true);
+        int who = -1;
+        for (int i = 0; i < 40 * 60 && who < 0; ++i) {
+            sim->Step(PlayerControls{}, kDt);
+            for (size_t n = 0; n < squad.Cops().size(); ++n) {
+                const Cop& cop = squad.Cops()[n];
+                if (cop.state == Cop::State::Peek && cop.sees && cop.stateTime > 0.25f && cop.stateTime < 0.45f) who = static_cast<int>(n);
+            }
+        }
+        const std::string at = std::string(k.name) + ": ";
+        r.True((at + "an officer shows itself").c_str(), who >= 0);
+        if (who < 0) continue;
+        Cop&             cop = squad.Edit()[static_cast<size_t>(who)];
+        const Character* c   = sim->GetCharacter(cop.character);
+        cop.nerve = k.nerve, cop.temper = k.temper, cop.anger = k.anger, cop.fear = 0.1f, cop.discipline = 0.6f;
+        cop.timer = 3.0f;  // (it would stay up for three seconds, left alone)
+        const float fear = cop.fear, anger = cop.anger;
+        const int   shots = cop.shots;
+        float       downAt = -1.0f, held = 0.0f;
+        for (int i = 0; i < 90; ++i) {
+            PlayerControls ctl;
+            ctl.aim = k.aim;
+            LookAtPoint(*sim, c->ChestWorld());
+            sim->Step(ctl, kDt);
+            held = std::max(held, cop.aimedFor);
+            if (downAt < 0.0f && cop.state == Cop::State::Hide) downAt = static_cast<float>(i) * kDt;
+        }
+        if (!k.aim) {
+            r.Max((at + "time it took a weapon to be on it").c_str(), held, 0.0f, "s");
+            r.Max((at + "times it got down for it").c_str(), static_cast<float>(cop.aimedDucks), 0.0f);
+            continue;
+        }
+        r.Min((at + "it knows the weapon is on it, for").c_str(), held, 0.5f, "s");
+        if (k.nerve < 0.5f) {
+            r.Min((at + "fear rises by").c_str(), cop.fear - fear, 0.1f);
+            r.Min((at + "times it got down for it").c_str(), static_cast<float>(cop.aimedDucks), 1.0f);
+            r.True((at + "it is down behind its cover").c_str(), downAt >= 0.0f);
+            r.Max((at + "... within").c_str(), downAt < 0.0f ? 9.0f : downAt, 1.2f, "s");
+        } else {
+            r.Min((at + "anger rises by").c_str(), cop.anger - anger, 0.05f);
+            r.Max((at + "times it got down for it").c_str(), static_cast<float>(cop.aimedDucks), 0.0f);
+            r.Min((at + "times it stood its ground").c_str(), static_cast<float>(cop.stoodGround), 1.0f);
+            r.Min((at + "rounds it fired meanwhile").c_str(), static_cast<float>(cop.shots - shots), 1.0f);
+        }
+    }
+}
+
+// Someone running straight at an officer on bare ground: it fires as they come; the ones it
+// frightens give ground, the rest stand.
+void Charged(Simulation&, Report& r) {
+    struct Case {
+        const char* name;
+        float       nerve, temper;
+    };
+    for (const Case& k : {Case{"a timid one", 0.1f, 0.1f}, Case{"a bold hothead", 0.9f, 0.9f}}) {
+        auto sim = Make(r, "", true);
+        if (!sim) return;
+        sim->AddPolice({0.0f, 0.0f, 26.0f}, Radians(180.0f), WeaponModel::Pistol);
+        PoliceSquad& squad  = *sim->Police();
+        Character&   player = sim->Player();
+        Unstoppable(player);
+        Run(*sim, 2.5f, nullptr);
+        Cop&             cop = squad.Edit()[0];
+        const Character* c   = sim->GetCharacter(cop.character);
+        cop.nerve = k.nerve, cop.temper = k.temper, cop.discipline = 0.6f, cop.fear = 0.1f, cop.anger = 0.0f;
+        const glm::vec3 stood = c->Position(), away = SafeNormalize(Flatten(stood - player.Position()), kFwd);
+        glm::vec3       from  = stood;
+        const int       shots = cop.shots;
+        float           noticed = -1.0f, gave = 0.0f, nearest = 1e9f, sawAt = 0.0f, ran = 0.0f;
+        int             firedGoing = 0, was = cop.shots, backing = 0;
+        glm::vec3       playerWas = player.Position();
+        for (int i = 0; i < 8 * 60; ++i) {
+            PlayerControls ctl;
+            const float    d = glm::length(Flatten(c->Position() - player.Position()));
+            nearest          = std::min(nearest, d);
+            if (d > 2.5f) {
+                LookAtPoint(*sim, c->ChestWorld());
+                ctl.move = {0.0f, 1.0f}, ctl.sprint = true;
+            }
+            sim->Step(ctl, kDt);
+            if (noticed < 0.0f && cop.chargedFor > 0.25f) noticed = static_cast<float>(i) * kDt, from = c->Position(), sawAt = d;
+            backing += cop.backing ? 1 : 0;
+            ran += glm::length(Flatten(player.Position() - playerWas));
+            playerWas = player.Position();
+            // (From where it was when it saw them coming: it may have come forward before that.)
+            if (noticed >= 0.0f) gave = std::max(gave, glm::dot(Flatten(c->Position() - from), away));
+            if (cop.shots > was && cop.chargedFor > 0.0f) ++firedGoing;
+            was = cop.shots;
+            if (d < 2.5f) break;
+        }
+        const std::string at = std::string(k.name) + ": ";
+        r.True((at + "it sees them coming").c_str(), noticed >= 0.0f);
+        // (A timid one turns and runs once they are all but on top of it: as quick on its feet as
+        // the player, it is caught up with only while it turns round and gets going, to about 4 m.)
+        r.Max((at + "the player got this near").c_str(), nearest, k.nerve < 0.5f ? 4.5f : 3.0f, "m");
+        r.Min((at + "rounds it fired at them as they came").c_str(), static_cast<float>(firedGoing), 1.0f);
+        r.Info((at + "rounds in all").c_str(), static_cast<float>(cop.shots - shots));
+        r.Info((at + "the player was this far off when it saw them coming").c_str(), sawAt, "m");
+        r.Info((at + "the player ran").c_str(), ran, "m");
+        r.Info((at + "time it was giving ground").c_str(), static_cast<float>(backing) * kDt, "s");
+        if (k.nerve < 0.5f) {
+            r.Min((at + "ground it gave").c_str(), gave, 1.5f, "m");
+            r.Min((at + "times it gave ground").c_str(), static_cast<float>(cop.backedOff), 1.0f);
+            r.Min((at + "its fear by the end").c_str(), cop.fear, 0.25f);
+        } else {
+            r.Max((at + "ground it gave").c_str(), gave, 1.0f, "m");
+            r.Max((at + "times it gave ground").c_str(), static_cast<float>(cop.backedOff), 0.0f);
+            r.Min((at + "its anger by the end").c_str(), cop.anger, 0.2f);
+        }
+    }
+}
+
+// A car driven straight at an officer standing on bare ground: it gets out of the way.
+void DodgesCar(Simulation&, Report& r) {
+    for (int k = 0; k < 2; ++k) {
+        auto sim = Make(r, "", true);
+        if (!sim) return;
+        sim->AddPolice({0.0f, 0.0f, 34.0f}, Radians(180.0f), WeaponModel::Pistol);
+        PoliceSquad& squad = *sim->Police();
+        squad.tuning.holdFire  = true;
+        squad.tuning.dodgeCars = k == 0;
+        Character& player = sim->Player();
+        player.tuning.god = true;
+        Car* car = sim->PutPlayerInCar("hatchback", {0.0f, 0.0f, -12.0f}, 0.0f);
+        const std::string at = k == 0 ? "" : "switch off: ";
+        r.True((at + "the player is at a wheel").c_str(), car != nullptr && player.Driving());
+        if (!car) return;
+        const Cop&       cop = squad.Cops()[0];
+        const Character* c   = sim->GetCharacter(cop.character);
+        Run(*sim, 0.5f, nullptr);
+        const glm::vec3 mark = c->Position() + glm::vec3(0.0f, 0.0f, 30.0f);  // (on through where it stands)
+        const float     health = c->Health();
+        bool            down = false, passed = false;
+        float           clear = 1e9f, fastest = 0.0f;
+        for (int i = 0; i < 9 * 60 && !passed; ++i) {
+            const DriveInput d = PoliceSquad::SteerAt(*car, mark, 11.0f);
+            PlayerControls   ctl;
+            ctl.throttle = d.forward, ctl.brake = d.backward, ctl.steer = d.steer;
+            sim->Step(ctl, kDt);
+            fastest = std::max(fastest, glm::length(car->vehicle.Velocity()));
+            down    = down || c->State() == BodyState::Ragdoll || c->State() == BodyState::Dead;
+            const glm::vec3 rel = car->vehicle.ToCar(c->Position());
+            if (std::abs(rel.z) < 2.5f) clear = std::min(clear, std::abs(rel.x));
+            passed = rel.z < -4.0f;
+        }
+        r.True((at + "the car went by where it stood").c_str(), passed);
+        r.Min((at + "... at").c_str(), fastest, 7.0f, "m/s");
+        const float half = 0.5f * (car->model->boundsMax.x - car->model->boundsMin.x);
+        if (k == 1) {
+            r.True("with the switch off (the test has teeth): it is run down", down || c->Health() < health);
+            continue;
+        }
+        r.Min("times it got out of a car's way", static_cast<float>(cop.dodges), 1.0f);
+        r.True("it is not run down", !down);
+        r.Near("... nor hurt", c->Health(), health, 0.01f);
+        r.Min("the car passed it this far off its side", clear - half, 0.25f, "m");
+        r.Min("its mood: a car coming is felt", cop.fear + cop.anger, 0.1f);
+    }
+}
+
+// Found: an officer down behind its cover, and the player suddenly beside it. A moment of nothing;
+// then at them where it stands, or away, by who it is.
+void Found(Simulation&, Report& r) {
+    struct Case {
+        const char* name;
+        float       nerve, temper, anger, fear, discipline;
+    };
+    for (const Case& k : {Case{"a bold, angry, drilled one", 0.9f, 0.9f, 0.6f, 0.0f, 0.9f}, Case{"a timid, raw one", 0.1f, 0.1f, 0.0f, 0.4f, 0.2f}}) {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad  = *sim->Police();
+        Character&   player = sim->Player();
+        Unstoppable(player);
+        // Until one is down behind its cover, and there is somewhere beside it to stand and see it from.
+        int       who = -1;
+        glm::vec3 beside(0.0f);
+        for (int i = 0; i < 40 * 60 && who < 0; ++i) {
+            sim->Step(PlayerControls{}, kDt);
+            for (size_t n = 0; n < squad.Cops().size() && who < 0; ++n) {
+                const Cop&       cop = squad.Cops()[n];
+                const Character* c   = sim->GetCharacter(cop.character);
+                if (cop.state != Cop::State::Hide || cop.stateTime < 1.3f || cop.stateTime > 1.6f) continue;
+                for (float turn = 0.0f; turn < kTwoPi && who < 0; turn += 0.5f) {
+                    glm::vec3 at;
+                    if (!squad.Nav().Nearest(c->Position() + glm::vec3(std::sin(turn), 0.0f, std::cos(turn)) * 5.0f, at, 0.6f)) continue;
+                    if (!CoverMap::Clear(at + kUp * 1.6f, c->ChestWorld(), sim->Physics()) || !CoverMap::Clear(at + kUp * 1.6f, c->HeadWorld(), sim->Physics())) continue;
+                    who = static_cast<int>(n), beside = at;
+                }
+            }
+        }
+        const std::string at = std::string(k.name) + ": ";
+        r.True((at + "an officer hidden, and a place beside it").c_str(), who >= 0);
+        if (who < 0) continue;
+        Cop&             cop = squad.Edit()[static_cast<size_t>(who)];
+        const Character* c   = sim->GetCharacter(cop.character);
+        cop.nerve = k.nerve, cop.temper = k.temper, cop.anger = k.anger, cop.fear = k.fear, cop.discipline = k.discipline;
+        cop.foundIn = 0.0f;
+        const int       cover = cop.cover, shots = cop.shots;
+        const glm::vec3 stood = c->Position();
+        sim->TeleportPlayer(beside, std::atan2(stood.x - beside.x, stood.z - beside.z));
+        float startled = 0.0f, reacted = -1.0f, firstShot = -1.0f, moved = 0.0f;
+        bool  firedEarly = false;
+        for (int i = 0; i < 4 * 60; ++i) {
+            LookAtPoint(*sim, c->ChestWorld());
+            sim->Step(PlayerControls{}, kDt);
+            const float now = static_cast<float>(i + 1) * kDt;
+            startled = std::max(startled, cop.startle);
+            if (cop.founds > 0 && reacted < 0.0f && cop.reactIn <= 0.0f) reacted = now;
+            if (cop.shots > shots && firstShot < 0.0f) firstShot = now, firedEarly = cop.reactIn > 0.0f;
+            moved = std::max(moved, glm::length(Flatten(c->Position() - stood)));
+        }
+        r.Near((at + "times it was found").c_str(), static_cast<float>(cop.founds), 1.0f, 0.0f);
+        r.Min((at + "the start it gave it").c_str(), startled, 0.3f);
+        r.True((at + "it does something about it").c_str(), reacted >= 0.0f);
+        r.Info((at + "... after").c_str(), reacted, "s");
+        r.True((at + "nothing fired while it stood there startled").c_str(), !firedEarly);
+        if (k.nerve > 0.5f) {
+            r.Max((at + "its moment of nothing").c_str(), reacted < 0.0f ? 9.0f : reacted, 0.45f, "s");
+            r.Min((at + "times it stood its ground").c_str(), static_cast<float>(cop.stoodGround), 1.0f);
+            r.True((at + "it fires at them").c_str(), firstShot >= 0.0f);
+            r.Max((at + "... within").c_str(), firstShot < 0.0f ? 9.0f : firstShot, 2.5f, "s");
+        } else {
+            r.Min((at + "its moment of nothing").c_str(), reacted < 0.0f ? 0.0f : reacted, 0.45f, "s");
+            r.Min((at + "times it made off").c_str(), static_cast<float>(cop.backedOff), 1.0f);
+            r.Min((at + "it went this far from where it was found").c_str(), moved, 2.5f, "m");
+            r.True((at + "... and not back to the same place").c_str(), cop.cover != cover);
+        }
+    }
+}
+
+// What anger does to how a squad fights: the other way about from fear.
+void MoodTactics(Simulation&, Report& r) {
+    float hidden[2] = {}, far_[2] = {};
+    int   shots[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        Watch  w;
+        double dist = 0.0;
+        int    n    = 0;
+        for (int i = 0; i < 45 * 60; ++i) {
+            for (Cop& cop : squad.Edit()) cop.anger = k == 0 ? 0.9f : 0.0f, cop.fear = 0.0f;
+            sim->Step(PlayerControls{}, kDt);
+            w.Step(*sim);
+            if (i < 15 * 60) continue;
+            for (const Cop& cop : squad.Cops()) {
+                const Character* c = sim->GetCharacter(cop.character);
+                if (c->Alive()) dist += glm::length(Flatten(c->Position() - sim->Player().Position())), ++n;
+            }
+        }
+        hidden[k] = static_cast<float>(w.stateTicks[static_cast<int>(Cop::State::Hide)]) / static_cast<float>(std::max(w.aliveTicks, 1));
+        far_[k]   = static_cast<float>(dist / std::max(n, 1));
+        shots[k]  = w.lastShots;
+    }
+    r.Info("furious: share of their time down behind cover", hidden[0]);
+    r.Info("cool: the same", hidden[1]);
+    r.Max("furious, they are down behind cover this much of what they are cool", hidden[0] / std::max(hidden[1], 1e-3f), 0.9f);
+    r.Min("... and this much nearer, on average", far_[1] - far_[0], 0.5f, "m");
+    r.Min("... and fire this many times as many rounds", static_cast<float>(shots[0]) / static_cast<float>(std::max(shots[1], 1)), 1.1f);
+}
+
+// The people in the street: a weapon on them, a shot near them, a car coming at them.
+void NpcReacts(Simulation&, Report& r) {
+    auto make = [&] {
+        auto        sim = std::make_unique<Simulation>();
+        SimOptions  opt;
+        std::string err;
+        opt.flatLevel = true, opt.spawnNpcs = false, opt.spawnCars = false, opt.spawnProps = false;
+        opt.npcsReact = true;
+        if (!sim->Init(opt, &err)) r.True((std::string("the level loads: ") + err).c_str(), false), sim.reset();
+        return sim;
+    };
+    auto person = [](Simulation& sim, const glm::vec3& at) {
+        NpcSpawn who;
+        who.pos = at, who.yaw = Radians(180.0f);
+        return sim.SpawnNpc(who);
+    };
+    // 1. A weapon held on someone: most run; and get down once they are far off.
+    {
+        auto sim = make();
+        if (!sim) return;
+        std::vector<int> ids;
+        for (int i = 0; i < 6; ++i) ids.push_back(person(*sim, {-10.0f + 4.0f * static_cast<float>(i), 0.0f, 9.0f}));
+        Character& player = sim->Player();
+        sim->GiveWeapon(player, WeaponModel::Pistol, true);
+        Run(*sim, 1.5f, nullptr);
+        int   fled = 0, stood = 0, cowered = 0;
+        for (int id : ids) {
+            const Character* c     = sim->GetCharacter(id);
+            const glm::vec3  began = c->Position();
+            const float      was   = glm::length(Flatten(began - player.Position()));
+            for (int i = 0; i < 5 * 60; ++i) {
+                PlayerControls ctl;
+                ctl.aim = true;
+                LookAtPoint(*sim, c->ChestWorld());
+                sim->Step(ctl, kDt);
+            }
+            const NpcBrain& b = sim->Brains()[static_cast<size_t>(id - 1)];
+            const float     now = glm::length(Flatten(c->Position() - player.Position()));
+            if (b.fled > 0) {
+                ++fled;
+                r.Min("someone with a weapon held on them who ran: got this much further off", now - was, 6.0f, "m");
+            } else {
+                ++stood;
+                r.Max("someone who stood their ground: moved", glm::length(Flatten(c->Position() - began)), 1.5f, "m");
+                r.True("... being bold or hot-tempered", b.who.nerve > 0.45f || b.who.temper > 0.5f);
+            }
+            cowered += b.cowered;
+        }
+        r.Min("of six people with a weapon held on them in turn: ran", static_cast<float>(fled), 3.0f);
+        r.Info("... stood their ground", static_cast<float>(stood));
+        r.Info("... times one got down, far off", static_cast<float>(cowered));
+    }
+    // 2. Looked at with no weapon up: nobody minds.
+    {
+        auto sim = make();
+        if (!sim) return;
+        const int        id = person(*sim, {0.0f, 0.0f, 9.0f});
+        const Character* c  = sim->GetCharacter(id);
+        Run(*sim, 1.0f, nullptr);
+        const glm::vec3 began = c->Position();
+        for (int i = 0; i < 4 * 60; ++i) LookAtPoint(*sim, c->ChestWorld()), sim->Step(PlayerControls{}, kDt);
+        r.Max("looked at, no weapon up: moved", glm::length(Flatten(c->Position() - began)), 0.6f, "m");
+        r.Near("... times they ran", static_cast<float>(sim->Brains()[static_cast<size_t>(id - 1)].fled), 0.0f, 0.0f);
+    }
+    // 3. A car driven at someone.
+    {
+        auto sim = make();
+        if (!sim) return;
+        const int        id = person(*sim, {0.0f, 0.0f, 34.0f});
+        const Character* c  = sim->GetCharacter(id);
+        sim->Player().tuning.god = true;
+        Car* car = sim->PutPlayerInCar("hatchback", {0.0f, 0.0f, -12.0f}, 0.0f);
+        r.True("the player is at a wheel", car != nullptr);
+        if (!car) return;
+        Run(*sim, 0.5f, nullptr);
+        const glm::vec3 mark = c->Position() + glm::vec3(0.0f, 0.0f, 30.0f);
+        const float     health = c->Health();
+        bool            down = false, passed = false;
+        for (int i = 0; i < 9 * 60 && !passed; ++i) {
+            const DriveInput d = PoliceSquad::SteerAt(*car, mark, 11.0f);
+            PlayerControls   ctl;
+            ctl.throttle = d.forward, ctl.brake = d.backward, ctl.steer = d.steer;
+            sim->Step(ctl, kDt);
+            down   = down || c->State() == BodyState::Ragdoll || c->State() == BodyState::Dead;
+            passed = car->vehicle.ToCar(c->Position()).z < -4.0f;
+        }
+        r.True("a car driven at someone: it went by where they stood", passed);
+        r.Min("... times they got out of its way", static_cast<float>(sim->Brains()[static_cast<size_t>(id - 1)].dodges), 1.0f);
+        r.True("... and they are not run down", !down && c->Health() >= health - 0.01f);
+    }
+}
+
 void Cost(Simulation&, Report& r) {
     auto sim = Make(r, "police");
     if (!sim) return;
@@ -2738,6 +3193,13 @@ std::vector<kit::Scenario> PoliceScenarios() {
         {"police_blind_fire", BlindFire},
         {"police_grenade", GrenadeFlight},
         {"police_drives", Drives},
+        {"mind_persona", MindPersona},
+        {"police_aimed_at", AimedAt},
+        {"police_charged", Charged},
+        {"police_dodges_car", DodgesCar},
+        {"police_found", Found},
+        {"police_mood_tactics", MoodTactics},
+        {"npc_reacts", NpcReacts},
         {"player_under_fire", PlayerUnderFire},
         {"dead_drop_items", DeadDropItems},
         {"police_cost", Cost},

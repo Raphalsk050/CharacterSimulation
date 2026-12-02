@@ -817,8 +817,18 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
         case BodyState::Locomotion:
         case BodyState::Land:
         case BodyState::JumpStart: {
-            float hl = glm::length(desired) >= glm::length(simVel_) ? tuning.accelHalflife : tuning.decelHalflife;
+            float           hl     = glm::length(desired) >= glm::length(simVel_) ? tuning.accelHalflife : tuning.decelHalflife;
+            const glm::vec3 before = simVel_;
             SpringDamper(simVel_, simAcc_, desired, hl, dt);
+            if (tuning.backPush > 0.0f && dt > 0.0f) {
+                const float was = glm::length(before), now = glm::length(simVel_);
+                const float most = was + tuning.backPush * dt;
+                // (Against the facing: well over a quarter turn from it.)
+                if (now > most && glm::dot(Forward(), simVel_) < -0.3f * now) {
+                    simVel_ *= most / now;
+                    simAcc_ = (simVel_ - before) / dt;  // (the spring goes on from what was done)
+                }
+            }
             if (Reaching() && !reachGrabbed_) {
                 glm::vec3 to = Flatten(reachPoint_ - mover_.Feet());
                 if (glm::length(to) > 0.2f) turnTo(YawOf(to), 0.09f);

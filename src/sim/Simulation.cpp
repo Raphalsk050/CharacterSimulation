@@ -223,10 +223,20 @@ int Simulation::SpawnNpc(const NpcSpawn& spawn) {
     b.home      = spawn.pos;
     b.homeYaw   = spawn.yaw;
     b.tint      = spawn.tint;
+    {
+        auto part = [&](uint32_t salt) {
+            uint32_t h = static_cast<uint32_t>(id + 1) * 2654435761u + salt * 40503u;
+            h ^= h >> 15, h *= 2246822519u, h ^= h >> 13;
+            return static_cast<float>(h & 0xffffu) / 65535.0f;
+        };
+        b.who = Persona::From(part(1), part(2), part(3), part(4));
+    }
     brains_.push_back(b);
     if (spawn.behaviour == NpcBehaviour::Police) {
         // An officer: on its feet and alert (no idle fidget), armed, one of the squad.
         characters_.back()->SetIdleSlot("idle");
+        // Backing away from someone, it cannot sprint off backwards: it turns first.
+        characters_.back()->tuning.backPush = 2.5f;
         if (spawn.weapon != WeaponModel::None) GiveWeapon(*characters_.back(), spawn.weapon, true);
         if (!police_) police_ = std::make_unique<PoliceSquad>(*this);
         police_->Add(id, spawn.weapon);
@@ -406,6 +416,15 @@ void Simulation::UpdateDebris(float dt) {
 // ------------------------------------------------------------------------------------------
 void Simulation::Fire(const BulletShot& shot) {
     if (police_ && shot.shooter == 0) police_->ShotFired(shot.from, shot.dir);  // the squad hears the player fire, and ducks
+    // ... and the people in the street hear it too.
+    if (options_.npcsReact && shot.shooter == 0) {
+        for (size_t i = 0; i < brains_.size(); ++i) {
+            const Character& n = *characters_[i + 1];
+            if (brains_[i].behaviour == NpcBehaviour::Police || !n.Alive()) continue;
+            const float d = glm::distance(n.Position(), shot.from);
+            if (d < 30.0f) Feel(brains_[i].who, brains_[i].how, Stimulus::NearMiss, 1.6f * (1.0f - d / 40.0f));
+        }
+    }
     glm::vec3 start = shot.from;
     float     range = shot.weapon.range;
     RayHit    hit;
@@ -562,6 +581,7 @@ void Simulation::UpdateGrenades(float dt) {
             g.dud = true;
             const glm::vec3 n = hit.normal;
             const float     into = glm::dot(g.vel, n);
+            if (-into > 1.0f) events_.push_back({SimEvent::Bounce, hit.point, hit.point, n, g.shooter, -into});
             if (hit.tag.kind == BodyKind::Prop || hit.tag.kind == BodyKind::VehiclePart) physics_->ApplyImpulse(hit.body, g.vel * 0.23f, hit.point);
             if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(characters_.size())) {
                 HitInfo hh;
@@ -772,6 +792,57 @@ CharacterInput Simulation::NpcInput(int index, float dt) {
     if (glm::length(toPlayer) < (b.alarm > 0.0f ? 30.0f : 6.5f)) {
         in.hasLookPoint = true;
         in.lookPoint    = player.HeadWorld();
+    }
+    // What it notices, and what it does about it (sim/Mind.h): a weapon on it, shots near it, a car
+    // coming at it. Out of a car's way, whoever it is. Then: the ones it frightens run from the
+    // player and get down once they are far off or have nowhere left to run; the bold and the
+    // hot-tempered stand where they are and look at them.
+    if (options_.npcsReact && c.Alive() && c.State() == BodyState::Locomotion && !c.InVehicle()) {
+        Settle(b.who, b.how, 0.03f, false, dt);
+        b.dodgeIn -= dt;
+        const float on = percept::AimedAt(player, player.HeadWorld(), camera_.Forward(), c, *physics_);
+        b.aimedFor     = on > 0.0f ? b.aimedFor + dt : std::max(b.aimedFor - dt, 0.0f);
+        if (on > 0.0f) Feel(b.who, b.how, Stimulus::AimedAt, on * dt);
+        if (b.dodgeFor <= 0.0f && b.dodgeIn <= 0.0f) {
+            for (const auto& car : cars_) {
+                float     t = 0.0f;
+                glm::vec3 aside;
+                if (!percept::CarComing(*car, c.Position(), *physics_, 1.5f, t, aside)) continue;
+                b.dodgeFor = 0.85f, b.dodgeIn = 2.2f, b.dodgeDir = aside;
+                ++b.dodges;
+                Feel(b.who, b.how, Stimulus::CarComing);
+                break;
+            }
+        }
+        if (b.dodgeFor > 0.0f) {
+            b.dodgeFor -= dt;
+            in.move   = b.dodgeDir;
+            in.sprint = true;
+            return in;
+        }
+        const bool scared = b.how.fear > 0.3f || b.aimedFor > Reaction(b.who, b.how);
+        if (scared && Drive(b.who, b.how) < 0.1f) {
+            if (b.fleeFor <= 0.0f) ++b.fled;
+            b.fleeFor = 4.0f;
+        } else if (scared && !b.fleeing && b.fleeFor <= 0.0f) {
+            ++b.stood, b.fleeing = true;  // (counted once: it stands its ground)
+        }
+        if (b.fleeFor > 0.0f) {
+            b.fleeFor -= dt;
+            const glm::vec3 from = c.Position() + kUp * 0.9f, away = SafeNormalize(Flatten(c.Position() - player.Position()), -c.Forward());
+            RayHit          hit;
+            const bool      wall = physics_->Raycast(from, from + away * 1.6f, hit, Layer::Static | Layer::Vehicle | Layer::Prop);
+            in.hasLookPoint = true, in.lookPoint = player.HeadWorld();
+            if (glm::length(Flatten(c.Position() - player.Position())) < 24.0f && !wall) {
+                in.move   = away;
+                in.sprint = true;
+            } else {
+                if (!c.Crouched()) ++b.cowered;
+                in.crouch = true;
+            }
+            return in;
+        }
+        b.fleeing = b.fleeing && scared;
     }
     if (!c.Alive() || c.State() != BodyState::Locomotion || b.alarm > 0.0f) return in;
 

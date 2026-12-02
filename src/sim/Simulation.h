@@ -16,6 +16,7 @@
 #include "sim/ClimbSurvey.h"
 #include "sim/Mission.h"
 #include "vehicle/Car.h"
+#include "sim/Mind.h"
 #include "world/Level.h"
 
 #include "sim/Police.h"
@@ -65,7 +66,7 @@ struct GaitLatch {
 };
 
 struct SimEvent {
-    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion } type = Shot;  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
+    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
     // Hit: a = where the bullet went in; b = where it came out of the body (a itself: it stayed in);
     // normal = the way it was going; value = the damage.
     glm::vec3 a{0.0f}, b{0.0f}, normal{0.0f, 1.0f, 0.0f};
@@ -95,6 +96,13 @@ struct NpcBrain {
     std::vector<glm::vec3> waypoints;
     int                    next  = 0;
     float                  wait  = 0.0f, alarm = 0.0f;
+    // Who it is, how it is, and what it has noticed (sim/Mind.h; SimOptions::npcsReact).
+    Persona                who;
+    Mood                   how;
+    float                  aimedFor = 0.0f, fleeFor = 0.0f, dodgeFor = 0.0f, dodgeIn = 0.0f;
+    glm::vec3              dodgeDir{0.0f};
+    bool                   fleeing = false;
+    int                    fled = 0, dodges = 0, cowered = 0, stood = 0;
     glm::vec3              home{0.0f};
     float                  homeYaw = 0.0f;
     glm::vec3              tint{0.6f};
@@ -131,6 +139,10 @@ struct SimOptions {
     float       playerBulletShock = 0.0f;
     // ... and everyone else's (officers, people in the street).
     float       npcBulletShock = 0.0f;
+    // The people who are not officers notice a weapon on them, shots near them and a car coming
+    // at them, and do something about it, each by who it is (the game: yes; a test that stands
+    // someone down a range to be aimed at: no).
+    bool        npcsReact = false;
 };
 
 class Simulation : public ICharacterHost {

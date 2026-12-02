@@ -44,6 +44,24 @@
  * A grenade is run from: one that lies near it, or is on its way to land there, sends an officer
  * off at a run to somewhere out of its reach, behind something if there is anything.
  *
+ * They are somebody, and they notice (sim/Mind.h). Besides its nerve and its hand each has a
+ * temper and a discipline, and besides its fear an anger and the start a surprise gives. What
+ * happens is felt by who it happens to: a round past the head frightens the timid and angers the
+ * hot-tempered. And four things that nobody shoots at them are noticed all the same:
+ *   - a weapon held on it: shown, the ones it frightens get down, or run for anything that hides
+ *     them; the bold and the angry stand, and fire sooner. Held on the top of what it is behind,
+ *     it does not come up into it (the bold do, after a moment);
+ *   - someone running at it: all of them fire as they go, out to fifteen metres; the ones it
+ *     frightens give ground facing them, the rest stand;
+ *   - a car about to be where it stands: out of its way, sideways, at a run (a roll, with under
+ *     a second to spare), whatever it was doing;
+ *   - being found: behind what it took for cover with the player suddenly looking at it, or with
+ *     no sight of them for a while and there they are, a few steps off. A moment in which it does
+ *     nothing but turn (short for the drilled, long for the rest), and then, by who and how it
+ *     is, at them where it stands, its first rounds wide, or away to somewhere else.
+ * Anger does what fear does the other way about: less time down and more shown, nearer, faster
+ * and wider with its fire, readier to go up.
+ *
  * They drive. Someone who gets away in a car, or is a long way off, is not caught on foot: the
  * officers nearest the cars that stand about go to them, get in at the driver's door and go after.
  * A car is driven along a way found for something its width (a grid of its own, shut further from
@@ -83,6 +101,7 @@
 
 #include "character/Character.h"
 #include "sim/Cover.h"
+#include "sim/Mind.h"
 #include "sim/Nav.h"
 #include "vehicle/Vehicle.h"
 #include "world/Props.h"
@@ -124,6 +143,8 @@ struct PoliceTuning {
     bool  feelFear      = true;   // (tests) off: every officer as calm as a post
     bool  fleeGrenades  = true;   // (tests) off: a grenade is nothing to them
     bool  blindFire     = true;   // (tests) off: nobody fires over cover without looking
+    bool  senses        = true;   // (tests) off: nobody notices a weapon on it, someone running at it, being found
+    bool  dodgeCars     = true;   // (tests) off: nobody gets out of a car's way
     float blindWorse    = 6.0f;   // times as wide as an aimed shot, fired blind
 };
 
@@ -177,6 +198,25 @@ struct Cop {
     float skill = 0.5f;      // 0 a poor shot .. 1 a marksman: its own
     float fear  = 0.0f;      // 0 calm .. 1 beside itself: what is happening to it
     float fearHeld = 0.0f;   // ... as it was when it last chose where to be (a place is not changed for every flutter of it)
+    float temper     = 0.5f; // 0 cool .. 1 hot: its own
+    float discipline = 0.5f; // 0 does what it feels .. 1 does what it was taught: its own
+    float anger = 0.0f, angerHeld = 0.0f;  // 0 cool .. 1 in a rage
+    float startle = 0.0f;    // 1 at a surprise, gone in a second
+    // What is happening to it that nobody shoots at it (sim/Mind.h).
+    Stimulus stimulus    = Stimulus::None;  // the last thing that got to it
+    float    stimulusAge = 1e9f;
+    float    aimedFor = 0.0f;    // s the player's weapon has been on it
+    float    coveredFor = 0.0f;  // s the player's weapon has been on the top of what it is behind
+    float    chargedFor = 0.0f;  // s the player has been running at it
+    float    closeFor   = 0.0f;  // s they have been all but on top of it while it gave ground
+    float    reactIn = 0.0f;     // s before it does anything about a surprise
+    float    foundIn = 0.0f;     // s before it can be surprised again
+    float    pinned = 0.0f;      // s it goes for anything that hides it, at a run
+    float    duckIn = 0.0f;      // s before a weapon held on it can put it down again
+    float    dodgeFor = 0.0f, dodgeIn = 0.0f;  // s it is getting out of a car's way; s before it can again
+    glm::vec3 dodgeDir{0.0f};
+    bool     dodgeRoll = false, backing = false;
+    int      founds = 0, dodges = 0, aimedDucks = 0, backedOff = 0, stoodGround = 0;
     // Its shooting.
     float sigma = 0.0f;      // rad: how wide of the mark it is shooting just now (one standard deviation)
     float heat  = 0.0f;      // shots just fired, cooling: a string of them walks off the mark
@@ -244,6 +284,10 @@ class PoliceSquad {
     void Blast(const glm::vec3& at, float radius);
     // A round fired by this one has hit the player.
     void Struck(int shooter);
+    // Who an officer is, how it is, and which way the two push it (-1 away .. +1 at them).
+    Persona Who(const Cop& cop) const;
+    Mood    How(const Cop& cop) const;
+    float   DriveOf(const Cop& cop) const { return loco::Drive(Who(cop), How(cop)); }
     // (Tests.) The squad is told where the player is and how they are going.
     void Know(const glm::vec3& at, const glm::vec3& going) { lastKnown_ = at, lastVel_ = going; }
     // This officer to that car: on foot to its driver's door, in, and after the player. False: it cannot.
@@ -312,6 +356,8 @@ class PoliceSquad {
     bool       MuzzleClear(const Character& c, const glm::vec3& at) const;
     void       Frighten(Cop& cop, float by);
     void       WatchGrenades();
+    void       Feel(Cop& cop, Stimulus what, float strength = 1.0f);
+    void       Sense(Cop& cop, Character& c, float dt);
     void       Mount(float dt);
     void       Ride(Cop& cop, Character& c, CharacterInput& in, float dt);
     void       Drive(Cop& cop, Character& c, Car& car, CharacterInput& in, float dt);

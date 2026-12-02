@@ -1,0 +1,112 @@
+#pragma once
+/**
+ * Sound - What is to be heard of the simulation, worked out without a loudspeaker.
+ *
+ * The simulation makes no noise and knows nothing of sound cards. This reads it, a step at a time,
+ * and says what a listener at a place would hear: which sound (a Cue: a family of recordings, one
+ * of which is played), where, how loud, at what pitch, how late and how dulled by the distance.
+ * Whoever has a loudspeaker plays the list (app/Audio.cpp); the tests read it as it is.
+ *
+ * Where each sound comes from:
+ *   feet       a foot coming down (the animation's own contact, the one the foot lock uses): a step
+ *              of the kind the body is making (walk, run, sideways, backwards), louder the faster;
+ *              pushing off for a jump; landing, by how fast; a hard stop or a turn on the spot (a
+ *              scuff); hands on a ledge; a body going down
+ *   weapons    each round: the shot itself and its tail (another tail from far off), the action
+ *              working; the magazine out and in, the slide; an empty click; a weapon drawn
+ *   rounds     what they hit (wall and the bits that fall from it, glass, a car, a body), and the
+ *              ones that pass the listener close
+ *   blasts     the bang, the noise after it and the body of it; from far off, only its rumble
+ *   cars       each engine by its revs and the foot on the pedal, tyres that slide, knocks
+ *
+ * Distance does three things to a sound (Hear): it is quieter, by how loud a thing it is to begin
+ * with (a step is gone at thirty metres, a shot is not at three hundred); its top end is lost in
+ * the air; and it arrives late, at 343 m/s (a blast two hundred metres off is seen, then heard).
+ */
+
+#include <cstdint>
+#include <vector>
+
+#include "core/Math.h"
+
+namespace loco {
+
+class Simulation;
+
+enum class Cue : uint8_t {
+    // Feet, hands, the body.
+    StepWalk, StepRun, StepStrafe, StepBack, StepRunBack, Scuff, Pivot, Jump, Land, HandPlant, BodyFall, Cloth,
+    // A round fired: the shot, its tail, the action.
+    ShotPistol, ShotRifle, ShotShotgun, TailPistol, TailRifle, TailShotgun, TailFar, MechPistol, MechRifle, MechShotgun, LauncherThump,
+    // Handling.
+    DryFire, ClipOut, ClipIn, SlideRack, Draw,
+    // What a round does where it ends, and as it passes.
+    ImpactWall, ImpactDebris, ImpactGlass, GlassDebris, ImpactBody, ImpactHead, ImpactThud, Whiz, WhizFar,
+    // Blasts.
+    Boom, BlastNoise, BlastBody, BlastFar, Shrapnel, GrenadeBounce,
+    // Made, not recorded (app/Audio.cpp): a car's body taking a knock.
+    CarCrash,
+    Count
+};
+
+struct CueInfo {
+    const char* folder;  // assets/sounds/<folder>/*.wav: the recordings of it, one of which is played
+    float       ref;     // m at which it is at its full level: how loud a thing it is
+    float       gain;    // its level against the others at that distance
+    float       jitter;  // its pitch varies by this much either way, each time
+};
+const CueInfo& Info(Cue cue);
+
+// What distance does to a sound that is at its full level at `ref` metres.
+struct Heard {
+    float gain   = 1.0f;  // 0..1
+    float cutoff = 0.0f;  // Hz above which the air has taken it (0: nothing lost)
+    float delay  = 0.0f;  // s
+};
+Heard Hear(float dist, float ref);
+
+struct Sound {
+    Cue       cue = Cue::StepWalk;
+    glm::vec3 pos{0.0f};
+    float     gain   = 1.0f;  // of the cue's own level, before distance
+    float     pitch  = 1.0f;
+    float     delay  = 0.0f;  // s before it is heard (its own, not the distance's)
+    int       who    = -1;    // the character it is of, or -1
+};
+
+struct EngineSound {
+    int       car = -1;
+    glm::vec3 pos{0.0f};
+    float     rpm = 0.0f, throttle = 0.0f;
+    float     skid = 0.0f;   // 0..1: how hard its tyres are sliding
+    float     speed = 0.0f;  // m/s
+    bool      on = false;
+};
+
+class SoundDirector {
+   public:
+    void Reset();
+    // What there is to hear of the step the simulation has just made, for a listener at `ear`.
+    void Step(Simulation& sim, const glm::vec3& ear, float dt, std::vector<Sound>& out, std::vector<EngineSound>* engines = nullptr);
+
+    // Counted since the last Reset (the tests).
+    int steps = 0, shots = 0, impacts = 0, whizzes = 0, blasts = 0, landings = 0, falls = 0, handling = 0;
+
+   private:
+    struct Body {
+        bool  down[2]  = {true, true};
+        float since[2] = {1.0f, 1.0f};
+        int   state    = 0;
+        float fallSpeed = 0.0f, speedWas = 0.0f, yawWas = 0.0f, scuffIn = 0.0f;
+        bool  reloading = false, out = false, in = false, locked = false, dry = false, drawing = false, climbing = false;
+        bool  landed = true;
+        int   shotTick = -1;
+    };
+    std::vector<Body> bodies_;
+    std::vector<int>  crashSeen_;
+    int               tick_ = 0;
+    uint32_t          seed_ = 12345u;
+    float             Rand();
+};
+
+}  // namespace loco

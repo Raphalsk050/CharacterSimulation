@@ -32,7 +32,7 @@ const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D
                             se::Key::C,    se::Key::E,   se::Key::G,  se::Key::Q,  se::Key::R,     se::Key::X,         se::Key::K,           se::Key::H,
                             se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F3, se::Key::F4, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
                             se::Key::D3,   se::Key::F,   se::Key::D4, se::Key::D5, se::Key::D6,    se::Key::D7,        se::Key::D8,        se::Key::D9,
-                            se::Key::N,    se::Key::V};
+                            se::Key::N,    se::Key::V,   se::Key::M};
 constexpr int kWheelSlices = 9;  // unarmed and the eight models
 
 WeaponModel WheelModel(int slice) {
@@ -273,6 +273,7 @@ void GameLayer::OnAttach() {
         // The others the same, sooner (LOCO_NPC_SHOCK): a pistol round or two is flinched at; a
         // burst, a load of shot, three rounds in the legs, and they are down.
         options.npcBulletShock = ParseFloat(Env("LOCO_NPC_SHOCK"), 45.0f);
+        options.npcsReact      = Env("LOCO_NPCS_REACT") != "0";
         return sim_.Init(options, &error_);
     });
 }
@@ -300,6 +301,16 @@ bool GameLayer::ContinueLoading() {
         return false;
     }
     if (!dev_.teleport.empty()) sim_.TeleportPlayerTo(dev_.teleport);
+    // The loudspeaker. (Not on a run made by a script: those are looked at, not listened to.
+    // LOCO_AUDIO=1 for one that is; =0 for none at all. LOCO_VOLUME=0..1.)
+    {
+        const bool        scripted = dev_.demo || !dev_.captureDir.empty() || !dev_.record.empty() || dev_.quitAt > 0.0f;
+        const std::string asked    = Env("LOCO_AUDIO");
+        if (asked == "1" || (asked != "0" && !scripted)) {
+            audio_.Init(std::string(LOCO_ASSETS_DIR) + "/sounds");
+            if (const std::string volume = Env("LOCO_VOLUME"); !volume.empty()) audio_.SetVolume(ParseFloat(volume, 0.8f));
+        }
+    }
     std::printf("## start: ready in %.2f s%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count(), 10);
     std::fflush(stdout);
     ready_ = true;
@@ -323,6 +334,7 @@ void GameLayer::OnDetach() {
     ownImGui_.reset();
     ui_.reset();
     if (loading_.valid()) loading_.wait();  // (closed while still loading: the thread ends first)
+    audio_.Shutdown();
     render_.Shutdown();
     if (trace_) std::fclose(trace_), trace_ = nullptr;
     sim_.Shutdown();
@@ -586,6 +598,7 @@ PlayerControls GameLayer::TourControls(float t) {
         // (43 and 44: the same yard.)
         {58.0f, "", "Polícia: o jogador foge de carro; os mais próximos dos carros pegam um e vão atrás; ele para e desce, eles também"},
         {40.0f, "", "Polícia: granada no meio deles (correm); depois, com medo, atiram por cima da cobertura sem olhar"},
+        {40.0f, "", "Polícia reage ao jogador: arma apontada para um deles (aos 6 s), depois corrida para cima de outro (aos 18 s). Perfil | papel | o que faz | humor"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -642,13 +655,13 @@ PlayerControls GameLayer::TourControls(float t) {
             se::Application::Get().Close();
             return c;
         }
-        if (index >= 39 && index <= 44) p->tuning.god = true;
+        if (index >= 39 && index <= 45) p->tuning.god = true;
         if (index == 43 && sim_.Police()) {
             glm::vec3 open;
             if (sim_.Police()->CarNav().Nearest(p->Position(), open, 12.0f)) sim_.PutPlayerInCar("sports", open, 0.0f);
             p = &sim_.Player();
         }
-        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 44);
+        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
@@ -897,7 +910,8 @@ PlayerControls GameLayer::TourControls(float t) {
             break;
         }
         case 43:    // the player gets away in a car: officers take the cars that stand about and go after
-        case 44: {  // a grenade among them; then a frightened squad, firing over its cover without looking
+        case 44:    // a grenade among them; then a frightened squad, firing over its cover without looking
+        case 45: {  // the player turns on them: a weapon held on one, then a run straight at another
             PoliceSquad* squad = sim_.Police();
             if (!squad || squad->Cops().empty()) break;
             static std::vector<glm::vec3> corners, way;
@@ -967,6 +981,35 @@ PlayerControls GameLayer::TourControls(float t) {
                     wantEye    = at3 - to * (inCar ? 8.5f : 4.2f) + glm::cross(kUp, to) * (inCar ? 2.2f : 1.3f) + kUp * (inCar ? 3.8f : 2.2f);
                     wantTarget = at3 + to * 6.0f + kUp * 1.0f;
                     head       = at3 + kUp * (inCar ? 2.0f : 1.5f);
+                }
+            } else if (index == 45) {
+                if (fresh) sim_.GiveWeapon(*p, WeaponModel::Pistol, true);
+                // Whom: the nearest the player has a line to; another one for the run.
+                if (fresh || who < 0 || !body(who)->Alive() || at(16.0f)) {
+                    float best = 1e30f;
+                    int   want = who;
+                    for (int k = 0; k < static_cast<int>(cops.size()); ++k) {
+                        if (!body(k)->Alive()) continue;
+                        float d = glm::length(Flatten(body(k)->Position() - player));
+                        if (!CoverMap::Clear(p->HeadWorld(), body(k)->ChestWorld(), sim_.Physics())) d += 100.0f;
+                        if (k == who) d += 40.0f;
+                        if (d < best) best = d, want = k;
+                    }
+                    cut = cut || want != who;
+                    who = want;
+                }
+                if (who >= 0) {
+                    const Character* oc = body(who);
+                    const glm::vec3  at3 = oc->Position(), on = oc->ChestWorld() - sim_.Camera().Position();
+                    // The weapon on it; then at it, at a run.
+                    if (lt > 5.0f) sim_.Camera().SetAngles(std::atan2(on.x, on.z), std::atan2(on.y, glm::length(Flatten(on))));
+                    c.aim = lt > 6.0f && lt < 16.0f;
+                    if (lt >= 18.0f && glm::length(Flatten(at3 - player)) > 3.0f) c.move = {0.0f, 1.0f}, c.sprint = true;
+                    const glm::vec3 to   = SafeNormalize(Flatten(player - at3), oc->Forward());
+                    const glm::vec3 side = glm::cross(kUp, to);
+                    wantEye    = at3 + to * 3.9f + side * 2.5f + kUp * 1.8f;
+                    wantTarget = at3 + kUp * 1.05f;
+                    head       = at3 + kUp * 1.5f;
                 }
             } else {
                 // A grenade put down at the heels of the officer in the middle of them, its fuse burning.
@@ -1873,6 +1916,7 @@ void GameLayer::HandleEvents() {
                 render_.Fx().Blood(e.a, e.normal, e.value, glm::distance(e.a, e.b) > 1e-3f ? &e.b : nullptr);
                 if (glm::distance(e.a, e.b) > 1e-3f) render_.AddBloodSpatter(sim_, e.b, e.normal);
                 break;
+            case SimEvent::Bounce: break;  // (heard, not seen: world/Sound.cpp)
             case SimEvent::Thump:
                 if (dev_.showShots) dbg.DrawPersistentSphere(e.a, 0.12f, {1.0f, 0.5f, 0.1f}, 0.5f, 8);
                 // A body or a thing landing hard raises a little dust.
@@ -1955,6 +1999,7 @@ void GameLayer::OnUpdate(float ts) {
     if (Pressed(se::Key::P) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Start))) state_.paused = !state_.paused;
     if (Pressed(se::Key::F5)) state_.resetRequested = true;
     if (Pressed(se::Key::V)) fly_ = !fly_;
+    if (Pressed(se::Key::M)) audio_.SetMuted(!audio_.Muted());
     // God mode: F3, or LOCO_GOD=1 from the start.
     {
         static bool fromEnv = Env("LOCO_GOD") == "1";
@@ -2064,6 +2109,15 @@ void GameLayer::OnUpdate(float ts) {
         }
         HandleEvents();
         render_.UpdateFx(sim_, dt);
+        // What there is to hear of that step, from where the camera is.
+        heard_.clear(), engines_.clear();
+        soundDirector_.Step(sim_, camera_.GetPosition(), dt, heard_, &engines_);
+        if (audio_.Ready()) {
+            audio_.SetListener(camera_.GetPosition(), sim_.Camera().Forward());
+            audio_.Play(heard_);
+            audio_.Engines(engines_);
+            audio_.Update(dt);
+        }
     }
     state_.simMs   = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     state_.frameMs = ts * 1000.0f;
@@ -2459,11 +2513,19 @@ void GameLayer::DrawHud() {
             if (clip.w <= 0.3f || clip.w > 70.0f) continue;
             const glm::vec2 ndc = glm::vec2(clip) / clip.w;
             if (std::abs(ndc.x) > 0.98f || std::abs(ndc.y) > 0.96f) continue;
-            char line[96];
+            // Who it is | its part | what it is doing | how it is (and what got to it).
+            static const char* kKind[]  = {"firme", "novato", "veterano", "esquentado", "cauteloso"};
+            static const char* kMood[]  = {"calmo", "atento", "com medo", "em pânico", "irritado", "com raiva", "furioso", "assustado"};
+            static const char* kStim[]  = {"", "tiro rente", "ferido", "colega caído", "explosão", "granada", "na mira", "investida", "carro!", "descoberto", ""};
+            char line[200];
             const bool planned = sim_.Police()->Alerted() && !sim_.Police()->Searching();
-            const char* doing = cop.blind ? "atirando sem olhar" : cop.steadyFor > 0.0f ? "parou para mirar" : kState[static_cast<int>(cop.state)];
-            if (planned) std::snprintf(line, sizeof line, "%s | %s | medo %d%%", kRole[static_cast<int>(cop.role)], doing, static_cast<int>(std::lround(cop.fear * 100.0f)));
-            else std::snprintf(line, sizeof line, "%s | medo %d%%", doing, static_cast<int>(std::lround(cop.fear * 100.0f)));
+            const char* doing = cop.dodgeFor > 0.0f ? "saindo da frente do carro" : cop.reactIn > 0.0f ? "surpreendido" : cop.backing ? "recuando" : cop.blind ? "atirando sem olhar"
+                              : cop.steadyFor > 0.0f ? "parou para mirar" : kState[static_cast<int>(cop.state)];
+            const char* kind = kKind[static_cast<int>(sim_.Police()->Who(cop).Read())];
+            const char* mood = kMood[static_cast<int>(sim_.Police()->How(cop).Read())];
+            const char* stim = cop.stimulusAge < 2.5f ? kStim[static_cast<int>(cop.stimulus)] : "";
+            if (planned) std::snprintf(line, sizeof line, "%s | %s | %s | %s%s%s", kind, kRole[static_cast<int>(cop.role)], doing, mood, *stim ? ": " : "", stim);
+            else std::snprintf(line, sizeof line, "%s | %s | %s%s%s", kind, doing, mood, *stim ? ": " : "", stim);
             ImFont*      font = ImGui::GetFont();
             const float  size = std::clamp(22.0f * 10.0f / clip.w, 15.0f, 23.0f);
             const ImVec2 ext  = font->CalcTextSizeA(size, 1e6f, 0.0f, line);
@@ -2503,7 +2565,7 @@ void GameLayer::DrawHud() {
             "WASD walk   Mouse look   Shift sprint (jog after, until you stop)   C crouch   Space jump   Ctrl roll",
             "E pick up   G drop   Q throw   1 pistol   2 rifle   3 holster   R reload",
             "Tab (hold) weapon wheel: point with the mouse, let go to take it   RMB aim   LMB fire / throw",
-            "K ragdoll test   F5 reset level   F3 god mode   F4 endless rounds   V fly   F1 debug panels   F2 skeleton   Tab (tap) free the mouse   P pause   H hide this",
+            "K ragdoll test   F5 reset level   F3 god mode   F4 endless rounds   V fly   M mute   F1 debug panels   F2 skeleton   Tab (tap) free the mouse   P pause   H hide this",
             "Pads by the spawn: apartment (blue), night yard (green)   N night vision",
             "Controller: sticks move / look   L3 run   A jump   B crouch   X pick up   Y car   RB roll   LT aim   RT fire",
             "            LB (hold) weapon wheel, (tap) throw   D-pad: up reload, down drop, right next weapon, left holster   Start pause",

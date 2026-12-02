@@ -562,6 +562,8 @@ std::vector<kit::Scenario> LightScenarios();
 std::vector<kit::Scenario> RenderScenarios();
 std::vector<kit::Scenario> CityScenarios();
 std::vector<kit::Scenario> PoliceScenarios();
+std::vector<kit::Scenario> SoundScenarios();
+std::vector<kit::Scenario> SoundDeviceScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -578,6 +580,8 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : RenderScenarios()) all.push_back(sc);
     for (auto& sc : CityScenarios()) all.push_back(sc);
     for (auto& sc : PoliceScenarios()) all.push_back(sc);
+    for (auto& sc : SoundScenarios()) all.push_back(sc);
+    for (auto& sc : SoundDeviceScenarios()) all.push_back(sc);
     return all;
 }
 

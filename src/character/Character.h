@@ -102,6 +102,10 @@ struct CharacterTuning {
     float walkSpeed = 1.7f, jogSpeed = 3.2f, sprintSpeed = 6.0f, crouchSpeed = 0.85f, crouchRunSpeed = 2.25f, aimSpeed = 1.6f, aimJogSpeed = 3.0f, carrySpeed = 1.5f;
     // Response
     float accelHalflife = 0.17f, decelHalflife = 0.13f, turnHalflife = 0.11f, aimTurnHalflife = 0.06f;
+    // Speeding up against the way the body faces (m/s^2, 0: no limit). Feet push off backwards
+    // weakly: someone backing away who turns to run gets going only once turned round. (The
+    // response spring alone would take a body from a backward step to a sprint at some 15 m/s^2.)
+    float backPush = 0.0f;
     float jumpHeight = 1.05f, jumpDelay = 0.09f, airControl = 0.35f;
     float transitionHalflife = 0.09f;
     // Procedural layers
@@ -318,6 +322,12 @@ class Character {
     int                       Reserve() const;  // spare rounds for the weapon in hand
     WeaponModel               EquippedModel() const;
     bool                      Reloading() const { return reloadTime_ >= 0.0f; }
+    // How far a reload has got, for whoever makes its noises: the old magazine out, the new one
+    // in, the action let go. And an empty weapon's click.
+    bool                      ReloadOut() const { return Reloading() && reloadRun_.out; }
+    bool                      ReloadIn() const { return Reloading() && reloadRun_.in; }
+    bool                      ReloadLocked() const { return Reloading() && reloadRun_.locked; }
+    bool                      DryFiring() const { return dryTime_ >= 0.0f; }
     float                     ReloadProgress() const;  // 0..1 through the reload in hand (0 when none)
     float                     ReloadClipTime() const { return reloadTime_; }
     // The last reload (or the one going on): m between the new magazine in the palm and the well

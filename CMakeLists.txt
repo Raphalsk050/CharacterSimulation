@@ -7,7 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---------------------------------------------------------------------------------------------
 # Monster Engine is consumed as a library: this project never builds inside the engine tree.
 # ---------------------------------------------------------------------------------------------
-set(MONSTER_ENGINE_DIR "C:/dev/jogos/Monster-Engine" CACHE PATH "Path to the Monster Engine checkout")
+# The engine's `dev` branch (OpenGL renderer, OpenAL sound), checked out as a worktree.
+set(MONSTER_ENGINE_DIR "C:/dev/jogos/Monster-Engine-dev" CACHE PATH "Path to the Monster Engine checkout (branch dev)")
 if (NOT EXISTS "${MONSTER_ENGINE_DIR}/engine/CMakeLists.txt")
     message(FATAL_ERROR "Monster Engine not found at '${MONSTER_ENGINE_DIR}'. Pass -DMONSTER_ENGINE_DIR=<path>.")
 endif ()
@@ -58,6 +59,8 @@ file(GLOB_RECURSE LOCO_APP_SOURCES CONFIGURE_DEPENDS
 add_executable(loco_lab ${LOCO_APP_SOURCES})
 loco_common(loco_lab)
 target_link_libraries(loco_lab PRIVATE loco_core)
+# (The loudspeaker, app/Audio.cpp, plays through the engine's OpenAL: its DLL goes beside the exe.)
+se_copy_audio_runtime(loco_lab)
 set_property(TARGET loco_lab PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${LOCO_RUN_DIR}")
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT loco_lab)
 
@@ -69,9 +72,10 @@ file(GLOB_RECURSE LOCO_TEST_SOURCES CONFIGURE_DEPENDS
 )
 # (meshoptimizer comes with the engine: car_bake decimates car meshes with it, `loco_tests
 # mannequin` the generated body, and the engine's MeshLod builds the levels of detail.)
-add_executable(loco_tests ${LOCO_TEST_SOURCES})
+add_executable(loco_tests ${LOCO_TEST_SOURCES} "${CMAKE_SOURCE_DIR}/src/app/Audio.cpp")  # (the loudspeaker, for sound_device_*)
 loco_common(loco_tests)
 target_link_libraries(loco_tests PRIVATE loco_core)
+se_copy_audio_runtime(loco_tests)  # (the sound_device tests mix into memory through it)
 
 # ---------------------------------------------------------------------------------------------
 # car_bake: offline tool that turns a car model file into assets/vehicles/<name> (see README).
