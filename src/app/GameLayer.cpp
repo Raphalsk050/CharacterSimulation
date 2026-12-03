@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <tuple>
 
 #include <GLFW/glfw3.h>
 #include <glad/glad.h>
@@ -631,6 +632,8 @@ PlayerControls GameLayer::TourControls(float t) {
         // Aiming and strafing as a player does (segments 63 and 64; aim_player): the legs
         {29.0f, "front34", "Rifle mirando e andando de lado (blend): as pernas"},
         {29.0f, "front34", "Rifle mirando e andando de lado (motion matching): as pernas"},
+        // Getting up as it lies (segment 65; body_gets_up_as_it_lies)
+        {17.0f, "side", "Corpo: derrubado de costas, depois de brucos: levanta como caiu e fica de pe sem saltar"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -680,7 +683,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 16) seat("pickup", "crossing");
         if (index == 17) seat("hatchback", "strip");
-        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58)) sim_.TeleportPlayerTo("shove");
+        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65) sim_.TeleportPlayerTo("shove");
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
@@ -1765,6 +1768,27 @@ PlayerControls GameLayer::TourControls(float t) {
                     shoveText_  = "caixote posto ao lado do corpo";
                     shoveUntil_ = t + 3.0f;
                 }
+            }
+            break;
+        }
+        case 65: {  // knocked onto its back, then face down: the get-up for how it lies
+            // (Past saving, as the check gives it: 1.8 x the audit's 1.05 m/s forward limit x the mass.)
+            const float     impulse = 1.8f * 1.05f * p->GetRagdoll().TotalMass();
+            const glm::vec3 fwd     = p->Forward(), chest = p->ChestWorld();
+            for (const auto& [when, sign, what] : {std::tuple{1.0f, -1.0f, "derrubado de costas"}, std::tuple{8.5f, 1.0f, "derrubado de brucos"}}) {
+                if (!at(when)) continue;
+                const glm::vec3 dir = fwd * sign;
+                p->Push(Ragdoll::Torso, dir * impulse, chest);
+                shoveTo_    = chest - dir * 0.15f;
+                shoveFrom_  = shoveTo_ - dir * 0.9f;
+                arrowUntil_ = t + 1.0f;
+                shoveText_  = what;
+                shoveUntil_ = t + 3.0f;
+            }
+            // Which get-up it chose, once it has.
+            if (p->State() == BodyState::GetUp && !p->Debug().getUpClip.empty() && shoveUntil_ < t) {
+                shoveText_  = "levantando: " + p->Debug().getUpClip;
+                shoveUntil_ = t + 0.5f;
             }
             break;
         }

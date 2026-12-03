@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -405,6 +406,76 @@ void ArmsHeldFalling(Simulation& sim, Report& r) {
     r.Max("hands from where they were sent, on average", n > 0 ? sum / static_cast<float>(n) : 9.0f, 0.45f, "m");
 }
 
+// Knocked onto its back it gets up as one does from the back; face down, as from face down. The
+// clip is chosen by laying each one's first pose over the body (a turn and a shift along the
+// ground, least squares over fifteen joints): face down, the back clip's left side lands on the
+// body's right, and fits worse. Both of those end crouched: the body stands up the rest of the way
+// no faster than an actor does, and with its feet under it.
+void GetsUpAsItLies(Simulation& sim, Report& r) {
+    const int head = sim.Skel().Map().head;
+    // How fast the actor of the plain get-up stands up out of its crouch (the head's rise over
+    // 0.1 s, from where it is higher than the ALS get-ups leave it, 0.93 m).
+    float actorRise = 0.0f;
+    if (const Clip* c = sim.Anims().Get("getup")) {
+        Pose               pose;
+        std::vector<Xform> g;
+        std::vector<float> hy;
+        for (float t = 0.0f; t <= c->duration; t += 1.0f / 60.0f) {
+            c->Sample(t, pose, sim.Skel());
+            ComputeGlobals(sim.Skel(), pose, g);
+            hy.push_back(g[static_cast<size_t>(head)].pos.y);
+        }
+        for (size_t i = 6; i < hy.size(); ++i)
+            if (hy[i - 6] > 0.9f) actorRise = std::max(actorRise, (hy[i] - hy[i - 6]) / 0.1f);
+    }
+    for (int back = 1; back >= 0; --back) {
+        r.prefix = back ? "on its back" : "face down";
+        sim.Reset();
+        sim.TeleportPlayerTo("shove");
+        Run(sim, 0.6f, nullptr);
+        Character& p = sim.Player();
+        p.Push(Ragdoll::Torso, p.Forward() * (back ? -1.0f : 1.0f) * PastSaving(p), p.ChestWorld());
+        float             faceUp = 0.0f, rose = -1.0f, stood = -1.0f, rising = 0.0f;
+        std::deque<float> heads;  // the head's height over the last 0.1 s (character space), once the clip is over
+        Run(sim, 12.0f, nullptr, nullptr, [&](float t) {
+            if (p.State() == BodyState::Ragdoll) {
+                // Which way the chest faces: the body's forward is left (shoulder to shoulder)
+                // crossed with up (hips to head).
+                const Ragdoll&  rd  = p.GetRagdoll();
+                const glm::vec3 lft = rd.BoneWorld(Ragdoll::UpperArmL).pos - rd.BoneWorld(Ragdoll::UpperArmR).pos;
+                const glm::vec3 up  = rd.BoneWorld(Ragdoll::Head).pos - rd.BoneWorld(Ragdoll::Pelvis).pos;
+                faceUp              = SafeNormalize(glm::cross(lft, up), kUp).y;
+            }
+            if (rose < 0.0f && p.State() == BodyState::GetUp) rose = t;
+            if (rose >= 0.0f && stood < 0.0f && p.State() == BodyState::Locomotion) stood = t;
+            if (stood >= 0.0f && t < stood + 2.0f) {
+                heads.push_back(p.Globals()[static_cast<size_t>(head)].pos.y);
+                if (heads.size() > 7) heads.pop_front();
+                if (heads.size() == 7) rising = std::max(rising, (heads.back() - heads.front()) / 0.1f);
+            }
+        });
+        const std::string clip = p.Debug().getUpClip;
+        r.Summary(("get-up: " + clip).c_str());
+        r.Info("chest facing up (1) or down (-1) as it began to get up", faceUp);
+        r.True("lay as it was knocked", back ? faceUp > 0.5f : faceUp < -0.5f);
+        r.True("began to get up", rose >= 0.0f);
+        r.True("the get-up for how it lies", clip.find(faceUp > 0.0f ? "Back" : "Front") != std::string::npos);
+        // (The limbs are taken to the clip's first pose physically before it plays; what is left
+        // is how differently a body lies from how the actor lay.)
+        r.Max("the clip's first pose from the body's, laid over it (rms)", p.Debug().getUpFit, 0.25f, "m");
+        r.True("on its feet again", stood >= 0.0f);
+        // (Handed to the idle at the clip's end, the body sprang up in 0.4 s, the head at 1.9-2.1
+        // m/s; a tenth over the actor's own for the blend.)
+        r.Max("head rising, standing up the rest of the way", rising, 1.1f * actorRise, "m/s");
+        r.Min("standing (head height)", p.HeadWorld().y - p.Position().y, 1.45f, "m");
+        // (The idle stands with them 0.10 m apart and a step is 0.3 m and more; face down, the feet
+        // stayed where the crouch had them, 0.48 m apart, and the hips sank to reach them.)
+        const glm::vec3 fl = p.Globals()[static_cast<size_t>(sim.Skel().Map().foot[0])].pos, fr = p.Globals()[static_cast<size_t>(sim.Skel().Map().foot[1])].pos;
+        r.Max("feet under it, one ahead of the other by", std::abs(fl.z - fr.z), 0.25f, "m");
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> BodyRuleScenarios() {
@@ -422,5 +493,6 @@ std::vector<kit::Scenario> BodyRuleScenarios() {
         {"body_settled_before_hand_over", SettledBeforeHandOver},
         {"body_let_go_while_tipping", LetGoWhileTipping},
         {"body_arms_held_falling", ArmsHeldFalling},
+        {"body_gets_up_as_it_lies", GetsUpAsItLies},
     };
 }

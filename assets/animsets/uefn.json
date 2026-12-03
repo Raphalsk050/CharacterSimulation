@@ -395,6 +395,11 @@
     "hit_head":    { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Hit_Head", "loop": false, "root": "none" },
     "knockback":   { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Hit_Knockback", "loop": false },
     "getup":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "LayToIdle", "loop": false },
+    // Getting up from lying on the back and from lying face down (ALS V4, on the UE4 mannequin):
+    // the one nearer the body as it lies is played (Character::ChooseGetUp). (Not in the hinge
+    // axes the body was tuned on: counted in, they moved enough to change how a shove came out.)
+    "getup_back":  { "file": "packs/als/ALS_CLF_GetUp_Back.FBX", "loop": false, "hinges": false },
+    "getup_front": { "file": "packs/als/ALS_CLF_GetUp_Front.FBX", "loop": false, "hinges": false },
     "death":       { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Death01", "loop": false },
     "talk":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Idle_Talking_Loop" },
     "phone":       { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "Idle_TalkingPhone_Loop" },

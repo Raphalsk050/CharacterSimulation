@@ -1144,6 +1144,15 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
             // Leave a little before the end so the last pose blends into locomotion while moving.
             float out = state_ == BodyState::GetUp ? 0.12f : 0.18f;
             if (!actionClip_ || actionTime_ >= end - out) {
+                if (state_ == BodyState::GetUp) {
+                    // Got up off the ground the feet are where getting up left them, split as no
+                    // one stands at ease: they come under the body, as after picking something up.
+                    rehomeFeet_ = true;
+                    // The ALS get-ups end crouched (the head at 0.93 m): handed to the idle there,
+                    // the body sprang up the rest in 0.4 s, the head at up to 1.9-3.0 m/s, a hop.
+                    // Handed to the crouch, it stands up out of it as out of any crouch.
+                    if (actionClip_ && EndsCrouched(*actionClip_)) crouchAlpha_ = 1.0f, crouchVel_ = 0.0f, riseOffGround_ = true;
+                }
                 action_ = ActionKind::None;
                 SetState(BodyState::Locomotion);
                 TransitionNow(0.16f);
@@ -1398,8 +1407,10 @@ void Character::UpdateRagdoll(float dt) {
         return;
     }
     if (riseTime_ < 0.0f && ((ragdollTime_ > 1.0f && body_.Resting(tuning.getUpDelay)) || ragdollTime_ > 9.0f)) {
-        // Lying still: get ready. The body first takes, physically, the pose the get-up clip starts in.
-        const Clip* clip = anims_->Get("getup");
+        // Lying still: get ready. The body first takes, physically, the pose the get-up clip starts
+        // in: the clip for how it lies (on its back, face down), laid over it.
+        glm::vec3   at(0.0f);
+        const Clip* clip = ChooseGetUp(riseYaw_, at);
         if (!clip || body_.Mode() != BodyMode::Ground) {
             StartGetUp();
             return;
@@ -1407,14 +1418,13 @@ void Character::UpdateRagdoll(float dt) {
         Pose first;
         clip->Sample(0.0f, first, *sk_);
         ComputeGlobals(*sk_, first, riseGlobals_);
-        glm::vec3 lay     = Flatten(ragdoll_.BoneWorld(Ragdoll::Head).pos - ragdoll_.BoneWorld(Ragdoll::Pelvis).pos);
-        glm::vec3 clipLay = Flatten(riseGlobals_[sk_->Map().head].pos - riseGlobals_[sk_->Map().hips].pos);
-        riseYaw_  = glm::length(lay) > 0.1f && glm::length(clipLay) > 0.1f ? WrapAngle(YawOf(lay) - YawOf(clipLay)) : yaw_;
+        riseClip_ = clip;
         riseTime_ = 0.0f;
     }
     if (riseTime_ >= 0.0f) {
         if (body_.Mode() != BodyMode::Ground) {
             riseTime_ = -1.0f;  // knocked about again
+            riseClip_ = nullptr;
             return;
         }
         riseTime_ += dt;
@@ -1443,6 +1453,100 @@ void Character::Heal(float dt) {
     if (!tuning.immortal || health_ >= tuning.maxHealth || sinceHurt_ < tuning.healDelay) return;
     if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead || state_ == BodyState::GetUp) return;
     health_ = std::min(health_ + tuning.healRate * dt, tuning.maxHealth);
+}
+
+namespace {
+
+// The joints two get-up poses are compared by, and how much each counts. (The trunk counts most:
+// how it lies is what the clip must start from; the limbs are taken to their places physically
+// before the clip begins, the hands and feet the most loosely.)
+std::vector<std::pair<int, float>> GetUpJoints(const HumanoidMap& m) {
+    std::vector<std::pair<int, float>> j = {{m.hips, 3.0f},        {m.chest, 3.0f},       {m.head, 1.5f},    {m.upperArm[0], 1.0f}, {m.upperArm[1], 1.0f},
+                                            {m.lowerArm[0], 0.7f}, {m.lowerArm[1], 0.7f}, {m.hand[0], 0.4f}, {m.hand[1], 0.4f},     {m.thigh[0], 1.0f},
+                                            {m.thigh[1], 1.0f},    {m.calf[0], 0.7f},     {m.calf[1], 0.7f}, {m.foot[0], 0.4f},     {m.foot[1], 0.4f}};
+    j.erase(std::remove_if(j.begin(), j.end(), [](const auto& e) { return e.first < 0; }), j.end());
+    return j;
+}
+
+// The turn about the vertical and the shift along the ground that lay the points a over b best
+// (R a + shift near b), by weighted least squares; returns how near they come (m, root mean
+// square). Each set about its weighted centre, the turn has a closed form: the one maximising the
+// sum of w b.Ra over the ground plane.
+float LayOver(const std::vector<glm::vec3>& a, const std::vector<glm::vec3>& b, const std::vector<float>& w, float& yaw, glm::vec3& shift) {
+    float     wsum = 0.0f;
+    glm::vec3 ca(0.0f), cb(0.0f);
+    for (size_t i = 0; i < a.size(); ++i) ca += w[i] * a[i], cb += w[i] * b[i], wsum += w[i];
+    if (wsum <= 0.0f) return -1.0f;
+    ca /= wsum;
+    cb /= wsum;
+    float C = 0.0f, S = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const glm::vec3 p = a[i] - ca, d = b[i] - cb;
+        C += w[i] * (d.x * p.x + d.z * p.z);
+        S += w[i] * (d.x * p.z - d.z * p.x);
+    }
+    // (Both signs tried: whichever way YawQuat turns, the right one fits better.)
+    float best = 1e30f;
+    for (float th : {std::atan2(S, C), -std::atan2(S, C)}) {
+        const glm::quat R = YawQuat(th);
+        const glm::vec3 s = cb - R * ca;
+        float           err = 0.0f;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const glm::vec3 e = R * a[i] + s - b[i];
+            err += w[i] * glm::dot(e, e);
+        }
+        if (err < best) best = err, yaw = WrapAngle(th), shift = s;
+    }
+    return std::sqrt(best / wsum);
+}
+
+}  // namespace
+
+float Character::FitGetUp(const Clip& clip, float& yaw, glm::vec3& at) const {
+    const auto         joints = GetUpJoints(sk_->Map());
+    Pose               first;
+    std::vector<Xform> g;
+    clip.Sample(0.0f, first, *sk_);
+    ComputeGlobals(*sk_, first, g);
+    const Xform            W = World();
+    std::vector<glm::vec3> a, b;
+    std::vector<float>     w;
+    for (const auto& [j, k] : joints) {
+        a.push_back(g[static_cast<size_t>(j)].pos);
+        b.push_back(W.Apply(globals_[static_cast<size_t>(j)].pos));
+        w.push_back(k);
+    }
+    glm::vec3   shift(0.0f);
+    const float rms = LayOver(a, b, w, yaw, shift);
+    if (rms >= 0.0f) at = glm::vec3(shift.x, at.y, shift.z);
+    return rms;
+}
+
+const Clip* Character::ChooseGetUp(float& yaw, glm::vec3& at, float* fit) const {
+    const Clip* chosen = nullptr;
+    float       nearest = 1e30f;
+    for (const char* name : {"getup_back", "getup_front", "getup"}) {
+        const Clip* c = anims_->Get(name);
+        if (!c) continue;
+        float     y = yaw;
+        glm::vec3 p = at;
+        const float f = FitGetUp(*c, y, p);
+        if (f >= 0.0f && f < nearest) nearest = f, chosen = c, yaw = y, at = p;
+    }
+    if (fit) *fit = chosen ? nearest : -1.0f;
+    return chosen;
+}
+
+// Whether a clip ends with the head lower than a crouch leaves it, or near: no one stands so.
+bool Character::EndsCrouched(const Clip& clip) const {
+    const int head = sk_->Map().head;
+    if (head < 0) return false;
+    Pose               last;
+    std::vector<Xform> g;
+    clip.Sample(clip.duration, last, *sk_);
+    ComputeGlobals(*sk_, last, g);
+    // (Standing, the head is at about 0.95 of its height in the bind pose; crouched, about 0.7.)
+    return g[static_cast<size_t>(head)].pos.y < 0.8f * (*sk_)[head].bindGlobal.pos.y;
 }
 
 glm::vec3 Character::RoomToStand(const glm::vec3& feet, const glm::vec3& from) const {
@@ -1505,22 +1609,20 @@ void Character::StartGetUp() {
     RayHit ground;
     riseTime_ = -1.0f;
 
-    const Clip* clip = anims_->Get("getup");
+    // The clip chosen as the body got ready (or chosen now), laid over the body as it lies now:
+    // the character turned and stood so that the clip's first pose comes over the body's (the
+    // blend then neither drags it across the floor nor turns it about).
     float       yaw  = yaw_;
-    glm::vec3   lay  = Flatten(head.pos - pelvis.pos);
     glm::vec3   feet = pelvis.pos;
-    if (clip && glm::length(lay) > 0.1f) {
-        // Turn the character so the clip's lying direction matches how the body actually lies, and
-        // stand it where the clip's hips come over the real ones (the blend then does not drag the
-        // body across the floor).
-        Pose               first;
-        std::vector<Xform> g;
-        clip->Sample(0.0f, first, *sk_);
-        ComputeGlobals(*sk_, first, g);
-        glm::vec3 clipLay = Flatten(g[sk_->Map().head].pos - g[sk_->Map().hips].pos);
-        if (glm::length(clipLay) > 0.1f) yaw = WrapAngle(YawOf(lay) - YawOf(clipLay));
-        feet -= YawQuat(yaw) * Flatten(g[sk_->Map().hips].pos);
-    }
+    const Clip* clip = riseClip_;
+    float       fit  = -1.0f;
+    if (clip) fit = FitGetUp(*clip, yaw, feet);
+    else clip = ChooseGetUp(yaw, feet, &fit);
+    riseClip_         = nullptr;
+    debug_.getUpClip = clip ? clip->name : "";
+    debug_.getUpFit  = fit;
+    feet.y           = pelvis.pos.y;
+    (void)head;
     if (phys.Raycast(feet + kUp * 0.3f, feet - kUp * 2.0f, ground, Layer::Static)) feet = ground.point;
     feet = RoomToStand(feet, pelvis.pos);
     mover_.SetEnabled(true);

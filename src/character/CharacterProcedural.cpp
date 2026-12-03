@@ -2127,9 +2127,11 @@ void Character::SolveFeet(float dt) {
     // the reach ended, the body not yet quite still, the feet were never brought back. Kept too
     // until the feet have been judged with the reach faded out and both planted, and nothing found:
     // cleared the tick the reach ended, or the tick one foot's step back ended, the other foot was
-    // never judged, and a body that walked up mid-stride stood 0.22-0.23 m split for good.)
+    // never judged, and a body that walked up mid-stride stood 0.22-0.23 m split for good. Nor judged
+    // while it stands up out of a crouch: the feet it is judged by are still the crouch's, and a body
+    // up off the ground face down stood 0.48 m split for good.)
     const bool walkingOff = speed > 0.5f || state_ != BodyState::Locomotion;
-    if ((!standing && walkingOff) || (judged && lagging < 0 && !strayed && !foot_[0].stepping && !foot_[1].stepping)) rehomeFeet_ = false;
+    if ((!standing && walkingOff) || (judged && crouchVel_ == 0.0f && lagging < 0 && !strayed && !foot_[0].stepping && !foot_[1].stepping)) rehomeFeet_ = false;
 
     // --- Pelvis: lower it just enough for both feet to reach their targets -------------------
     float need = 0.0f;

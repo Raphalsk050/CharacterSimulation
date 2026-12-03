@@ -282,6 +282,8 @@ struct CharacterMetrics {
 
 struct CharacterDebug {
     std::string                                 clipName;
+    std::string                                 getUpClip;        // the get-up chosen last, and how near its
+    float                                       getUpFit = -1.0f;  // first pose came to the body's (m, laid over it)
     std::vector<std::pair<std::string, float>> blend;  // clip name, weight
     float                                       phase = 0.0f, playRate = 1.0f, strideTime = 0.0f, warpDeg = 0.0f;
     float                                       contact[2] = {0.0f, 0.0f};
@@ -589,6 +591,13 @@ class Character {
     void EnterRagdoll(const HitInfo* hit, float severity = 1.0f);
     void UpdateRagdoll(float dt);
     void StartGetUp();
+    // A get-up clip's first pose laid over the body as it lies: the turn about the vertical (yaw)
+    // and the character's place on the ground (at) that bring its joints nearest the body's, by
+    // least squares, the trunk counting more than the limbs. Returns how near they come (m, root
+    // mean square). ChooseGetUp: the nearest clip so laid (back, front or the plain one).
+    float       FitGetUp(const Clip& clip, float& yaw, glm::vec3& at) const;
+    const Clip* ChooseGetUp(float& yaw, glm::vec3& at, float* fit = nullptr) const;
+    bool        EndsCrouched(const Clip& clip) const;  // the head at its last frame lower than standing, as crouched
     void RecoverFromPhysics();  // the body kept its feet: the animation takes it back
     // The nearest place to `feet` where the capsule has room to stand, on the same ground and in
     // sight of `from` (the hips): where the animation takes the body back.
@@ -741,6 +750,7 @@ class Character {
     std::vector<Xform> warpGlobals_;
     float        phase_ = 0.0f, idleTime_ = 0.0f, crouchAlpha_ = 0.0f, playRate_ = 1.0f, warp_ = 0.0f;
     float        crouchVel_ = 0.0f;  // how fast the crouch is going down or up (per s)
+    bool         riseOffGround_ = false;  // standing up out of the crouch a get-up ended in
     int          stride_ = 0;  // gait cycles gone by (which stride of a many-stride clip plays)
     float        cycleTime_ = 0.0f;  // s a gait cycle takes as it is played now (0: standing)
     bool         reverse_ = false, wasMoving_ = false;
@@ -871,6 +881,7 @@ class Character {
     // Getting ready to get up (see ActiveBody::MatchPose): s spent at it (< 0: not yet), the first pose
     // of the get-up clip and the yaw it is turned by.
     float              riseTime_ = -1.0f, riseYaw_ = 0.0f;
+    const Clip*        riseClip_ = nullptr;  // the get-up clip chosen for how the body lies
     std::vector<Xform> riseGlobals_;
     BodyMode lastBodyMode_ = BodyMode::Off;  // to see the body touch down after a long fall
     float    airPeakY_     = 0.0f;           // highest the feet were in this jump or fall

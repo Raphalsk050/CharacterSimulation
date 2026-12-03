@@ -244,7 +244,11 @@ void Character::EvaluateBase(float dt, Pose& out) {
     // Into a crouch and out of it no harder than a body can go: gravity is all that takes it
     // down, so the movement speeds up and brakes within that (half a second for the whole way).
     {
-        const float kAccel = 15.0f;  // per s^2: about 0.8 g over a half-metre drop
+        // (Up off the ground, out of the crouch a get-up ends in, the legs push the body up, and not
+        // as fast as it drops: at 15 the head rose at 2.1 m/s, where the actor of the plain get-up
+        // stands up out of its crouch at up to 1.55; at half that, about 1.5.)
+        if (crouched_ || crouchAlpha_ <= 0.0f) riseOffGround_ = false;
+        const float kAccel = riseOffGround_ ? 7.5f : 15.0f;  // per s^2: about 0.8 g over a half-metre drop
         const float target = crouched_ ? 1.0f : 0.0f;
         const float left   = target - crouchAlpha_;
         crouchVel_         = Approach(crouchVel_, std::copysign(std::sqrt(2.0f * kAccel * std::abs(left)), left), kAccel, dt);
