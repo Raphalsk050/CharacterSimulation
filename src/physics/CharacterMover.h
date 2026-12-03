@@ -46,6 +46,9 @@ class CharacterMover {
     // Every tick: the knees' capsule follows the facing (crouched), or comes back in (standing).
     void Fit(const glm::vec3& facing, float dt);
     bool CanStand() const;
+    // How deep the world (walls, props, cars) would be inside the capsule standing at `feet`: m, 0 when
+    // there is room for it.
+    float Penetration(const glm::vec3& feet) const;
     void SetEnabled(bool enabled);  // disabled while ragdolled
 
     const glm::vec3& Feet() const { return feet_; }                // smoothed ground contact point

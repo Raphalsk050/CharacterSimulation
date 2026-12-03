@@ -32,7 +32,7 @@ const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D
                             se::Key::C,    se::Key::E,   se::Key::G,  se::Key::Q,  se::Key::R,     se::Key::X,         se::Key::K,           se::Key::H,
                             se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F3, se::Key::F4, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
                             se::Key::D3,   se::Key::F,   se::Key::D4, se::Key::D5, se::Key::D6,    se::Key::D7,        se::Key::D8,        se::Key::D9,
-                            se::Key::N,    se::Key::V,   se::Key::M};
+                            se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7};
 constexpr int kWheelSlices = 9;  // unarmed and the eight models
 
 WeaponModel WheelModel(int slice) {
@@ -611,6 +611,26 @@ PlayerControls GameLayer::TourControls(float t) {
         {30.0f, "", "Mudanca brusca de direcao: 180 e 90 graus andando, trotando e correndo"},
         // The rifle on its sling and the pistol in its holster through everything brusque (segment 50)
         {62.0f, "back34", "Fuzil nas costas e pistola no coldre: arrancadas, viradas, desvios, pulos e quedas"},
+        // Picking things up (segment 51)
+        {36.0f, "side", "Pegar itens"},
+        // The active body's rules (segments 52 to 58): each as its check in tests/ScenariosBodyRules.cpp does it
+        {9.0f, "front34", "Corpo: solto carregando o caixote (bracos partem da pose, nao do idle)"},
+        {9.0f, "side", "Corpo: caixote no caminho do passo (o pe nao sobe nem chuta)"},
+        {9.0f, "side", "Corpo: um pe deixado a frente por um passo, depois ajeita a postura"},
+        {9.0f, "front34", "Corpo: empurrao forte de lado (as pernas cedem uma depois da outra)"},
+        {9.0f, "side", "Corpo: cai sobre uma caixa alta (larga o equilibrio)"},
+        {15.0f, "side", "Corpo: derrubado, caixote ao lado, levanta sem empurrar o caixote"},
+        {7.0f, "front34", "Corpo: passo largo demais para a perna (o pe desce mais curto, nao fica no ar)"},
+        // Turning on the move (segment 59): the capsule goes where the stick says (turn_on_the_move)
+        {26.0f, "side", "Viradas: a capsula segue o stick; meia-volta com clip, 90 graus sem clip"},
+        // The same with motion matching, drawn (segment 60; match_on_the_move)
+        {26.0f, "side", "Motion matching: ciano = para onde a capsula vai, laranja = o frame que toca"},
+        // Motion matching played as a player plays (segments 61 and 62; match_player)
+        {30.0f, "", "Motion matching: correndo em circulo com a camera girando (o passo curva, sem clip de virada)"},
+        {31.0f, "", "Motion matching: A e D martelados, W+A / W+D trocados (cada virada vai ate o fim)"},
+        // Aiming and strafing as a player does (segments 63 and 64; aim_player): the legs
+        {29.0f, "front34", "Rifle mirando e andando de lado (blend): as pernas"},
+        {29.0f, "front34", "Rifle mirando e andando de lado (motion matching): as pernas"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -626,6 +646,8 @@ PlayerControls GameLayer::TourControls(float t) {
     if (index != tourSegment_) {
         tourSegment_ = index;
         tourPrev_    = -1.0f;
+        tourPick_    = -1;
+        tourHeldAt_  = -1;
         sim_.Reset();
         render_.Rebuild(sim_);
         p                    = &sim_.Player();
@@ -638,7 +660,12 @@ PlayerControls GameLayer::TourControls(float t) {
         arrowUntil_          = -1.0f;
         state_.draw.feet     = false;  // a clean picture: only the aim line stays
         state_.draw.velocity = false;
-        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46 || index == 47 || index == 48 || index == 49 || index == 50) sim_.TeleportPlayerTo("track");
+        // Motion matching: played and drawn in its own segment (or all along, LOCO_MM / LOCO_MM_DEBUG).
+        state_.draw.motionMatch  = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM_DEBUG") == "1";
+        p->tuning.motionMatching = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM") == "1";
+        if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46 || index == 47 || index == 48 || index == 49 || index == 50 || index == 59 ||
+            index == 60 || index == 61 || index == 62 || index == 63 || index == 64)
+            sim_.TeleportPlayerTo("track");
         auto seat = [&](const char* car, const char* marker) {
             if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
         };
@@ -653,7 +680,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 16) seat("pickup", "crossing");
         if (index == 17) seat("hatchback", "strip");
-        if (index == 18 || index == 19 || index == 25 || index == 26) sim_.TeleportPlayerTo("shove");
+        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58)) sim_.TeleportPlayerTo("shove");
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
@@ -1096,6 +1123,67 @@ PlayerControls GameLayer::TourControls(float t) {
             dev_.camera = cam;
             break;
         }
+        case 51: {  // things picked up: off a pile of crates, off tables, off the floor, off the top of things
+            // The places of loco_tests' pickup_lab, each from a fresh level: walked up to, looked at,
+            // the key pressed once.
+            struct Pick {
+                const char* what;
+                glm::vec3   at, from;
+            };
+            const float       x = 9.0f, z = -7.0f;
+            static const Pick picks[] = {
+                {"pilha: caixote do meio, com outro em cima", {0.20f, 0.555f, 22.0f}, {0.20f, 0.0f, 20.8f}},
+                {"pilha: caixote de cima", {-0.04f, 0.92f, 22.0f}, {-0.04f, 0.0f, 20.8f}},
+                {"pilha: caixote de baixo, na ponta", {0.44f, 0.19f, 22.0f}, {0.44f, 0.0f, 20.8f}},
+                {"mesa de 0,80 m: lata", {x + 0.15f, 0.87f, z}, {x + 0.15f, 0.0f, z + 1.15f}},
+                {"mesa de 0,45 m: tijolo", {x - 2.7f, 0.49f, z}, {x - 2.7f, 0.0f, z + 1.1f}},
+                {"mesa de 1,12 m: rifle", {x + 3.2f, 1.15f, z}, {x + 3.2f, 0.0f, z + 1.1f}},
+                {"chao: bola", {x - 1.5f, 0.12f, z + 1.2f}, {x - 1.5f, 0.0f, z + 2.3f}},
+                {"chao: caixote", {x + 2.2f, 0.19f, z + 1.6f}, {x + 2.2f, 0.0f, z + 2.8f}},
+                {"em cima: caixote sobre dois barris", {-15.2f, 1.08f, -20.3f}, {-15.2f, 0.0f, -19.1f}},
+            };
+            constexpr float kEach  = 4.0f;
+            constexpr int   kCount = static_cast<int>(sizeof(picks) / sizeof(picks[0]));
+            // LOCO_TOUR_PICK=<n>: that one pick alone, and the tour ends with it.
+            static const int only = Env("LOCO_TOUR_PICK").empty() ? -1 : std::clamp(static_cast<int>(ParseFloat(Env("LOCO_TOUR_PICK"), 0.0f)), 0, kCount - 1);
+            if (only >= 0 && lt >= kEach) {
+                se::Application::Get().Close();
+                return c;
+            }
+            const int   n  = only >= 0 ? only : std::min(static_cast<int>(lt / kEach), kCount - 1);
+            const float pt = only >= 0 ? lt : lt - static_cast<float>(n) * kEach;
+            const Pick&     pk    = picks[n];
+            if (n != tourPick_) {
+                tourPick_ = n;
+                sim_.Reset();
+                render_.Rebuild(sim_);
+                p           = &sim_.Player();
+                tourTarget_ = -1;
+                float closest = 0.3f;
+                for (int i = 0; i < static_cast<int>(sim_.Props().size()); ++i) {
+                    const Prop& q = sim_.Props()[i];
+                    if (q.body < 0) continue;
+                    const float d = glm::distance(sim_.Physics().GetPose(q.body).pos, pk.at);
+                    if (d < closest) closest = d, tourTarget_ = i;
+                }
+                const glm::vec3 lies = tourTarget_ >= 0 ? sim_.Physics().GetPose(sim_.Props()[tourTarget_].body).pos : pk.at;
+                sim_.TeleportPlayer(pk.from, YawOf(Flatten(lies - pk.from)));
+                std::printf("## pick %d: %s (frame %d)\n", n, pk.what, frames_);
+            }
+            // Looked at, as a player does before pressing the key (and kept looked at until taken).
+            if (tourTarget_ >= 0 && sim_.Props()[tourTarget_].heldBy < 0 && pt > 0.4f) {
+                const glm::vec3 d = sim_.Physics().GetPose(sim_.Props()[tourTarget_].body).pos - sim_.Camera().Position();
+                sim_.Camera().SetAngles(YawOf(d), std::atan2(d.y, glm::length(Flatten(d))));
+            }
+            c.interact = pt >= 0.8f && pt < 0.8f + 1.0f / 60.0f + 1e-4f;
+            if (c.interact) std::printf("## pick %d: key (frame %d)\n", n, frames_);
+            if (tourTarget_ >= 0 && sim_.Props()[tourTarget_].heldBy >= 0 && tourHeldAt_ != n) {
+                tourHeldAt_ = n;
+                std::printf("## pick %d: taken (frame %d)\n", n, frames_);
+            }
+            caption_ = std::string(kSegments[index].caption) + "   |   " + pk.what;
+            break;
+        }
         case 46: {  // the weapons put away and drawn again, still and on the move
             if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
             if (at(1.4f)) spawn(PropLibrary::Pistol(), 0.9f);
@@ -1473,6 +1561,213 @@ PlayerControls GameLayer::TourControls(float t) {
             if (lt >= 7.0f && lt < 8.0f) c.lookYaw = -std::atan(1.7f / 15.0f) / 60.0f;  // on to the second one
             if (lt >= 8.4f && lt < 12.0f) c.fire = taps(0.45f);
             break;
+        case 59:
+        case 60: {  // turning on the move: the stick swung about and across, as turn_on_the_move does
+            struct Beat {
+                float       from;
+                glm::vec2   move;  // x: right, y: forward (the camera's)
+                bool        walk, sprint;
+                const char* what;
+            };
+            static const Beat kBeats[] = {
+                {0.0f, {0.0f, 1.0f}, false, false, "trotando para frente"},
+                {2.2f, {0.0f, -1.0f}, false, false, "meia-volta trotando: freia na hora, clip so posa o corpo"},
+                {4.0f, {0.0f, 0.0f}, false, false, "parado"},
+                {4.8f, {0.0f, 1.0f}, false, true, "correndo (sprint)"},
+                {7.3f, {0.0f, -1.0f}, false, true, "meia-volta correndo"},
+                {9.5f, {0.0f, 0.0f}, false, false, "parado"},
+                {10.3f, {0.0f, 1.0f}, true, false, "andando"},
+                {12.3f, {0.0f, -1.0f}, true, false, "meia-volta andando"},
+                {14.3f, {0.0f, 0.0f}, false, false, "parado"},
+                {15.0f, {0.0f, 1.0f}, false, false, "trotando"},
+                {17.0f, {1.0f, 0.0f}, false, false, "90 graus a direita: sem clip, dobra no passo"},
+                {18.5f, {0.0f, 1.0f}, false, false, "90 graus a esquerda"},
+                {20.0f, {0.0f, 0.0f}, false, false, "parado"},
+                {21.0f, {0.0f, 1.0f}, false, false, "trotando"},
+                {23.0f, {0.0f, -1.0f}, false, false, "meia-volta..."},
+                {23.4f, {1.0f, 0.0f}, false, false, "...e o stick para a direita no meio dela: o giro cede na hora"},
+                {25.0f, {0.0f, 0.0f}, false, false, "parado"},
+            };
+            const Beat* b = &kBeats[0];
+            for (const Beat& k : kBeats)
+                if (lt >= k.from) b = &k;
+            c.move   = b->move;
+            c.walk   = b->walk;
+            c.sprint = b->sprint;
+            for (const Beat& k : kBeats) {
+                if (at(k.from)) {
+                    shoveText_  = k.what;
+                    shoveUntil_ = t + 2.0f;
+                }
+            }
+            break;
+        }
+        case 63:
+        case 64: {  // aiming a rifle and strafing as a player does (aim_player): the legs
+            if (at(0.3f)) spawn(PropLibrary::Rifle(), 0.9f);
+            c.interact = at(0.6f);
+            struct Beat {
+                float       from;
+                int         kind;  // 0 still, 1 a/d held (x), 2 a/d swapped, 3 stick round, 4 w+a / s+a swapped
+                float       x;     // (1) the side; (1) + camera degrees a second
+                float       turn;
+                bool        run;
+                const char* what;
+            };
+            static const Beat kBeats[] = {
+                {0.0f, 0, 0.0f, 0.0f, false, "pega o rifle"},
+                {2.0f, 1, -1.0f, 0.0f, false, "mirando: A segurado"},
+                {5.0f, 1, 1.0f, 0.0f, false, "mirando: D segurado"},
+                {8.0f, 2, 0.0f, 0.0f, false, "mirando: A e D trocados a cada 0.5 s"},
+                {12.0f, 3, 0.0f, 0.0f, false, "mirando: direcional dando a volta (90 graus/s)"},
+                {16.0f, 1, -1.0f, 60.0f, false, "mirando: A segurado, camera girando 60 graus/s"},
+                {20.0f, 4, 0.0f, 0.0f, false, "mirando: W+A e S+A trocados a cada 0.6 s"},
+                {24.0f, 2, 0.0f, 0.0f, true, "mirando com corrida: A e D a cada 0.5 s"},
+                {28.0f, 0, 0.0f, 0.0f, false, "parado"},
+            };
+            const int   n = static_cast<int>(sizeof(kBeats) / sizeof(kBeats[0]));
+            const Beat* b = &kBeats[0];
+            for (int i = 0; i < n; ++i)
+                if (lt >= kBeats[i].from) b = &kBeats[i];
+            const float in = lt - b->from;
+            if (b->kind == 1) c.move = {b->x, 0.0f}, c.lookYaw = Radians(b->turn) / 60.0f;
+            if (b->kind == 2) c.move = {static_cast<int>(in / 0.5f) % 2 == 0 ? -1.0f : 1.0f, 0.0f};
+            if (b->kind == 3) c.move = {std::sin(Radians(90.0f) * in), std::cos(Radians(90.0f) * in)};
+            if (b->kind == 4) c.move = {-0.707f, static_cast<int>(in / 0.6f) % 2 == 0 ? 0.707f : -0.707f};
+            c.aim    = lt >= 1.6f;
+            c.sprint = b->run;
+            for (int i = 0; i < n; ++i) {
+                if (at(kBeats[i].from)) {
+                    shoveText_  = kBeats[i].what;
+                    shoveUntil_ = t + 3.0f;
+                }
+            }
+            break;
+        }
+        case 61:
+        case 62: {  // motion matching as a player plays it: the camera going round, the keys mashed
+            struct Beat {
+                float       from;
+                int         kind;   // 0 still, 1 the stick held, 2 a and d swapped, 3 w+a and w+d swapped
+                glm::vec2   move;   // (1) x: right, y: forward (the camera's)
+                int         gait;   // 0 walk, 1 jog, 2 sprint
+                float       every;  // (2, 3) s between swaps; (1) degrees a second the camera turns
+                const char* what;
+            };
+            static const Beat kCircles[] = {
+                {0.0f, 1, {0.0f, 1.0f}, 1, 0.0f, "trotando para frente"},
+                {1.5f, 1, {0.0f, 1.0f}, 1, 90.0f, "trotando, camera girando 90 graus/s: o passo curva junto"},
+                {9.0f, 0, {}, 1, 0.0f, "parado"},
+                {10.0f, 1, {0.0f, 1.0f}, 0, -120.0f, "andando, camera girando 120 graus/s para o outro lado"},
+                {17.5f, 0, {}, 1, 0.0f, "parado"},
+                {18.5f, 1, {0.0f, 1.0f}, 2, 60.0f, "correndo (sprint), camera 60 graus/s"},
+                {23.5f, 1, {0.0f, 1.0f}, 2, 120.0f, "correndo, camera 120 graus/s"},
+                {28.5f, 0, {}, 1, 0.0f, "parado"},
+            };
+            static const Beat kMashed[] = {
+                {0.0f, 1, {-1.0f, 0.0f}, 1, 0.0f, "trotando para a esquerda"},
+                {1.0f, 2, {}, 1, 0.45f, "A e D trocados a cada 0.45 s, trotando"},
+                {8.0f, 0, {}, 1, 0.0f, "parado"},
+                {9.0f, 2, {}, 2, 0.8f, "A e D a cada 0.8 s, correndo (sprint)"},
+                {16.5f, 0, {}, 1, 0.0f, "parado"},
+                {17.5f, 3, {}, 1, 0.4f, "W+A e W+D trocados a cada 0.4 s"},
+                {23.5f, 0, {}, 1, 0.0f, "parado"},
+                {24.5f, 2, {}, 1, 0.25f, "A e D martelados a cada 0.25 s"},
+                {30.0f, 0, {}, 1, 0.0f, "parado"},
+            };
+            const Beat* beats = index == 61 ? kCircles : kMashed;
+            const int   n     = index == 61 ? static_cast<int>(sizeof(kCircles) / sizeof(kCircles[0])) : static_cast<int>(sizeof(kMashed) / sizeof(kMashed[0]));
+            const Beat* b     = &beats[0];
+            for (int i = 0; i < n; ++i)
+                if (lt >= beats[i].from) b = &beats[i];
+            const int k = static_cast<int>((lt - b->from) / std::max(b->every, 1e-3f));
+            if (b->kind == 1) c.move = b->move, c.lookYaw = Radians(b->every) / 60.0f;
+            if (b->kind == 2) c.move = {k % 2 == 0 ? 1.0f : -1.0f, 0.0f};
+            if (b->kind == 3) c.move = {k % 2 == 0 ? 0.707f : -0.707f, 0.707f};
+            c.walk   = b->kind != 0 && b->gait == 0;
+            c.sprint = b->kind != 0 && b->gait == 2;
+            for (int i = 0; i < n; ++i) {
+                if (at(beats[i].from)) {
+                    shoveText_  = beats[i].what;
+                    shoveUntil_ = t + 3.0f;
+                }
+            }
+            break;
+        }
+        case 52:  // let go with the crate in both hands
+        case 53:  // a crate in the way of the step
+        case 54:  // a wide step, then squared up
+        case 55:  // a hard shove from the side
+        case 56:  // onto a waist-high crate
+        case 57:    // knocked down, a crate beside it, up without shoving it
+        case 58: {  // a step wider than the leg reaches
+            // A shove on the chest straight from the code (as the checks give it), shown as an arrow.
+            auto shove = [&](const glm::vec3& dir, float impulse, const char* what) {
+                const glm::vec3 chest = p->ChestWorld();
+                p->Push(Ragdoll::Torso, dir * impulse, chest);
+                shoveTo_    = chest - dir * 0.15f;
+                shoveFrom_  = shoveTo_ - dir * (0.4f + impulse / 60.0f);
+                arrowUntil_ = t + 1.0f;
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "%s (%.0f N.s)", what, impulse);
+                shoveText_  = buf;
+                shoveUntil_ = t + 3.0f;
+            };
+            const glm::vec3 fwd = p->Forward(), left = glm::normalize(glm::cross(kUp, fwd));
+            if (index == 52) {
+                if (at(0.3f)) spawn(PropLibrary::Crate(), 0.19f, 0.7f);
+                c.interact = at(0.8f);
+                if (at(3.5f)) shove(fwd, 15.0f, "empurrao por tras, carregando");
+            } else if (index == 53) {
+                if (at(0.3f)) sim_.AddProp(PropLibrary::Crate(), {p->Position() + fwd * 0.55f + kUp * 0.19f, YawQuat(p->Yaw())});
+                if (at(1.5f)) shove(fwd, 30.0f, "empurrao por tras, caixote na frente");
+            } else if (index == 54) {
+                if (at(1.0f)) {
+                    p->Push(Ragdoll::Torso, fwd * 0.001f, p->ChestWorld());
+                    p->Body().TestStep(kLeft, glm::vec3(0.0f, 0.0f, 0.40f));
+                    shoveText_  = "pe esquerdo 0.40 m a frente (forcado)";
+                    shoveUntil_ = t + 3.0f;
+                }
+            } else if (index == 55) {
+                if (at(1.0f)) shove(left, 75.0f, "empurrao forte da direita");
+            } else if (index == 56) {
+                if (at(0.3f)) spawn(PropLibrary::BigCrate(), 0.45f, 0.65f);
+                if (at(1.5f)) shove(fwd, 80.0f, "empurrao por tras, caixa alta na frente");
+            } else if (index == 58) {
+                if (at(1.0f)) {
+                    p->Push(Ragdoll::Torso, fwd * 0.001f, p->ChestWorld());
+                    p->Body().TestStep(kLeft, glm::vec3(0.28f, 0.0f, 0.0f));
+                    shoveText_  = "passo largo para a esquerda (forcado)";
+                    shoveUntil_ = t + 3.0f;
+                }
+            } else if (index == 57) {
+                if (at(1.0f)) {
+                    p->ForceRagdoll(fwd * 70.0f + kUp * 10.0f);
+                    shoveText_  = "derrubado por tras";
+                    shoveUntil_ = t + 3.0f;
+                }
+                if (at(4.5f) && p->GetRagdoll().Simulated()) {
+                    // Beside the hips, on the side with more room from the limbs.
+                    const Ragdoll&  rd   = p->GetRagdoll();
+                    const glm::vec3 hips = rd.PartPose(Ragdoll::Pelvis).pos;
+                    glm::vec3       best(0.0f);
+                    float           room = -1.0f;
+                    for (float sd : {1.0f, -1.0f}) {
+                        const glm::vec3 spot  = glm::vec3(hips.x, 0.0f, hips.z) + left * (0.45f * sd);
+                        float           close = 1e9f;
+                        for (int k = 0; k < Ragdoll::PartCount; ++k) {
+                            const glm::vec3 q = rd.PartPose(k).pos;
+                            close             = std::min(close, glm::length(glm::vec3(q.x, 0.0f, q.z) - spot));
+                        }
+                        if (close > room) room = close, best = spot;
+                    }
+                    sim_.AddProp(PropLibrary::Crate(), {best + kUp * (p->Position().y + 0.19f), kQuatIdentity});
+                    shoveText_  = "caixote posto ao lado do corpo";
+                    shoveUntil_ = t + 3.0f;
+                }
+            }
+            break;
+        }
         case 18: {  // shoves on the chest from every side, growing
             struct Shove {
                 float at, deg, impulse;  // deg: 0 = from behind, 90 = from the right
@@ -2193,6 +2488,15 @@ void GameLayer::OnUpdate(float ts) {
     }
     if (Pressed(se::Key::F1)) state_.showUI = !state_.showUI;
     if (Pressed(se::Key::F2)) state_.draw.skeleton = !state_.draw.skeleton;
+    // Motion matching: F7 plays it (or the blend again), F6 shows it; LOCO_MM=1 and LOCO_MM_DEBUG=1
+    // from the start.
+    {
+        static bool mmFromEnv = Env("LOCO_MM") == "1", mmDrawFromEnv = Env("LOCO_MM_DEBUG") == "1";
+        if (mmFromEnv) sim_.Player().tuning.motionMatching = true, mmFromEnv = false;
+        if (mmDrawFromEnv) state_.draw.motionMatch = true, mmDrawFromEnv = false;
+        if (Pressed(se::Key::F6)) state_.draw.motionMatch = !state_.draw.motionMatch;
+        if (Pressed(se::Key::F7)) sim_.Player().tuning.motionMatching = !sim_.Player().tuning.motionMatching;
+    }
     if (Pressed(se::Key::H)) state_.showHelp = !state_.showHelp;
     const bool onPad = !dev_.demo && se::GamepadManager::Get().GetFirstConnectedId() >= 0;
     if (Pressed(se::Key::N) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Back))) render_.ToggleNightVision();
@@ -2338,6 +2642,7 @@ void GameLayer::OnUpdate(float ts) {
         glm::vec3 fwd = pl.Forward(), right = glm::cross(fwd, kUp);
         eye = chest + right * 3.0f + kUp * 0.2f;
         if (dev_.camera == "front") eye = chest + fwd * 3.2f + kUp * 0.2f;
+        if (dev_.camera == "left") eye = chest - right * 3.0f + kUp * 0.2f;
         if (dev_.camera == "front34") eye = chest + fwd * 2.4f + right * 1.8f + kUp * 0.3f;
         if (dev_.camera == "near") eye = chest + fwd * 0.75f + right * 1.15f + kUp * 0.1f;
         // "back34": from behind the right shoulder (what is carried on the back, and the arm that reaches for it).
@@ -2403,7 +2708,10 @@ void GameLayer::OnUpdate(float ts) {
 // ------------------------------------------------------------------------------------------
 void GameLayer::DrawDebug() {
     // (Worked out in the next tick's animation, and only while it is drawn: it samples the blend.)
-    for (size_t ci = 0; ci < sim_.Characters().size(); ++ci) sim_.Characters()[ci]->SetPlanFeet(dev_.hud && state_.draw.footPlan && (ci == 0 || state_.draw.npcs));
+    for (size_t ci = 0; ci < sim_.Characters().size(); ++ci) {
+        sim_.Characters()[ci]->SetPlanFeet(dev_.hud && state_.draw.footPlan && (ci == 0 || state_.draw.npcs));
+        sim_.Characters()[ci]->SetMatchDebug(dev_.hud && state_.draw.motionMatch && (ci == 0 || state_.draw.npcs));
+    }
     if (!dev_.hud) return;
     auto&       dbg = se::DebugRenderer::Get();
     const auto& d   = state_.draw;
@@ -2466,6 +2774,46 @@ void GameLayer::DrawDebug() {
             char text[96];
             std::snprintf(text, sizeof(text), "stride %.2f m  rate %.2f  resteps %d", db.footPlanStride, db.playRate, db.resteps);
             dbg.DrawText3D(c.Position() + kUp * 2.05f, text, {1.0f, 0.6f, 0.9f}, 0.8f);
+        }
+        if (d.motionMatch && db.match.on) {
+            // Motion matching:
+            //   cyan    what was asked: the capsule's own path over the next second (thin) and the
+            //           three points the search compares, with the way the body will face there;
+            //   orange  what plays: the matched frame's root over the same second, and its facing;
+            //   balls   the feet as that frame has them (green: still, a planted foot; yellow:
+            //           swinging), with their speed over the ground (a tenth of a second's way).
+            const auto&     mm   = db.match;
+            const glm::vec3 lift = kUp * 0.04f, ask = {0.2f, 0.85f, 1.0f}, play = {1.0f, 0.55f, 0.1f};
+            glm::vec3       prev = c.Position();
+            for (const glm::vec3& p : mm.path) {
+                dbg.DrawLine(prev + lift, p + lift, ask * 0.6f);
+                prev = p;
+            }
+            prev = c.Position();
+            for (int k = 0; k < MotionDatabase::kTraj; ++k) {
+                dbg.DrawCircle(mm.query[k] + lift, 0.09f, ask);
+                dbg.DrawArrow(mm.query[k] + lift, mm.query[k] + lift + mm.queryDir[k] * 0.4f, ask, 0.08f);
+                dbg.DrawLine(prev + lift * 2.0f, mm.playing[k] + lift * 2.0f, play);
+                dbg.DrawCircle(mm.playing[k] + lift * 2.0f, 0.065f, play);
+                dbg.DrawArrow(mm.playing[k] + lift * 2.0f, mm.playing[k] + lift * 2.0f + mm.playingDir[k] * 0.3f, play, 0.06f);
+                prev = mm.playing[k];
+            }
+            for (int s = 0; s < 2; ++s) {
+                const bool      still = glm::length(mm.footVel[s]) < 0.4f;
+                const glm::vec3 col   = still ? glm::vec3(0.25f, 1.0f, 0.35f) : glm::vec3(1.0f, 0.9f, 0.2f);
+                dbg.DrawSphere(mm.feet[s], 0.035f, col, 6);
+                if (!still) dbg.DrawArrow(mm.feet[s], mm.feet[s] + mm.footVel[s] * 0.1f, col, 0.04f);
+            }
+            char text[200];
+            std::snprintf(text, sizeof(text), "%s  %.2f s  x%.2f  curve %+.0f deg/s (asked %+.0f)", mm.clip.c_str(), mm.time, mm.rate, Degrees(mm.bend), Degrees(mm.turnRate));
+            dbg.DrawText3D(c.Position() + kUp * 2.32f, text, play, 0.8f);
+            std::snprintf(text, sizeof(text), "cost %.2f: traj %.2f facing %.2f feet %.2f foot vel %.2f hips %.2f", mm.cost, mm.group[0], mm.group[1], mm.group[2], mm.group[3], mm.group[4]);
+            dbg.DrawText3D(c.Position() + kUp * 2.2f, text, {0.9f, 0.9f, 0.9f}, 0.7f);
+            if (!mm.history.empty()) {
+                const auto& h = mm.history.back();
+                std::snprintf(text, sizeof(text), "switches %d, last %.1f s ago%s", db.switches, mm.sinceSwitch, h.forced ? " (forced)" : "");
+                dbg.DrawText3D(c.Position() + kUp * 2.09f, text, ask, 0.7f);
+            }
         }
         if (d.capsule) {
             const auto& m   = c.Mover();
@@ -2948,6 +3296,12 @@ void GameLayer::RunDevHooks(float ts) {
         galleryShot_ = "saved";
         ++galleryStage_;
         galleryTime_ = 0.0f;
+    }
+    // LOCO_CAPTURE_EVERY=<n>: a picture every n frames (stepped one 60th of a second each with LOCO_RECORD).
+    if (static const int every = static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_EVERY"), 0.0f)); every > 0 && !dev_.captureDir.empty() && frames_ % every == 0) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "/frame_%05d.png", frames_);
+        SavePng(dev_.captureDir + name, std::max(1, static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_SCALE"), 2.0f))));
     }
     if (!dev_.captureDir.empty() && nextCapture_ < dev_.captureTimes.size() && realTime_ >= dev_.captureTimes[nextCapture_]) {
         char name[64];

@@ -66,6 +66,8 @@ struct DebugDrawFlags {
     bool skeleton = false, feet = true, capsule = false, velocity = true, aim = true, ragdoll = false, labels = true, npcs = false, camera = false;
     // Where the feet are going to be put down, and the limits a planted foot is held to (see DrawDebug).
     bool footPlan = false;
+    // Motion matching (F6): what the capsule is about to do against what the playing frame does.
+    bool motionMatch = false;
 };
 
 // Shared between the layer and the debug panels.
@@ -187,6 +189,7 @@ class GameLayer : public se::Layer {
     bool                     recordFailed_ = false;
     int                      recordTick_ = 0, tourSegment_ = -1;
     float                    tourPrev_ = 0.0f;
+    int                      tourPick_ = -1, tourTarget_ = -1, tourHeldAt_ = -1;  // segment 51: which pick, its prop, the one last seen taken
     int                      tourLap_  = 0;  // the city lap: the next point to drive to
     int                      tourStarts_ = 0;      // climbs started before the current shot of the course
     bool                     tourPressed_ = false; // its jump has been pressed

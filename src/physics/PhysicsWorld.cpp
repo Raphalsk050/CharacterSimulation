@@ -614,6 +614,29 @@ bool PhysicsWorld::SweepCapsule(const glm::vec3& from, const glm::vec3& to, floa
     return ok;
 }
 
+float PhysicsWorld::CapsulePenetration(const glm::vec3& centre, float radius, float height, int mask, int ignoreBody) const {
+    btCapsuleShape     shape(radius, height);
+    btCollisionObject  probe;
+    probe.setCollisionShape(&shape);
+    probe.setWorldTransform(btTransform(btQuaternion::getIdentity(), btVector3(centre.x, centre.y, centre.z)));
+    struct Cb : btCollisionWorld::ContactResultCallback {
+        const btCollisionObject* ignore  = nullptr;
+        float                    deepest = 0.0f;
+        bool needsCollision(btBroadphaseProxy* proxy) const override {
+            return proxy->m_clientObject != ignore && (proxy->m_collisionFilterGroup & m_collisionFilterMask) != 0;
+        }
+        btScalar addSingleResult(btManifoldPoint& cp, const btCollisionObjectWrapper*, int, int, const btCollisionObjectWrapper*, int, int) override {
+            deepest = std::max(deepest, static_cast<float>(-cp.getDistance()));
+            return 0;
+        }
+    } cb;
+    cb.m_collisionFilterGroup = Layer::All;
+    cb.m_collisionFilterMask  = mask;
+    if (const BodyRec* r = impl_->Rec(ignoreBody)) cb.ignore = r->body;
+    impl_->world.contactTest(&probe, cb);
+    return cb.deepest;
+}
+
 int PhysicsWorld::BodyCount() const {
     int n = 0;
     for (const auto& r : impl_->bodies) n += r.body ? 1 : 0;

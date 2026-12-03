@@ -64,6 +64,13 @@ void MuscleConstraint::Measure() {
     c_.twistSign         = jm.twistSign;
     c_.swingAxis         = Bv(jm.swingAxis);
     c_.twistAxis         = Bv(jm.twistAxis);
+    c_.sideDist          = 1e9f;
+    if (desc.boxSwing && !desc.hinge) {
+        c_.swingDist = jm.flexDist;
+        c_.swingAxis = Bv(jm.flexAxis);
+        c_.sideDist  = jm.sideDist;
+        c_.sideAxis  = Bv(jm.sideAxis);
+    }
 }
 
 JointMeasure MeasureJoint(const JointDesc& desc, const glm::quat& qa, const glm::quat& qb) {
@@ -93,6 +100,19 @@ JointMeasure MeasureJoint(const JointDesc& desc, const glm::quat& qa, const glm:
     m.swingDir     = glm::vec2(uA.y, uA.z);
     m.swingDist    = amax - alpha;
     m.swingAxis    = u;
+    if (desc.boxSwing) {
+        // The bend (about Y: X goes towards -Z) and the play across it (about Z: X goes towards +Y),
+        // each against its own bound. Turning about Y changes the bend alone; turning about X x Y
+        // changes the play alone.
+        const glm::vec3 x  = glm::conjugate(qa) * xb;
+        const float     ty = std::atan2(-x.z, x.x), tz = std::asin(std::clamp(x.y, -1.0f, 1.0f));
+        const glm::vec3 yW = qa * kAxisY;
+        m.flexDist         = desc.swingY - std::abs(ty);
+        m.flexAxis         = yW * (ty >= 0.0f ? 1.0f : -1.0f);
+        m.sideDist         = desc.swingZ - std::abs(tz);
+        m.sideAxis         = SafeNormalize(glm::cross(xb, yW), qa * kAxisZ) * (tz >= 0.0f ? 1.0f : -1.0f);
+        m.swingDist        = std::min(m.flexDist, m.sideDist);
+    }
     // Twist about X.
     float tw    = TwistAngle(rel, kAxisX);
     float lo    = tw - desc.twistLo, hi = desc.twistHi - tw;
@@ -102,6 +122,38 @@ JointMeasure MeasureJoint(const JointDesc& desc, const glm::quat& qa, const glm:
     m.twistAxis  = glm::length(ta) > 1e-4f ? glm::normalize(ta) : xa;
     m.angle      = tw;
     return m;
+}
+
+glm::quat ClampToLimits(const JointDesc& desc, const glm::quat& relative, float margin) {
+    const glm::quat q = glm::normalize(relative);
+    if (desc.angularOnly) return q;
+    if (desc.hinge) {
+        const glm::vec3 x  = q * kAxisX;
+        float           lo = desc.lo + margin, hi = desc.hi - margin;
+        if (lo > hi) lo = hi = 0.5f * (desc.lo + desc.hi);
+        return glm::angleAxis(std::clamp(std::atan2(x.y, x.x), lo, hi), kAxisZ);
+    }
+    // Swing-twist: q = swing * twist, the twist about X.
+    float lo = desc.twistLo + margin, hi = desc.twistHi - margin;
+    if (lo > hi) lo = hi = 0.5f * (desc.twistLo + desc.twistHi);
+    const glm::quat twist = glm::angleAxis(std::clamp(TwistAngle(q, kAxisX), lo, hi), kAxisX);
+    glm::vec3       x     = q * kAxisX;  // where the swing takes X
+    if (desc.boxSwing) {
+        const float ly = std::max(desc.swingY - margin, 0.0f), lz = std::max(desc.swingZ - margin, 0.0f);
+        const float ty = std::clamp(std::atan2(-x.z, x.x), -ly, ly), tz = std::clamp(std::asin(std::clamp(x.y, -1.0f, 1.0f)), -lz, lz);
+        x              = glm::vec3(std::cos(tz) * std::cos(ty), std::sin(tz), -std::cos(tz) * std::sin(ty));
+    } else {
+        const float alpha = std::acos(std::clamp(x.x, -1.0f, 1.0f));
+        const glm::vec3 u = glm::cross(kAxisX, x);
+        const float     s = glm::length(u);
+        if (s > 1e-6f) {
+            const float ly = std::max(desc.swingY, 1e-3f), lz = std::max(desc.swingZ, 1e-3f);
+            const float uy = u.y / s, uz = u.z / s;
+            const float amax = std::max(1.0f / std::sqrt((uy / ly) * (uy / ly) + (uz / lz) * (uz / lz) + 1e-12f) - margin, 0.0f);
+            if (alpha > amax) x = glm::angleAxis(amax, u / s) * kAxisX;
+        }
+    }
+    return glm::normalize(FromTo(kAxisX, x) * twist);
 }
 
 void MuscleConstraint::getInfo1(btConstraintInfo1* info) {
@@ -121,6 +173,7 @@ void MuscleConstraint::getInfo1(btConstraintInfo1* info) {
     int rows = 3;
     if (desc.hinge) rows += 2;
     if (c_.swingDist < desc.limitMargin) ++rows;
+    if (c_.sideDist < desc.limitMargin) ++rows;
     if (c_.twistDist < desc.limitMargin) ++rows;
     if (c_.drive) rows += desc.hinge ? 1 : 3;
     info->m_numConstraintRows = rows;
@@ -178,6 +231,7 @@ void MuscleConstraint::getInfo2(btConstraintInfo2* info) {
     // have them) eases back in instead of being kicked (0.5 rad out used to mean 36 rad/s; now 8).
     auto limitError = [&](float dist) { return dist >= 0.0f ? -dist * fps : std::min(-dist * fps * desc.limitErp, desc.limitRecover); };
     if (c_.swingDist < desc.limitMargin) rw.Angular(kLimitSwing, c_.swingAxis, -1.0f, limitError(c_.swingDist), 0.0f, SIMD_INFINITY);
+    if (c_.sideDist < desc.limitMargin) rw.Angular(kLimitSide, c_.sideAxis, -1.0f, limitError(c_.sideDist), 0.0f, SIMD_INFINITY);
     if (c_.twistDist < desc.limitMargin) rw.Angular(kLimitTwist, c_.twistAxis, c_.twistSign, limitError(c_.twistDist), 0.0f, SIMD_INFINITY);
     if (desc.hinge) {
         // Keep the two Z axes together: two rows about the axes across the hinge.
@@ -232,9 +286,9 @@ JointState MuscleConstraint::State() const {
     JointState s;
     s.relative   = glm::normalize(glm::conjugate(Gq(c_.qa)) * Gq(c_.qb));
     s.angle      = c_.angle;
-    s.swingLeft  = desc.hinge ? 0.0f : c_.swingDist;
+    s.swingLeft  = desc.hinge ? 0.0f : std::min(c_.swingDist, c_.sideDist);
     s.twistLeft  = c_.twistDist;
-    s.overLimit  = std::max({0.0f, -c_.twistDist, desc.hinge ? 0.0f : -c_.swingDist});
+    s.overLimit  = std::max({0.0f, -c_.twistDist, desc.hinge ? 0.0f : -std::min(c_.swingDist, c_.sideDist)});
     s.separation = (c_.pb - c_.pa).length();
     if (enabled) {
         s.driveTorque    = glm::vec3(warm[kDriveX], warm[kDriveY], warm[kDriveZ]) * lastFps;

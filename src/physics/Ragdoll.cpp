@@ -1,7 +1,11 @@
 #include "physics/Ragdoll.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+
+#include "physics/MuscleJoint.h"
+#include <cstring>
 
 namespace loco {
 
@@ -183,7 +187,7 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
     // child turned to the neutral direction, so that the frames coincide in the middle of the
     // range and the limits are symmetric around it.
     auto ball = [&](int part, const glm::vec3& pivot, const glm::vec3& bindDir, const glm::vec3& neutral, const glm::vec3& flexAxis,
-                    float swingY, float swingZ, float twistLo, float twistHi) {
+                    float swingY, float swingZ, float twistLo, float twistHi, bool box = false) {
         RagdollPart& p = parts_[part];
         glm::vec3    X = glm::normalize(neutral);
         glm::vec3    Y = SafeNormalize(flexAxis - X * glm::dot(flexAxis, X), glm::abs(X.y) < 0.9f ? kUp : kFwd);
@@ -197,6 +201,7 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
         p.joint.swingZ   = swingZ;
         p.joint.twistLo  = twistLo;
         p.joint.twistHi  = twistHi;
+        p.joint.boxSwing = box;
         p.constraint     = world_->AddJoint(parts_[p.parent].body, p.body, p.frameA, p.frameB, p.joint);
     };
     // `dir` turned by `angle` about `axis` (the middle of a range that is not centred on the bind).
@@ -237,6 +242,10 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
         // and 20 of roll either way (the hand's turning is the wrist joint's).
         // The range runs from the straight arm (6 degrees past it) to 150 of flexion, counted from the
         // upper arm's line: an A-pose bind already has the elbow bent (27 degrees on the UEFN rig).
+        // (The bend and the play across it on one ellipse, unlike the knee: bounded each on its own,
+        // forearms and hands of six bodies shot dead came back off the floor at 0.13 of the speed
+        // they landed at, against 0.19 on the ellipse; bone landing on a hard floor comes back at
+        // 0.17 or more. physical_limb_impact.)
         if (cal && cal->hinges) ball(ForeArmL + s, pos(m.lowerArm[s]), foreBind, bent(armBind, elbowAxis, 1.25f), elbowAxis, 1.35f, 0.12f, -0.35f, 0.35f);
         else
             ball(ForeArmL + s, pos(m.lowerArm[s]), foreBind, bent(foreBind, elbowAxis, 1.2f), elbowAxis, 1.30f, 0.45f, s == kLeft ? -2.00f : -0.75f,
@@ -253,10 +262,13 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
         glm::vec3 shinBind = SafeNormalize(pos(m.foot[s]) - pos(m.calf[s]), -kUp);
         glm::vec3 kneeAxis = glm::normalize(glm::cross(kFwd, shinBind));
         if (cal && glm::dot(cal->kneeAxis[s], kneeAxis) > 0.8f) kneeAxis = glm::normalize(cal->kneeAxis[s] - shinBind * glm::dot(cal->kneeAxis[s], shinBind));
-        // With cleaned clips the knee is a hinge too: 6 degrees sideways, 14 of shin roll.
+        // With cleaned clips the knee is a hinge too: 6 degrees sideways, 14 of shin roll. The bend
+        // and the play across it bounded each on its own (JointDesc::boxSwing): on one ellipse, the
+        // trunks of six bodies shot dead came back off the floor at 0.34 of their landing speed and
+        // took 4.1 s to lie still, against 0.12 and 2.0 s (physical_limb_impact).
         // From the straight leg (6 degrees past it) to 175 of flexion (the heel kick of the sprint clip; thigh and shin collide well before).
-        if (cal && cal->hinges) ball(CalfL + s, pos(m.calf[s]), shinBind, bent(legBind, kneeAxis, 1.48f), kneeAxis, 1.58f, 0.10f, -0.25f, 0.25f);
-        else ball(CalfL + s, pos(m.calf[s]), shinBind, bent(shinBind, kneeAxis, 1.2f), kneeAxis, 1.30f, 0.35f, -0.70f, 0.70f);
+        if (cal && cal->hinges) ball(CalfL + s, pos(m.calf[s]), shinBind, bent(legBind, kneeAxis, 1.48f), kneeAxis, 1.58f, 0.10f, -0.25f, 0.25f, true);
+        else ball(CalfL + s, pos(m.calf[s]), shinBind, bent(shinBind, kneeAxis, 1.2f), kneeAxis, 1.30f, 0.35f, -0.70f, 0.70f, true);
         parts_[CalfL + s].hingeAxis = glm::conjugate(parts_[ThighL + s].bodyBind.rot) * kneeAxis;
         // Ankle: X along the foot. Up 55 degrees (a deep crouch) to down 50, toes in and out,
         // the sole rolled in and out.
@@ -312,6 +324,7 @@ void Ragdoll::Destroy() {
     }
     parts_.clear();
     ignored_.clear();
+    pressed_.clear();
     support_[0] = support_[1] = -1;  // removed with their bodies
     supportOn_  = false;
     simulated_  = false;
@@ -329,6 +342,10 @@ void Ragdoll::DriveKinematic(const Xform& charWorld, const std::vector<Xform>& g
     for (size_t i = 0; i < n; ++i) {
         const RagdollPart& p = parts_[i];
         const Xform        t = charWorld * globals[p.bone] * p.boneToBody;
+        // The first placement after the body was simulated has no motion to measure yet: nothing.
+        // (Left as they were, a body knocked over again a tick after it got up started off with the
+        // speeds its parts had in the animation before its last fall.)
+        if (!kinValid_) kinLin_[i] = kinAng_[i] = glm::vec3(0.0f);
         if (kinValid_ && dt > 0.0f) {
             glm::vec3 d = t.pos - kinPrev_[i].pos;
             if (glm::length(d) > 1.0f) {
@@ -379,8 +396,35 @@ void Ragdoll::Activate() {
         world_->KeepAwake(p.body, true);
         p.hasLastTarget = false;
     }
+    // Parts the pose has pressed into each other (forearms on the chest round a carried crate, a
+    // hand on the hip, an arm across the body aiming): left to collide, the solver throws them apart
+    // in the first substep. They pass through each other until they have come a centimetre apart.
+    if (selfMask_) {
+        for (int a = 0; a < PartCount; ++a) {
+            for (int b = a + 1; b < PartCount; ++b) {
+                if (parts_[a].parent == b || parts_[b].parent == a) continue;
+                if (std::find(ignored_.begin(), ignored_.end(), std::pair<int, int>{a, b}) != ignored_.end()) continue;
+                if (world_->Overlap(parts_[a].body, parts_[b].body, 0.02f) <= 0.0f) continue;
+                world_->IgnorePair(parts_[a].body, parts_[b].body, true);
+                pressed_.push_back({a, b});
+            }
+        }
+    }
     Relax(0.0f, 0.0f);
     simulated_ = true;
+}
+
+void Ragdoll::FreePressedPairs() {
+    for (size_t i = 0; i < pressed_.size();) {
+        const auto [a, b] = pressed_[i];
+        if (world_->Overlap(parts_[a].body, parts_[b].body, 0.02f) < -0.01f) {
+            world_->IgnorePair(parts_[a].body, parts_[b].body, false);
+            pressed_[i] = pressed_.back();
+            pressed_.pop_back();
+        } else {
+            ++i;
+        }
+    }
 }
 
 void Ragdoll::AddVelocity(const glm::vec3& dv) {
@@ -400,6 +444,8 @@ void Ragdoll::ForgetTargets() {
 void Ragdoll::Deactivate() {
     if (!simulated_) return;
     kinValid_ = false;  // the next animated placement starts the record afresh
+    for (const auto& [a, b] : pressed_) world_->IgnorePair(parts_[a].body, parts_[b].body, false);
+    pressed_.clear();
     for (auto& p : parts_) {
         world_->SetKinematic(p.body, true);
         world_->SetLayer(p.body, Layer::Ragdoll, 0);
@@ -430,6 +476,30 @@ void Ragdoll::KeepAwake() {
 
 void Ragdoll::Drive(const glm::quat* targetRot, const unsigned char* mode, const Muscle* muscles, float dt) {
     if (!simulated_) return;
+    if (!pressed_.empty()) FreePressedPairs();
+    // What each arm joint and the neck turn: the parts below it, about the joint. A muscle's Hz and
+    // damping ratio are what the limb does only with its spring and damper set for that load (the
+    // soft rows take a torque per radian). At one setting for every joint (kDriveSoft: 2 kg m^2, a
+    // leg's or the trunk's order), a hand (a hundredth of that) answered at some 70 Hz instead of
+    // 3.5, heavily over-damped: arms and head moved as stiff servos, never swinging. The legs and
+    // the trunk keep the old setting (their tuning was searched with it, and is close to their load).
+    float inertia[PartCount] = {};
+    if (inertiaDrives) {
+        for (int i = 0; i < PartCount; ++i) {
+            if (!(IsArm(i) || i == Head)) continue;
+            const glm::vec3 pivot = JointPivot(i);
+            float           sum   = 0.0f;
+            for (int k = 0; k < PartCount; ++k) {
+                bool below = false;
+                for (int a = k; a >= 0; a = parts_[a].parent) below = below || a == i;
+                if (!below) continue;
+                const glm::vec3 local = world_->LocalInertia(parts_[k].body);
+                const glm::vec3 c     = world_->GetPose(parts_[k].body).pos;
+                sum += parts_[k].mass * glm::dot(c - pivot, c - pivot) + (local.x + local.y + local.z) / 3.0f;
+            }
+            inertia[i] = sum;
+        }
+    }
     for (int i = 0; i < PartCount; ++i) {
         RagdollPart& p = parts_[i];
         if (p.constraint < 0) continue;
@@ -439,6 +509,10 @@ void Ragdoll::Drive(const glm::quat* targetRot, const unsigned char* mode, const
         glm::quat parentRot = m == DriveKeepChild ? world_->GetPose(parts_[p.parent].body).rot : targetRot[p.parent];
         glm::quat childRot  = m == DriveKeepParent ? world_->GetPose(p.body).rot : targetRot[i];
         glm::quat q         = glm::normalize(glm::conjugate(p.frameA.rot) * glm::conjugate(parentRot) * childRot * p.frameB.rot);
+        // An aim past the joint's limits is aimed at the nearest place inside them: the muscle
+        // would otherwise pull at its full strength into the limit every substep, the limit row
+        // pushing back (a stiff joint, and one that shivers).
+        q = ClampToLimits(p.joint, q, 0.02f);
         if (p.hasLastTarget && glm::dot(q, p.lastTarget) < 0.0f) q = -q;
         d.target = q;
         if (m == DriveKeepParent) {
@@ -459,8 +533,11 @@ void Ragdoll::Drive(const glm::quat* targetRot, const unsigned char* mode, const
         p.lastTarget    = q;
         p.hasLastTarget = true;
         float w     = kTwoPi * mu.hertz;
-        d.stiffness = w * w;
-        d.damping   = 2.0f * mu.ratio * w + mu.damping;
+        // (The soft rows scale stiffness and damping by kDriveSoft: set here so that they come out
+        // scaled by the load instead. The extra damping stays as it was: a resistance in N m s.)
+        const float load = inertia[i] > 0.0f ? inertia[i] / kDriveSoft : 1.0f;
+        d.stiffness = w * w * load;
+        d.damping   = 2.0f * mu.ratio * w * load + mu.damping;
         d.maxTorque = mu.maxTorque;
         d.axisShare = mu.axisShare;
         world_->SetJointDrive(p.constraint, d);

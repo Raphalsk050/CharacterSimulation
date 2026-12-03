@@ -46,6 +46,7 @@ struct StepRec {
     bool      loaded    = false;      // the weight was on this foot when it lifted
     float     liftY = 0.0f, topY = -1e3f;  // height of the foot at lift-off and at its highest
     bool      crossed   = false;      // the feet ended up on the wrong sides of each other
+    bool      posture   = false;      // taken once calm, to square the feet up: not an answer to the push
 };
 
 struct Case {
@@ -555,6 +556,7 @@ int RunBalanceAudit(int argc, char** argv) {
                     st.outAtLift  = std::min(s.captureOut, 9.99f);
                     glm::vec3 com = toChar * (s.com - origin), other = footChar(1 - st.side);
                     st.loaded     = glm::length(Flatten(com - st.from)) + 0.04f < glm::length(Flatten(com - other));
+                    st.posture    = s.postureStep;
                     tr.steps.push_back(st);
                     open      = static_cast<int>(tr.steps.size()) - 1;
                     lastSteps = s.steps;
@@ -605,7 +607,15 @@ int RunBalanceAudit(int argc, char** argv) {
 
         // ---- judged against a person ---------------------------------------------------------
         const float share = cs.kind == 3 ? 1.0f : dv / limit;
-        const int   nSteps = static_cast<int>(tr.steps.size());
+        // A step taken once the body is calm, to bring an awkward stance back under the hips, is not
+        // an answer to the push: the reactive rules below judge only the others.
+        std::vector<StepRec> react;
+        int                  postureSteps = 0;
+        for (const StepRec& st : tr.steps) {
+            if (st.posture) ++postureSteps;
+            else react.push_back(st);
+        }
+        const int nSteps = static_cast<int>(react.size());
         if (tr.nan) tr.Flag("nan", "%d non-finite bone values", tr.nan);
         if (!tr.took && cs.kind == 0) tr.Flag("ignored", "the push did not reach the physical body");
         if (cs.kind == 1) {
@@ -630,19 +640,20 @@ int RunBalanceAudit(int argc, char** argv) {
         const bool legShot = cs.kind == 2 && Ragdoll::IsLeg(cs.part);
         if (legShot) {
             int hops = 0;
-            for (const StepRec& st : tr.steps) hops += st.side == Ragdoll::SideOf(cs.part) ? 1 : 0;
+            for (const StepRec& st : react) hops += st.side == Ragdoll::SideOf(cs.part) ? 1 : 0;
             if (hops > 2) tr.Flag("hops_on_shot_leg", "%d steps taken with the leg that was shot", hops);
-            if (!tr.fell && tr.steps.empty() && tr.minHips > 0.93f) tr.Flag("leg_shot_shrugged", "shot in the %s and it went on carrying the body (hips never below %.0f%%)", RagdollPartName(cs.part), tr.minHips * 100.0f);
+            if (!tr.fell && react.empty() && tr.minHips > 0.93f) tr.Flag("leg_shot_shrugged", "shot in the %s and it went on carrying the body (hips never below %.0f%%)", RagdollPartName(cs.part), tr.minHips * 100.0f);
         }
         if (tr.fell && share < 0.8f && !legShot) tr.Flag("fell_easily", "fell at dv %.2f m/s; a person recovers up to ~%.2f going %s", dv, limit, DirName(dir));
         if (!tr.fell && share > 1.6f) tr.Flag("superhuman", "kept its feet at dv %.2f m/s; a person falls beyond ~%.2f going %s", dv, limit * 1.3f, DirName(dir));
         if (!tr.fell && nSteps > HumanSteps(share)) tr.Flag("too_many_steps", "%d steps; a person takes at most %d for dv %.2f m/s", nSteps, HumanSteps(share), dv);
         if (tr.fell && nSteps > HumanSteps(share) + 2 && !legShot) tr.Flag("stumbled_on", "%d steps before falling; a person takes %d at most or goes down sooner", nSteps, HumanSteps(share));
+        if (postureSteps > 2) tr.Flag("restless", "%d steps to square the feet up once calm; a person takes one or two", postureSteps);
         if (nSteps == 0 && !tr.fell && tr.maxOut > 0.06f) tr.Flag("no_step", "capture point %.2f m outside the feet and no step", tr.maxOut);
-        if (nSteps > 0 && tr.maxOut < -0.02f && tr.steps[0].outAtLift < -0.03f)
-            tr.Flag("needless_step", "stepped with the capture point %.2f m inside the feet", -tr.steps[0].outAtLift);
+        if (nSteps > 0 && tr.maxOut < -0.02f && react[0].outAtLift < -0.03f)
+            tr.Flag("needless_step", "stepped with the capture point %.2f m inside the feet", -react[0].outAtLift);
         for (int i = 0; i < nSteps; ++i) {
-            const StepRec& st = tr.steps[static_cast<size_t>(i)];
+            const StepRec& st = react[static_cast<size_t>(i)];
             glm::vec3      d  = Flatten(st.to - st.from);
             float          len = glm::length(d), dur = st.land - st.lift;
             if (st.land < 0.0f) {
@@ -712,7 +723,7 @@ int RunBalanceAudit(int argc, char** argv) {
         if (tr.handoffSpeed > 6.0f) tr.Flag("handoff_pop", "bones at %.1f rad/s as the animation took over again", tr.handoffSpeed);
         {
             std::vector<float> durs;
-            for (const StepRec& st : tr.steps) {
+            for (const StepRec& st : react) {
                 if (st.land < 0.0f) continue;
                 durs.push_back(st.land - st.lift);
                 float len = glm::length(Flatten(st.to - st.from));
@@ -831,7 +842,7 @@ int RunBalanceAudit(int argc, char** argv) {
             if (st.land < 0.0f) ev(st.lift, "step %zu %s lifts, never lands", i + 1, st.side == kLeft ? "L" : "R");
             else
                 ev(st.lift, "step %zu %s %.2f m %s in %.2f s (falling %s, cp %+.2f -> %+.2f)%s", i + 1, st.side == kLeft ? "L" : "R", glm::length(d), DirName(d),
-                   st.land - st.lift, DirName(st.fall), st.outAtLift, st.outAfter > 1e2f ? 0.0f : st.outAfter, st.loaded ? " LOADED" : "");
+                   st.land - st.lift, DirName(st.fall), st.outAtLift, st.outAfter > 1e2f ? 0.0f : st.outAfter, st.posture ? " POSTURE" : st.loaded ? " LOADED" : "");
         }
         if (tr.gaveUpAt >= 0.0f) ev(tr.gaveUpAt, "LETS GO: %s (tilt %.0f, hips %.0f%%, cp %+.2f)", tr.gaveUpWhy.c_str(), tr.gaveUpTilt, tr.gaveUpHips * 100.0f, tr.gaveUpOut);
         if (tr.groundAt >= 0.0f)

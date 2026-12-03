@@ -14,11 +14,14 @@
  */
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "anim/AnimSet.h"
 #include "anim/IK.h"
+#include "anim/MotionMatcher.h"
+#include "anim/PoseAudit.h"
 #include "anim/PoseOps.h"
 #include "anim/Traversal.h"
 #include "physics/CharacterMover.h"
@@ -112,10 +115,60 @@ struct CharacterTuning {
     // Procedural layers
     bool  footIK = true, footLock = true, lookAt = true, lean = true, orientationWarp = true, aimIK = true, handIK = true, hitSprings = true;
     bool  traverse = true;  // jump in front of a wall climbs or vaults it (CharacterTraverse.cpp)
-    // A sharp change of direction on the move (the stick swung 65 degrees or more) plays a turning
-    // clip, the turn_* slots: the body slows, plants a foot and turns over it, as people do. Off,
-    // or with no such clips, the body swings round on the spring of turnHalflife.
+    // A turn about on the move (the stick swung 130 degrees or more) plays a turning clip, the
+    // turn_* slots: the body slows, plants a foot and turns over it, as people do. The capsule goes
+    // where the stick says meanwhile; the clip only poses the body. Off, or with no such clips, the
+    // body swings round on the spring of turnHalflife.
     bool  turnClips = true;
+    // ... the clip played at most this much faster than recorded to keep up with the capsule, and
+    // the capsule brought round no quicker than that lets the clip go (TurnClip::accel times this;
+    // the spring's own pace below it). The spring alone turns a sprint about at up to 36 m/s^2:
+    // the sprinting clip played at 2.5 times to keep up put bones at 2000 rad/s^2, against 400-900
+    // for every other turn.
+    float turnWarpMax = 1.5f;
+    // Motion matching (CharacterMatch.cpp): instead of the blend of walk, jog and sprint (and the
+    // turning clips started as actions), the frame of any locomotion clip whose next second goes
+    // where the capsule is about to go, from the pose playing now, is looked up and played. The
+    // capsule still answers the stick on its spring; the clips only pose the body. Standing only
+    // (crouched: the blend).
+    bool  motionMatching = false;
+    float mmSearchEvery  = 0.1f;   // s between two searches (sooner when the stick swings)
+    float mmBlend        = 0.1f;   // s: halflife of the inertialized switch to another frame
+    // ... and to the idle: stopping from a jog the feet are a stride apart and the idle has them
+    // together; at mmBlend the legs snapped in (1100 rad/s2 at every stop of a key tapped).
+    float mmStopBlend    = 0.18f;
+    float mmKeep         = 0.1f;   // the frame playing is left only for one this much nearer (scaled units)
+    float mmHold         = 0.2f;   // s a frame switched to is played at least (unless it runs out)
+    // Matched and moving freely, the body faces the way the clip's root turns, pulled towards the
+    // facing's spring (turnHalflife) with this halflife and never further from it than mmFacingMax
+    // (degrees). The spring alone turns a sprint 90 degrees in a third of a second; no recorded turn
+    // comes round that fast, and a search held to it found 180-degree jog turns for a 90-degree
+    // sprint turn, three of them in half a second.
+    float mmFacingHalflife = 0.2f, mmFacingMax = 75.0f;
+    float mmTurnHalflife   = 0.11f;  // the facing's spring itself while matched (turnHalflife otherwise)
+    // Matched, the body comes round as fast as a turning clip turns it, slower than the facing's
+    // spring: speeding up against the way it faces (over a quarter turn from it) is held to this
+    // (m/s^2), a little brake while it turns round, as backPush does. (Unheld, a sprint swung about
+    // was running the new way at 3 m/s while the pivot still faced the old.)
+    float mmBackPush = 6.0f;
+    // A turning clip costs this much more than a gait (scaled units): it is played for a turn the
+    // way ahead plainly asks for, not for a curve a bent gait runs as well.
+    float mmTurnBias = 0.5f;
+    // ... and is looked at only when the way asked for is this far (degrees) from the way the body
+    // faces: a key swapped, the stick swung. A camera going round, a stick swept to and fro, keeps
+    // the way asked for within a few tens of degrees of the facing, and a gait bent runs that; the
+    // first frames of a turn, which go on straight a while, matched it too, and were cut a moment
+    // later for the next.
+    float mmTurnAngle = 60.0f;
+    // s: a turning clip left is not begun again within this, only played on from where it was left
+    // (begun again and again, a turn's first steps stuttered while the camera went round).
+    float mmReselect = 1.0f;
+    // How much each feature counts: the trajectory's points, the way it faces at them, the feet's
+    // places, the feet's speeds, the hips' speed. The pose counts little: the clips here seldom go
+    // from one into another (no walk that speeds up into a jog), and with the pose weighed as much
+    // as the way ahead a jog stayed on a walking turn's frames (feet 1.5 and 1.2 against 0.1 for the
+    // way); the switch is inertialized, and within a clip the pose still picks the step.
+    float mmWeights[MotionDatabase::kGroups] = {1.5f, 1.5f, 0.25f, 0.3f, 0.5f};
     // Fire pressed without aiming: the weapon comes up only to the hip (a rifle at the waist, a
     // pistol out in the gun hand alone), not to the eye, and the camera stays as it is. Off, a shot
     // raises it to the sights for a moment (characters that only fire aimed).
@@ -267,6 +320,32 @@ struct CharacterDebug {
     float                                       footPlanStride = 0.0f;  // m the body goes in one gait cycle at this speed
     bool                                        gaitReversed = false;   // the gait cycle playing backwards (going against the facing)
     glm::vec3                                   hipWorld[2]{};          // the hip joints (world), for the reach a planted foot is held to
+    // Motion matching (tuning.motionMatching): what was asked for and what plays.
+    struct Match {
+        bool        on = false;                  // played this tick
+        std::string clip;                        // the clip playing
+        float       time = 0.0f, rate = 1.0f;    // its time (s) and the pace it plays at
+        int         entry = -1, frames = 0;      // which database entry; frames in the database
+        float       cost = 0.0f, group[MotionDatabase::kGroups] = {};  // the playing frame against the last query
+        float       best = 0.0f;                 // the nearest frame found by the last search
+        float       bend = 0.0f;                 // rad/s the gait is bent round (MotionDatabase::Entry::bend)
+        float       turnRate = 0.0f;             // rad/s the way asked for turns (the prediction keeps it turning)
+        float       sinceSearch = 0.0f, sinceSwitch = 0.0f;
+        int         searches = 0;
+        // World: the query (the capsule's own prediction, 0.33 / 0.67 / 1 s ahead, and the way it
+        // will face) and the playing frame's own trajectory over the same times; the capsule's
+        // predicted path every twelfth of a second; the feet as the frame has them, and their speeds.
+        glm::vec3   query[MotionDatabase::kTraj]{}, queryDir[MotionDatabase::kTraj]{};
+        glm::vec3   playing[MotionDatabase::kTraj]{}, playingDir[MotionDatabase::kTraj]{};
+        glm::vec3   path[12]{};
+        glm::vec3   feet[2]{}, footVel[2]{};
+        struct Switch {
+            std::string clip;
+            float       time = 0.0f, cost = 0.0f, was = 0.0f, at = 0.0f;  // clip time; new and old cost; when (s)
+            bool        forced = false;                                    // the old clip ran out, or was not allowed
+        };
+        std::vector<Switch> history;  // the last switches, newest last
+    } match;
 };
 
 class Character {
@@ -294,6 +373,9 @@ class Character {
     // Debug: work out where the feet will be put down (CharacterDebug::footPlan). Costs some
     // samples of the blend every tick, so off unless it is being looked at.
     void SetPlanFeet(bool on) { planFeet_ = on; }
+    // Debug: fill CharacterDebug::match with the world positions to draw (costs a few samples a tick).
+    void SetMatchDebug(bool on) { mmDraw_ = on; }
+    const MotionDatabase* Motion() const { return mmDb_.get(); }
     void SetPreview(const Clip* clip, float time) {
         previewClip_ = clip;
         previewTime_ = time;
@@ -382,6 +464,19 @@ class Character {
     // Starts a reload of the weapon in hand if it can (not full, spare rounds, hands free).
     bool                      StartReload();
     int                       PickupCandidate() const { return FindPickup(); }  // prop "interact" would take, or -1
+    // The reach for something to pick up, as it goes (for tests and the debug view).
+    struct ReachState {
+        int   prop = -1, hand = 0;
+        bool  approach = false, grabbed = false;
+        float t = 0.0f, weight = 0.0f, hold = 0.0f, lean = 0.0f, sink = 0.0f, shift = 0.0f, gap = 0.0f;
+    };
+    ReachState Reach() const { return {reachProp_, static_cast<int>(reachHand_), reachApproach_, reachGrabbed_, reachT_, reachWeight_, reachHold_, reachLean_, reachSink_, reachShift_, ReachGap()}; }
+    // m from the hand (both hands, for a crate: the further) to where it takes hold of what it reaches for.
+    float ReachGap() const;
+    // Where the hand takes hold of a thing (a crate: the height its hands hold it at, between them).
+    glm::vec3 ReachPointOf(const Prop& p) const;
+    // The thing lying on top of another (-1: none).
+    int OnTopOf(int prop) const;
     // Where the player looks from and along (the camera), and how far from the middle of the
     // picture a thing may be and still be what is looked at (the tangent of that angle: a share
     // of the screen). Of the things in reach, the one nearest the crosshair is the one "interact"
@@ -419,6 +514,10 @@ class Character {
         float       family    = 0.0f;   // the gait it is in: 0 walking, 1 jogging, 1.5 running, 2 sprinting
         std::vector<glm::vec3> feet;    // the run-in, frame by frame up to `from`: left and right foot (pose space)
         std::vector<float> yaw;          // rad, per frame, unwrapped (a turn of 190 degrees is not one of -170)
+        // Per frame, how far the root's velocity has gone from the run-in's to the run-out's (0 to 1,
+        // never back): what the capsule's own is matched against (UpdateTurn).
+        std::vector<float> prog;
+        float       accel = 0.0f;  // m/s^2 the root's velocity comes round at through the turn (0: it ends standing)
         float       YawAt(float t) const;
     };
     const std::vector<TurnClip>& Turns() const { return turns_; }
@@ -471,6 +570,14 @@ class Character {
     void StartReach(int prop);
     void GrabProp(int prop);
     void ReleaseProp(int prop, const glm::vec3& velocity, const glm::vec3& spin);
+    // Of a box turned `rot` (in the body's frame), held by the ends of its axis `across`: the way
+    // round to carry it (upright, that axis square across the body), and its half sizes seen that
+    // way round (across, up, out from the chest).
+    static void CarryWayRound(const glm::quat& rot, const glm::vec3& half, int across, glm::quat& carry, glm::vec3& halfSeen);
+    // ... its own axis that lies most across the body, and the way along its axis `across` that
+    // points to the body's left (`halfAcross`: its half size along it).
+    static int       AcrossAxis(const glm::quat& rot);
+    static glm::vec3 BoxSide(const glm::quat& rot, const glm::vec3& half, int across, float& halfAcross);
     void DropSomething(bool throwIt, const CharacterInput& in);
     void Equip(WeaponKind kind);
     void EquipNow(WeaponKind kind);  // no draw motion (the hand is already on the weapon)
@@ -483,6 +590,9 @@ class Character {
     void UpdateRagdoll(float dt);
     void StartGetUp();
     void RecoverFromPhysics();  // the body kept its feet: the animation takes it back
+    // The nearest place to `feet` where the capsule has room to stand, on the same ground and in
+    // sight of `from` (the hips): where the animation takes the body back.
+    glm::vec3 RoomToStand(const glm::vec3& feet, const glm::vec3& from) const;
     void HurtByLanding(float speed);  // downward m/s at touch-down
     int  FindPickup() const;
     // Animation
@@ -501,6 +611,17 @@ class Character {
     void ApplySway(float weight, float dt);
     std::vector<int> UpperBones() const;  // spine, neck, arms (no fingers)
     void EvaluateBase(float dt, Pose& out);
+    // The lower body turned to the way the legs go, the spine turned back (orientation warp, warp_).
+    void WarpLowerBody(Pose& out);
+    // Motion matching (CharacterMatch.cpp).
+    float FitRate(const char* slot, std::initializer_list<float> targets) const;
+    void  BuildMotionDatabase();
+    // The locomotion pose this tick; false: not used (crouched, off), the blend plays.
+    bool  EvaluateMatched(float dt, Pose& out, float speed, const glm::vec3& local);
+    // Where the capsule will be `times` s from now and which way it will face (world), on its springs,
+    // with the way asked for and the facing's goal turning on as they turn now (in order of time).
+    void  PredictPath(int n, const float* times, glm::vec3* pos, float* yaw) const;
+    void  PredictCapsule(float ahead, glm::vec3& pos, float& yaw) const { PredictPath(1, &ahead, &pos, &yaw); }
     void EvaluateUpper(const CharacterInput& in, float dt, Pose& pose);
     void ApplyProcedural(const CharacterInput& in, float dt);
     void SolveFeet(float dt);
@@ -727,6 +848,7 @@ class Character {
         glm::vec3 prevWorld{0.0f};
         float     groundY = 0.0f, groundVel = 0.0f;
         glm::vec3 lastAnkle{0.0f};     // where the ankle was a tick ago (world): which way the foot itself is going
+        float     speed = 0.0f;        // m/s the animated ankle goes over the ground
         glm::vec3 normal{0.0f, 1.0f, 0.0f};
         // idle re-step
         bool      stepping = false, stepRelative = false;
@@ -869,22 +991,68 @@ class Character {
     float       reachNeed_ = 0.0f;  // rad of lean the reach has been found to need (it is felt for, not worked out in one go)
     float       reachLeanCap_ = 0.92f, reachSinkCap_ = 0.0f;  // what the pose it starts from leaves of each (crouched, the back is bent already and the hips are low)
     float       reachSink_ = 0.0f, reachSinkNeed_ = 0.0f;  // m the hips go down for it once the back is bent as far as a back bends (the knees take the rest)
+    float       reachShiftCut_ = 0.0f;  // m of the hips' slide towards the thing found to take the shoulder out past it (felt for, like the lean)
+    // m from the feet to the thing, along the ground, that the walk up to it stops at: nearer for
+    // what is lower (bent over a thing on the floor, the shoulder is well out in front of the feet).
+    float ReachStandOff() const { return 0.50f - 0.10f * reachLow_; }
     std::string idleSlot_ = "idle";
     const Clip* previewClip_ = nullptr;
     const Clip* previewShown_ = nullptr;
     float       previewTime_ = 0.0f;
     uint32_t  rng_ = 12345u;
     Xform     twoHandChar_, twoHandWorld_;
+    Xform     twoHandPick_;  // where a crate was, in the body's frame, as the hands closed on it
+    Xform     twoHandCarry_;  // the way round it is carried (upright, its own turn to the nearest quarter), body's frame: rot only
+    glm::vec3 twoHandHalf_{0.0f};  // its half sizes as carried: across the body (x), up (y), out from the chest (z)
+    int       twoHandAcross_ = 0;  // which of its own axes lies across the body as it is carried
+    glm::vec3 twoHandHold_{0.0f};  // the point between the hands, in its own frame
+    glm::vec3 twoHandPickHold_{0.0f}, twoHandCarryHold_{0.0f};  // ... where they took it, and where they carry it
 
     // Climbing and vaulting
     std::vector<TraverseMove> travMoves_;
     std::vector<TurnClip>     turns_;
+    BodyModel                 legBody_;  // the legs as capsules, for a swinging leg to go round the planted one
+    glm::vec3                 legRound_[2]{}, legRoundVel_[2]{};  // how far each swinging foot is out of its way (character space)
+    float                     legGapWas_[2]{1.0f, 1.0f};          // room between a swinging leg and the planted one a tick ago (m)
     int                       turn_ = -1;            // the turn playing (index into turns_)
     float                     turnScale_ = 1.0f;     // the clip's turn, bent to the stick's
     float                     turnSeen_  = -1.0f;    // s the stick has been swung round for (-1: it is not)
     float                     turnSeenAngle_ = 0.0f, turnRest_ = 0.0f;  // the swing last tick; s before another
+    glm::vec3                 turnV0_{0.0f};         // the capsule's velocity as the turn began
+    float                     turnGoalYaw_ = 0.0f, turnTime_ = 0.0f;  // where the stick pointed then; s into the turn
+    float                     turnWarp_    = 1.0f;  // the clip played at this times its pace, to keep to the capsule
     int                       travVersion_ = -1;     // the clips' version they were read off
     bool                      planFeet_    = false;  // SetPlanFeet
+    // Motion matching
+    std::shared_ptr<MotionDatabase> mmDb_;
+    int                       mmEntry_ = -1;         // the entry playing (-1: none yet)
+    float                     mmTime_  = 0.0f;       // its clip time
+    float                     mmSinceSearch_ = 0.0f, mmSinceSwitch_ = 0.0f, mmClock_ = 0.0f;
+    bool                      mmOn_ = false, mmDraw_ = false;
+    unsigned                  animTick_ = 0, mmTick_ = 0;  // EvaluateBase calls; the last that matched
+    glm::vec3                 mmAsked_{0.0f};        // the desired velocity at the last search
+    float                     mmBend_ = 0.0f;        // the bend played (rad/s), eased to the entry's
+    // How fast the view turns, and the way asked for and the facing's goal against it (rad/s), and
+    // where each was last tick.
+    float                     mmViewYaw_ = 0.0f, mmViewWas_ = 0.0f, mmViewRate_ = 0.0f;
+    float                     mmAskRelWas_ = 0.0f, mmAskRelRate_ = 0.0f, mmFaceRelWas_ = 0.0f, mmFaceRelRate_ = 0.0f;
+    bool                      mmAskWas_ = false;
+    float                     mmLetGo_  = 0.0f;  // s the stick has been let go (0 while held)
+    WeaponKind                mmWeapon_ = WeaponKind::None;  // the weapon the database was built for (aiming, its legs are its own)
+    std::vector<float>        mmLeftAt_, mmLeftTime_;  // per entry: when it was last left (clock), at what clip time
+    std::vector<float>        mmTurnTo_;               // per entry: the clip time its turn is round by (turns_)
+    std::vector<float>        mmTurnSpeed_;            // ... and the speed it runs in at (0: not known)
+    size_t                    mmTurnsSeen_ = 0;
+    bool                      mmCommit_    = false;    // playing a turn round, to face mmCommitYaw_ (world)
+    bool                      mmFree_      = false;    // matched and moving freely this tick (the body faces the clip's way)
+    // The body's turning speed from the clip (rad/s) last tick, and what is left of the one before
+    // a switch: carried over and eased off, so the body's turning does not jump with the clip.
+    float                     mmYawRateWas_ = 0.0f, mmYawOff_ = 0.0f;
+    bool                      mmSwitched_   = false;
+    float                     mmCommitYaw_ = 0.0f;
+    // Where the facing spring was sent this tick and how fast (for the prediction).
+    float                     faceGoal_ = 0.0f, faceHl_ = 0.1f;
+    float                     simYaw_ = 0.0f;  // the facing's spring (yaw_ follows the clip towards it, matched)
     Pose                      planPose_;             // (scratch for it)
     RagdollCalibration        ragdollCal_;           // the body's joint axes, read off the clips
     TraverseStatus            travStatus_;

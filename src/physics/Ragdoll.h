@@ -127,6 +127,8 @@ class Ragdoll {
     // targetRot: the world rotation wanted for every part's body; mode (per part, may be null =
     // all DriveLocal) says what the joint to the parent aims at.
     void Drive(const glm::quat* targetRot, const unsigned char* mode, const Muscle* muscles, float dt);
+    // Arm and neck muscles set for the load they turn (Drive). Off: every joint as one of 2 kg m^2.
+    bool inertiaDrives = true;
     // Every muscle the same, aiming at a pose (character-space globals placed by charWorld).
     void HoldPose(const Xform& charWorld, const std::vector<Xform>& globals, const Muscle& m, float dt);
     void Relax(float damping = 6.0f, float maxTorque = 8.0f);  // no aim, also ends the support
@@ -172,6 +174,7 @@ class Ragdoll {
     glm::vec3  LinearMomentum() const;
     glm::vec3  AngularMomentum(const glm::vec3& about) const;  // kg m^2/s
     int        SelfCollidingPairs() const { return selfPairs_; }
+    int        PressedPairs() const { return static_cast<int>(pressed_.size()); }  // still passing through each other since Activate
     const std::vector<RagdollPart>& Parts() const { return parts_; }
     PhysicsWorld*                   World() const { return world_; }
 
@@ -189,6 +192,10 @@ class Ragdoll {
     int                      selfMask_  = 0;  // Layer::Ragdoll once SetupSelfCollision ran
     int                      selfPairs_ = 0;
     std::vector<std::pair<int, int>> ignored_;  // part pairs told not to collide
+    // Pairs the pose had pressed into each other when the body was let go: not colliding until they
+    // come apart (Activate, FreePressedPairs).
+    std::vector<std::pair<int, int>> pressed_;
+    void                             FreePressedPairs();
     // Support joints (world to pelvis, world to chest) and the last aims they were given.
     int       support_[2] = {-1, -1};
     glm::quat supportLast_[2]{glm::quat(1.0f, 0.0f, 0.0f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f)};

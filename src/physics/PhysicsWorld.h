@@ -89,6 +89,11 @@ struct JointDesc {
     // Ball joint: the child's X axis stays inside an elliptical cone (half angles about the
     // frame's Y and Z axes) and its twist about X inside [twistLo, twistHi].
     float swingY = 0.8f, swingZ = 0.8f, twistLo = -0.5f, twistHi = 0.5f;
+    // The two swing angles bounded each on its own (about Y within +-swingY, about Z within
+    // +-swingZ) instead of together as an ellipse: a hinge with a little play (an elbow, a knee).
+    // A narrow ellipse leaves no play sideways at the ends of the bend, and its row pushes along the
+    // swing as a whole, so a sideways load on a near-straight knee was taken back as a bend.
+    bool  boxSwing = false;
     // Hinge: rotation about the frame's Z axis inside [lo, hi].
     float lo = 0.0f, hi = 0.0f;
     float limitErp = 0.3f, lockErp = 0.4f, linearErp = 0.4f, limitMargin = 0.3f;
@@ -130,8 +135,15 @@ struct JointMeasure {
     float     twistDist = 1e9f;  // rad to the nearer twist or hinge bound
     float     twistSign = 1.0f;  // +1: the lower bound is the nearer one
     glm::vec3 swingAxis{0.0f}, twistAxis{0.0f};  // world axes the limit rows push about
+    // boxSwing: rad to the bound of the bend (about Y) and of the sideways play (about Z), and the
+    // world axes that open each further (swingDist is then the smaller of the two).
+    float     flexDist = 1e9f, sideDist = 1e9f;
+    glm::vec3 flexAxis{0.0f}, sideAxis{0.0f};
 };
 JointMeasure MeasureJoint(const JointDesc& desc, const glm::quat& frameAWorld, const glm::quat& frameBWorld);
+// The nearest relative rotation (child frame in the parent frame) inside the joint's limits, `margin`
+// rad in from them.
+glm::quat ClampToLimits(const JointDesc& desc, const glm::quat& relative, float margin);
 
 class PhysicsWorld {
    public:
@@ -214,6 +226,9 @@ class PhysicsWorld {
     bool SweepSphere(const glm::vec3& from, const glm::vec3& to, float radius, RayHit& out, int mask, int ignoreBody = -1) const;
     // Capsule with its axis on Y; `from`/`to` are the capsule centre.
     bool SweepCapsule(const glm::vec3& from, const glm::vec3& to, float radius, float height, RayHit& out, int mask, int ignoreBody = -1) const;
+    // How deep the deepest thing in `mask` is inside a capsule (axis on Y, `height` between the
+    // sphere centres) standing at `centre`: m, 0 when it is free.
+    float CapsulePenetration(const glm::vec3& centre, float radius, float height, int mask, int ignoreBody = -1) const;
 
     // A wheel: a cylinder with its axle along the local X of `rot`, moved without turning.
     bool SweepCylinder(const glm::vec3& from, const glm::vec3& to, const glm::quat& rot, float radius, float halfWidth, RayHit& out, int mask,

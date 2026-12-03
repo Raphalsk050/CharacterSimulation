@@ -1,6 +1,8 @@
 // Character.cpp - lifecycle, intent, motion model, items/weapons and ragdoll state.
 #include "character/Character.h"
 
+#include <cstdlib>
+
 namespace loco {
 
 const char* ToString(BodyState s) {
@@ -39,6 +41,9 @@ bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const Ani
     sk_    = sk;
     anims_ = anims;
     yaw_   = yaw;
+    simYaw_ = yaw;
+    // LOCO_MM=1 / 0: motion matching on or off for everyone, whatever the tuning says (to compare).
+    if (const char* mm = std::getenv("LOCO_MM")) tuning.motionMatching = mm[0] == '1';
     health_ = tuning.maxHealth;
     MoverConfig cfg;
     cfg.height = sk->Height();
@@ -131,6 +136,7 @@ void Character::Teleport(const glm::vec3& feet, float yaw) {
     car_      = -1;
     mover_.Teleport(feet);
     yaw_    = yaw;
+    simYaw_ = yaw;
     yawVel_ = 0.0f;
     simVel_ = simAcc_ = glm::vec3(0.0f);
     for (auto& f : foot_) f = FootState{};
@@ -287,6 +293,136 @@ void Character::StartAction(ActionKind kind, const Clip* clip, float halflife) {
 // --------------------------------------------------------------------------------------------
 // Items and weapons
 // --------------------------------------------------------------------------------------------
+void Character::CarryWayRound(const glm::quat& rot, const glm::vec3& half, int across, glm::quat& carry, glm::vec3& halfSeen) {
+    auto axis = [](int a) {
+        glm::vec3 e(0.0f);
+        e[a] = 1.0f;
+        return e;
+    };
+    // Stood up: its own axis nearest the vertical turned onto it (not the one the hands hold it by).
+    int   up = across == 1 ? 0 : 1;
+    float most = -1.0f;
+    for (int a = 0; a < 3; ++a) {
+        const float d = std::abs((rot * axis(a)).y);
+        if (a != across && d > most) most = d, up = a;
+    }
+    const glm::vec3 upNow = rot * axis(up);
+    glm::quat       stood = glm::normalize(FromTo(upNow.y >= 0.0f ? upNow : -upNow, kUp) * rot);
+    // ... and turned about the vertical by as little as puts the sides the hands hold square across
+    // the body.
+    const glm::vec3 side = stood * axis(across);
+    const float     turn = std::atan2(-side.z, side.x);
+    const float     snap = std::abs(turn) < kPi * 0.5f ? 0.0f : (turn > 0.0f ? kPi : -kPi);
+    carry                = glm::normalize(glm::angleAxis(snap - turn, kUp) * stood);
+    halfSeen             = {half[across], half[up], half[3 - across - up]};
+}
+
+int Character::AcrossAxis(const glm::quat& rot) {
+    int   across = 0;
+    float most   = -1.0f;
+    for (int a = 0; a < 3; ++a) {
+        glm::vec3 e(0.0f);
+        e[a]          = 1.0f;
+        const float d = std::abs((rot * e).x);
+        if (d > most) most = d, across = a;
+    }
+    return across;
+}
+
+glm::vec3 Character::BoxSide(const glm::quat& rot, const glm::vec3& half, int across, float& halfAcross) {
+    glm::vec3 e(0.0f);
+    e[across]     = 1.0f;
+    glm::vec3 dir = rot * e;
+    halfAcross    = half[across];
+    return dir.x < 0.0f ? -dir : dir;
+}
+
+// m from a body's origin up to its highest point, and down to its lowest, as it is turned.
+static float TopOf(const ShapeDesc& s, const glm::quat& rot, bool down = false) {
+    const glm::mat3 R = glm::mat3_cast(rot);
+    switch (s.type) {
+        case ShapeDesc::Sphere: return s.radius;
+        case ShapeDesc::Box: return std::abs(R[0].y) * s.half.x + std::abs(R[1].y) * s.half.y + std::abs(R[2].y) * s.half.z;
+        case ShapeDesc::Cylinder: {
+            const float c = std::abs(R[1].y);
+            return c * s.half.y + std::sqrt(std::max(1.0f - c * c, 0.0f)) * s.half.x;
+        }
+        case ShapeDesc::Capsule: return std::abs(R[1].y) * s.height * 0.5f + s.radius;
+        case ShapeDesc::Hull: {
+            float most = 0.0f;
+            for (const glm::vec3& q : s.points) most = std::max(most, down ? -(rot * q).y : (rot * q).y);
+            return most;
+        }
+    }
+    return 0.0f;
+}
+
+// m out from a body's origin to its furthest side (along the ground, however it is turned about the vertical).
+static float WideOf(const ShapeDesc& s) {
+    switch (s.type) {
+        case ShapeDesc::Box: return std::max(s.half.x, s.half.z);
+        case ShapeDesc::Cylinder: return s.half.x;
+        case ShapeDesc::Hull: {
+            float most = 0.0f;
+            for (const glm::vec3& q : s.points) most = std::max(most, glm::length(Flatten(q)));
+            return most;
+        }
+        default: return s.radius;
+    }
+}
+
+glm::vec3 Character::ReachPointOf(const Prop& p) const {
+    const Xform pose = host_->Physics().GetPose(p.body);
+    glm::vec3   at   = pose.Apply(p.def.grip);
+    const float up   = TopOf(p.def.shape, pose.rot) - (at.y - pose.pos.y);  // from the grip to its top
+    if (p.def.carry == CarryKind::TwoHand) {
+        // A crate is taken by its sides high up, the hands a little under the top edge (round its
+        // middle, a crate on the floor had the head down on it and the knee on the ground).
+        at.y += std::clamp(up - 0.08f, 0.0f, 0.10f);
+    } else {
+        // A small thing down low is taken from above: the palm on it, the fingers round it (its
+        // middle is a hand's height nearer the floor than a hand comes down to it).
+        at.y += std::clamp(up, 0.0f, 0.06f) * Saturate((0.6f - (at.y - mover_.Feet().y)) / 0.3f);
+    }
+    return at;
+}
+
+int Character::OnTopOf(int prop) const {
+    // What lies on it: its underside on the other's top, the two over each other.
+    const auto&  props = host_->Props();
+    const auto&  phys  = host_->Physics();
+    const Prop&  p     = props[prop];
+    const Xform  pose  = phys.GetPose(p.body);
+    const float  top   = pose.pos.y + TopOf(p.def.shape, pose.rot);
+    const float  wide  = WideOf(p.def.shape);
+    int          best  = -1;
+    float        most  = 0.0f;
+    for (int i = 0; i < static_cast<int>(props.size()); ++i) {
+        const Prop& q = props[i];
+        if (i == prop || q.body < 0 || q.heldBy >= 0 || q.inBag) continue;
+        const Xform qp     = phys.GetPose(q.body);
+        const float bottom = qp.pos.y - TopOf(q.def.shape, qp.rot, true);
+        if (bottom < top - 0.04f || bottom > top + 0.04f) continue;
+        const float qWide = WideOf(q.def.shape);
+        const float over  = wide + qWide - glm::length(Flatten(qp.pos - pose.pos));  // how far the two overlap, seen from above
+        if (over > 0.05f && over > most) most = over, best = i;
+    }
+    return best;
+}
+
+float Character::ReachGap() const {
+    if (reachProp_ < 0) return 0.0f;
+    const Prop& p = host_->Props()[reachProp_];
+    if (p.def.carry != CarryKind::TwoHand || p.body < 0) return glm::distance(PalmWorld(reachHand_), reachPoint_);
+    // Both hands, each on its side of the crate (SolveHands).
+    const glm::quat yaw  = YawQuat(yaw_);
+    const glm::quat lies = glm::conjugate(yaw) * host_->Physics().GetPose(p.body).rot;
+    float           half = 0.0f;
+    const glm::vec3 side = yaw * BoxSide(lies, p.def.shape.half, AcrossAxis(lies), half);
+    half += 0.01f;
+    return std::max(glm::distance(PalmWorld(kLeft), reachPoint_ + side * half), glm::distance(PalmWorld(kRight), reachPoint_ - side * half));
+}
+
 float Character::OffCrosshair(const glm::vec3& point) const {
     if (viewTan_ <= 0.0f) return 1e9f;
     const glm::vec3 to    = point - viewFrom_;
@@ -324,10 +460,24 @@ int Character::FindPickup() const {
         // merely nearer: with a can and a pistol on one table, the one looked at is the one taken.
         const float off = OffCrosshair(pos);
         if (off <= viewTan_) score = -10.0f + off;
-        if (score < bestScore) {
-            bestScore = score;
-            best      = i;
+        if (score >= bestScore) continue;
+        // Something lying on it (a crate up a pile): that first, as anybody takes a pile from the
+        // top. (Pulled out from under, the one on it came down, and the body went into the pile
+        // after the one wanted.) Nothing, if what is on it is not to be carried.
+        int take = i;
+        for (int guard = 0; guard < 4; ++guard) {
+            const int above = OnTopOf(take);
+            if (above < 0) break;
+            take = above;
         }
+        if (take != i) {
+            const Prop& t = props[take];
+            if (t.def.carry == CarryKind::None || (t.def.carry == CarryKind::Weapon && WeaponProp(t.def.weapon.kind) >= 0)) continue;
+            const glm::vec3 tp = host_->Physics().GetPose(t.body).pos - feet;
+            if (glm::length(Flatten(tp)) > 1.6f || tp.y > sk_->Height() * 0.95f) continue;
+        }
+        bestScore = score;
+        best      = take;
     }
     return best;
 }
@@ -343,14 +493,15 @@ void Character::StartReach(int prop) {
     } else {
         reachHand_ = kRight;
     }
-    glm::vec3 pos = host_->Physics().GetPose(p.body).Apply(p.def.grip);
+    glm::vec3 pos = ReachPointOf(p);
     float     h   = pos.y - mover_.Feet().y;
     reachLow_     = Saturate((0.80f - h) / 0.65f);
     reachPoint_   = pos;
-    reachDuration_ = 0.62f + 0.38f * reachLow_;
+    reachDuration_ = 0.52f + 0.30f * reachLow_;  // (0.62 + 0.38: the key was let go of a second before the thing was in hand)
     reachApproach_  = true;
     reachApproachT_ = 0.0f;
     reachHold_      = 0.0f;
+    reachShiftCut_  = 0.0f;
 }
 
 bool Character::StartTouch(const glm::vec3& worldPoint) {
@@ -367,6 +518,7 @@ bool Character::StartTouch(const glm::vec3& worldPoint) {
     reachApproach_  = false;  // from where the body stands: whoever asks checked the point is in reach
     reachApproachT_ = 0.0f;
     reachHold_      = 0.0f;
+    reachShiftCut_  = 0.0f;
     return true;
 }
 
@@ -441,6 +593,18 @@ void Character::GrabProp(int prop) {
             }
             twoHand_ = prop;
             TransitionNow(0.14f);
+            // Lifted from where it lies, turned as it lies, to the chest (SolveHands): put straight
+            // to the chest, it went 0.23 m a tick, ahead of the hands.
+            twoHandPick_ = World().Inverse() * phys.GetPose(p.body);
+            twoHandChar_ = twoHandPick_;
+            twoHandAcross_ = AcrossAxis(twoHandPick_.rot);  // the sides the hands are on
+            twoHandPickHold_ = phys.GetPose(p.body).Inverse().Apply(reachPoint_);  // ... and the height they took it at
+            twoHandHold_     = twoHandPickHold_;
+            CarryWayRound(twoHandPick_.rot, p.def.shape.half, twoHandAcross_, twoHandCarry_.rot, twoHandHalf_);
+            // Carried, the hands are half way up its sides and nearer the body than its middle, the
+            // way a box is held against the stomach. (Held where they took it, near the top, the
+            // crate was carried before the face on straight arms.)
+            twoHandCarryHold_ = glm::conjugate(twoHandCarry_.rot) * glm::vec3(0.0f, 0.0f, -0.3f * twoHandHalf_.z);
             break;
         default: return;
     }
@@ -735,6 +899,13 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
     // Fired without aiming, and not aiming now: up from the hip for a moment after the last shot.
     wantHip_ = !wantAim_ && hipHold_ > 0.0f && twoHand_ < 0 && equipped_ != WeaponKind::None && state_ != BodyState::Action && state_ != BodyState::GetUp;
 
+    // Never held by a reach: the stick pushed away from the thing before the hand has it lets the
+    // reach go (the arm comes back as its weight fades); pushed towards it, the reach goes on.
+    if (reachProp_ >= 0 && !reachGrabbed_) {
+        const glm::vec3 push = Flatten(in.move);
+        const glm::vec3 to   = SafeNormalize(Flatten(reachPoint_ - mover_.Feet()), Forward());
+        if (glm::length(push) > 0.5f && glm::dot(push / glm::length(push), to) < 0.2f) reachProp_ = -1, rehomeFeet_ = true;
+    }
     if (canAct && mover_.Grounded() && !Reaching()) {
         if (in.interact) {
             int prop = FindPickup();
@@ -789,13 +960,20 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     // Crouched: a slow, quiet walk; with the sprint key a crouched run, bent low, every way (and
     // with a weapon up: the legs run, the shoulders hold the aim).
     if (crouched_) speed = std::min(speed, in.sprint && twoHand_ < 0 ? tuning.crouchRunSpeed : tuning.crouchSpeed);
-    if (Reaching() || sipT_ >= 0.0f || previewClip_) speed = sipT_ >= 0.0f && !Reaching() && !previewClip_ ? std::min(speed, tuning.walkSpeed) : 0.0f;
+    // Once the thing is in hand the body comes up as it steps off: walked, not held still (from
+    // most of the way up, so that the legs do not step out of a squat).
+    const bool reachFree = reachProp_ >= 0 && reachGrabbed_ && reachT_ >= 0.7f;
+    if (reachFree) speed = std::min(speed, tuning.walkSpeed);
+    else if (Reaching() || sipT_ >= 0.0f || previewClip_) speed = sipT_ >= 0.0f && !Reaching() && !previewClip_ ? std::min(speed, tuning.walkSpeed) : 0.0f;
     if (reachProp_ >= 0 && reachApproach_) {
         // Out of arm's reach: take the step or two that closes the gap before reaching.
+        // Braking to stand where the reach starts from, as a person slows into the last step:
+        // walked up at a walk and let stop when the reach began, the body ran on 0.3 m and stood
+        // with a ball on the floor at its toes, bent out over it with the hand behind it.
         glm::vec3 to = Flatten(reachPoint_ - mover_.Feet());
         dir   = SafeNormalize(to, Forward());
         mag   = 1.0f;
-        speed = std::min(tuning.walkSpeed, 0.6f + glm::length(to) * 1.6f);
+        speed = std::min(tuning.walkSpeed, 0.25f + std::sqrt(2.0f * 1.6f * std::max(glm::length(to) - ReachStandOff(), 0.0f)));
     }
     // Steep ground ahead (a flight of stairs, a ramp): nobody takes it at a run. Down a steep
     // flight a body let run goes faster than feet can be put on the steps: they were left two and
@@ -844,10 +1022,22 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     if (travWant_ > 0.0f && travBack_) desired = -DirFromYaw(travSteerYaw_) * (tuning.walkSpeed * 0.8f);
     debug_.desiredVelocity = desired;
 
+    // Matched, moving freely: the spring turns simYaw_, and the body (yaw_) follows the clip's own
+    // turn towards it (CharacterMatch.cpp). Otherwise the spring turns the body.
+    const bool animFacing = tuning.motionMatching && mmOn_ && mmTick_ == animTick_ && !strafe && state_ == BodyState::Locomotion;
+    if (!animFacing) simYaw_ = yaw_;
+    // Where the facing goes, for the motion matching's prediction (turnTo below says it when it turns).
+    faceGoal_    = !strafe && glm::length(desired) > 0.05f ? YawOf(desired) : simYaw_;
+    mmFree_      = animFacing;
+    if (glm::length(Flatten(in.aimDir)) > 0.1f) mmViewYaw_ = YawOf(Flatten(in.aimDir));
+    faceHl_   = tuning.turnHalflife;
     auto turnTo = [&](float target, float halflife) {
-        float offset = AngleDiff(yaw_, target);
+        faceGoal_    = target;
+        faceHl_      = halflife;
+        float& face  = animFacing ? simYaw_ : yaw_;
+        float offset = AngleDiff(face, target);
         SpringDamper(offset, yawVel_, 0.0f, halflife, dt);
-        yaw_ = WrapAngle(target + offset);
+        face = WrapAngle(target + offset);
     };
 
     // A sharp swing of the stick on the move: a turning clip (CharacterTurn.cpp).
@@ -860,11 +1050,12 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
             float           hl     = glm::length(desired) >= glm::length(simVel_) ? tuning.accelHalflife : tuning.decelHalflife;
             const glm::vec3 before = simVel_;
             SpringDamper(simVel_, simAcc_, desired, hl, dt);
-            if (tuning.backPush > 0.0f && dt > 0.0f) {
+            const float push = animFacing ? tuning.mmBackPush : tuning.backPush;
+            if (push > 0.0f && dt > 0.0f) {
                 const float was = glm::length(before), now = glm::length(simVel_);
-                const float most = was + tuning.backPush * dt;
-                // (Against the facing: well over a quarter turn from it.)
-                if (now > most && glm::dot(Forward(), simVel_) < -0.3f * now) {
+                const float most = was + push * dt;
+                // (Against the facing: well over a quarter turn from it; matched, a quarter turn.)
+                if (now > most && glm::dot(Forward(), simVel_) < (animFacing ? 0.0f : -0.3f) * now) {
                     simVel_ *= most / now;
                     simAcc_ = (simVel_ - before) / dt;  // (the spring goes on from what was done)
                 }
@@ -876,7 +1067,8 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
                 turnTo(YawOf(Flatten(in.aimDir)), tuning.aimTurnHalflife);
             } else if (glm::length(simVel_) > 0.25f && mag > 0.05f) {
                 // Face where we are heading; faster movement turns a little slower (momentum).
-                float hlTurn = tuning.turnHalflife * (1.0f + 0.35f * Saturate(glm::length(simVel_) / tuning.sprintSpeed));
+                const float base   = animFacing ? tuning.mmTurnHalflife : tuning.turnHalflife;
+                float       hlTurn = base * (1.0f + 0.35f * Saturate(glm::length(simVel_) / tuning.sprintSpeed));
                 turnTo(YawOf(desired), hlTurn);
             } else {
                 yawVel_ *= std::exp(-dt * 12.0f);
@@ -960,6 +1152,7 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
         }
         default: break;
     }
+    if (!animFacing) simYaw_ = yaw_;
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1131,8 +1324,13 @@ void Character::EnterRagdoll(const HitInfo* hit, float severity) {
     action_     = ActionKind::None;
     const bool pullingUp = Traversal().active && Traversal().kind != TraverseKind::Hurdle;
     CancelTraverse();
-    // The muscles pull towards the pose the animation had at the moment of impact.
-    ragdollTarget_ = prevPose_;
+    // The pose the body was drawn in at the moment of impact (aiming, carrying, reaching: what the
+    // physical parts were following): the muscles start from it.
+    ragdollTarget_ = pose_;
+    for (int b = 0; b < sk_->Count(); ++b) {
+        const int p                 = (*sk_)[b].parent;
+        ragdollTarget_.local[b].rot = p < 0 ? globals_[b].rot : glm::normalize(glm::conjugate(globals_[p].rot) * globals_[b].rot);
+    }
     ComputeGlobals(*sk_, ragdollTarget_, ragdollTargetGlobals_);
     mover_.SetEnabled(false);
     ragdoll_.Activate();
@@ -1151,7 +1349,7 @@ void Character::EnterRagdoll(const HitInfo* hit, float severity) {
     }
     if (hit && !hit->physical) ragdoll_.ApplyHit(hit->part, hit->dir * hit->impulse, hit->point);
     // The nervous system takes the body: it tries to keep its feet, or to fall well.
-    body_.Start(yaw_, health_ > 0.0f);
+    body_.Start(yaw_, health_ > 0.0f, &ragdollTarget_);
     lastBodyMode_ = body_.Mode();
     if (hit) body_.OnHit(hit->part, hit->point, hit->dir * hit->impulse, severity, hit->bullet || hit->damage > 0.0f);
     ragdollTime_ = 0.0f;
@@ -1247,11 +1445,41 @@ void Character::Heal(float dt) {
     health_ = std::min(health_ + tuning.healRate * dt, tuning.maxHealth);
 }
 
+glm::vec3 Character::RoomToStand(const glm::vec3& feet, const glm::vec3& from) const {
+    // A capsule put back inside a wall, a crate or a car is pushed out of it by the mover over the
+    // next ticks, the body seen to slide across, and the props it was put into are shoved away. The
+    // spot itself first, then rings round it 5 cm apart, nearest first: the body is then drawn from
+    // where it lies to the capsule over the blend, whatever the distance.
+    const auto& phys = host_->Physics();
+    float       best = mover_.Penetration(feet);
+    if (best < 0.01f) return feet;
+    glm::vec3   at = feet;
+    for (int ring = 1; ring <= 12; ++ring) {
+        const float r = 0.05f * static_cast<float>(ring);
+        for (int k = 0; k < 16; ++k) {
+            const float a = kTwoPi * static_cast<float>(k) / 16.0f;
+            glm::vec3   p = feet + glm::vec3(std::sin(a), 0.0f, std::cos(a)) * r;
+            // On the same ground (not up on the crate beside it) ...
+            RayHit g;
+            if (!phys.Raycast(p + kUp * 0.5f, p - kUp * 1.0f, g, Layer::Static | Layer::Walkway) || g.normal.y < 0.7f || std::abs(g.point.y - feet.y) > 0.25f) continue;
+            p.y = g.point.y;
+            // ... and not through a wall from where the body is.
+            RayHit wall;
+            if (phys.Raycast(from, glm::vec3(p.x, from.y, p.z), wall, Layer::Static | Layer::Vehicle)) continue;
+            const float pen = mover_.Penetration(p);
+            if (pen < 0.01f) return p;
+            if (pen < best) best = pen, at = p;
+        }
+    }
+    return at;
+}
+
 void Character::RecoverFromPhysics() {
     auto&     phys = host_->Physics();
     glm::vec3 feet = 0.5f * (ragdoll_.PartPose(Ragdoll::FootL).pos + ragdoll_.PartPose(Ragdoll::FootR).pos);
     RayHit    ground;
     if (phys.Raycast(feet + kUp * 0.5f, feet - kUp * 1.5f, ground, Layer::Static | Layer::Prop | Layer::Vehicle)) feet = ground.point;
+    feet = RoomToStand(feet, ragdoll_.BoneWorld(Ragdoll::Pelvis).pos);
     mover_.SetEnabled(true);
     mover_.Teleport(feet);
     yaw_    = body_.FacingYaw();
@@ -1294,6 +1522,7 @@ void Character::StartGetUp() {
         feet -= YawQuat(yaw) * Flatten(g[sk_->Map().hips].pos);
     }
     if (phys.Raycast(feet + kUp * 0.3f, feet - kUp * 2.0f, ground, Layer::Static)) feet = ground.point;
+    feet = RoomToStand(feet, pelvis.pos);
     mover_.SetEnabled(true);
     mover_.Teleport(feet);
     yaw_    = yaw;

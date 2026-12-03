@@ -88,10 +88,11 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
     }
     if (cleanHinges_) {
         // The hinge axes are those of the clips made for this skeleton (copied, not converted);
-        // every clip is then brought onto them.
+        // every clip is then brought onto them. (Not those marked "hinges": false, read for the
+        // ragdoll's axes neither: clips added later do not move the axes the body was tuned on.)
         std::vector<const Clip*> native;
         for (const auto& s : slots_) {
-            if (s.clip && !s.report.converted) native.push_back(s.clip.get());
+            if (s.clip && !s.report.converted && s.hinges) native.push_back(s.clip.get());
         }
         hinges_         = MeasureHinges(sk, native);
         hingesMeasured_ = true;

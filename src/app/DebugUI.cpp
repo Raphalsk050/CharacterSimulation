@@ -180,6 +180,28 @@ void DebugUI::Animation(Simulation& sim) {
     Bar("gait phase", d.phase, 1.0f, ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
     ImGui::Text("Play rate %.2f   stride %.2f s   warp %.0f deg", d.playRate, d.strideTime, d.warpDeg);
     ImGui::Separator();
+    // Motion matching: what plays, how near it is to what was asked, group by group, and the last
+    // switches (newest first).
+    ImGui::Checkbox("Motion matching (F7; F6 draws it)", &p.tuning.motionMatching);
+    if (d.match.on) {
+        const auto&   mm       = d.match;
+        const ImVec4  cols[5]  = {ImVec4(0.2f, 0.8f, 1.0f, 1.0f), ImVec4(0.3f, 0.55f, 1.0f, 1.0f), ImVec4(0.3f, 0.9f, 0.4f, 1.0f), ImVec4(0.95f, 0.85f, 0.2f, 1.0f), ImVec4(0.9f, 0.45f, 0.8f, 1.0f)};
+        ImGui::Text("%s", mm.clip.c_str());
+        ImGui::Text("t %.2f s  x%.2f   cost %.2f (best %.2f)", mm.time, mm.rate, mm.cost, mm.best);
+        ImGui::Text("curve %+.0f deg/s, the way asked turning %+.0f deg/s", Degrees(mm.bend), Degrees(mm.turnRate));
+        for (int g = 0; g < MotionDatabase::kGroups; ++g) Bar(MotionDatabase::GroupName(g), mm.group[g], std::max(mm.cost, 0.5f), cols[g]);
+        ImGui::TextDisabled("%d searches, %d frames; switched %.2f s ago", mm.searches, mm.frames, mm.sinceSwitch);
+        for (auto it = mm.history.rbegin(); it != mm.history.rend(); ++it)
+            ImGui::TextDisabled("%6.1f s  %.2f < %.2f%s  %s @%.2f", it->at, it->cost, it->was, it->forced ? " forced" : "", it->clip.c_str(), it->time);
+    }
+    if (ImGui::TreeNode("Matching weights")) {
+        for (int g = 0; g < MotionDatabase::kGroups; ++g) ImGui::SliderFloat(MotionDatabase::GroupName(g), &p.tuning.mmWeights[g], 0.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Search every", &p.tuning.mmSearchEvery, 0.03f, 0.4f, "%.2f s");
+        ImGui::SliderFloat("Switch blend", &p.tuning.mmBlend, 0.03f, 0.3f, "%.2f s");
+        ImGui::SliderFloat("Keep margin", &p.tuning.mmKeep, 0.0f, 1.0f, "%.2f");
+        ImGui::TreePop();
+    }
+    ImGui::Separator();
     ImGui::TextDisabled("Feet (green = planted and locked)");
     for (int s = 0; s < 2; ++s) {
         ImVec4 col = d.locked[s] ? ImVec4(0.2f, 0.9f, 0.3f, 1.0f) : d.contact[s] > 0.5f ? ImVec4(0.95f, 0.85f, 0.2f, 1.0f) : ImVec4(0.45f, 0.45f, 0.45f, 1.0f);
@@ -486,6 +508,8 @@ void DebugUI::CameraRender(Simulation& sim, RenderWorld& render, GameState& stat
         ImGui::Checkbox("Feet", &d.feet);
         ImGui::SameLine();
         ImGui::Checkbox("Foot plan", &d.footPlan);
+        ImGui::SameLine();
+        ImGui::Checkbox("Matching (F6)", &d.motionMatch);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Magenta: where each swinging foot will be put down (the clips' next plant) and in how long.\n"
                               "Green ring: how far the animated foot may get from a planted one before it steps again (Foot lock max dist).\n"

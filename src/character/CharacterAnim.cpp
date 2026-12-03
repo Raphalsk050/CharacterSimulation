@@ -52,33 +52,40 @@ void RemoveVerticalRootMotion(const Skeleton& sk, Pose& pose) {
 
 }  // namespace
 
+// Every clip is placed at a speed the game actually asks for, when that is within a playback rate
+// nobody notices. Steady walking, jogging, sprinting and strafing then play one clip at (almost)
+// its own speed, and two clips only mix on the way from one gait to the next.
+float Character::FitRate(const char* slot, std::initializer_list<float> targets) const {
+    const Clip* c    = anims_->Get(slot);
+    float       rate = anims_->Rate(slot);
+    if (!c || c->speed * rate < 0.05f) return rate;
+    constexpr float kSlowest = 0.85f, kFastest = 1.2f;
+    float           natural = c->speed * rate, best = 1.0f, bestBy = 1e9f;
+    for (float target : targets) {
+        float k  = target / natural;
+        float by = std::abs(std::log(k));
+        if (by < bestBy) {
+            bestBy = by;
+            best   = k;
+        }
+    }
+    return rate * std::clamp(best, kSlowest, kFastest);  // out of reach: as near as the limits allow
+}
+
 void Character::BuildBlendSpaces() {
     standSpace_.Clear();
     crouchSpace_.Clear();
     auto get = [&](const char* slot) { return anims_->Get(slot); };
-    // Every clip is placed at a speed the game actually asks for, when that is within a playback
-    // rate nobody notices. Steady walking, jogging, sprinting and strafing then play one clip at
-    // (almost) its own speed, and two clips only mix on the way from one gait to the next.
-    auto fit = [&](const char* slot, std::initializer_list<float> targets) {
-        const Clip* c    = get(slot);
-        float       rate = anims_->Rate(slot);
-        if (!c || c->speed * rate < 0.05f) return rate;
-        constexpr float kSlowest = 0.85f, kFastest = 1.2f;
-        float           natural = c->speed * rate, best = 1.0f, bestBy = 1e9f;
-        for (float target : targets) {
-            float k  = target / natural;
-            float by = std::abs(std::log(k));
-            if (by < bestBy) {
-                bestBy = by;
-                best   = k;
-            }
-        }
-        return rate * std::clamp(best, kSlowest, kFastest);  // out of reach: as near as the limits allow
-    };
+    auto fit = [&](const char* slot, std::initializer_list<float> targets) { return FitRate(slot, targets); };
     const CharacterTuning& t = tuning;
     standSpace_.AddAt(get(idleSlot_.c_str()) ? get(idleSlot_.c_str()) : get("idle"), glm::vec2(0.0f));
     for (const char* slot : {"walk_f", "jog_f", "run_f", "sprint_f"}) standSpace_.Add(get(slot), fit(slot, {t.walkSpeed, t.jogSpeed, t.sprintSpeed}));
     for (const char* slot : {"walk_b", "walk_l", "walk_r", "run_b", "run_l", "run_r"}) standSpace_.Add(get(slot), fit(slot, {t.aimSpeed, t.aimJogSpeed}));
+    // The diagonals, where the set has them: between two of the four ways the legs were turned
+    // (orientation warp) up to 56 degrees off the clip, a planted foot held where it was, and the
+    // swinging leg went through it (aim_player). Each way within 22.5 degrees of a clip instead.
+    for (const char* slot : {"walk_fl", "walk_fr", "walk_bl", "walk_br", "run_fl", "run_fr", "run_bl", "run_br"})
+        if (get(slot)) standSpace_.Add(get(slot), fit(slot, {t.aimSpeed, t.aimJogSpeed}));
     crouchSpace_.AddAt(get("crouch_idle"), glm::vec2(0.0f));
     crouchSpace_.Add(get("crouch_f"), fit("crouch_f", {t.crouchSpeed}));
     // The crouched run, every way (a set without these clips has the slow walk alone, played faster).
@@ -88,6 +95,7 @@ void Character::BuildBlendSpaces() {
     standSpace_.Analyze(*sk_);
     crouchSpace_.Analyze(*sk_);
     builtFor_[0] = t.walkSpeed, builtFor_[1] = t.jogSpeed, builtFor_[2] = t.sprintSpeed, builtFor_[3] = t.aimSpeed, builtFor_[4] = t.aimJogSpeed, builtFor_[5] = t.crouchSpeed, builtFor_[6] = t.crouchRunSpeed;
+    BuildMotionDatabase();  // (the same clips at the same rates)
 }
 
 void Character::Rebind() {
@@ -227,6 +235,8 @@ const Clip* Character::ReloadClip() const {
 
 // --------------------------------------------------------------------------------------------
 void Character::EvaluateBase(float dt, Pose& out) {
+    ++animTick_;
+    debug_.match.on = false;
     gaitVel_ = glm::vec2(0.0f);  // set again below while walking about
     debug_.blend.clear();
     debug_.clipName.clear();
@@ -337,6 +347,23 @@ void Character::EvaluateBase(float dt, Pose& out) {
         const float now[7] = {tuning.walkSpeed, tuning.jogSpeed, tuning.sprintSpeed, tuning.aimSpeed, tuning.aimJogSpeed, tuning.crouchSpeed, tuning.crouchRunSpeed};
         if (!std::equal(now, now + 7, builtFor_)) BuildBlendSpaces();
     }
+    // Motion matching (CharacterMatch.cpp): the frame of any locomotion clip that goes where the
+    // capsule is about to go, in place of the blend. Into it and out of it like any other switch.
+    {
+        const bool was = mmOn_ && mmTick_ + 1 == animTick_;
+        mmOn_          = EvaluateMatched(dt, out, speed, local);
+        if (mmOn_ != was) {
+            TransitionNow(0.14f);
+            ++debug_.switches;
+            wasMoving_ = false;  // (out of it, the blend sets off from where the feet are)
+        }
+        if (mmOn_) {
+            mmTick_ = animTick_;
+            WarpLowerBody(out);
+            return;
+        }
+    }
+
     // One weight for everything that mixes the two stances: pose, speed, cadence and contacts.
     const float crouchMix = crouchAlpha_;  // already eased: it accelerates and brakes
     glm::vec2 producedStand  = standSpace_.Evaluate(vel);
@@ -450,18 +477,7 @@ void Character::EvaluateBase(float dt, Pose& out) {
         }
     }
 
-    // Orientation warp: the lower body turns to the direction of travel and the spine turns back,
-    // so the chest keeps facing where the character faces. Done here, as part of the animation,
-    // so that a lane change is inertialized together with the warp that goes with it.
-    if (std::abs(warp_) > Radians(0.5f)) {
-        const auto& m = sk_->Map();
-        ComputeGlobals(*sk_, out, warpGlobals_);
-        RotateGlobal(*sk_, out, warpGlobals_, m.hips, glm::angleAxis(warp_, kUp));
-        if (!m.spineChain.empty()) {
-            glm::quat back = glm::angleAxis(-warp_ / static_cast<float>(m.spineChain.size()), kUp);
-            for (int b : m.spineChain) RotateGlobal(*sk_, out, warpGlobals_, b, back);
-        }
-    }
+    WarpLowerBody(out);
 
     metrics_.speedError = std::abs(producedSpeed * rate - speed);
     debug_.strideTime   = freq > 0.0f ? 1.0f / freq : 0.0f;
@@ -472,6 +488,20 @@ void Character::EvaluateBase(float dt, Pose& out) {
         for (const auto& s : crouchSpace_.Samples()) {
             if (s.weight > 0.01f && s.clip) debug_.blend.push_back({s.clip->name, s.weight * crouchMix});
         }
+    }
+}
+
+// Orientation warp: the lower body turns to the direction of travel and the spine turns back, so
+// the chest keeps facing where the character faces. Done as part of the animation, so that a lane
+// change is inertialized together with the warp that goes with it.
+void Character::WarpLowerBody(Pose& out) {
+    if (std::abs(warp_) <= Radians(0.5f)) return;
+    const auto& m = sk_->Map();
+    ComputeGlobals(*sk_, out, warpGlobals_);
+    RotateGlobal(*sk_, out, warpGlobals_, m.hips, glm::angleAxis(warp_, kUp));
+    if (!m.spineChain.empty()) {
+        glm::quat back = glm::angleAxis(-warp_ / static_cast<float>(m.spineChain.size()), kUp);
+        for (int b : m.spineChain) RotateGlobal(*sk_, out, warpGlobals_, b, back);
     }
 }
 
@@ -487,20 +517,36 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
         if (!reachGrabbed_ && (p.heldBy >= 0 || p.body < 0)) {
             reachProp_ = -1;  // someone else took it
         } else {
-            if (!reachGrabbed_) reachPoint_ = host_->Physics().GetPose(p.body).Apply(p.def.grip);
+            if (!reachGrabbed_) reachPoint_ = ReachPointOf(p);
             if (reachApproach_) {
                 reachApproachT_ += dt;
-                float gap     = glm::length(Flatten(reachPoint_ - mover_.Feet()));
-                bool  blocked = reachApproachT_ > 0.35f && glm::length(Flatten(mover_.Velocity())) < 0.12f;  // a table is in the way
-                if (gap <= 0.50f - 0.10f * reachLow_ || blocked || reachApproachT_ > 1.8f) reachApproach_ = false;
+                float       gap     = glm::length(Flatten(reachPoint_ - mover_.Feet()));
+                const float speed   = glm::length(Flatten(mover_.Velocity()));
+                bool        blocked = reachApproachT_ > 0.35f && speed < 0.12f;  // a table is in the way
+                // The body runs on after the walk is let go of (its speed follows the legs' some
+                // quarter of a second behind): stopped where the reach was to start from, at 1 m/s
+                // it ended 0.2 m further on, the ball at its toes.
+                // Something else just ahead at the knees (the next crate of the pile, a table, a box on
+                // the floor): stopped short of it, and reached from there, rather than walked into it
+                // (the crates in front were kicked about to get at the one behind).
+                bool bumping = false;
+                {
+                    const glm::vec3 from = mover_.Feet() + kUp * 0.4f, ahead = SafeNormalize(Flatten(reachPoint_ - mover_.Feet()), Forward());
+                    RayHit          hit;
+                    bumping = host_->Physics().SweepSphere(from, from + ahead * (0.06f + speed * 0.2f), mover_.Config().radius, hit, Layer::Static | Layer::Prop, mover_.BodyId()) && hit.body != p.body;
+                }
+                if (gap - speed * 0.22f <= ReachStandOff() || blocked || bumping || reachApproachT_ > 1.8f) reachApproach_ = false;
             }
             if (!reachApproach_) {
                 // The hand closes on the object only once it is there: hold the reach at its peak
-                // for a moment if the palm is still on its way.
-                bool arriving = !reachGrabbed_ && reachT_ >= 0.5f && reachHold_ < 0.6f && glm::distance(PalmWorld(reachHand_), reachPoint_) > 0.045f;
-                if (arriving) reachHold_ += dt;
-                else reachT_ += dt / reachDuration_;
-                if (!reachGrabbed_ && reachT_ >= 0.5f && !arriving) {
+                // for a moment if the palm is still on its way. (Asked before the step rather than
+                // of it, the tick that took the reach past its peak grabbed wherever the palm was:
+                // 0.2 m short of a ball on the floor, which then flew to the hand.)
+                const float next     = reachT_ + dt / reachDuration_;
+                const bool  arriving = !reachGrabbed_ && next >= 0.5f && reachHold_ < 0.6f && ReachGap() > 0.045f;
+                if (arriving) reachT_ = std::min(next, 0.4999f), reachHold_ += dt;
+                else reachT_ = next;
+                if (!reachGrabbed_ && reachT_ >= 0.5f) {
                     GrabProp(reachProp_);
                     reachGrabbed_ = true;
                 }
@@ -510,10 +556,11 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
     }
     // The same reach to touch a point (a handle, a button): the hand arrives, and goes back.
     if (reachTouch_) {
-        bool arriving = !reachGrabbed_ && reachT_ >= 0.5f && reachHold_ < 0.6f && glm::distance(PalmWorld(reachHand_), reachPoint_) > 0.06f;
-        if (arriving) reachHold_ += dt;
-        else reachT_ += dt / reachDuration_;
-        if (!reachGrabbed_ && reachT_ >= 0.5f && !arriving) {
+        const float next     = reachT_ + dt / reachDuration_;
+        const bool  arriving = !reachGrabbed_ && next >= 0.5f && reachHold_ < 0.6f && glm::distance(PalmWorld(reachHand_), reachPoint_) > 0.06f;
+        if (arriving) reachT_ = std::min(next, 0.4999f), reachHold_ += dt;
+        else reachT_ = next;
+        if (!reachGrabbed_ && reachT_ >= 0.5f) {
             reachGrabbed_ = true;
             touched_      = true;
         }

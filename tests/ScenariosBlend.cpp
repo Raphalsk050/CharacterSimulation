@@ -282,7 +282,7 @@ void Layers(Simulation& sim, Report& r) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Aiming and walking in a slow full circle: the legs go through all four lanes; then sideways
+// Aiming and walking in a slow full circle: the legs go through every lane; then sideways
 // with the stick pushed more and less: the side lane changes gear. Each change must be clean.
 void Switches(Simulation& sim, Report& r) {
     r.quiet = true;
@@ -323,9 +323,10 @@ void Switches(Simulation& sim, Report& r) {
         }, &rec, [&](float) { warp = std::max(warp, std::abs(p.Debug().warpDeg)); });
         int   switches = p.Debug().switches - before;
         float target   = cs.crouch ? (cs.fast ? p.tuning.crouchRunSpeed : p.tuning.crouchSpeed) : cs.fast ? p.tuning.aimJogSpeed : p.tuning.aimSpeed;
-        // Standing: four lanes, so four changes in a turn. Crouched there is one clip, which runs
-        // backwards for the rear half: two changes.
-        r.Near("clip switches in the turn", static_cast<float>(switches), cs.crouch ? 2.0f : 4.0f, cs.crouch ? 0.01f : 1.01f);
+        // Standing: one change per lane in a turn (four, or eight with the diagonal clips). Crouched
+        // there is one clip, which runs backwards for the rear half: two changes.
+        const float lanes = static_cast<float>(p.StandSpace().LaneCount());
+        r.Near("clip switches in the turn", static_cast<float>(switches), cs.crouch ? 2.0f : lanes, cs.crouch ? 0.01f : 1.01f);
         r.Max("orientation warp max", warp, 66.0f, "deg");
         r.Near("speed held (mean)", rec.speed.Mean(), target, std::max(0.12f, target * 0.08f), "m/s");
         r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), 1900.0f, "rad/s2");

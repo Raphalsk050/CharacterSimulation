@@ -53,6 +53,13 @@ struct ActiveBodyTuning {
     // part so light that even 25 N m spins it past what the sole holds (the heel is 6 cm behind the
     // ankle: some 18 N m with half the weight on it) and the feet are kicked over.
     float ankleComp       = 0.0f;
+    // Share of the sole (from the ankle to each edge) the stance ankles' feed-forward may put the
+    // centre of pressure on (0: the flat ankleComp cap above instead). The bound is the foot's own
+    // size and the load on it, so it grows with the weight the leg carries.
+    // (Off: at 0.1, 0.25, 0.5 and the whole sole, 7 or 8 of 8 shoves of 15 N s put the body on the
+    // floor, against none at 0. The feed-forward is what statics asks of the ankle, but it lands on
+    // a foot light enough that the solver lets it turn on the ground: the same failure as ankleComp.)
+    float soleShare       = 0.0f;
     float stanceDamping = 2.1401f;  // damping ratio of a lone stance leg's muscles (it carries the body)
     float doubleDamping = 0.3733f;  // the same with both feet down
     // Balance
@@ -96,6 +103,23 @@ struct ActiveBodyTuning {
     // (Still for recoverTime before the animation takes over again: a person takes a second or two
     // to settle after a shove, and the hand-over shows less from a body that has come to rest.)
     float recoverSpeed    = 0.25f, recoverTilt = 12.0f, recoverTime = 0.90f;
+    // ... and with the trunk no longer turning (rad/s of the pelvis and the chest): a body that has
+    // stopped drifting but still sways about its feet has not settled.
+    float recoverSpin     = 0.35f;
+    // s ahead the trunk's lean is projected at the rate it leans over: going past fallTilt within
+    // that, from well over already (0.6 of it), the body is let go now, not when it gets there.
+    float lookAhead       = 0.30f;
+    // deg the chest may be bent back over the hips before the body gives up standing (the spine
+    // joints allow some 45; a person's lower back about 30).
+    float archMax         = 35.0f;
+    // A stance left awkward by the steps that caught a push (a foot this far from where the
+    // standing pose has it beside the other) is squared up once the body has been calm for
+    // postureWait s, at most posturesMax times per reaction.
+    float postureOff = 0.20f, postureWait = 0.40f;
+    int   posturesMax = 2;
+    // Falling, the legs give out one after the other: muscle strength / (1 + rate * joint * side * t),
+    // knee 1, hip 0.7, ankle 0.5; the leg on the side the body goes over to 1, the other 0.5.
+    float legGiveRate     = 4.0f;
     // A body that gives. While it reacts, the trunk and the arms are driven softly and under-damped
     // (they yield to the blow and swing back past the rest point, as a person's do), the outside
     // postural torque fades to a small share, and the knees bend: the hips come down.
@@ -117,6 +141,9 @@ struct ActiveBodyTuning {
     // (The time does not grow with the length yet: at +0.22 s per metre the body sinks while it
     // waits for the foot, and firm shoves that were stepped out of end on the floor.)
     float stepTimePerM = 0.0f, stepTimeMax = 0.36f;
+    // The highest a reactive step goes up onto (a tall stair; a crate's top, 0.38 m, is not floor to a
+    // stumbling foot), and how far over what it steps over the sole stays.
+    float stepUpMax = 0.25f, stepClearance = 0.05f;
     // Shot: the body curls about the wound (rad of curl, of giving along the bullet, of the hit
     // shoulder going back, of the head ducking), then a hand goes to the wound and stays for a while.
     float flinchCurl = 0.30f, flinchGive = 0.15f, flinchTwist = 0.30f, flinchDuck = 0.25f;
@@ -144,6 +171,10 @@ struct ActiveBodyTuning {
     float groundTone = 0.25f;       // share of strength kept lying down
     float deathFade = 1.2f;         // s for a dead body's muscles to drain
     float highFall = 1.2f;          // m of fall below the feet that starts the airborne behaviour
+    // s the aims of the trunk (and head) and of the arms take to come from the pose the body was in
+    // when it was let go to the behaviour's own (reflexes act within a tenth of a second or so, a
+    // limb's weight takes a little longer to come round).
+    float fromPoseTrunk = 0.30f, fromPoseArms = 0.50f;
 };
 
 // What the controller sees and decided this tick (tests and the debug panel read it).
@@ -178,14 +209,16 @@ struct ActiveBodyState {
     glm::vec3 give{0.0f};
     bool      shifting = false;
     bool      matching = false;  // taking the pose the get-up starts from
+    bool      postureStep = false;  // the step under way (or the weight moving for it) squares up the stance
     float     injury[Ragdoll::PartCount] = {};
 };
 
 class ActiveBody {
    public:
     void Init(const Skeleton* sk, const AnimSet* anims, Ragdoll* rd, PhysicsWorld* world, const std::string& idleSlot);
-    // Physics takes over. `facingYaw`: where the person was facing.
-    void Start(float facingYaw, bool alive);
+    // Physics takes over. `facingYaw`: where the person was facing. `fromPose`: the pose the body was
+    // drawn in at that moment (character space; null: none), the trunk's and the arms' aims start from.
+    void Start(float facingYaw, bool alive, const Pose* fromPose = nullptr);
     void Stop();
     bool Active() const { return st_.mode != BodyMode::Off; }
     // Before the physics step.
@@ -245,6 +278,9 @@ class ActiveBody {
     // Feed-forward muscle torques that hold the body's weight (Jacobian transpose, as in Coros et
     // al. 2010, "Generalized Biped Walking Control"): the drives then only correct the rest.
     void CompensateGravity(float strength);
+    // The same for the arms (and the head) alone, with no feet to stand on: falling, in the air, an
+    // arm reaching for a wound lying down.
+    void CompensateLimbs(float strength, bool head);
     void UpdateFall(float dt);
     void UpdateAirborne(float dt);
     void UpdateGround(float dt);
@@ -256,6 +292,10 @@ class ActiveBody {
     Xform PlaceAt(const glm::vec3& hipsPos, const glm::quat& rootRot) const;
     Xform PlaceOnActualHips() const;
     void  FootBodyTarget(int side, const glm::vec3& centreXZ, Xform& body) const;
+    // Where a step from `fromXZ` towards `toXZ` can go: onto floor no higher than a stair above the
+    // stance, over what is low enough to step over (raising `lift` to clear it, `over` set), and
+    // short of what is not (a wall, a crate's side, a car).
+    glm::vec3 ClearStep(int side, const glm::vec3& fromXZ, glm::vec3 toXZ, float& lift, bool& over) const;
     bool  GroundBelow(const glm::vec3& p, float range, glm::vec3& hit, glm::vec3* normal = nullptr) const;
     // Edits the target pose's leg / arm so the end bone reaches a world pose (placement `place`).
     float LegTo(Pose& pose, std::vector<Xform>& g, const Xform& place, int side, const Xform& footBodyWorld) const;  // returns the stretch
@@ -283,6 +323,12 @@ class ActiveBody {
     float              footYaw_[2] = {0.0f, 0.0f};  // each foot's yaw relative to the facing in the reference
     Xform              ankleInFoot_[2];     // foot bone in the foot body's frame
 
+    // The pose the body was in when it was let go (Start), and which bones take from it: 0 none (the
+    // root, the legs: the balance places them), 1 trunk, neck and head, 2 the arms.
+    Pose                       fromPose_;
+    bool                       fromPoseOn_ = false;
+    std::vector<unsigned char> boneKind_;
+
     // Per-tick targets.
     glm::quat target_[Ragdoll::PartCount];
     unsigned char mode_[Ragdoll::PartCount] = {};
@@ -299,6 +345,7 @@ class ActiveBody {
         float     t = 0.0f;
         glm::vec3 offset{0.0f};  // test: where to, from where the foot is (character space)
         float     startOut = 0.0f;  // how far the capture point was outside the feet when it began
+        bool      posture  = false;  // squaring up an awkward stance, not catching a fall
     };
     Shift shift_;
     struct Swing {
@@ -307,6 +354,8 @@ class ActiveBody {
         int   side = -1;
         float t = 0.0f;
         float time = 0.23f, lift = 0.05f;  // how long this step takes and how high the foot goes
+        bool  over = false;                // something low is in the way: the foot stays up longer to clear it
+        bool  posture = false;             // a stance squared up (Shift::posture)
         Xform from, to;
     } swing_;
     float     steadyTime_ = 0.0f, crouch_ = 0.0f, noFootTime_ = 0.0f, restTime_ = 0.0f;
@@ -328,6 +377,9 @@ class ActiveBody {
     float     landing_ = 0.0f;  // s left of taking a landing on the legs (the hips may go far down)
     float     seated_  = 0.0f;  // s the buttocks have been down in this fall
     float     sinceLand_ = 1e3f;  // s since a stepping foot last came down
+    float     lastTilt_ = -1.0f, tiltRate_ = 0.0f;  // deg, deg/s of the trunk's lean (smoothed)
+    float     awkward_ = 0.0f;   // s calm on an awkward stance
+    int       postures_ = 0;     // stances squared up since Start
     // Where each planted foot was put down (flat on the ground). The stance leg aims at this, not
     // at wherever the foot is this tick: a foot that slips does not drag its own target along.
     Xform     anchor_[2];

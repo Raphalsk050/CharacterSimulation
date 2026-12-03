@@ -6,11 +6,14 @@
 // way, off either foot). Each clip runs in straight, turns, and runs on.
 //
 // BuildTurns reads off each clip's root when the turn begins (the body slows or swings), when it is
-// done, the speed it runs in at and where its steps fall in the run-in. A swing of the stick of 65
-// degrees or more on the move picks the clip nearest in angle, speed and step, and plays it from
-// the point of its run-in that is in step with the gait being played (no foot is put somewhere
-// else to start it). The clip's root moves the body; its turn is bent, as it goes, to where the
-// stick points. Once round, the gait takes over from where the clip has the feet.
+// done, the speed it runs in at and where its steps fall in the run-in. A swing of the stick of 130
+// degrees or more on the move (a turn about) picks the clip nearest in angle, speed and step, and
+// plays it from the point just before its turn that is in step with the gait being played (no foot
+// is put somewhere else to start it). Less than that, the body bends round on the move.
+// The capsule goes where the stick says throughout, on the same spring as on the run: the player
+// keeps the body under control. The clip only poses it: its time is kept to how far the capsule's
+// velocity has come round, its turn bent to where the stick points. A stick swung on elsewhere
+// ends it. Once round, the gait takes over from where the clip has the feet.
 #include <algorithm>
 #include <cmath>
 
@@ -20,7 +23,10 @@
 namespace loco {
 
 namespace {
-constexpr float kSwingDeg  = 65.0f;  // the stick this far from the facing, on the move: a turn
+// The stick this far from the facing, on the move: a turn about. (At 65 every sharp corner played a
+// clip whose root carried the body on the old way for up to a stride, and the stick did nothing
+// meanwhile: the player felt the body taken from them.)
+constexpr float kSwingDeg  = 130.0f;
 constexpr float kMinSpeed  = 0.9f;   // m/s: slower, the body just turns on its feet
 constexpr float kMostBend  = 1.5f, kLeastBend = 0.6f;   // a clip's turn bent at most this much
 // ... its speed (the clip played faster or slower). No clip far off the body's own speed: a jogger
@@ -95,6 +101,39 @@ void Character::BuildTurns() {
         }
         tc.from = static_cast<float>(std::min(swing, slow)) / c.sampleRate;
         tc.to   = static_cast<float>(done) / c.sampleRate;
+        // How far the root's velocity has come round, frame by frame: from the run-in's (as above)
+        // to the run-out's (the last 0.2 s), along the way it runs out.
+        {
+            auto rootVel = [&](int f) {
+                const int a = std::max(f - 2, 0), b = std::min(f + 2, n - 1);
+                return Flatten(c.motion[static_cast<size_t>(b)].pos - c.motion[static_cast<size_t>(a)].pos) * (c.sampleRate / static_cast<float>(std::max(b - a, 1)));
+            };
+            glm::vec3 vIn(0.0f), vOut(0.0f);
+            for (int f = 0; f < inEnd; ++f) vIn += rootVel(f) / static_cast<float>(inEnd);
+            const int outFrom = std::max(n - 1 - static_cast<int>(0.2f * c.sampleRate), done);
+            for (int f = outFrom; f < n; ++f) vOut += rootVel(f) / static_cast<float>(n - outFrom);
+            const glm::vec3 d1    = SafeNormalize(vOut, glm::vec3(std::sin(tc.yaw.back()), 0.0f, std::cos(tc.yaw.back())));
+            const float     a0    = glm::dot(vIn, d1), a1 = glm::dot(vOut, d1);
+            const int       begin = static_cast<int>(tc.from * c.sampleRate);
+            float           most  = 0.0f;
+            tc.accel = a1 - a0 > 0.3f ? (a1 - a0) / std::max(tc.to - tc.from, 0.1f) : 0.0f;
+            // ... or its quickest tenth of a second, if quicker: the root comes round fastest as the
+            // weight goes over the turning foot, and a capsule held to the mean came round later
+            // than the clip on its own (walking turned about, by 0.05 s).
+            if (tc.accel > 0.0f) {
+                const int w = std::max(1, static_cast<int>(0.05f * c.sampleRate + 0.5f));
+                for (int f = begin + w; f + w < std::min(done + w, n); ++f)
+                    tc.accel = std::max(tc.accel, (glm::dot(rootVel(f + w), d1) - glm::dot(rootVel(f - w), d1)) * c.sampleRate / static_cast<float>(2 * w));
+            }
+            tc.prog.assign(static_cast<size_t>(n), 0.0f);
+            for (int f = begin; f < n; ++f) {
+                // (A clip that ends standing has no run-out to come round to: the clock instead.)
+                const float u = a1 - a0 > 0.3f ? Saturate((glm::dot(rootVel(f), d1) - a0) / (a1 - a0))
+                                               : Saturate(static_cast<float>(f - begin) / static_cast<float>(std::max(done - begin, 1)));
+                most                            = std::max(most, u);
+                tc.prog[static_cast<size_t>(f)] = most;
+            }
+        }
         // The run-in's feet, frame by frame (what StartTurn matches the body's against), and its
         // steps: the instants the left foot is furthest ahead of the right along the way the body
         // goes (the gait's phase 0, as in the locomotion clips).
@@ -127,7 +166,8 @@ void Character::BuildTurns() {
 void Character::TryTurn(const glm::vec3& desired, float mag, bool strafe, float dt) {
     turnRest_ = std::max(turnRest_ - dt, 0.0f);
     const bool able = tuning.turnClips && !turns_.empty() && state_ == BodyState::Locomotion && !strafe && !crouched_ && twoHand_ < 0 && !Reaching() &&
-                      sipT_ < 0.0f && mover_.Grounded() && travWant_ <= 0.0f && followT_ <= 0.0f && !previewClip_ && turnRest_ <= 0.0f;
+                      sipT_ < 0.0f && mover_.Grounded() && travWant_ <= 0.0f && followT_ <= 0.0f && !previewClip_ && turnRest_ <= 0.0f &&
+                      !tuning.motionMatching;  // (matched, the turning clips are frames like any other)
     // On the move means going the way the body faces: from a standstill (or a body still coming
     // round on its feet, already going the new way) there is nothing to turn out of.
     const glm::vec3 vel    = Flatten(simVel_);
@@ -190,7 +230,9 @@ bool Character::StartTurn(const glm::vec3& desired) {
         float       start = std::max(tc.from - lead, 0.0f), wait = lead / rateIn, apart = 0.6f;  // (none to match: as far off as a stride)
         if (haveFeet && frames >= 3) {
             const float sr    = tc.clip->sampleRate;
-            const int   first = std::max(1, static_cast<int>((tc.from - std::max(cycleTime_ * rateIn, 0.5f)) * sr));
+            // (Not from further back than a quarter second: the capsule brakes from the swing on, and a
+            // run-in played on meanwhile has the body running the old way while it stops.)
+            const int   first = std::max(1, static_cast<int>((tc.from - 0.25f) * sr));
             const int   last  = std::min(frames - 2, std::max(static_cast<int>((tc.from - lead) * sr), 1));
             float       found = 1e9f;
             for (int f = std::min(first, last); f <= last; ++f) {
@@ -214,9 +256,13 @@ bool Character::StartTurn(const glm::vec3& desired) {
         if (cost < bestCost) bestCost = cost, best = static_cast<int>(i), bestStart = start, bestBend = bend, bestPace = pace;
     }
     if (best < 0) return false;
-    turn_      = best;
-    turnScale_ = bestBend;
-    yawVel_    = 0.0f;
+    turn_        = best;
+    turnScale_   = bestBend;
+    yawVel_      = 0.0f;
+    turnV0_      = Flatten(simVel_);
+    turnGoalYaw_ = YawOf(desired);
+    turnTime_    = 0.0f;
+    turnWarp_    = 1.0f;
     StartAction(ActionKind::Turn, turns_[static_cast<size_t>(best)].clip, 0.12f);
     actionTime_ = bestStart;
     actionRate_ = std::clamp(bestPace, kLeastRate, kMostRate);
@@ -232,8 +278,52 @@ bool Character::UpdateTurn(const glm::vec3& desired, float mag, bool aim, float 
         EndTurn(0.12f);
         return false;
     }
-    const float t0 = actionTime_;
-    actionTime_    = std::min(actionTime_ + dt * actionRate_, c.duration);
+    // The stick swung on somewhere else (well off where it pointed as the turn began, or back the
+    // way the body was going): not this turn any more. The gait takes the body the new way.
+    if (mag > 0.5f && std::abs(AngleDiff(YawOf(desired), turnGoalYaw_)) > Radians(60.0f)) {
+        EndTurn(0.15f);
+        return false;
+    }
+    turnTime_ += dt;
+    // The capsule goes where the stick says, on the same spring as on the run, no quicker than
+    // the clip can be played to keep up (tuning.turnWarpMax).
+    {
+        const float     hl     = glm::length(desired) >= glm::length(simVel_) ? tuning.accelHalflife : tuning.decelHalflife;
+        const glm::vec3 before = simVel_;
+        SpringDamper(simVel_, simAcc_, desired, hl, dt);
+        const glm::vec3 dv   = simVel_ - before;
+        const float     most = tc.accel * actionRate_ * tuning.turnWarpMax;
+        if (most > 0.0f && dt > 0.0f && glm::length(dv) > most * dt) {
+            simVel_ = before + dv * (most * dt / glm::length(dv));
+            simAcc_ = (simVel_ - before) / dt;  // (the spring goes on from what was done)
+        }
+        mover_.Move(simVel_, dt);
+    }
+    // How far its velocity has come round: from what it was as the turn began to what the stick
+    // asks, along the way the stick points.
+    const float     want = glm::length(desired);
+    const glm::vec3 goal = want > 0.3f ? desired / want : DirFromYaw(turnGoalYaw_);
+    const float     a0   = glm::dot(turnV0_, goal);
+    const float     u    = Saturate((glm::dot(simVel_, goal) - a0) / std::max(want - a0, 0.3f));
+    // The clip kept to it: up to the turn at its own pace (faster once the capsule is well into
+    // braking), then making for the frame where its root has come round as far, a tenth of a
+    // second ahead; round, on through its run-out to where it runs as fast as the capsule goes
+    // (hurried while it runs slower). The rate eases from one to the next: a rate that jumped
+    // jolted the limbs. (Between a third of its pace and a little over tuning.turnWarpMax, to
+    // catch up: the pose neither stops nor leaps.)
+    const float t0        = actionTime_;
+    const float capSpeed  = glm::length(simVel_);
+    const float clipSpeed = glm::length(Flatten(c.RootDelta(std::max(t0 - 0.05f, 0.0f), t0).pos)) / 0.05f * actionRate_;
+    float       wantWarp  = u > 0.15f && t0 < tc.from ? 1.6f : 1.0f;
+    if (t0 >= tc.from && t0 < tc.to && !tc.prog.empty()) {
+        int f = std::clamp(static_cast<int>(t0 * c.sampleRate), 0, static_cast<int>(tc.prog.size()) - 1);
+        while (f + 1 < static_cast<int>(tc.prog.size()) && tc.prog[static_cast<size_t>(f)] < u) ++f;
+        wantWarp = std::clamp((static_cast<float>(f) / c.sampleRate - t0) / (0.1f * actionRate_), 0.35f, 1.2f * tuning.turnWarpMax);
+    } else if (t0 >= tc.to && capSpeed > 1.15f * clipSpeed) {
+        wantWarp = tuning.turnWarpMax;
+    }
+    turnWarp_ += (wantWarp - turnWarp_) * Damp(12.0f, dt);
+    actionTime_ = std::min(t0 + dt * actionRate_ * turnWarp_, c.duration);
     // What is left of the turn bent to where the stick points now: it may have gone on round, or
     // come back a little. (Let go, the clip's own turn is finished.)
     if (mag > 0.3f && t0 < tc.to) {
@@ -242,30 +332,22 @@ bool Character::UpdateTurn(const glm::vec3& desired, float mag, bool aim, float 
         const float clipLeft = tc.YawAt(tc.to) - tc.YawAt(t0);
         if (std::abs(clipLeft) > Radians(8.0f)) turnScale_ += (std::clamp(left / clipLeft, kLeastBend, kMostBend) - turnScale_) * Damp(10.0f, dt);
     }
-    const Xform delta = c.RootDelta(t0, actionTime_);
-    mover_.Move(YawQuat(yaw_) * delta.pos / std::max(dt, 1e-4f), dt);
     yaw_ = WrapAngle(yaw_ + (tc.YawAt(actionTime_) - tc.YawAt(t0)) * turnScale_);
     // Round, running on out of it: a little more or less round, as the stick has it.
     if (t0 >= tc.to && mag > 0.3f) yaw_ = WrapAngle(yaw_ + std::clamp(AngleDiff(YawOf(desired), yaw_), -Radians(120.0f) * dt, Radians(120.0f) * dt));
-    simVel_ = Flatten(mover_.Velocity());
-    simAcc_ = glm::vec3(0.0f);
-    // Over: round and back up to speed, running on (the gait takes it from there, in its own
-    // stride: left at the plant it pushes off from, a sprint took over a running clip's legs with a
+    // Over: round and the clip running as fast as the capsule goes (the gait takes it from there,
+    // in its own stride: handed over while the clip still ran a jog, a sprint took its legs with a
     // jolt), or let go of once round.
-    const float clipSpeed = glm::length(Flatten(c.RootDelta(std::max(actionTime_ - 0.05f, 0.0f), actionTime_).pos)) / 0.05f * actionRate_;
-    const bool  upToSpeed = clipSpeed >= 0.85f * std::min(glm::length(Flatten(desired)), tc.speedIn * actionRate_);
-    const bool  round     = (actionTime_ >= tc.to + 0.08f && (upToSpeed || actionTime_ >= tc.to + 0.6f)) || actionTime_ >= c.duration - 0.2f;
+    const bool upToSpeed = clipSpeed >= 0.85f * capSpeed;
+    const bool round     = (actionTime_ >= tc.to + 0.08f && upToSpeed) || actionTime_ >= c.duration - 0.2f || turnTime_ > 2.0f;
     if (round || (mag < 0.1f && actionTime_ >= tc.to - 0.15f)) {
         EndTurn(0.2f);
         return false;
     }
-    if (t0 < tc.from) {
-        // Not begun yet: let go of, the body stops instead; swung back the way it was going, it goes on.
-        const bool back = mag > 0.5f && std::abs(AngleDiff(YawOf(desired), yaw_)) < Radians(40.0f);
-        if (mag < 0.1f || back) {
-            EndTurn(0.15f);
-            return false;
-        }
+    // Not begun yet and let go of: the body stops instead.
+    if (t0 < tc.from && mag < 0.1f) {
+        EndTurn(0.15f);
+        return false;
     }
     if (!mover_.Grounded() && mover_.AirTime() > 0.14f) {  // ran off an edge while turning
         EndTurn(0.12f);

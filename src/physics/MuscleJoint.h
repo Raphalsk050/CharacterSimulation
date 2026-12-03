@@ -64,7 +64,7 @@ class MuscleConstraint : public btTypedConstraint {
 
     // Warm start (see WarmJointSolver): which kind each row written this substep is, and the
     // impulse each kind of row ended the last substep with.
-    enum RowKind : unsigned char { kDriveX, kDriveY, kDriveZ, kLimitSwing, kLimitTwist, kLockX, kLockY, kLinX, kLinY, kLinZ, kRowKinds };
+    enum RowKind : unsigned char { kDriveX, kDriveY, kDriveZ, kLimitSwing, kLimitTwist, kLockX, kLockY, kLinX, kLinY, kLinZ, kLimitSide, kRowKinds };
     static constexpr int kMaxRows = 11;
     unsigned char        rowKind[kMaxRows] = {};
     float                warm[kRowKinds]   = {};
@@ -82,6 +82,8 @@ class MuscleConstraint : public btTypedConstraint {
         // swing cone, the twist (or hinge) angle.
         float        swingDist = 1e9f, twistDist = 1e9f;
         btVector3    swingAxis{0, 0, 0}, twistAxis{0, 0, 0};
+        float        sideDist = 1e9f;  // boxSwing: swingDist / swingAxis are the bend's, these the play's
+        btVector3    sideAxis{0, 0, 0};
         float        twistSign = 1.0f;  // +1: the lower bound is the near one (the angle must not decrease)
         float        angle = 0.0f;      // hinge angle about Z
     } c_;

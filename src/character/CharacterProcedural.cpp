@@ -974,14 +974,16 @@ void Character::CheekToStock() {
 // ------------------------------------------------------------------------------------------
 constexpr float kReachLeanMost  = 0.92f;  // rad: as far as the trunk leans to reach something
 constexpr float kReachTrunkMost = 1.08f;  // rad off upright: as far over as the trunk is in all, with what the pose has already
-constexpr float kReachHipsLeast = 0.34f;  // m over the feet: the hips of a deep squat
+constexpr float kReachHipsLeast = 0.44f;  // m over the feet: the hips of a deep squat (at 0.34, a ball on the floor had the
+                                          // knee on the ground and the head down at the knees)
+constexpr float kReachHipsBack  = 0.12f;  // m the hips sit back behind the feet in a squat over a thing on the floor
 
 void Character::SolveHands(const CharacterInput& in, float dt) {
     (void)in;
     if (reachWeight_ <= 0.01f) {
         reachLean_ += (0.0f - reachLean_) * Damp(11.0f, dt);
         reachSink_ += (0.0f - reachSink_) * Damp(10.0f, dt);
-        reachNeed_ = reachSinkNeed_ = 0.0f;
+        reachNeed_ = reachSinkNeed_ = reachShiftCut_ = 0.0f;
         reachShift_ += (0.0f - reachShift_) * Damp(9.0f, dt);
     }
     const auto&     m      = sk_->Map();
@@ -1503,16 +1505,47 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     }
 
     // --- Reaching for something to pick up -----------------------------------------------------
+    // Where a crate is carried: against the stomach, held up by the forearms, the upper arms hanging
+    // (the hands, on its sides half way up, are as high as the elbows); its near side a little off
+    // the front of the body, which is some 0.11 m before the chest bone. (0.21 m off it, and the hands
+    // near its top, it was carried before the face on straight arms.)
+    // (Measured on the pose before a reach bends it, and held to that for the tick: measured again
+    // after the bend for the carry, the crate dropped 6 cm in the tick the lift ended.)
+    const glm::vec3 carryAt = [&] {
+        const glm::vec3 chest    = globals_[m.chest].pos;
+        const float     shoulder = 0.5f * (globals_[m.upperArm[0]].pos.y + globals_[m.upperArm[1]].pos.y);
+        const float     upper    = glm::length((*sk_)[m.lowerArm[0]].bindGlobal.pos - (*sk_)[m.upperArm[0]].bindGlobal.pos);
+        return glm::vec3(chest.x * 0.5f, shoulder - upper * 0.95f, chest.z + 0.11f + 0.03f + twoHandHalf_.z);
+    }();
+    const bool both    = reachWeight_ > 0.01f && reachProp_ >= 0 && host_->Props()[reachProp_].def.carry == CarryKind::TwoHand;
+    const bool lifting = both && reachGrabbed_ && twoHand_ == reachProp_;
     if (reachWeight_ > 0.01f) {
         glm::vec3 target = yawInv * (reachPoint_ - W.pos);
+        // Taken: up with the hands, from where it lay (turned as it lay) to where it is carried,
+        // over the rest of the reach; and the body comes up with it, as far up as the thing is:
+        // the bend that took the hands to it goes as the thing comes in. (Unbent by the reach's
+        // weight alone, the back was still bent most of the way when the top crate of a pile came
+        // to the chest, and the crate went up through the face over it.)
+        const float up    = lifting ? SmoothStep01(Saturate((reachT_ - 0.5f) / 0.5f)) : 0.0f;
+        const float bodyW = reachWeight_ * (1.0f - up);
+        if (lifting) {
+            twoHandHold_     = glm::mix(twoHandPickHold_, twoHandCarryHold_, up);
+            twoHandChar_.pos = glm::mix(twoHandPick_.pos, carryAt, up);
+            twoHandChar_.rot = glm::normalize(glm::slerp(twoHandPick_.rot, twoHandCarry_.rot, up));
+            target           = twoHandChar_.Apply(twoHandHold_);
+        }
         // Lean towards the object by as much as the arm falls short: hinge at the hips (the feet
         // are re-planted by the foot IK) and round the back, the way a person leans over a table.
         glm::vec3 flat = Flatten(target);
         float     need = 0.0f;
         // The weight goes over the front foot first: the hips slide towards the object.
-        if (reachShift_ > 1e-3f && glm::length(flat) > 0.05f) {
+        // (Or, bent over a thing at the toes, they go back, as a squat sits back.)
+        if (std::abs(reachShift_) > 1e-3f && glm::length(flat) > 0.05f) {
             // ... and sink a little, more for things on the floor.
-            pose_.local[sk_->Root()].pos += glm::normalize(flat) * reachShift_ - kUp * (reachShift_ * (0.3f + 0.5f * reachLow_));
+            // (The sink no lower than a squat's hips: with the crouch the reach starts from, it took
+            // them to 0.31 m.)
+            const float drop = std::min(std::abs(reachShift_) * (0.3f + 0.5f * reachLow_), std::max(globals_[m.hips].pos.y - kReachHipsLeast, 0.0f));
+            pose_.local[sk_->Root()].pos += glm::normalize(flat) * reachShift_ - kUp * drop;
             ComputeGlobals(*sk_, pose_, globals_);
         }
         // What the pose it reaches from leaves to bend: a trunk no further over than a person's
@@ -1521,13 +1554,15 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         {
             const glm::vec3 trunk = globals_[m.chest].pos - globals_[m.hips].pos;
             const float     over  = std::acos(std::clamp(trunk.y / std::max(glm::length(trunk), 1e-4f), -1.0f, 1.0f));
-            reachLeanCap_ = std::clamp(kReachTrunkMost - over, 0.0f, kReachLeanMost);
+            // (Further over for a thing on the floor, some 70 degrees: with the hips no lower than a
+            // squat's, a brick was 0.13 m beyond the hand at 62.)
+            reachLeanCap_ = std::clamp(kReachTrunkMost + 0.14f * reachLow_ - over, 0.0f, kReachLeanMost);
             reachSinkCap_ = std::clamp(globals_[m.hips].pos.y - kReachHipsLeast, 0.0f, 0.42f);
         }
         // Lower still for what a bent back does not get to: the knees bend (the feet stay where
         // they are, the foot IK folds the legs under the hips).
         reachSinkNeed_ = std::min(reachSinkNeed_, reachSinkCap_);
-        reachSink_ += (reachSinkNeed_ * reachWeight_ - reachSink_) * Damp(10.0f, dt);
+        reachSink_ += (reachSinkNeed_ * bodyW - reachSink_) * Damp(10.0f, dt);
         if (reachSink_ > 1e-3f) {
             pose_.local[sk_->Root()].pos -= kUp * reachSink_;
             ComputeGlobals(*sk_, pose_, globals_);
@@ -1540,7 +1575,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             float shortBy = glm::length(target - globals_[sh].pos) - armLen * 0.90f;
             float lever   = std::max(globals_[sh].pos.y - globals_[m.hips].pos.y, 0.25f);
             need          = std::clamp(shortBy / lever, 0.0f, 1.05f);
-            shiftNeed     = std::clamp((shortBy + reachShift_) * 0.6f, 0.0f, 0.28f);
+            shiftNeed     = std::clamp(std::max((shortBy + reachShift_) * 0.6f, 0.0f) - reachShiftCut_, -kReachHipsBack * reachLow_, 0.28f);
         }
         // What the arm is short by, over the lever from hips to shoulder, is only a first guess at
         // the lean: bent far over (something on the floor) the shoulder goes down more than it goes
@@ -1548,14 +1583,42 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         // each step it grows by what the reach still lacks with the lean it already has (measured
         // below, after the trunk is bent), until the arm is long enough.
         reachNeed_ = std::clamp(std::max(reachNeed_, need * 0.6f), 0.0f, reachLeanCap_);
-        reachShift_ += (shiftNeed * reachWeight_ - reachShift_) * Damp(9.0f, dt);
-        reachLean_ += (reachNeed_ * reachWeight_ - reachLean_) * Damp(14.0f, dt);
+        reachShift_ += (shiftNeed * bodyW - reachShift_) * Damp(9.0f, dt);
+        reachLean_ += (reachNeed_ * bodyW - reachLean_) * Damp(14.0f, dt);
         if (reachLean_ > 1e-3f && glm::length(flat) > 0.05f) {
             glm::vec3 axis = glm::normalize(glm::cross(kUp, glm::normalize(flat)));
             RotateGlobal(*sk_, pose_, globals_, m.hips, glm::angleAxis(reachLean_ * 0.55f, axis));
             for (int b : m.spineChain) RotateGlobal(*sk_, pose_, globals_, b, glm::angleAxis(reachLean_ * 0.45f / static_cast<float>(m.spineChain.size()), axis));
             // Keep the eyes on the object, not on the floor.
             RotateGlobal(*sk_, pose_, globals_, m.head, glm::angleAxis(-reachLean_ * 0.5f, axis));
+        }
+        // The head and the chest kept out of what is about: the pile the thing is in, the crate itself,
+        // a table's top. Swept from over the hips to each; by as much as either goes into something,
+        // the hips come back and the back up, and the knees take the rest. (Bent on regardless, the
+        // head went into the crate above the one reached for, and down onto a crate on the floor.)
+        float into = 0.0f;
+        if (glm::length(flat) > 0.05f) {
+            const glm::vec3 headUp = (globals_[m.head].rot * glm::conjugate((*sk_)[m.head].bindGlobal.rot)) * kUp;
+            const glm::vec3 base   = W.Apply(globals_[m.hips].pos + kUp * 0.15f - glm::normalize(flat) * 0.10f);
+            const glm::vec3 parts[2] = {globals_[m.head].pos + headUp * 0.09f, globals_[m.chest].pos};
+            const float     radii[2] = {0.10f, 0.12f};
+            for (int k = 0; k < 2; ++k) {
+                const glm::vec3 to  = W.Apply(parts[k]);
+                const float     len = glm::distance(base, to);
+                RayHit          hit;
+                if (len > 1e-3f && host_->Physics().SweepSphere(base, to, radii[k], hit, Layer::Static | Layer::Prop, mover_.BodyId())) into = std::max(into, (1.0f - hit.fraction) * len);
+            }
+            // The hips the same, out over what is in front of them (a pile's lower crates, a table's
+            // edge): there it is the weight going over that stops short, not the back. (The top crate of
+            // a pile was reached for with the hips pushed into the crate under it.) Not once the thing
+            // is taken: it comes up past them.
+            if (!reachGrabbed_) {
+                const glm::vec3 dir  = glm::normalize(flat);
+                const glm::vec3 from = W.Apply(globals_[m.hips].pos - dir * 0.15f), to = W.Apply(globals_[m.hips].pos + dir * 0.02f);
+                RayHit          hit;
+                if (host_->Physics().SweepSphere(from, to, 0.13f, hit, Layer::Static | Layer::Prop, mover_.BodyId()))
+                    reachShiftCut_ = std::min(reachShiftCut_ + (1.0f - hit.fraction) * glm::distance(from, to) * std::min(1.0f, 8.0f * dt), 0.28f + kReachHipsBack);
+            }
         }
         if (glm::length(flat) > 0.05f) {
             // As bent as it now is: how much further (or less far) the shoulder has to go.
@@ -1565,21 +1628,90 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             const float rest   = glm::length(target - globals_[sh].pos) - armLen * 0.90f;
             const float lever  = std::max(glm::distance(globals_[sh].pos, globals_[m.hips].pos), 0.25f);
             const float step = std::min(1.0f, 8.0f * dt);
+            // How far in front of the shoulder the thing is, along the ground. Out past it (a thing
+            // at the toes: bent over, the shoulder goes beyond it), more of the back takes the
+            // shoulder further away, not nearer: the knees take what is left, and the hips come
+            // back and the back up by as much as the shoulder is past it. (Leaning on, the shoulder
+            // went 0.48 m past a ball on the floor and the hand stopped 0.27 m short, behind it.)
+            const float ahead = glm::dot(Flatten(target - globals_[sh].pos), glm::normalize(flat));
+            const float over  = std::max(-(ahead + 0.03f), into > 0.01f ? into : 0.0f);  // m past it, or into something
+            const bool  past  = over > 0.0f;
             // The back first; bent as far as a person bends it to pick something up (the head does
             // not go down to the knees), the rest is the knees'. And back the same way: up off the
             // knees before the back straightens.
-            if (rest > 0.0f && reachNeed_ >= reachLeanCap_ - 1e-3f) reachSinkNeed_ = std::clamp(reachSinkNeed_ + rest * step, 0.0f, reachSinkCap_);
+            if (rest > 0.0f && (reachNeed_ >= reachLeanCap_ - 1e-3f || past)) reachSinkNeed_ = std::clamp(reachSinkNeed_ + rest * step, 0.0f, reachSinkCap_);
             else if (rest < 0.0f && reachSinkNeed_ > 0.0f) reachSinkNeed_ = std::max(reachSinkNeed_ + rest * step, 0.0f);
             else reachNeed_ = std::clamp(reachNeed_ + std::clamp(rest / lever, -0.5f, 0.5f) * step, 0.0f, reachLeanCap_);
+            if (past) {
+                reachShiftCut_ = std::min(reachShiftCut_ + over * step, 0.28f + kReachHipsBack);
+                reachNeed_     = std::clamp(reachNeed_ - std::min(over / lever, 0.5f) * step, 0.0f, reachLeanCap_);
+            }
         }
-        bool both = reachProp_ >= 0 && host_->Props()[reachProp_].def.carry == CarryKind::TwoHand;
+        // The last few centimetres are the shoulder's: the collarbone drops it and brings it forward,
+        // as a long reach does, by as much as the arm is still short of the thing (7 cm at the most).
+        auto shoulderTo = [&](Side s, const glm::vec3& at) {
+            const int cl = m.clavicle[s], ua = m.upperArm[s];
+            if (cl < 0 || (*sk_)[ua].parent != cl) return;
+            const float     arm   = glm::length((*sk_)[m.lowerArm[s]].bindGlobal.pos - (*sk_)[ua].bindGlobal.pos) + glm::length((*sk_)[m.hand[s]].bindGlobal.pos - (*sk_)[m.lowerArm[s]].bindGlobal.pos);
+            const glm::vec3 c     = globals_[cl].pos, from = globals_[ua].pos - c, to = at - c;
+            const float     short_ = glm::length(at - globals_[ua].pos) - (arm * 0.97f + 0.06f);
+            glm::vec3       axis   = glm::cross(from, to);
+            if (short_ <= 0.0f || glm::length(axis) < 1e-6f || glm::length(from) < 1e-3f) return;
+            const float most  = std::acos(std::clamp(glm::dot(glm::normalize(from), glm::normalize(to)), -1.0f, 1.0f));
+            const float angle = std::min({std::min(short_, 0.07f) / glm::length(from), most, 0.5f}) * reachWeight_;
+            RotateGlobal(*sk_, pose_, globals_, cl, glm::angleAxis(angle, glm::normalize(axis)));
+        };
+        // And whatever the body has still to do, the thing coming up never goes into the head or the
+        // chest: it is held out from each, along the ground away from the body, by as much as it would
+        // go in. (Pushed off the shortest way, it went down onto the crate under it when the head was
+        // over it.)
+        if (lifting) {
+            const glm::vec3 half     = host_->Props()[reachProp_].def.shape.half;
+            const glm::vec3 headUp   = (globals_[m.head].rot * glm::conjugate((*sk_)[m.head].bindGlobal.rot)) * kUp;
+            const glm::vec3 parts[2] = {globals_[m.head].pos + headUp * 0.09f, globals_[m.chest].pos};
+            const float     radii[2] = {0.11f, 0.15f};
+            // How far the part's ball goes into the box (< 0: clear of it).
+            const auto into_ = [&](const glm::vec3& at, float r) {
+                const glm::vec3 local   = glm::conjugate(twoHandChar_.rot) * (at - twoHandChar_.pos);
+                const glm::vec3 nearest = glm::clamp(local, -half, half);
+                const glm::vec3 pen     = half - glm::abs(local);
+                return local == nearest ? std::min({pen.x, pen.y, pen.z}) + r : r - glm::length(local - nearest);
+            };
+            for (int k = 0; k < 2; ++k) {
+                if (into_(parts[k], radii[k]) <= 0.0f) continue;
+                const glm::vec3 away = SafeNormalize(Flatten(twoHandChar_.pos - parts[k]), kFwd);
+                const glm::vec3 from = twoHandChar_.pos;
+                // Out a centimetre at a time until clear, then to the millimetre (by whole centimetres,
+                // it moved in steps the hands shook with).
+                float s = 0.01f;
+                for (; s < 0.6f; s += 0.01f) {
+                    twoHandChar_.pos = from + away * s;
+                    if (into_(parts[k], radii[k]) <= 0.0f) break;
+                }
+                float lo = s - 0.01f, hi = s;
+                for (int i = 0; i < 6; ++i) {
+                    const float mid  = 0.5f * (lo + hi);
+                    twoHandChar_.pos = from + away * mid;
+                    (into_(parts[k], radii[k]) <= 0.0f ? hi : lo) = mid;
+                }
+                twoHandChar_.pos = from + away * hi;
+            }
+            target = twoHandChar_.Apply(twoHandHold_);
+        }
         if (both) {
-            const Prop& p    = host_->Props()[reachProp_];
-            float       half = p.def.shape.half.x + 0.01f;
-            // Hands go to the sides of the crate as seen from the character.
-            reach(kLeft, target + kAxisX * half, reachWeight_);
-            reach(kRight, target - kAxisX * half, reachWeight_);
+            // Hands go to the sides of the crate as seen from the character: the ends of its own
+            // axis that lies most across the body, however it lies (on a pile it is turned every way).
+            const Prop&     p     = host_->Props()[reachProp_];
+            const glm::quat lies  = lifting ? twoHandChar_.rot : yawInv * host_->Physics().GetPose(p.body).rot;
+            float           half  = 0.0f;
+            const glm::vec3 side  = BoxSide(lies, p.def.shape.half, lifting ? twoHandAcross_ : AcrossAxis(lies), half);
+            half += 0.01f;
+            shoulderTo(kLeft, target + side * half);
+            shoulderTo(kRight, target - side * half);
+            reach(kLeft, target + side * half, reachWeight_);
+            reach(kRight, target - side * half, reachWeight_);
         } else {
+            shoulderTo(reachHand_, target);
             reach(reachHand_, target, reachWeight_);
         }
     }
@@ -1595,24 +1727,34 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     // --- Two-hand carry: the crate rides in front of the chest, hands on its sides -----------
     if (twoHand_ >= 0) {
         const PropDef& def = host_->Props()[twoHand_].def;
-        glm::vec3      chest = globals_[m.chest].pos;
-        glm::vec3      centre(chest.x * 0.5f, chest.y - 0.16f, chest.z + def.shape.half.z + 0.21f);
-        twoHandChar_.pos = glm::mix(twoHandChar_.pos, centre, carryAlpha_ >= 1.0f ? 1.0f : 0.35f);
-        twoHandChar_.rot = kQuatIdentity;
-        float w = SmoothStep01(carryAlpha_) * (1.0f - reachWeight_);
-        float half = def.shape.half.x + 0.012f;
-        reach(kLeft, twoHandChar_.pos + kAxisX * half, w);
-        reach(kRight, twoHandChar_.pos - kAxisX * half, w);
+        // (Still being lifted, it is where the reach has it.)
+        if (!lifting) {
+            twoHandChar_.pos = glm::mix(twoHandChar_.pos, carryAt, carryAlpha_ >= 1.0f ? 1.0f : 0.35f);
+            twoHandChar_.rot = twoHandCarry_.rot;
+            twoHandHold_     = twoHandCarryHold_;
+        }
+        float           w    = SmoothStep01(carryAlpha_) * (1.0f - reachWeight_);
+        float           half = 0.0f;
+        const glm::vec3 side = BoxSide(twoHandChar_.rot, def.shape.half, twoHandAcross_, half);
+        const glm::vec3 at   = twoHandChar_.Apply(twoHandHold_);
+        half += 0.012f;
+        reach(kLeft, at + side * half, w);
+        reach(kRight, at - side * half, w);
         twoHandWorld_ = W * twoHandChar_;
     }
 
     // --- Support hand on the weapon --------------------------------------------------------------
     supportW_ = debug_.supportW = debug_.supportGap = 0.0f;
     int weaponProp = WeaponProp(equipped_);
-    if (weaponProp >= 0 && item_[kLeft] < 0 && weaponAlpha_ > 0.01f && reachWeight_ < 0.5f) {
+    if (weaponProp >= 0 && item_[kLeft] < 0 && weaponAlpha_ > 0.01f && reachWeight_ < 0.5f - 1e-4f) {
         int   k = static_cast<int>(equipped_);
         float w = equipped_ == WeaponKind::Rifle ? SmoothStep01(weaponAlpha_) : SmoothStep01(weaponAlpha_) * SmoothStep01(aimAlpha_) * (1.0f - CarriedLow());
-        w *= 1.0f - reachWeight_;
+        // Not while a reach has that hand, and back on it as the reach lets go (cut off where the reach
+        // fell through half, the hand went half way to the weapon in a tick: a pistol picked up off a table).
+        {
+            const float free = Saturate(1.0f - 2.0f * reachWeight_);
+            w *= free * free;
+        }
         // (A rifle off the back is still swinging down at 0.6 of the draw: the other hand takes it
         // once it has nearly arrived, and lets go of it at once when it is put away.)
         const float joins = drawKind_ == WeaponKind::Rifle ? 0.84f : 0.6f, leaves = drawKind_ == WeaponKind::Rifle ? 0.16f : 0.3f;
@@ -1779,6 +1921,7 @@ void Character::SolveFeet(float dt) {
             // sideways while the body hardly moves.)
             const glm::vec3 moved = Flatten(world - f.lastAnkle);
             f.lastAnkle           = world;
+            f.speed               = dt > 1e-5f && glm::length(moved) < 0.5f ? glm::length(moved) / dt : 0.0f;
             if (onFeet && contact_[s] <= 0.5f && glm::length(moved) > 0.004f && glm::length(moved) < 0.5f) {
                 const glm::vec3 going = glm::normalize(moved);
                 // From whichever end of the foot leads (going backwards it is the heel), and from its middle.
@@ -1804,6 +1947,30 @@ void Character::SolveFeet(float dt) {
 
     // --- Pass 2: where each foot should be -----------------------------------------------------
     bool strayed = false;
+    // Standing, the body is over its feet. Gone on past both of them by more than a short step, the
+    // feet come up under it, the one further behind first, whatever left them there. (Each foot
+    // judged alone, a body that ran on over planted feet as it stopped to pick something up stood
+    // leaning over them for good, both 0.17 and 0.29 m behind.) Only forwards: out of a climb the feet
+    // are ahead of a body that walks on over them, and are not drawn back. Not while a reach has the
+    // body over on purpose: the feet hold while the hands are out.
+    int        lagging = -1;
+    const bool judged  = standing && reachWeight_ < 0.01f && foot_[0].locked && foot_[1].locked && !foot_[0].stepping && !foot_[1].stepping;
+    if (judged) {
+        glm::vec3 off[2];
+        for (int s = 0; s < 2; ++s) off[s] = yawInv * Flatten(W.Apply(animAnkle[s] + kUp * offset[s]) - foot_[s].lockPos);
+        if (0.5f * (off[0].z + off[1].z) > 0.10f) {
+            lagging     = off[0].z >= off[1].z ? 0 : 1;
+            rehomeFeet_ = true;  // (and the other after it)
+        } else if (rehomeFeet_) {
+            // Got up from a reach in a stride (the walk up to it ended mid-step), each foot a little
+            // off its place one way and the other: the one further off steps in. A stride, not a
+            // stance, is feet split by more again than the stance itself has them (the idle pose
+            // has them 0.10 m apart). (Each foot judged alone, the one behind left 0.09 and 0.12 m
+            // off its place, they stood 0.22-0.23 m apart for good.)
+            const float stance = std::abs(animAnkle[0].z - animAnkle[1].z);
+            if (std::abs(off[0].z - off[1].z) > std::max(stance, 0.08f)) lagging = std::abs(off[0].z) >= std::abs(off[1].z) ? 0 : 1;
+        }
+    }
     for (int s = 0; s < 2; ++s) {
         FootState& f    = foot_[s];
         Side       side = static_cast<Side>(s);
@@ -1823,7 +1990,10 @@ void Character::SolveFeet(float dt) {
         bool wantLock = tuning.footLock && onFeet && contact_[s] > 0.5f;
         if (wantLock && !f.locked && !f.released) {
             f.locked   = true;
-            f.lockPos  = animWorld + f.offset;
+            // (Where the foot is: a foot put down while it was going round the other leg is put
+            // down out there and the push handed over to the lock, or it jumped back in by it.)
+            f.lockPos  = animWorld + f.offset + Flatten(W.rot * legRound_[s]);
+            legRound_[s] = legRoundVel_[s] = glm::vec3(0.0f);
             f.lockYaw  = animYaw + f.yawOffset;
             f.stepping = false;
             // Put down across the edge of a step with only the toes' tip over it (or only the
@@ -1862,7 +2032,7 @@ void Character::SolveFeet(float dt) {
                 // (With one limit for both, the leading foot was drawn back after every stop.)
                 const glm::vec3 off  = yawInv * Flatten(animWorld - f.lockPos);
                 // (Getting up from picking something up is not stopping: there the foot comes back.)
-                const bool      away = std::abs(off.x) > 0.13f || std::abs(off.z) > (rehomeFeet_ ? 0.12f : 0.30f);
+                const bool      away = std::abs(off.x) > 0.13f || std::abs(off.z) > (rehomeFeet_ ? 0.12f : 0.30f) || s == lagging;
                 strayed |= away;
                 if (!f.stepping && !otherBusy && (away || yawDiff > Radians(32.0f))) {
                     f.stepping    = true;
@@ -1953,7 +2123,13 @@ void Character::SolveFeet(float dt) {
         targetRot[s] = rot;
     }
 
-    if (!standing || (!strayed && !foot_[0].stepping && !foot_[1].stepping)) rehomeFeet_ = false;
+    // (Kept while the body is still settling from the reach, not walking off: let go in the tick
+    // the reach ended, the body not yet quite still, the feet were never brought back. Kept too
+    // until the feet have been judged with the reach faded out and both planted, and nothing found:
+    // cleared the tick the reach ended, or the tick one foot's step back ended, the other foot was
+    // never judged, and a body that walked up mid-stride stood 0.22-0.23 m split for good.)
+    const bool walkingOff = speed > 0.5f || state_ != BodyState::Locomotion;
+    if ((!standing && walkingOff) || (judged && lagging < 0 && !strayed && !foot_[0].stepping && !foot_[1].stepping)) rehomeFeet_ = false;
 
     // --- Pelvis: lower it just enough for both feet to reach their targets -------------------
     float need = 0.0f;
@@ -2073,6 +2249,92 @@ void Character::SolveFeet(float dt) {
         }
         auto      res  = SolveTwoBone(*sk_, pose_, globals_, m.thigh[s], m.calf[s], m.foot[s], target[s], pole, footIKWeight_, &targetRot[s]);
         metrics_.legStretch[s] = res.stretch;
+    }
+    // A leg swinging by the planted one goes round it, as a person's does, never through it. The
+    // planted foot is held where it was put down and the swing comes from the clip; where the two
+    // disagree (strafing aimed, the legs warped off the clip between two ways, or the body setting
+    // off slower than the clip goes) the swinging shin went 5 to 9 cm into the planted leg
+    // (aim_player). The swinging foot is moved out, on the side it is on, by what it is in, and
+    // the leg solved again; the planted foot does not move.
+    // (Eased in and out, and begun a little before the legs meet: put out by all of it in the tick
+    // they met, the foot was flicked out and back, the worst jolts in the legs doubled. A foot put
+    // down while out is put down there: see the lock.)
+    if (onFeet && footIKWeight_ > 0.0f && legBody_.capsules.empty()) legBody_.Build(*sk_);
+    for (int s = 0; s < 2; ++s) {
+        const int  o        = 1 - s;
+        const bool swinging = !foot_[s].locked && contact_[s] < 0.5f;
+        // (Both feet free, which a blend of a stand with a walk has (neither clip's foot down at the
+        // same time), and a leg went through the other: then the faster goes round the slower.)
+        const bool planted  = foot_[o].locked || contact_[o] >= 0.5f || foot_[o].speed < foot_[s].speed;
+        // What the swinging leg is in, or within `spare` of: the push out of it, and the least room.
+        // (Every pair of the two legs the body model has, the feet and the thighs too, each with
+        // what it has in the bind pose already: the thighs touch at the top there.)
+        auto sideOf = [&](int cap) {
+            for (int k = 0; k < 2; ++k)
+                if (cap == legBody_.thigh[k] || cap == legBody_.shin[k] || cap == legBody_.foot[k]) return k;
+            return -1;
+        };
+        auto into = [&](float spare, glm::vec3& push) {
+            float room = 1.0f;
+            push       = glm::vec3(0.0f);
+            for (const BodyPair& pr : legBody_.pairs) {
+                int a = pr.a, b = pr.b;
+                if (sideOf(a) == o && sideOf(b) == s) std::swap(a, b);
+                if (sideOf(a) != s || sideOf(b) != o) continue;
+                glm::vec3 a0, a1, b0, b1, ca, cb;
+                legBody_.Ends(a, globals_, a0, a1);
+                legBody_.Ends(b, globals_, b0, b1);
+                const float d     = SegmentDistance(a0, a1, b0, b1, &ca, &cb);
+                const float touch = legBody_.capsules[static_cast<size_t>(a)].radius + legBody_.capsules[static_cast<size_t>(b)].radius - std::max(pr.allowance, 0.0f);
+                room              = std::min(room, d - touch);
+                if (d >= touch + spare) continue;
+                glm::vec3 away = Flatten(ca - cb);
+                if (glm::length(away) < 1e-4f) away = Flatten(globals_[m.thigh[s]].pos - globals_[m.thigh[o]].pos);
+                if (glm::length(away) < 1e-4f) continue;
+                away = glm::normalize(away) * (touch + spare - d);
+                if (glm::length(away) > glm::length(push)) push = away;
+            }
+            return room;
+        };
+        glm::vec3  want(0.0f);
+        if (onFeet && footIKWeight_ > 0.0f && swinging && planted) {
+            const glm::vec3 free = target[s];
+            // Room to spare: 2 cm (the legs pass that close in the clips themselves), and more the
+            // faster the legs close on each other, what they will close in the next 0.05 s. (Turning
+            // from backwards to forwards the swinging leg came at the planted one 4 cm a tick and was
+            // through it and out again in two ticks, before an eased push had begun to move.)
+            glm::vec3   push;
+            const float room    = into(0.0f, push);
+            const float closing = dt > 1e-5f && legGapWas_[s] < 0.99f ? std::max(0.0f, legGapWas_[s] - room) / dt : 0.0f;
+            const float spare   = 0.02f + std::min(closing * 0.05f, 0.08f);
+            legGapWas_[s]       = room;
+            for (int pass = 0; pass < 3; ++pass) {  // (moved at the ankle, a shin met near the knee, a thigh, comes out less: again)
+                into(spare, push);
+                if (glm::length(push) <= 0.0f) break;
+                want += push;
+                // (No more than a stride's width out: past that the leg is in a place no gait has.)
+                if (glm::length(want) > 0.25f) want *= 0.25f / glm::length(want);
+                const glm::vec3 pole = LimbPole(*sk_, globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
+                SolveTwoBone(*sk_, pose_, globals_, m.thigh[s], m.calf[s], m.foot[s], free + want, pole, footIKWeight_, &targetRot[s]);
+            }
+        }
+        else legGapWas_[s] = 1.0f;
+        // Out at a step's pace (a foot swings 0.3-0.4 s: halflife 0.03 s is there in a tenth of it),
+        // back in more gently. (The way out eased too, not only how far: taken at once, it turns
+        // over within a tenth of a second as a leg crossing over is gone round in front, then
+        // behind, and the legs jolted 2 to 3 times harder. Eased, a crossing over at a key swapped
+        // every half second leaves the shin 3 cm in the other for two ticks.)
+        SpringDamper(legRound_[s], legRoundVel_[s], want, glm::length(want) > glm::length(legRound_[s]) ? 0.03f : 0.06f, dt);
+        if (!onFeet || footIKWeight_ <= 0.0f || glm::length(legRound_[s]) < 1e-4f) {
+            if (glm::length(want) > 0.0f) {  // (measured with the push: put back as it was)
+                const glm::vec3 pole = LimbPole(*sk_, globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
+                metrics_.legStretch[s] = SolveTwoBone(*sk_, pose_, globals_, m.thigh[s], m.calf[s], m.foot[s], target[s], pole, footIKWeight_, &targetRot[s]).stretch;
+            }
+            continue;
+        }
+        target[s] += legRound_[s];
+        const glm::vec3 pole = LimbPole(*sk_, globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
+        metrics_.legStretch[s] = SolveTwoBone(*sk_, pose_, globals_, m.thigh[s], m.calf[s], m.foot[s], target[s], pole, footIKWeight_, &targetRot[s]).stretch;
     }
 }
 

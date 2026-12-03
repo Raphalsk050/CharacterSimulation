@@ -113,6 +113,11 @@ void CharacterMover::Fit(const glm::vec3& facing, float dt) {
     }
 }
 
+float CharacterMover::Penetration(const glm::vec3& feet) const {
+    if (!world_) return 0.0f;
+    return world_->CapsulePenetration(CapsuleCentre(feet), cfg_.radius, CapsuleSegment(), kWorldMask, body_);
+}
+
 bool CharacterMover::CanStand() const {
     if (!crouched_) return true;
     RayHit    hit;

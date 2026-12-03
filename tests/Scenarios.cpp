@@ -570,14 +570,20 @@ std::vector<kit::Scenario> CapsuleScenarios();
 std::vector<kit::Scenario> TurnScenarios();
 std::vector<kit::Scenario> RopeScenarios();
 std::vector<kit::Scenario> SlingScenarios();
+std::vector<kit::Scenario> PickupScenarios();
+std::vector<kit::Scenario> BodyRuleScenarios();
+std::vector<kit::Scenario> MatchScenarios();
+std::vector<kit::Scenario> MatchPlayerScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
     for (auto& sc : InteractionScenarios()) all.push_back(sc);
+    for (auto& sc : PickupScenarios()) all.push_back(sc);
     for (auto& sc : MatrixScenarios()) all.push_back(sc);
     for (auto& sc : BlendScenarios()) all.push_back(sc);
     for (auto& sc : VehicleScenarios()) all.push_back(sc);
     for (auto& sc : PhysicalScenarios()) all.push_back(sc);
+    for (auto& sc : BodyRuleScenarios()) all.push_back(sc);
     for (auto& sc : TraverseScenarios()) all.push_back(sc);
     for (auto& sc : WeaponScenarios()) all.push_back(sc);
     for (auto& sc : PlaceScenarios()) all.push_back(sc);
@@ -590,6 +596,8 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : SoundDeviceScenarios()) all.push_back(sc);
     for (auto& sc : CapsuleScenarios()) all.push_back(sc);
     for (auto& sc : TurnScenarios()) all.push_back(sc);
+    for (auto& sc : MatchScenarios()) all.push_back(sc);
+    for (auto& sc : MatchPlayerScenarios()) all.push_back(sc);
     for (auto& sc : RopeScenarios()) all.push_back(sc);
     for (auto& sc : SlingScenarios()) all.push_back(sc);
     return all;

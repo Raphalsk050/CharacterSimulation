@@ -253,30 +253,35 @@ void DeathOnTheRun(Simulation& sim, Report& r) {
     r.True("no NaN", e.nan == 0);
 }
 
-// What a limb does when it meets the ground. A body shot dead three ways (on the run, standing
-// from the front, standing from the side); for every part's first landing at 1.5 m/s or more:
+// What a limb does when it meets the ground. A body shot dead six ways (on the run, walking,
+// standing from the front, the back and either side); for every part's first landing at 1.5 m/s
+// or more:
 // how fast it goes up again in the quarter second after, as a share of how fast it came down.
 // Bone under little flesh (head, forearm, shin, hand) on a hard floor comes back at a tenth to a
 // half of it; landing dead (none, as it was: 1% for a head) reads as a body with no weight in its
 // limbs. The trunk hardly comes back. Nothing is thrown back up, and the body comes to rest.
+// (Each landing comes back at anything from nothing to two thirds: with three bodies the middle
+// one could move by half on a small change to the arms. Six give it a steadier middle.)
 void LimbImpact(Simulation& sim, Report& r) {
     std::vector<float> bony, trunk;
     float              highest = 0.0f, highestCore = 0.0f, restBy = 0.0f;
     int                cases   = 0;
-    for (int which = 0; which < 3; ++which) {
+    for (int which = 0; which < 6; ++which) {
+        const bool moving = which == 0 || which == 5;  // 0: sprinting, 5: walking
         sim.Reset();
         sim.TeleportPlayerTo("track");
         Character& p = sim.Player();
-        Run(sim, which == 0 ? 2.0f : 0.5f, [&](float) {
-            PlayerControls c = which == 0 ? Move(1.0f) : PlayerControls{};
+        Run(sim, moving ? 2.0f : 0.5f, [&](float) {
+            PlayerControls c = which == 0 ? Move(1.0f) : which == 5 ? Move(0.4f) : PlayerControls{};
             c.sprint         = which == 0;
             return c;
         });
         HitInfo h;
         h.part    = Ragdoll::Torso;
         h.point   = p.ChestWorld();
-        h.dir     = which == 2 ? glm::cross(kUp, p.Forward()) : -p.Forward();
-        h.impulse = which == 0 ? 8.0f : 60.0f;
+        const glm::vec3 left = glm::cross(kUp, p.Forward());
+        h.dir     = which == 2 ? left : which == 3 ? p.Forward() : which == 4 ? -left : -p.Forward();
+        h.impulse = moving ? 8.0f : 60.0f;
         h.damage  = 500.0f;
         h.bullet  = true;
         p.OnHit(h);
@@ -315,7 +320,7 @@ void LimbImpact(Simulation& sim, Report& r) {
             if (!l.down || i == Ragdoll::FootL || i == Ragdoll::FootR) continue;
             const bool core = i == Ragdoll::Pelvis || i == Ragdoll::Spine || i == Ragdoll::Torso || i == Ragdoll::Head;
             // (Shot standing. Out of a sprint the body goes head over heels, and a leg comes over the top.)
-            if (which != 0) (core ? highestCore : highest) = std::max(core ? highestCore : highest, l.rose);
+            if (!moving) (core ? highestCore : highest) = std::max(core ? highestCore : highest, l.rose);
             const bool hard = i == Ragdoll::Head || i == Ragdoll::ForeArmL || i == Ragdoll::ForeArmR || i == Ragdoll::CalfL || i == Ragdoll::CalfR || i == Ragdoll::HandL || i == Ragdoll::HandR;
             const bool soft = i == Ragdoll::Pelvis || i == Ragdoll::Spine || i == Ragdoll::Torso;
             if (hard) bony.push_back(l.back / l.came);
@@ -327,7 +332,7 @@ void LimbImpact(Simulation& sim, Report& r) {
         std::sort(v.begin(), v.end());
         return v[v.size() / 2];
     };
-    r.Min("bodies shot dead", static_cast<float>(cases), 3.0f);
+    r.Min("bodies shot dead", static_cast<float>(cases), 6.0f);
     r.Min("landings of a head, forearm, shin or hand at 1.5 m/s or more", static_cast<float>(bony.size()), 5.0f);
     r.Min("... they come back up at this share of the speed they came down at (the middle one), at least", median(bony), 0.17f);
     r.Max("... and at most", median(bony), 0.60f);

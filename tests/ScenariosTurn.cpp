@@ -1,9 +1,11 @@
 // Turning on the move (character/CharacterTurn.cpp): walking, jogging or sprinting one way, the stick
-// swung round. The body slows, plants and turns over a foot (a turn_* clip), and runs on; it does
-// not run backwards while it comes round, nor swing round on its feet.
-//   e2e   turn_on_the_move     walk / jog / sprint, 90 to 180 degrees either way: a turning clip plays,
-//                              the body is round in time, never goes backwards, the feet hold, it
-//                              runs on at its pace
+// swung round. Turned about, the body slows, plants and turns over a foot (a turn_* clip), and runs
+// on; less than that it bends round on the move. Either way the capsule answers the stick as it
+// does on the run: the clip never carries the body on the old way.
+//   e2e   turn_on_the_move     walk / jog / sprint, 90 to 180 degrees either way: a turning clip plays
+//                              turned about (none at 90), the capsule comes round as soon as it does
+//                              with no clip, the body is round in time, never goes backwards, the
+//                              feet hold, it runs on at its pace
 //         turn_not_when        aiming (the legs strafe), or a gentle swing of the stick: no turning clip
 //   audit turn_clips           what BuildTurns read off each turn_* clip: angle, when the turn begins
 //                              and ends, the run-in speed and steps, and how the root goes meanwhile
@@ -110,27 +112,49 @@ void OnTheMove(Simulation& sim, Report& r) {
         {"sprinting, 90 left", Gait::Sprint, 90.0f, 1.35f},
     };
     for (const Case& k : cases) {
+        const bool  turnAbout = std::abs(k.degrees) >= 130.0f;
+        const float a = Radians(k.degrees);
+        const float f = std::cos(a), rt = -std::sin(a);
+        // When the capsule's velocity is half of what the stick asks, along the way it asks: the
+        // capsule on its own (no clip), then with the clip as it plays.
+        auto halfWay = [&](Character& who, float t, float& at) {
+            const glm::vec3 want = Flatten(who.Debug().desiredVelocity);
+            if (at < 0.0f && glm::length(want) > 0.3f && glm::dot(Flatten(who.Velocity()), glm::normalize(want)) >= 0.5f * glm::length(want)) at = t;
+        };
+        float alone = -1.0f;
+        {
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            Character& q        = sim.Player();
+            q.tuning.turnClips = false;
+            q.tuning.motionMatching = false;  // (the blend: these are the turning clips played as actions)
+            Run(sim, 2.2f, [&](float) { return Ctl(k.gait, 1.0f, 0.0f); });
+            Run(sim, 2.4f, [&](float) { return Ctl(k.gait, f, rt); }, nullptr, [&](float t) { halfWay(q, t, alone); });
+        }
         sim.Reset();
         sim.TeleportPlayerTo("track");
         Character& p = sim.Player();
+        p.tuning.motionMatching = false;
         Run(sim, 2.2f, [&](float) { return Ctl(k.gait, 1.0f, 0.0f); });
         const float pace  = glm::length(Flatten(p.Velocity()));
         const int   turns = p.Debug().turns;
         // The stick swung (camera relative: forward, right).
-        const float a = Radians(k.degrees);
-        const float f = std::cos(a), rt = -std::sin(a);
-        Recorder    rec;
-        float       roundAt = -1.0f, backward = 0.0f, facingErr = 180.0f;
+        const glm::vec3 was = SafeNormalize(Flatten(p.Velocity()), Flatten(p.Forward()));
+        Recorder        rec;
+        float           roundAt = -1.0f, backward = 0.0f, facingErr = 180.0f, half = -1.0f, oldWay = 0.0f;
         bool        played = false;
         int         reversed = 0;  // ticks of the gait played backwards
         std::string clip   = "-";
         float       began  = -1.0f;
+        int         which  = -1;
         Run(sim, 2.4f, [&](float) { return Ctl(k.gait, f, rt); }, &rec, [&](float t) {
             played |= p.Action() == ActionKind::Turn;
             reversed += p.Action() != ActionKind::Turn && p.Debug().gaitReversed ? 1 : 0;
-            if (p.TurnPlaying() >= 0 && began < 0.0f) began = t, clip = p.Turns()[static_cast<size_t>(p.TurnPlaying())].clip->name;
+            if (p.TurnPlaying() >= 0 && began < 0.0f) began = t, which = p.TurnPlaying(), clip = p.Turns()[static_cast<size_t>(which)].clip->name;
             const glm::vec3 want = Flatten(p.Debug().desiredVelocity);
             const glm::vec3 v    = Flatten(p.Velocity());
+            halfWay(p, t, half);
+            oldWay += std::max(glm::dot(v, was), 0.0f) * kDt;
             // Going backwards: velocity against the way the body faces.
             backward = std::max(backward, -glm::dot(v, Flatten(p.Forward())));
             if (glm::length(want) > 0.3f) {
@@ -141,9 +165,29 @@ void OnTheMove(Simulation& sim, Report& r) {
         });
         const float after = glm::length(Flatten(p.Velocity()));
         std::printf("##   %-26s pace %.2f m/s, %s (%s at %.2f s), round after %.2f s, backwards at most %.2f m/s, facing off by %.0f deg at the end, %.2f m/s after\n", k.name, pace,
-                    played ? "turning clip played" : "NO turning clip", clip.c_str(), began, roundAt, backward, facingErr, after);
+                    played ? "turning clip played" : "no turning clip", clip.c_str(), began, roundAt, backward, facingErr, after);
+        // The clip on its own, played from just before its turn at its own pace: when its root's
+        // velocity is half way round (what the capsule did when the clip's root moved it).
+        float recorded = -1.0f;
+        if (which >= 0) {
+            const Character::TurnClip& tc = p.Turns()[static_cast<size_t>(which)];
+            for (size_t i = 0; i < tc.prog.size() && recorded < 0.0f; ++i)
+                if (tc.prog[i] >= 0.5f) recorded = began + static_cast<float>(i) / tc.clip->sampleRate - (tc.from - 0.12f);
+        }
+        std::printf("##     capsule half way to the stick's velocity after %.2f s (%.2f s with no clip, %.2f s the clip on its own); ran on the old way %.2f m\n", half, alone, recorded,
+                    oldWay);
         r.prefix = k.name;
-        r.True("a turning clip played", played && p.Debug().turns > turns);
+        if (turnAbout) r.True("a turning clip played", played && p.Debug().turns > turns);
+        else r.True("no turning clip: it bends round on the move", !played);
+        // (The player's: the capsule comes round on the stick at once, clip or not. A clip whose root
+        // moved the body ran on the old way for up to a stride before it turned. Turned about, the
+        // capsule is held to what the clip can be played to keep up with (tuning.turnWarpMax): later
+        // than the spring alone, sooner than the recorded body.)
+        r.True("the capsule came half way round", half >= 0.0f && alone >= 0.0f);
+        if (turnAbout) r.Max("... later than the clip on its own by", half - recorded, 0.0f, "s");
+        else r.Max("... later than with no clip by", half - alone, 0.03f, "s");
+        // (The spring alone brakes it from its pace in about a quarter second's worth of running.)
+        r.Max("ran on the old way after the swing", oldWay, 0.3f * pace, "m");
         r.Min("round in time (s; -1 never)", roundAt >= 0.0f ? k.roundBy - roundAt : -1.0f, 0.0f, "s to spare");
         // (A body coming round does not run backwards: the old swing on the spring played the
         // cycle backwards while the velocity went through zero. Going against the facing for a
@@ -170,6 +214,7 @@ void NotWhen(Simulation& sim, Report& r) {
         sim.Reset();
         sim.TeleportPlayerTo("track");
         Character& p = sim.Player();
+        p.tuning.motionMatching = false;
         sim.GiveWeapon(p, WeaponModel::Pistol, true);
         Run(sim, 1.6f, [&](float) {
             PlayerControls c = Move(1.0f);
@@ -189,6 +234,7 @@ void NotWhen(Simulation& sim, Report& r) {
         sim.Reset();
         sim.TeleportPlayerTo("track");
         Character& p = sim.Player();
+        p.tuning.motionMatching = false;
         Run(sim, 2.0f, [&](float) { return Move(1.0f); });
         bool played = false;
         Run(sim, 1.5f, [&](float) { return Move(std::cos(Radians(40.0f)), -std::sin(Radians(40.0f))); }, nullptr,
@@ -200,6 +246,7 @@ void NotWhen(Simulation& sim, Report& r) {
         sim.Reset();
         sim.TeleportPlayerTo("track");
         Character& p = sim.Player();
+        p.tuning.motionMatching = false;
         Run(sim, 1.0f, [&](float) { return PlayerControls{}; });
         bool played = false;
         Run(sim, 0.3f, [&](float) { return Move(-1.0f); }, nullptr, [&](float) { played |= p.Action() == ActionKind::Turn; });
