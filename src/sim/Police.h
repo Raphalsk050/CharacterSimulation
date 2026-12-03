@@ -185,6 +185,19 @@ struct PoliceTuning {
     float badFade      = 0.02f;   // ... less a second
     float flankLonger  = 1.6f;    // a way round at most this many times the shortest (in a corner every way in crosses the line)
     float flankAfterChase = 3.0f; // s after a chase before the line counts again (a runner stopping to shoot runs on: chase_runs_and_shoots)
+    // Searching in file: searchers near each other go in line behind a leader, each stepping where
+    // it stepped, and the leader stops at a turn of its way it cannot see past, crouches and sweeps
+    // round it with its weapon before it goes on. (Off, or files of one: each searches alone, and
+    // goes round a turn as it comes to it.)
+    int   fileSize     = 3;       // in a file at the most (1: each alone)
+    float fileJoin     = 10.0f;   // m: a searcher this near a file's leader falls in behind it
+    float fileGap      = 2.0f;    // m along the way from one to the next
+    float fileLost     = 25.0f;   // m: one further than this from its leader leaves the file
+    float fileWait     = 5.0f;    // s, in all, the leader stands for the one behind it to close up
+    bool  clearCorners = true;    // (tests) off: every turn gone round as it comes
+    float cornerDot    = 0.98f;   // a turn of the way sharper than this (the cosine of its angle) ...
+    float cornerProbe  = 4.0f;    // ... with the way past it out of sight this far along: a blind corner
+    float sweepTime    = 1.2f;    // s it sweeps round one (up to twice that, by its discipline)
 };
 
 enum class SquadOrder { Normal, FallBack, Lull, Escalate };
@@ -308,6 +321,21 @@ struct Cop {
     float alertedFor = 0.0f;
     float scatter = 0.01f;   // rad: how wide its weapon throws (a shotgun's pellets, a barrel's own spread)
     float reach   = 50.0f;   // m: it does not fire from further (a pistol is no rifle)
+    // Searching in file (PoliceSquad::Files).
+    int       file = -1;           // its file; -1: none
+    int       rank = 0;            // 0: it leads; 1, 2: the first, the second behind
+    bool      onTrail = false;     // (behind) it has come to the leader's footsteps, and steps where they are
+    size_t    trailAt = 0;         // ... the one it is making for (counted from the file's first ever)
+    float     rejoinIn = 0.0f;     // (behind, not yet on them) s before the way to its place is found again
+    float     trailStill = 0.0f;   // ... s it has made no headway along them
+    glm::vec3 cornerAt{1e9f};      // (leading) the turn of its way ahead it has judged ...
+    bool      cornerBlind = false; // ... it cannot see past it: it stops at it and sweeps round it
+    bool      cornerSwept = false; // ... and has
+    float     sweepFor = 0.0f, sweepLen = 0.0f;  // s left of the sweep it is in, of how long
+    float     sweepFrom = 0.0f, sweepTo = 0.0f;  // yaw: the way it came along; round past the way on (not wrapped)
+    float     waited = 0.0f;       // (leading) s it has stood for the one behind it to close up
+    int       cornersSwept = 0;    // blind corners it stopped at and swept round
+    int       cornersSeen = 0;     // turns it could see past, gone round without stopping
 };
 
 class PoliceSquad {
@@ -320,7 +348,7 @@ class PoliceSquad {
     // The officer that was this character is somebody new (the body was handed out again, the
     // character made anew): its own nerve, hand and temper, nothing of what the last one knew or did.
     void Renew(int character, WeaponModel weapon = WeaponModel::None);
-    void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f, order_ = SquadOrder::Normal, orderTime_ = 0.0f, clearAgo_ = 0.0f, chasedAt_ = -1e9f, fallen_.clear(), bad_.clear(); }
+    void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f, order_ = SquadOrder::Normal, orderTime_ = 0.0f, clearAgo_ = 0.0f, chasedAt_ = -1e9f, fallen_.clear(), bad_.clear(), files_.clear(); }
     // Once a step, before the officers' inputs are asked for.
     void Update(float dt);
     // What the officer does this step.
@@ -375,6 +403,22 @@ class PoliceSquad {
     // Where ways went wrong lately (x, z, how many times, fading), and what a way from `from` costs
     // to cross for an officer going round the player's line of fire.
     const std::vector<glm::vec4>& BadRoutes() const { return bad_; }
+    // A file of searchers: who is in it, the leader first, and where the leader has stepped since
+    // it took the lead (a point every 0.4 m, the oldest first, after `gone` older ones let go).
+    struct File {
+        std::vector<int>       who;
+        std::vector<glm::vec3> trail;
+        size_t                 gone = 0;
+        int                    leaders = 1;  // it lost its leader and the next took over: more than one
+        int                    turns = 0;    // times it turned about (the way on went back past it: the last led)
+    };
+    const std::vector<File>& Files() const { return files_; }
+    // Whether what is past a turn of a way (at `corner`, the way going on to `next`) is out of
+    // sight from `eye`, at chest height: the way on, `cornerProbe` along it, and round further
+    // the way it turns (along the face of what it turns round), as far as there is floor.
+    bool                     Blind(const glm::vec3& eye, const glm::vec3& corner, const glm::vec3& next) const;
+    // Where an officer sweeping round a blind corner has its weapon now.
+    glm::vec3                SweepPoint(const Cop& cop, const Character& c) const;
     void                     BadRoute(const glm::vec3& at);
     PathCost                 FlankCost(const glm::vec3& from) const;
     // Where someone at `from`, going `going`, would run to keep away from the squad: the open way
@@ -417,6 +461,12 @@ class PoliceSquad {
     bool       ChooseVantage(Cop& cop, const Character& c, glm::vec3& out);
     bool       ChooseSpot(Cop& cop, const Character& c);
     void       LookAtSpots(Cop& cop, const Character& c);
+    void       KeepFiles();
+    bool       TurnAbout(Cop& lead);
+    void       LeaveFile(Cop& cop);
+    void       FollowFile(Cop& cop, const Character& c, CharacterInput& in, float dt);
+    void       Corner(Cop& cop, const Character& c, CharacterInput& in);
+    void       Sweep(Cop& cop, const Character& c, CharacterInput& in, float dt);
     bool       Hurt(const Character& c) const;
     void       Plan();
     void       Direct();                     // the squad's order, once a second
@@ -466,6 +516,7 @@ class PoliceSquad {
     float              chasedAt_ = -1e9f;       // clock_ when the player was last chased
     std::vector<float> fallen_;              // when officers went down (clock_), the last `lostWithin` s
     std::vector<glm::vec4> bad_;             // bad routes: x, z, times, (unused)
+    std::vector<File>      files_;           // searching in file
     int                orders_[4] = {};
 };
 

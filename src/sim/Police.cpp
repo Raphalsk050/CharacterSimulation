@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 
 #include "sim/Simulation.h"
@@ -172,6 +173,377 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
         spots_[static_cast<size_t>(pick)].looked = true;  // nobody can get there: nobody is there
     }
     return false;
+}
+
+// ---- searching in file ------------------------------------------------------------------------
+// Searchers near each other go in line behind a leader, each stepping where it stepped: the
+// leader looks ahead and clears the corners, the one behind it looks past its shoulder, the last
+// back the way they came. Kept while the squad searches; gone with the search.
+void PoliceSquad::LeaveFile(Cop& cop) {
+    cop.file = -1, cop.rank = 0, cop.onTrail = false, cop.sweepFor = 0.0f;
+    cop.path.clear(), cop.leg = 0;
+}
+
+void PoliceSquad::KeepFiles() {
+    if (!searching_ || tuning.fileSize <= 1) {
+        for (Cop& o : cops_) {
+            if (o.file >= 0) LeaveFile(o);
+        }
+        files_.clear();
+        return;
+    }
+    // Out of its file: down, no longer searching, or so far from its leader it has lost it.
+    for (size_t f = 0; f < files_.size(); ++f) {
+        File&            file = files_[f];
+        std::vector<int> kept;
+        for (int i : file.who) {
+            Cop&             o    = cops_[static_cast<size_t>(i)];
+            const Character* oc   = sim_.GetCharacter(o.character);
+            bool             stay = o.file == static_cast<int>(f) && o.state == Cop::State::Search && oc && oc->Alive();
+            if (stay && !kept.empty()) {
+                const Character* lc = sim_.GetCharacter(cops_[static_cast<size_t>(kept.front())].character);
+                stay                = lc && Flat(oc->Position(), lc->Position()) < tuning.fileLost;
+            }
+            if (stay) kept.push_back(i);
+            else if (o.file == static_cast<int>(f)) LeaveFile(o);
+        }
+        // Its leader gone: the next takes the lead from where it stands, and the rest fall in
+        // behind it again.
+        if (!kept.empty() && kept.front() != file.who.front()) {
+            ++file.leaders;
+            Cop&             lead = cops_[static_cast<size_t>(kept.front())];
+            const Character* lc   = sim_.GetCharacter(lead.character);
+            file.trail.assign(1, lc->Position());
+            file.gone = 0;
+            for (int i : kept) cops_[static_cast<size_t>(i)].onTrail = false;
+            lead.path.clear(), lead.leg = 0, lead.waited = 0.0f, lead.cornerAt = glm::vec3(1e9f), lead.spot = -1;
+        }
+        file.who = std::move(kept);
+    }
+    // (Empty files go; the rest are numbered again, and so is everyone in them.)
+    files_.erase(std::remove_if(files_.begin(), files_.end(), [](const File& f) { return f.who.empty(); }), files_.end());
+    for (size_t f = 0; f < files_.size(); ++f) {
+        for (size_t k = 0; k < files_[f].who.size(); ++k) {
+            Cop& o = cops_[static_cast<size_t>(files_[f].who[k])];
+            o.file = static_cast<int>(f), o.rank = static_cast<int>(k);
+        }
+    }
+    // A searcher in none: behind the nearest leader near enough whose file has room; or it leads
+    // one of its own.
+    for (size_t i = 0; i < cops_.size(); ++i) {
+        Cop&             o  = cops_[i];
+        const Character* oc = sim_.GetCharacter(o.character);
+        if (o.file >= 0 || o.state != Cop::State::Search || !oc || !oc->Alive() || oc->State() != BodyState::Locomotion) continue;
+        int   pick = -1;
+        float best = tuning.fileJoin;
+        for (size_t f = 0; f < files_.size(); ++f) {
+            if (static_cast<int>(files_[f].who.size()) >= tuning.fileSize) continue;
+            const Character* lc = sim_.GetCharacter(cops_[static_cast<size_t>(files_[f].who.front())].character);
+            const float      d  = lc ? Flat(lc->Position(), oc->Position()) : 1e9f;
+            if (d < best) best = d, pick = static_cast<int>(f);
+        }
+        if (pick >= 0) {
+            File& file = files_[static_cast<size_t>(pick)];
+            o.file = pick, o.rank = static_cast<int>(file.who.size()), o.onTrail = false, o.rejoinIn = 0.0f;
+            file.who.push_back(static_cast<int>(i));
+            Release(o);
+            o.path.clear(), o.leg = 0, o.sweepFor = 0.0f;
+        } else {
+            File file;
+            file.who.push_back(static_cast<int>(i));
+            file.trail.push_back(oc->Position());
+            files_.push_back(std::move(file));
+            o.file = static_cast<int>(files_.size()) - 1, o.rank = 0, o.waited = 0.0f, o.cornerAt = glm::vec3(1e9f);
+        }
+    }
+    // The leaders' footsteps (no more of them kept than the ones behind still have to walk, and
+    // the last sixteen metres always: the places in line are in them).
+    for (File& file : files_) {
+        const Character* lc = sim_.GetCharacter(cops_[static_cast<size_t>(file.who.front())].character);
+        if (lc && Flat(lc->Position(), file.trail.back()) >= 0.4f) file.trail.push_back(lc->Position());
+        if (file.trail.size() > 200) {
+            size_t keep = file.gone + file.trail.size() - 40;
+            for (size_t k = 1; k < file.who.size(); ++k) {
+                const Cop& o = cops_[static_cast<size_t>(file.who[k])];
+                if (o.onTrail) keep = std::min(keep, o.trailAt > file.gone + 1 ? o.trailAt - 1 : file.gone);
+            }
+            if (keep > file.gone) {
+                file.trail.erase(file.trail.begin(), file.trail.begin() + static_cast<std::ptrdiff_t>(keep - file.gone));
+                file.gone = keep;
+            }
+        }
+    }
+}
+
+// The way to the leader's next spot goes back past its own file: the file turns about, and the
+// last in line leads it there (nobody walks back through the others to get to the front).
+bool PoliceSquad::TurnAbout(Cop& lead) {
+    if (lead.file < 0 || lead.path.empty()) return false;
+    File& file = files_[static_cast<size_t>(lead.file)];
+    if (file.who.size() < 2) return false;
+    const Character* lc = sim_.GetCharacter(lead.character);
+    const Character* tc = sim_.GetCharacter(cops_[static_cast<size_t>(file.who.back())].character);
+    if (!lc || !tc) return false;
+    const glm::vec3 back = Flatten(tc->Position() - lc->Position());
+    // (Where the way goes: a few metres along it.)
+    glm::vec3 ahead = lead.path.back();
+    for (const glm::vec3& p : lead.path) {
+        if (Flat(p, lc->Position()) >= 2.5f) {
+            ahead = p;
+            break;
+        }
+    }
+    const glm::vec3 way = Flatten(ahead - lc->Position());
+    if (glm::length(back) < 1.0f || glm::length(way) < 0.5f || glm::dot(glm::normalize(way), glm::normalize(back)) < 0.5f) return false;
+    const int spot = lead.spot;
+    Release(lead);
+    std::reverse(file.who.begin(), file.who.end());
+    ++file.turns;
+    file.trail.assign(1, tc->Position());
+    file.gone = 0;
+    for (size_t k = 0; k < file.who.size(); ++k) {
+        Cop& o = cops_[static_cast<size_t>(file.who[k])];
+        o.rank = static_cast<int>(k), o.onTrail = false, o.sweepFor = 0.0f, o.rejoinIn = 0.0f;
+        o.path.clear(), o.leg = 0;
+    }
+    Cop& head = cops_[static_cast<size_t>(file.who.front())];
+    head.waited = 0.0f, head.cornerAt = glm::vec3(1e9f);
+    if (spot >= 0 && GoTo(head, *tc, spots_[static_cast<size_t>(spot)].pos, false)) head.spot = spot, spots_[static_cast<size_t>(spot)].taker = file.who.front();
+    return true;
+}
+
+// Behind its leader: to its place in line the shortest way, and once on the leader's footsteps,
+// along them, never past its place. At the leader's sweep the first behind holds its weapon past
+// the leader's shoulder on what it sweeps; the others, back the way they came.
+void PoliceSquad::FollowFile(Cop& cop, const Character& c, CharacterInput& in, float dt) {
+    const File&      file = files_[static_cast<size_t>(cop.file)];
+    const Cop&       lead = cops_[static_cast<size_t>(file.who.front())];
+    const Character* lc   = sim_.GetCharacter(lead.character);
+    if (!lc) return;
+    const glm::vec3 pos = c.Position();
+    auto            at  = [&](size_t k) { return file.trail[k - file.gone]; };
+    const size_t    end = file.gone + file.trail.size() - 1;  // the newest
+    // Its place: this far back along the footsteps from where the leader is.
+    const float want = tuning.fileGap * static_cast<float>(cop.rank);
+    float       back = Flat(lc->Position(), at(end));
+    size_t      slot = end;
+    while (slot > file.gone && back < want) back += Flat(at(slot), at(slot - 1)), --slot;
+    const bool early = back < want;  // (the leader has not gone that far yet)
+    // (... and no nearer the one in front than that, if it is behind its own place.)
+    if (cop.rank > 1) {
+        const Cop& front = cops_[static_cast<size_t>(file.who[static_cast<size_t>(cop.rank - 1)])];
+        if (front.onTrail && front.trailAt > file.gone) {
+            size_t k   = std::min(front.trailAt - 1, end);
+            float  gap = 0.0f;
+            while (k > file.gone && gap < tuning.fileGap) gap += Flat(at(k), at(k - 1)), --k;
+            slot = std::min(slot, k);
+        }
+    }
+    in.hasLookPoint  = true;
+    in.lookPoint     = lc->HeadWorld() + SafeNormalize(Flatten(lc->Forward()), kFwd) * 6.0f;  // (where the leader is going)
+    auto stand = [&] {
+        in.move          = glm::vec3(0.0f);
+        cop.trailStill   = 0.0f;
+        cop.progressFrom = pos, cop.progressIn = 1.2f;  // (standing on purpose is not getting nowhere)
+    };
+    if (!cop.onTrail) {
+        // Not in line yet. Beside a leader that has not set off: where it stands.
+        if (early && Flat(pos, lc->Position()) < want + 1.0f) {
+            stand();
+        } else {
+            cop.rejoinIn -= dt;
+            const glm::vec3 place = at(slot);
+            if (cop.leg >= cop.path.size() || (cop.rejoinIn <= 0.0f && Flat(cop.goal, place) > 1.5f)) {
+                cop.rejoinIn = 0.8f;
+                if (!GoTo(cop, c, place, false)) {
+                    LeaveFile(cop);  // (nowhere it can get to: on by itself)
+                    return;
+                }
+            }
+            Follow(cop, c, in, Flat(pos, place) > 10.0f, dt);
+            if (cop.state != Cop::State::Search) return;
+        }
+        // On the footsteps: the nearest of them within reach, not past its place.
+        if (!early) {
+            size_t pick = SIZE_MAX;
+            float  best = 1.0f;
+            for (size_t k = slot + 1; k-- > file.gone && k + 40 > slot;) {
+                const float d = Flat(pos, at(k));
+                if (d < best) best = d, pick = k;
+            }
+            if (pick != SIZE_MAX) cop.onTrail = true, cop.trailAt = pick, cop.trailStill = 0.0f, cop.path.clear(), cop.leg = 0;
+        }
+    } else {
+        // In line: on along the footsteps, up to its place.
+        const size_t was = cop.trailAt;
+        cop.trailAt      = std::max(cop.trailAt, file.gone);
+        while (cop.trailAt < slot && Flat(pos, at(cop.trailAt)) < 0.6f) ++cop.trailAt;
+        float rest = Flat(pos, at(std::min(cop.trailAt, slot)));
+        for (size_t k = cop.trailAt; k < slot; ++k) rest += Flat(at(k), at(k + 1));
+        if (early || (cop.trailAt >= slot && rest < 0.5f)) {
+            stand();
+        } else {
+            // (Towards the point after the next: the leader's corners rounded as it rounded them.)
+            in.move   = SafeNormalize(Flatten(at(std::min(cop.trailAt + 1, slot)) - pos), c.Forward());
+            in.walk   = rest < 1.2f || (lead.gait == 0 && rest < 3.0f);
+            in.sprint = rest > 8.0f;
+            // Getting nowhere along them (a colleague in the way, a door frame): its place found
+            // again the shortest way.
+            cop.trailStill = cop.trailAt == was ? cop.trailStill + dt : 0.0f;
+            if (cop.trailStill > 2.0f) cop.onTrail = false, cop.rejoinIn = 0.0f, ++cop.timesStuck;
+        }
+    }
+    if (lead.sweepFor > 0.0f) {
+        // (Up only where it has a few metres clear: a weapon is not held at a wall at arm's length,
+        // nor at the back of the leader's head round a corner; with nowhere, it stays low.)
+        const glm::vec3 eye   = c.HeadWorld();
+        auto            clear = [&](const glm::vec3& p) { return CoverMap::Clear(eye, eye + SafeNormalize(p - eye, c.Forward()) * 2.6f, sim_.Physics()); };
+        glm::vec3       point{0.0f};
+        bool            have = false;
+        if (cop.rank == 1) {
+            const glm::vec3 straight = glm::vec3(lc->HeadWorld().x, lc->Position().y + 1.25f, lc->HeadWorld().z) + glm::vec3(std::sin(lead.sweepFrom), 0.0f, std::cos(lead.sweepFrom)) * 6.0f;
+            for (const glm::vec3& p : {SweepPoint(lead, *lc), straight}) {
+                if (clear(p)) {
+                    point = p, have = true;
+                    break;
+                }
+            }
+        } else {
+            // Back the way they came: the furthest of the footsteps it can see, three metres off or more.
+            for (size_t steps : {20, 16, 12, 8}) {
+                if (slot < file.gone + steps) continue;
+                const glm::vec3 p = at(slot - steps) + kUp * 1.25f;
+                if (Flat(p, pos) >= 3.0f && CoverMap::Clear(eye, p, sim_.Physics())) {
+                    point = p, have = true;
+                    break;
+                }
+            }
+        }
+        if (!have) return;
+        in.aim          = true;
+        in.aimPoint     = point;
+        in.aimDir       = SafeNormalize(point - c.HeadWorld(), c.Forward());
+        in.lookPoint    = point;
+        cop.aimAt = point, cop.aimHold = 0.0f;  // (as at the sweep: Sweep)
+    }
+}
+
+// Out of sight past a turn: the way on, up to `cornerProbe` along it; and where the way turns,
+// round further the way it turns as well (along the face of what it turns round, where someone
+// waiting for whoever comes round would stand), as far as there is floor up to the same length.
+bool PoliceSquad::Blind(const glm::vec3& eye, const glm::vec3& corner, const glm::vec3& next) const {
+    const glm::vec3 on  = Flatten(next - corner);
+    const float     len = glm::length(on);
+    if (len < 0.05f) return false;
+    const glm::vec3 come    = Flatten(corner - eye);
+    const float     yawOn   = std::atan2(on.x, on.z);
+    const float     turn    = glm::length(come) < 0.05f ? 0.0f : WrapAngle(yawOn - std::atan2(come.x, come.z));
+    const bool      bends   = std::cos(turn) < tuning.cornerDot;
+    const glm::vec3 up      = kUp * 1.2f;
+    if (!CoverMap::Clear(eye, corner + on * (std::min(tuning.cornerProbe, len) / len) + up, sim_.Physics())) return true;
+    if (!bends) return false;
+    for (float round : {0.5f, 1.0f}) {
+        const float     yaw = yawOn + (turn >= 0.0f ? round : -round);
+        const glm::vec3 dir{std::sin(yaw), 0.0f, std::cos(yaw)};
+        for (float reach : {tuning.cornerProbe, 0.75f * tuning.cornerProbe, 0.5f * tuning.cornerProbe, 0.3f * tuning.cornerProbe}) {
+            const glm::vec3 at = corner + dir * reach;
+            if (!nav_.Walkable(at) || !nav_.LineClear(corner, at)) continue;
+            if (!CoverMap::Clear(eye, at + up, sim_.Physics())) return true;
+            break;
+        }
+    }
+    return false;
+}
+
+// The turn of its way ahead, judged once, from up to `cornerProbe` before it: one it cannot see
+// past is come up to at a walk, right to the turn (where the way on is in sight), and there it
+// stops and sweeps round what it could not see before it goes on. (A turn it can see past is
+// gone round as any other: nobody stops to look at what they can see.)
+void PoliceSquad::Corner(Cop& cop, const Character& c, CharacterInput& in) {
+    const glm::vec3 pos = c.Position();
+    if (cop.cornerBlind && !cop.cornerSwept) {
+        const float d = Flat(pos, cop.cornerAt);
+        if (d <= tuning.cornerProbe + 1.0f) {
+            in.walk = true, in.sprint = false;
+            // (To the turn itself: past the point where the way already bends to the next leg.)
+            if (d < 1.2f) in.move = SafeNormalize(Flatten(cop.cornerAt - pos), c.Forward());
+            if (d < 0.35f) {
+                cop.cornerSwept = true;
+                in.move         = glm::vec3(0.0f);
+                // The sweep: from straight on past the turn round to the way on, and past that to
+                // the side of the wall it went round; only the ways it has a couple of metres clear
+                // from where it stands (not the wall beside it, at arm's length: the far wall of a
+                // small room is where a sweep across it ends), the run of them that holds the way on.
+                const glm::vec3 eye  = c.HeadWorld();
+                const float     from = cop.sweepFrom, to = cop.sweepTo + (cop.sweepTo >= cop.sweepFrom ? 0.6f : -0.6f);
+                constexpr int   kSteps = 12;
+                bool            clear[kSteps + 1];
+                for (int k = 0; k <= kSteps; ++k) {
+                    const float yaw = from + (to - from) * static_cast<float>(k) / kSteps;
+                    clear[k]        = CoverMap::Clear(eye, eye + glm::vec3(std::sin(yaw), 0.0f, std::cos(yaw)) * 2.6f, sim_.Physics());
+                }
+                const int on = static_cast<int>(std::lround(kSteps * (cop.sweepTo - from) / (to - from)));
+                int       at = -1;
+                for (int k = 0; k <= kSteps && at < 0; ++k) {
+                    if (on - k >= 0 && clear[on - k]) at = on - k;
+                    else if (on + k <= kSteps && clear[on + k]) at = on + k;
+                }
+                if (at < 0) return;  // (nothing in sight from here to sweep: on)
+                int a = at, b = at;
+                while (a > 0 && clear[a - 1]) --a;
+                while (b < kSteps && clear[b + 1]) ++b;
+                cop.sweepFrom = from + (to - from) * static_cast<float>(a) / kSteps;
+                cop.sweepTo   = from + (to - from) * static_cast<float>(b) / kSteps;
+                cop.sweepLen = cop.sweepFor = tuning.sweepTime * (1.0f + cop.discipline);
+                ++cop.cornersSwept;
+            }
+            return;
+        }
+        cop.cornerBlind = false;  // (its way no longer goes by it)
+    }
+    if (cop.leg + 1 >= cop.path.size()) return;
+    const glm::vec3 v = cop.path[cop.leg], next = cop.path[cop.leg + 1];
+    if (Flat(v, cop.cornerAt) <= 0.3f || Flat(pos, v) > tuning.cornerProbe) return;
+    const glm::vec3 come = SafeNormalize(Flatten(v - (cop.leg > 0 ? cop.path[cop.leg - 1] : pos)), c.Forward());
+    const glm::vec3 on   = SafeNormalize(Flatten(next - v), come);
+    const bool      turn = glm::dot(come, on) < tuning.cornerDot;
+    cop.cornerAt    = v;
+    cop.cornerSwept = false;
+    cop.cornerBlind = turn && Blind(c.HeadWorld(), v, next);
+    if (turn && !cop.cornerBlind) ++cop.cornersSeen;
+    if (cop.cornerBlind) {
+        // (The sweep's ends, as the way runs: made good where it stops.)
+        cop.sweepFrom = std::atan2(come.x, come.z);
+        cop.sweepTo   = cop.sweepFrom + WrapAngle(std::atan2(on.x, on.z) - cop.sweepFrom);
+    }
+}
+
+// At a blind corner: stopped, down, the weapon up and swept round what is past it.
+void PoliceSquad::Sweep(Cop& cop, const Character& c, CharacterInput& in, float dt) {
+    cop.sweepFor          = std::max(cop.sweepFor - dt, 0.0f);
+    const glm::vec3 point = SweepPoint(cop, c);
+    in.move               = glm::vec3(0.0f);
+    in.crouch             = true;
+    in.aim                = true;
+    in.aimPoint           = point;
+    in.aimDir             = SafeNormalize(point - c.HeadWorld(), c.Forward());
+    in.hasLookPoint       = true;
+    in.lookPoint          = point;
+    cop.progressFrom = c.Position(), cop.progressIn = 1.2f;  // (stopped on purpose)
+    // (What the weapon is on is this; and once the sweep is over it comes down, it is not held up
+    // a moment longer on whatever it was last on.)
+    cop.aimAt = point, cop.aimHold = 0.0f;
+}
+
+// A moment still (the hand up: the ones behind stop), then round from straight past the corner,
+// what comes into sight first, to the way on and past it to the side of the wall it went round,
+// where someone pressed to it would be; at chest height, a few metres off.
+glm::vec3 PoliceSquad::SweepPoint(const Cop& cop, const Character& c) const {
+    const float     u    = 1.0f - cop.sweepFor / std::max(cop.sweepLen, 1e-3f);
+    const float     s    = glm::smoothstep(0.15f, 0.85f, u);
+    const float     yaw  = cop.sweepFrom + (cop.sweepTo - cop.sweepFrom) * s;
+    const glm::vec3 eye  = c.HeadWorld();
+    return glm::vec3(eye.x, c.Position().y + 1.25f, eye.z) + glm::vec3(std::sin(yaw), 0.0f, std::cos(yaw)) * 6.0f;
 }
 
 // A place to shoot from when no cover gives a line of fire: open floor round where the player
@@ -465,7 +837,7 @@ void PoliceSquad::Enter(Cop& cop, Cop::State state) {
         cop.car     = -1;
         cop.leaving = false;
     }
-    if (state != Cop::State::Search) Release(cop);
+    if (state != Cop::State::Search) Release(cop), cop.sweepFor = 0.0f;
     if (state != Cop::State::Open && state != Cop::State::Advance) cop.pushing = false;
     // (Gone up on someone who is not shooting back, it stands and shoots for longer than someone
     // caught in the open under fire, who is off again in a couple of seconds.)
@@ -550,10 +922,18 @@ void PoliceSquad::Update(float dt) {
             sees          = cop.seesChest || cop.seesHead;
             if (sees && !cop.sees) cop.thinkIn = std::min(cop.thinkIn, 0.12f);  // it has come into view: think again soon
             cop.sees = sees;
+            if (sees) cop.lastSeen = player.Position();
             cop.chestFor = cop.seesChest ? cop.chestFor + 0.1f : 0.0f;
             if (searching_ && c->State() == BodyState::Locomotion) LookAtSpots(cop, *c);
         }
         if (tuning.senses && alerted_) Sense(cop, *c, dt);
+        // Between looks the one it sees is followed as far as a body goes in the time; one
+        // somewhere else at once (put there) is not where it looked, and is not seen there before
+        // it looks again.
+        if (cop.sees && Flat(player.Position(), cop.lastSeen) > 1.0f + 2.0f * dt * glm::length(theirs ? theirs->vehicle.Velocity() : player.Velocity())) {
+            cop.sees = cop.seesChest = cop.seesHead = false;
+            cop.chestFor = 0.0f;
+        }
         if (cop.sees) {
             cop.seenFor  += dt;
             cop.unseenFor = 0.0f;
@@ -582,6 +962,7 @@ void PoliceSquad::Update(float dt) {
         sweeps_ = 0;
     }
     searching_ = lost;
+    KeepFiles();
     // The plan, a few times a second while there is a player to plan round.
     planIn_ -= dt;
     if (alerted_ && !lost && planIn_ <= 0.0f) {
@@ -1591,7 +1972,11 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     // (On its way to a line of fire, or with one in the open: only cover that keeps it is worth leaving for.)
     // (Shot at, out there: behind anything that hides it, now; the line of fire is found after.)
     const bool underFire = (sinceHeard_ < 3.0f && !chasing_) || cop.pinned > 0.0f;
-    const bool mustSee   = cop.blindPeeks >= 2 || closer || (!underFire && (cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees)));
+    // Found where it was looking for them, and not shot at: a place that gives up the sight of
+    // them is a retreat, not cover. (Found in a room at six metres, all three in the hut went
+    // back out behind walls that see nothing of it, and fired four rounds in eight seconds.)
+    const bool found     = cop.state == Cop::State::Search && !underFire;
+    const bool mustSee   = cop.blindPeeks >= 2 || closer || found || (!underFire && (cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees)));
     const bool goingIn   = closer && order_ == SquadOrder::Escalate && !cop.suppress;
     if (ChooseCover(cop, c, mustSee, closer) || (closer && !goingIn && ChooseCover(cop, c, false, false))) {
         cop.blindPeeks = 0;
@@ -2224,26 +2609,58 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             break;
         }
         case Cop::State::Search: {
+            // In a file, behind its leader: where the leader stepped. At a blind corner: stopped,
+            // sweeping round it.
+            if (cop.file >= 0 && cop.rank > 0) {
+                FollowFile(cop, c, in, dt);
+                break;
+            }
+            if (cop.sweepFor > 0.0f) {
+                Sweep(cop, c, in, dt);
+                break;
+            }
             // The sweep: to the nearest spot nobody has looked at, and on to the next once it has
             // been seen (by this officer or another, from wherever).
             if (cop.spot >= 0 && spots_[static_cast<size_t>(cop.spot)].looked) Release(cop), cop.path.clear(), cop.leg = 0;
-            if (cop.spot < 0 && !ChooseSpot(cop, c)) {
-                // Everywhere has been looked at and they are not found: they moved meanwhile. Again.
-                if (SpotsLeft() == 0) {
-                    ++sweeps_;
-                    for (Spot& s : spots_) s.looked = false;
+            if (cop.spot < 0) {
+                if (!ChooseSpot(cop, c)) {
+                    // Everywhere has been looked at and they are not found: they moved meanwhile. Again.
+                    if (SpotsLeft() == 0) {
+                        ++sweeps_;
+                        for (Spot& s : spots_) s.looked = false;
+                    }
+                    break;
                 }
+                if (TurnAbout(cop)) break;
+            }
+            const int going = cop.spot;
+            // Leading a file: not off on its own. Whoever is behind it a long way back, it stands
+            // for (a few seconds in all: one that does not come comes on by itself), and a little
+            // way back, it walks.
+            float behind = 0.0f;
+            if (cop.file >= 0 && files_[static_cast<size_t>(cop.file)].who.size() > 1) {
+                if (const Character* nc = sim_.GetCharacter(cops_[static_cast<size_t>(files_[static_cast<size_t>(cop.file)].who[1])].character)) behind = Flat(nc->Position(), pos) - tuning.fileGap;
+            }
+            if (behind > 6.0f && cop.waited < tuning.fileWait) {
+                cop.waited      += dt;
+                in.move          = glm::vec3(0.0f);
+                in.lookPoint     = spots_[static_cast<size_t>(going)].pos + kUp * 1.3f;
+                cop.progressFrom = pos, cop.progressIn = 1.2f;  // (standing on purpose is not getting nowhere)
                 break;
             }
-            const int  going = cop.spot;
             const bool there = Follow(cop, c, in, false, dt);
             if (cop.state != Cop::State::Search) {
                 // (It could not get there: nor is anyone hiding where nobody can go.)
                 if (going >= 0) spots_[static_cast<size_t>(going)].looked = true, spots_[static_cast<size_t>(going)].taker = -1;
                 break;
             }
-            if (there) spots_[static_cast<size_t>(going)].looked = true, Release(cop), cop.path.clear(), cop.leg = 0;
-            else in.lookPoint = spots_[static_cast<size_t>(going)].pos + kUp * 1.3f;
+            if (there) {
+                spots_[static_cast<size_t>(going)].looked = true, Release(cop), cop.path.clear(), cop.leg = 0;
+            } else {
+                in.lookPoint = spots_[static_cast<size_t>(going)].pos + kUp * 1.3f;
+                if (behind > 3.0f) in.walk = true;
+                if (tuning.clearCorners) Corner(cop, c, in);
+            }
             break;
         }
         case Cop::State::Flee: {
@@ -2338,7 +2755,7 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
         // (Settled behind cover it holds its place, and it is for the one going by to go round:
         // but not with someone inside its own shoulders. Stepping out to shoot into a colleague
         // who had stopped beside its cover, the two stood in one place.)
-        const float apart = cop.state == Cop::State::Hide || cop.state == Cop::State::Peek ? 0.7f : kApart;
+        const float apart = cop.state == Cop::State::Hide || cop.state == Cop::State::Peek || cop.sweepFor > 0.0f ? 0.7f : kApart;  // (sweeping a corner, too)
         glm::vec3 push(0.0f);
         for (const Cop& o : cops_) {
             if (&o == &cop || o.state == Cop::State::Down) continue;

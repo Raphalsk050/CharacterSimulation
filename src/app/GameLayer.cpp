@@ -639,6 +639,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {50.0f, "", "Policia: impasse atras do muro de 1,4 m; 10 s sem visada limpa: metade dos tiros; 6 s depois um terco cobre e o resto entra pelos lados"},
         // Going round the player's line of fire (segment 68; police_flanks): LOCO_LEVEL=police
         {40.0f, "", "Policia: caminho azul contorna a linha de tiro do jogador (cinza: o mais curto); circulo vermelho: onde um policial se feriu no caminho, os outros desviam"},
+        // Searching in file (segment 69; police_file): LOCO_LEVEL=police
+        {34.0f, "", "Policia em fila: o jogador some no quarto dos fundos; o lider para na esquina cega, agacha e varre com a arma; os outros pisam onde ele pisou"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -697,12 +699,12 @@ PlayerControls GameLayer::TourControls(float t) {
             se::Application::Get().Close();
             return c;
         }
-        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 68)) && !sim_.Police()) {
+        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 69)) && !sim_.Police()) {
             std::printf("## tour: segments 39 to 42 are the police yard's: run with LOCO_LEVEL=police\n");
             se::Application::Get().Close();
             return c;
         }
-        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 68)) p->tuning.god = true;
+        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 69)) p->tuning.god = true;
         // Behind the 1.4 m wall in the middle of the yard: the head over it, the chest behind (police_stand_off).
         // (The push after six seconds of stand-off, as the test has it: given fifteen, the squad's own flanking ends it first.)
         if (index == 67) {
@@ -714,7 +716,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (sim_.Police()->CarNav().Nearest(p->Position(), open, 12.0f)) sim_.PutPlayerInCar("sports", open, 0.0f);
             p = &sim_.Player();
         }
-        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 68);
+        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 69);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
@@ -850,8 +852,9 @@ PlayerControls GameLayer::TourControls(float t) {
         case 42:    // one officer behind its cover, from in front: down, up, fire, down
         case 66:    // two of them go down at once: the squad falls back
         case 67:    // a stand-off behind the low wall, and the squad going in
-        case 68: {  // the ways they take round the player's line of fire, from high up
-            if (index == 41 && at(2.0f)) sim_.TeleportPlayerTo("police_backroom");
+        case 68:    // the ways they take round the player's line of fire, from high up
+        case 69: {  // searching in file: from behind the last in line
+            if ((index == 41 || index == 69) && at(2.0f)) sim_.TeleportPlayerTo("police_backroom");
             PoliceSquad* squad = sim_.Police();
             static const std::string other = Env("LOCO_TOUR_CAMERA");
             if (!squad || squad->Cops().empty()) break;
@@ -923,6 +926,46 @@ PlayerControls GameLayer::TourControls(float t) {
                 wantEye    = index == 68 ? player - to * 12.0f + kUp * 22.0f : player - to * 7.5f + kUp * 8.0f;
                 wantTarget = player + to * 7.0f + kUp * 0.6f;
                 head       = player + kUp * 1.5f;
+            } else if (index == 69) {
+                // Behind the last of the longest file, under the hut's roof, looking past the file to
+                // its leader; once the files are gone, on with the same two a while.
+                static int lead = -1, last = -1;
+                if (fresh) lead = last = -1;
+                const PoliceSquad::File* longest = nullptr;
+                for (const PoliceSquad::File& f : squad->Files()) {
+                    if (!longest || f.who.size() > longest->who.size()) longest = &f;
+                }
+                if (longest) lead = longest->who.front(), last = longest->who.back();
+                if (lead >= 0 && !up(lead)) lead = last;
+                if (last >= 0 && !up(last)) last = lead;
+                if (lead >= 0 && up(lead)) {
+                    const glm::vec3 front = body(lead)->Position(), back = body(last)->Position();
+                    const glm::vec3 to    = lead == last ? SafeNormalize(Flatten(body(lead)->Forward()), kFwd) : SafeNormalize(Flatten(front - back), kFwd);
+                    wantEye    = back - to * 3.2f + kUp * 2.3f;
+                    wantTarget = front + to * 2.5f + kUp * 0.9f;
+                    head       = back + kUp * 1.5f;
+                } else {
+                    // No file yet: behind whichever officer is nearest the hut, on its way there.
+                    // (A fixed view of the hut showed nothing moving for the first twenty seconds.)
+                    int   nearest = -1;
+                    float best    = 1e30f;
+                    for (int k = 0; k < count; ++k) {
+                        if (!up(k)) continue;
+                        const float d = glm::length(Flatten(body(k)->Position() - player));
+                        if (d < best) best = d, nearest = k;
+                    }
+                    if (nearest >= 0) {
+                        const glm::vec3 at = body(nearest)->Position();
+                        const glm::vec3 to = SafeNormalize(Flatten(player - at), kFwd);
+                        wantEye    = at - to * 4.0f + kUp * 2.6f;
+                        wantTarget = at + to * 6.0f + kUp * 0.8f;
+                        head       = at + kUp * 1.5f;
+                    } else {
+                        wantEye    = glm::vec3(-24.0f, 6.0f, 9.0f);
+                        wantTarget = glm::vec3(-32.0f, 0.8f, -1.0f);
+                        head       = wantTarget;
+                    }
+                }
             } else {
                 // Whose shoulder: the one cutting them off or the nearest (40), the nearest to the
                 // player (41), one that is showing itself to shoot (42). A change of officer is a
@@ -967,7 +1010,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 }
                 head = at3 + kUp * 1.5f;
             }
-            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : 4.0f));
+            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : index == 69 ? 2.5f : 4.0f));
             eye    += (wantEye - eye) * k;
             target += (wantTarget - target) * k;
             // Never from inside a wall: the eye comes in to this side of whatever stands between it
@@ -3179,6 +3222,36 @@ void GameLayer::DrawHud() {
                 ImVec2 c2;
                 if (screen({b.x, floorY, b.y}, c2)) dl->AddCircle(c2, 14.0f, IM_COL32(255, 70, 60, 220), 20, 3.0f);
             }
+            // Searching in file: the leader's footsteps (dots), who walks behind whom (yellow), and a
+            // leader's sweep round a blind corner (an orange fan, the weapon's way now the thick line).
+            const auto& cops = sim_.Police()->Cops();
+            for (const PoliceSquad::File& f : sim_.Police()->Files()) {
+                for (size_t k = 0; k < f.trail.size(); k += 2) {
+                    ImVec2 c2;
+                    if (screen({f.trail[k].x, floorY, f.trail[k].z}, c2)) dl->AddCircleFilled(c2, 3.0f, IM_COL32(255, 220, 90, 200));
+                }
+                for (size_t k = 0; k + 1 < f.who.size(); ++k) {
+                    const Character* a = sim_.GetCharacter(cops[static_cast<size_t>(f.who[k])].character);
+                    const Character* b = sim_.GetCharacter(cops[static_cast<size_t>(f.who[k + 1])].character);
+                    ImVec2           a2, b2;
+                    if (a && b && screen({a->Position().x, floorY, a->Position().z}, a2) && screen({b->Position().x, floorY, b->Position().z}, b2)) dl->AddLine(a2, b2, IM_COL32(255, 220, 90, 230), 3.0f);
+                }
+            }
+            for (const Cop& cop : cops) {
+                const Character* oc = sim_.GetCharacter(cop.character);
+                if (!oc || cop.sweepFor <= 0.0f) continue;
+                const glm::vec3 o{oc->Position().x, floorY, oc->Position().z};
+                ImVec2          o2;
+                if (!screen(o, o2)) continue;
+                for (int k = 0; k <= 8; ++k) {
+                    const float yaw = cop.sweepFrom + (cop.sweepTo - cop.sweepFrom) * static_cast<float>(k) / 8.0f;
+                    ImVec2      e2;
+                    if (screen(o + glm::vec3(std::sin(yaw), 0.0f, std::cos(yaw)) * 4.0f, e2)) dl->AddLine(o2, e2, IM_COL32(255, 150, 60, 120), 2.0f);
+                }
+                const glm::vec3 now = sim_.Police()->SweepPoint(cop, *oc);
+                ImVec2          n2;
+                if (screen(o + SafeNormalize(Flatten(now - o), kFwd) * 4.5f, n2)) dl->AddLine(o2, n2, IM_COL32(255, 120, 40, 255), 4.0f);
+            }
         }
         for (const Cop& cop : sim_.Police()->Cops()) {
             const Character* oc = sim_.GetCharacter(cop.character);
@@ -3193,8 +3266,11 @@ void GameLayer::DrawHud() {
             static const char* kStim[]  = {"", "tiro rente", "ferido", "colega caído", "explosão", "granada", "na mira", "investida", "carro!", "descoberto", ""};
             char line[200];
             const bool planned = sim_.Police()->Alerted() && !sim_.Police()->Searching();
+            const auto& files = sim_.Police()->Files();
+            const bool  inLine = cop.file >= 0 && cop.file < static_cast<int>(files.size()) && files[static_cast<size_t>(cop.file)].who.size() > 1;
+            const char* filed  = cop.sweepFor > 0.0f ? "agachado, varre a esquina" : !inLine ? nullptr : cop.rank == 0 ? "lidera a fila" : cop.rank == 1 ? "2º da fila" : "3º da fila";
             const char* doing = cop.dodgeFor > 0.0f ? "saindo da frente do carro" : cop.reactIn > 0.0f ? "surpreendido" : cop.backing ? "recuando" : cop.blind ? "atirando sem olhar"
-                              : cop.steadyFor > 0.0f ? "parou para mirar" : kState[static_cast<int>(cop.state)];
+                              : cop.steadyFor > 0.0f ? "parou para mirar" : filed ? filed : kState[static_cast<int>(cop.state)];
             const char* kind = kKind[static_cast<int>(sim_.Police()->Who(cop).Read())];
             const char* mood = kMood[static_cast<int>(sim_.Police()->How(cop).Read())];
             const char* stim = cop.stimulusAge < 2.5f ? kStim[static_cast<int>(cop.stimulus)] : "";

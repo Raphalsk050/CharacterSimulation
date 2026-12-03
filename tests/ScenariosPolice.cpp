@@ -660,11 +660,27 @@ void Hunts(Simulation&, Report& r) {
     // Found: where their rounds go, the player still unharmed for 8 s (taken as it came, the fight
     // could be over in two rounds, found at 2 m, and nothing to judge them by) ...
     Watch fight;
+    float unseen = 0.0f;
     for (int i = 0; i < 8 * 60; ++i) {
         sim->Step(PlayerControls{}, kDt);
         fight.Step(*sim);
+        bool any = false;
+        for (const Cop& cop : squad.Cops()) any = any || cop.sees;
+        unseen += any ? 0.0f : kDt;
+        if (static const bool trace = std::getenv("LOCO_POLICE_TRACE") != nullptr; trace && i % 30 == 0) {
+            for (size_t k = 0; k < squad.Cops().size(); ++k) {
+                const Cop&       cop = squad.Cops()[k];
+                const Character* c   = sim->GetCharacter(cop.character);
+                std::printf("## fight t %.1f officer %zu %s for %.1f s, sees %d chest %d, file %d rank %d, %.1f m, at %.1f %.1f, rounds %d%c", static_cast<float>(i) * kDt, k, PoliceSquad::Name(cop.state), cop.stateTime,
+                            cop.sees ? 1 : 0, cop.seesChest ? 1 : 0, cop.file, cop.rank, glm::length(Flatten(c->Position() - player.Position())), c->Position().x, c->Position().z, fight.rounds, 10);
+            }
+        }
     }
     CheckWalls(r, fight, "player in the back room");
+    // Found at a few metres, in a room seen from nowhere outside: the ones who found them keep
+    // them in sight. (They went back out behind the hut's walls: nobody saw them for 5.5 s of 8.
+    // A second and a half is room for a step to the jamb and the 0.1 s looks.)
+    r.Max("player in the back room: time nobody had a sight of them, of 8 s", unseen, 1.5f, "s");
     // ... and then no longer safe from harm: the room is no shelter.
     player.tuning.god = false;
     Watch end;
@@ -3569,6 +3585,9 @@ void NoStandOff(Simulation&, Report& r) {
         if (!sim) return;
         sim->Player().tuning.god = true;
         PoliceSquad& squad = *sim->Police();
+        // Seen at the hut's north door, then gone inside: a teleport from across the yard is not
+        // seen (a look every 0.1 s), so the squad would sweep the whole yard from where they were.
+        sim->TeleportPlayer({-31.2f, 0.0f, 6.0f}, 0.0f);
         Run(*sim, 2.0f, nullptr);
         if (const auto* room = sim->GetLevel().FindMarker("police_backroom")) sim->TeleportPlayer(room->pos, 0.0f);
         bool searched = false;
@@ -4174,6 +4193,561 @@ void Cost(Simulation&, Report& r) {
     r.Max("... the slowest", static_cast<float>(worstRound), 2.5f, "ms");
 }
 
+// ---- searching in file -----------------------------------------------------------------------
+// Seen across the yard, the player hides in the hut's back room. Searchers near each other go in
+// line behind a leader, each stepping where it stepped; the leader stops at the turn into the back
+// room (it cannot see past it), crouches and sweeps round it with its weapon, the one behind it
+// covering past its shoulder; found, everyone knows at once, and the files are gone.
+
+// What the files did, tick by tick.
+struct FileWatch {
+    int    biggest = 0, leaders = 0;  // the most in one file; the most leaders one has had
+    int    turns = 0;                 // the most times one turned about
+    int    lineTicks = 0;             // officer ticks in line behind a leader, on its footsteps ...
+    double offSum = 0.0;              // ... how far from the nearest of them (summed)
+    float  offMost = 0.0f;            // ... the furthest, with nobody else at its elbow (a colleague in the way is stepped round)
+    float  nearestAhead = 1e9f;       // ... the nearest one came to the one in front of it, along the footsteps
+    float  nearestStraight = 1e9f;    // ... and in a straight line (round a hairpin of the way two places in line are near)
+    std::vector<float> sweptWhen;     // when each last stopped to sweep (s, by its own clock here)
+    float  clock = 0.0f;
+    int    sweepLate = 0, sweepLateWall = 0;  // sweeping ticks past the first half second (the weapon up); its muzzle at a wall within 1.5 m
+    std::vector<glm::vec3> sweptAt;   // where leaders stopped to sweep round a blind corner
+    std::vector<int>       swept;     // each officer's sweeps, a tick ago
+    int    sweepTicks = 0, sweepCrouched = 0, sweepAimed = 0;
+    float  sweepMoving = 0.0f;        // the fastest a sweeping leader went, past the first 0.4 s of it
+    float  sweepArc = 0.0f;           // the widest a sweep went round (rad)
+    int    coverTicks = 0, coverAimed = 0;  // ticks the first behind a sweeping leader had been still a moment; with its weapon up
+    float  waited = 0.0f;             // the longest a leader stood for the one behind it
+    int    sweeps = 0, seenPast = 0;
+
+    void Step(Simulation& sim) {
+        const PoliceSquad& squad = *sim.Police();
+        const auto&        cops  = squad.Cops();
+        auto               flat  = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(Flatten(a - b)); };
+        for (const PoliceSquad::File& f : squad.Files()) {
+            biggest = std::max(biggest, static_cast<int>(f.who.size()));
+            leaders = std::max(leaders, f.leaders);
+            turns   = std::max(turns, f.turns);
+            for (size_t k = 1; k < f.who.size(); ++k) {
+                const Cop& o = cops[static_cast<size_t>(f.who[k])];
+                if (!o.onTrail || o.trailAt < f.gone) continue;
+                const Cop&       front = cops[static_cast<size_t>(f.who[k - 1])];
+                const Character* oc    = sim.GetCharacter(o.character);
+                const Character* ahead = sim.GetCharacter(front.character);
+                float            off   = 1e9f;
+                for (const glm::vec3& p : f.trail) off = std::min(off, flat(oc->Position(), p));
+                bool crowded = false;
+                for (const Cop& x : cops) {
+                    const Character* xc = sim.GetCharacter(x.character);
+                    crowded = crowded || (&x != &o && xc->Alive() && flat(xc->Position(), oc->Position()) < 2.5f);  // (at a run, a step aside begins this far off)
+                }
+                ++lineTicks;
+                offSum += off;
+                if (!crowded) offMost = std::max(offMost, off);
+                if (static const bool trace = std::getenv("LOCO_FILE_TRACE") != nullptr; trace && !crowded && off > 1.0f) {
+                    std::printf("## off %.2f: rank %d at %.2f %.2f trailAt %zu gone %zu size %zu point %.2f %.2f leader %.2f %.2f state %s%c", off, o.rank, oc->Position().x, oc->Position().z, o.trailAt, f.gone, f.trail.size(),
+                                f.trail[std::min(o.trailAt - f.gone, f.trail.size() - 1)].x, f.trail[std::min(o.trailAt - f.gone, f.trail.size() - 1)].z, sim.GetCharacter(cops[static_cast<size_t>(f.who[0])].character)->Position().x,
+                                sim.GetCharacter(cops[static_cast<size_t>(f.who[0])].character)->Position().z, PoliceSquad::Name(o.state), 10);
+                }
+                nearestStraight = std::min(nearestStraight, flat(oc->Position(), ahead->Position()));
+                // (Along the footsteps: from the one it is making for to the one in front's, or to the leader.)
+                const size_t to = k == 1 ? f.gone + f.trail.size() - 1 : front.onTrail ? std::max(front.trailAt, f.gone) : SIZE_MAX;
+                if (to != SIZE_MAX && to >= o.trailAt) {
+                    float arc = flat(oc->Position(), f.trail[o.trailAt - f.gone]);
+                    for (size_t j = o.trailAt; j < to; ++j) arc += flat(f.trail[j - f.gone], f.trail[j + 1 - f.gone]);
+                    if (k == 1) arc += flat(ahead->Position(), f.trail.back());
+                    else arc -= flat(ahead->Position(), f.trail[to - f.gone]);
+                    nearestAhead = std::min(nearestAhead, arc);
+                }
+            }
+        }
+        if (swept.size() < cops.size()) swept.resize(cops.size(), 0);
+        if (sweptWhen.size() < cops.size()) sweptWhen.resize(cops.size(), -1e9f);
+        clock += kDt;
+        sweeps = 0, seenPast = 0;
+        for (size_t i = 0; i < cops.size(); ++i) {
+            const Cop&       cop = cops[i];
+            const Character* c   = sim.GetCharacter(cop.character);
+            sweeps += cop.cornersSwept, seenPast += cop.cornersSeen;
+            waited = std::max(waited, cop.waited);
+            if (cop.cornersSwept > swept[i]) sweptAt.push_back(c->Position()), sweptWhen[i] = clock;
+            swept[i] = cop.cornersSwept;
+            if (cop.sweepFor > 0.0f && c->Alive()) {
+                ++sweepTicks;
+                sweepCrouched += c->Crouched() ? 1 : 0;
+                sweepAimed += c->Aiming() ? 1 : 0;
+                if (cop.sweepLen - cop.sweepFor > 0.4f) sweepMoving = std::max(sweepMoving, glm::length(Flatten(c->Velocity())));
+                if (cop.sweepLen - cop.sweepFor > 0.5f && c->Aiming()) {
+                    const glm::vec3 muzzle = c->Debug().muzzleWorld;
+                    ++sweepLate;
+                    const bool wall = !CoverMap::Clear(muzzle, muzzle + SafeNormalize(c->Debug().muzzleDirWorld, c->Forward()) * 1.5f, sim.Physics());
+                    sweepLateWall += wall ? 1 : 0;
+                    if (static const bool trace = std::getenv("LOCO_FILE_TRACE") != nullptr; trace) {
+                        const glm::vec3 p  = squad.SweepPoint(cop, *c);
+                        const glm::vec3 md = c->Debug().muzzleDirWorld;
+                        std::printf("## sweep %zu u %.2f at %.2f %.2f from %.0f to %.0f aim %.0f muzzle %.0f (down %.2f) eye-clear %d wall %d crouched %d muzzle %.2f %.2f %.2f%c", i,
+                                    1.0f - cop.sweepFor / cop.sweepLen, c->Position().x, c->Position().z, glm::degrees(cop.sweepFrom), glm::degrees(cop.sweepTo),
+                                    glm::degrees(std::atan2(p.x - c->HeadWorld().x, p.z - c->HeadWorld().z)), glm::degrees(std::atan2(md.x, md.z)), md.y,
+                                    CoverMap::Clear(c->HeadWorld(), c->HeadWorld() + SafeNormalize(Flatten(p - c->HeadWorld()), kFwd) * 3.0f, sim.Physics()) ? 1 : 0, wall ? 1 : 0, c->Crouched() ? 1 : 0,
+                                    muzzle.x, muzzle.y, muzzle.z, 10);
+                    }
+                }
+                sweepArc = std::max(sweepArc, std::abs(cop.sweepTo - cop.sweepFrom));
+            }
+            // (The first behind a leader sweeping for most of a second: its weapon over the leader's shoulder.)
+            if (cop.file >= 0 && cop.rank == 1 && c->Alive()) {
+                const Cop& lead = cops[static_cast<size_t>(squad.Files()[static_cast<size_t>(cop.file)].who.front())];
+                if (lead.sweepFor > 0.0f && lead.sweepLen - lead.sweepFor > 0.8f) ++coverTicks, coverAimed += c->Aiming() ? 1 : 0;
+            }
+        }
+    }
+};
+
+struct FileHunt {
+    float found = -1.0f;      // s after hiding the player was seen again
+    float allOut = -1.0f;     // ... until nobody who was searching was any more
+    float filesGone = -1.0f;  // ... until the files were gone
+    int   firstRank = -9;     // where in its file the one who saw them first was (-1: in none)
+    float sinceSweep = 1e9f;  // ... s since it last stopped to sweep round a blind corner
+    bool  clearing = false;   // ... it was clearing one (coming up to it at a walk, or sweeping round it)
+    bool  lost = false;       // they were out of everyone's sight
+    float t = 0.0f;
+};
+
+// Seen for two seconds outside the hut's north door, then put at `hide` (the back room, with
+// none): the squad comes to look where they were last, and searches from there. Stepped until
+// found and `after` s more, or `limit` s. `each` is called every tick, with the time since.
+template <class Each>
+FileHunt HuntInFile(Simulation& sim, FileWatch& fw, Watch& w, float limit, float after, Each&& each, const glm::vec3* hide = nullptr) {
+    PoliceSquad& squad = *sim.Police();
+    FileHunt     h;
+    Watch        before;
+    sim.TeleportPlayer({-31.2f, 0.0f, 6.0f}, 0.0f);
+    RunWatched(sim, before, 2.0f);
+    if (hide) sim.TeleportPlayer(*hide, 0.0f);
+    else if (const auto* room = sim.GetLevel().FindMarker("police_backroom")) sim.TeleportPlayer(room->pos, 0.0f);
+    std::vector<bool> was;
+    std::vector<int>  ranks;  // where each was in its file before the step (found, the files are gone in it) ...
+    std::vector<bool> clears; // ... and whether it was clearing a blind corner
+    for (int i = 0; i < static_cast<int>(limit * 60.0f) && (h.found < 0.0f || h.t < h.found + after); ++i) {
+        ranks.clear(), clears.clear();
+        for (const Cop& cop : squad.Cops()) ranks.push_back(cop.file >= 0 ? cop.rank : -1), clears.push_back(cop.sweepFor > 0.0f || (cop.cornerBlind && !cop.cornerSwept));
+        sim.Step(PlayerControls{}, kDt);
+        h.t += kDt;
+        w.Step(sim);
+        fw.Step(sim);
+        each(h.t);
+        if (static const bool trace = std::getenv("LOCO_FILE_TRACE") != nullptr; trace && i % 20 == 0 && h.t > 9.0f) {
+            std::printf("## t %.0f searching %d sinceSeen %.1f lastKnown %.1f %.1f files %zu%c", h.t, squad.Searching() ? 1 : 0, squad.SinceSeen(), squad.LastKnown().x, squad.LastKnown().z, squad.Files().size(), 10);
+            for (const Cop& cop : squad.Cops()) {
+                const Character* c = sim.GetCharacter(cop.character);
+                std::printf("##    %s at %.1f %.1f sees %d file %d rank %d goal %.1f %.1f leg %zu/%zu next %.1f %.1f corner %.1f %.1f blind %d swept %d sweep %.1f on %d%c", PoliceSquad::Name(cop.state), c->Position().x, c->Position().z, cop.sees ? 1 : 0, cop.file, cop.rank, cop.goal.x, cop.goal.z,
+                            cop.leg, cop.path.size(), cop.leg < cop.path.size() ? cop.path[cop.leg].x : 0.0f, cop.leg < cop.path.size() ? cop.path[cop.leg].z : 0.0f, cop.cornerAt.x, cop.cornerAt.z, cop.cornerBlind ? 1 : 0, cop.cornerSwept ? 1 : 0, cop.sweepFor, cop.onTrail ? 1 : 0, 10);
+            }
+        }
+        bool any = false;
+        int  rank = -9;
+        float since = 1e9f;
+        bool  clearing = false;
+        for (size_t k = 0; k < squad.Cops().size(); ++k) {
+            const Cop& cop = squad.Cops()[k];
+            if (cop.sees && !any) rank = k < ranks.size() ? ranks[k] : -1, since = k < fw.sweptWhen.size() ? fw.clock - fw.sweptWhen[k] : 1e9f;
+            clearing = clearing || (cop.sees && k < clears.size() && clears[k]);
+            any      = any || cop.sees;
+        }
+        if (!any && squad.SinceSeen() > 1.0f) h.lost = true;
+        if (h.lost && any && h.found < 0.0f) {
+            h.found = h.t, h.firstRank = rank, h.sinceSweep = since, h.clearing = clearing;
+            was.clear();
+            for (const Cop& cop : squad.Cops()) was.push_back(cop.state == Cop::State::Search);
+        }
+        if (h.found >= 0.0f) {
+            bool none = true;
+            for (size_t k = 0; k < squad.Cops().size() && k < was.size(); ++k) none = none && !(was[k] && squad.Cops()[k].state == Cop::State::Search);
+            if (none && h.allOut < 0.0f) h.allOut = h.t - h.found;
+            if (squad.Files().empty() && h.filesGone < 0.0f) h.filesGone = h.t - h.found;
+        }
+    }
+    return h;
+}
+
+void FileAdvance(Simulation&, Report& r) {
+    const glm::vec3 kBackCorner{-34.4f, 0.0f, 0.6f};  // the end of the wall between the hut's rooms: the turn into the back room
+    auto            flat = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(Flatten(a - b)); };
+    // ---- Blind or not: the geometry of a turn ------------------------------------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        const PoliceSquad& squad = *sim->Police();
+        // In the hut, turning into the back room from the front of it: the room is behind the wall.
+        r.True("blind: the turn into the back room, from the front room", squad.Blind({-31.0f, 1.7f, 1.8f}, {-35.2f, 0.0f, 1.6f}, {-36.2f, 0.0f, -4.2f}));
+        // The hut's east door, come at from along the wall: the room is behind it.
+        r.True("blind: the east door, come at from along the wall", squad.Blind({-24.0f, 1.7f, 4.0f}, {-27.5f, 0.0f, -2.2f}, {-30.0f, 0.0f, -2.2f}));
+        // The north door, come at straight: the room is seen through it.
+        r.True("not blind: the north door, come at straight", !squad.Blind({-31.2f, 1.7f, 7.0f}, {-31.2f, 0.0f, 3.5f}, {-31.2f, 0.0f, -1.0f}));
+        // A turn on open ground: everything past it is in sight.
+        r.True("not blind: a turn on open ground", !squad.Blind({30.0f, 1.7f, 0.0f}, {32.0f, 0.0f, 0.0f}, {32.0f, 0.0f, 6.0f}));
+        // (A way that does not go on: nothing past it to see.)
+        r.True("not blind: a turn with no way on", !squad.Blind({-31.0f, 1.7f, 1.8f}, {-35.2f, 0.0f, 1.6f}, {-35.2f, 0.0f, 1.6f}));
+    }
+    // ---- Put somewhere out of sight: not seen there. What the squad knows is what it saw when it
+    // looked (it looks ten times a second): a player put in the back room between two looks is
+    // not followed there by whoever was looking at them a moment before.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        const PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        sim->TeleportPlayer({-31.2f, 0.0f, 6.0f}, 0.0f);
+        Watch w;
+        RunWatched(*sim, w, 2.0f);
+        r.True("put out of sight: they had been seen", squad.Alerted() && squad.SinceSeen() < 0.5f);
+        const glm::vec3 was  = sim->Player().Position();
+        const auto*     room = sim->GetLevel().FindMarker("police_backroom");
+        if (!room) return;
+        sim->TeleportPlayer(room->pos, 0.0f);
+        float nearest = 1e9f;
+        for (int i = 0; i < 3 * 60; ++i) {
+            sim->Step(PlayerControls{}, kDt);
+            nearest = std::min(nearest, flat(squad.LastKnown(), room->pos));
+        }
+        r.Min("put out of sight: the nearest where the squad takes them to be came to where they were put", nearest, 5.0f, "m");
+        r.Max("... it is where they were last seen", flat(squad.LastKnown(), was), 1.5f, "m");
+    }
+    // ---- The happy path: in file, the corner cleared, found, everyone told ------------------------
+    float foundCleared = -1.0f;
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        FileHunt  h = HuntInFile(*sim, fw, w, 90.0f, 1.0f, [](float) {});
+        foundCleared = h.found;
+        r.True("the player, in the back room, was out of everyone's sight", h.lost);
+        r.Min("found again after (nobody knew where they were)", h.found < 0.0f ? 0.0f : h.found, 6.0f, "s");
+        r.Max("found again after", h.found < 0.0f ? 999.0f : h.found, 80.0f, "s");
+        r.Min("the most officers in one file", static_cast<float>(fw.biggest), 3.0f);
+        r.Min("blind corners swept round", static_cast<float>(fw.sweeps), 1.0f);
+        float nearest = 1e9f;
+        for (const glm::vec3& p : fw.sweptAt) nearest = std::min(nearest, flat(p, kBackCorner));
+        r.Info("... the nearest of them to the end of the wall between the rooms", nearest, "m");
+        r.True("found by one clearing a blind corner (coming up to it at a walk, or sweeping round it)", h.clearing);
+        r.Info("... s since the first to see them last swept one", h.sinceSweep, "s");
+        r.Info("turns seen past, gone round without stopping", static_cast<float>(fw.seenPast));
+        r.Max("sweeping: the fastest the leader went, after its first 0.4 s", fw.sweepMoving, 0.35f, "m/s");
+        r.Min("sweeping: crouched, of the time", static_cast<float>(fw.sweepCrouched) / static_cast<float>(std::max(fw.sweepTicks, 1)), 0.8f);
+        r.Min("sweeping: the weapon up, of the time", static_cast<float>(fw.sweepAimed) / static_cast<float>(std::max(fw.sweepTicks, 1)), 0.8f);
+        r.Min("sweeping: the widest it went round", glm::degrees(fw.sweepArc), 60.0f, "deg");
+        // (Half the time at the least: the rest of it, round the corner from what the leader sweeps
+        // and with a wall at arm's length the other way, it has nothing in sight to cover, and the
+        // weapon stays low.)
+        r.Min("the first behind a sweeping leader: its weapon up, of the time", static_cast<float>(fw.coverAimed) / static_cast<float>(std::max(fw.coverTicks, 1)), 0.4f);
+        // (At the wall beside it, at arm's length: a sweep across a small room ends on its far wall, and that is no fault.)
+        r.Max("sweeping, the weapon up a moment: its muzzle at a wall within 1.5 m, of the time", static_cast<float>(fw.sweepLateWall) / static_cast<float>(std::max(fw.sweepLate, 1)), 0.05f);
+        r.Info("found first by the leader of a file (0), one behind (1, 2), one alone (-1)", static_cast<float>(h.firstRank));
+        r.Max("found: until everyone who was searching had stopped", h.allOut < 0.0f ? 999.0f : h.allOut, 0.6f, "s");
+        r.Max("found: until the files were gone", h.filesGone < 0.0f ? 999.0f : h.filesGone, 0.05f, "s");
+        r.Max("searching: an officer standing in a wall (ticks)", static_cast<float>(w.offFloor), 0.0f);
+        r.Min("searching: the nearest two officers ever were", w.nearestPair, 0.45f, "m");
+        r.Info("searching: time a weapon was up at a wall within 3 m, of the time weapons were up", static_cast<float>(w.aimAtWall) / static_cast<float>(std::max(w.aimTicks, 1)));
+        if (h.found < 0.0f) Say(*sim, r, "not found");
+    }
+    // ---- Corners not cleared: nobody stops; the same search otherwise ------------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god          = true;
+        sim->Police()->tuning.clearCorners = false;
+        FileWatch fw;
+        Watch     w;
+        FileHunt  h = HuntInFile(*sim, fw, w, 90.0f, 0.5f, [](float) {});
+        r.Near("corners not cleared: blind corners swept round", static_cast<float>(fw.sweeps), 0.0f, 0.0f);
+        r.Max("corners not cleared: found again after", h.found < 0.0f ? 999.0f : h.found, 80.0f, "s");
+        r.Info("... and with them cleared", foundCleared, "s");
+    }
+    // ---- Each alone (files of one): no files; each still clears the corners it comes to -----------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god      = true;
+        sim->Police()->tuning.fileSize = 1;
+        FileWatch fw;
+        Watch     w;
+        FileHunt  h = HuntInFile(*sim, fw, w, 90.0f, 0.5f, [](float) {});
+        r.Near("each alone: the most officers in one file", static_cast<float>(fw.biggest), 0.0f, 0.0f);
+        r.Min("each alone: blind corners swept round", static_cast<float>(fw.sweeps), 1.0f);
+        r.Max("each alone: found again after", h.found < 0.0f ? 999.0f : h.found, 80.0f, "s");
+    }
+    // ---- In pairs (files of two) ------------------------------------------------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god      = true;
+        sim->Police()->tuning.fileSize = 2;
+        FileWatch fw;
+        Watch     w;
+        FileHunt  h = HuntInFile(*sim, fw, w, 90.0f, 0.5f, [](float) {});
+        r.Near("in pairs: the most officers in one file", static_cast<float>(fw.biggest), 2.0f, 0.0f);
+        r.Max("in pairs: found again after", h.found < 0.0f ? 999.0f : h.found, 80.0f, "s");
+    }
+    // (Somewhere they never find them, beyond the yard's wall: a long search, files walking far.)
+    const glm::vec3 outside{0.0f, 0.0f, 56.0f};
+    // ---- A long search in file: each where the one in front stepped, never on top of it ----------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god       = true;
+        sim->Police()->tuning.searchFor = 60.0f;
+        FileWatch fw;
+        Watch     w;
+        HuntInFile(*sim, fw, w, 45.0f, 0.0f, [](float) {}, &outside);
+        r.Min("long search: the most officers in one file", static_cast<float>(fw.biggest), 3.0f);
+        r.Min("long search: officer ticks in line, on the leader's footsteps", static_cast<float>(fw.lineTicks), 20.0f * 60.0f);
+        r.Max("long search: ... how far from the leader's footsteps, on average", static_cast<float>(fw.offSum / std::max(fw.lineTicks, 1)), 0.35f, "m");
+        r.Max("long search: ... at the most", fw.offMost, 1.0f, "m");
+        // (Two metres apart along the way, less a step each overrun when the leader stops short.)
+        r.Min("long search: ... the nearest one came to the one in front of it, along the footsteps", fw.nearestAhead, 0.9f, "m");
+        r.Min("long search: ... and in a straight line (round a hairpin they are near, not on each other)", fw.nearestStraight, 0.5f, "m");
+        r.Info("long search: blind corners swept round", static_cast<float>(fw.sweeps));
+        r.Info("long search: turns seen past, gone round without stopping", static_cast<float>(fw.seenPast));
+        r.Info("long search: the most times a file turned about (its way went back past it)", static_cast<float>(fw.turns));
+        r.Max("long search: the longest a leader stood for the one behind it", fw.waited, sim->Police()->tuning.fileWait + 0.05f, "s");
+        r.Max("long search: an officer standing in a wall (ticks)", static_cast<float>(w.offFloor), 0.0f);
+        r.Min("long search: the nearest two officers ever were", w.nearestPair, 0.45f, "m");
+        r.Max("long search: times an officer got nowhere for over a second", static_cast<float>([&] {
+                  int n = 0;
+                  for (const Cop& cop : sim->Police()->Cops()) n += cop.timesStuck;
+                  return n;
+              }()),
+              8.0f);
+    }
+    // ---- The leader goes down: the next in line leads, the rest follow it --------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        int       heir = -1, third = -1;
+        float     downAt = -1.0f, ledAt = -1.0f, thirdBack = -1.0f;
+        glm::vec3 heirFrom{0.0f};
+        float     heirWent = 0.0f;
+        HuntInFile(*sim, fw, w, 45.0f, 0.0f, [&](float t) {
+            const auto& cops = squad.Cops();
+            if (downAt < 0.0f) {
+                for (const PoliceSquad::File& f : squad.Files()) {
+                    if (f.who.size() < 3 || f.gone + f.trail.size() < 12) continue;
+                    sim->GetCharacter(cops[static_cast<size_t>(f.who[0])].character)->SetHealth(0.0f);
+                    heir = f.who[1], third = f.who[2], downAt = t;
+                    heirFrom = sim->GetCharacter(cops[static_cast<size_t>(heir)].character)->Position();
+                    break;
+                }
+                return;
+            }
+            const Cop& h = cops[static_cast<size_t>(heir)];
+            if (ledAt < 0.0f && h.file >= 0 && h.rank == 0) ledAt = t - downAt;
+            if (t - downAt < 10.0f) heirWent = std::max(heirWent, flat(sim->GetCharacter(h.character)->Position(), heirFrom));
+            const Cop& o = cops[static_cast<size_t>(third)];
+            if (thirdBack < 0.0f && ledAt >= 0.0f && o.file == h.file && o.rank == 1 && o.onTrail) thirdBack = t - downAt;
+        }, &outside);
+        r.True("leader down: a file of three on the move to take it from", downAt >= 0.0f);
+        r.Max("leader down: until the next in line leads", ledAt < 0.0f ? 999.0f : ledAt, 0.1f, "s");
+        r.Min("leader down: the most leaders a file had", static_cast<float>(fw.leaders), 2.0f);
+        r.Min("leader down: how far the new leader went in the next 10 s", heirWent, 3.0f, "m");
+        r.Max("leader down: until the last one was in line behind it again", thirdBack < 0.0f ? 999.0f : thirdBack, 10.0f, "s");
+    }
+    // ---- The first behind goes down: the last closes up --------------------------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        int       lead = -1, last = -1;
+        float     downAt = -1.0f, movedUp = -1.0f, closed = -1.0f;
+        HuntInFile(*sim, fw, w, 45.0f, 0.0f, [&](float t) {
+            const auto& cops = squad.Cops();
+            if (downAt < 0.0f) {
+                for (const PoliceSquad::File& f : squad.Files()) {
+                    if (f.who.size() < 3 || f.gone + f.trail.size() < 12) continue;
+                    sim->GetCharacter(cops[static_cast<size_t>(f.who[1])].character)->SetHealth(0.0f);
+                    lead = f.who[0], last = f.who[2], downAt = t;
+                    break;
+                }
+                return;
+            }
+            const Cop& o = cops[static_cast<size_t>(last)];
+            if (movedUp < 0.0f && o.file >= 0 && o.file == cops[static_cast<size_t>(lead)].file && o.rank == 1) movedUp = t - downAt;
+            if (closed < 0.0f && movedUp >= 0.0f && o.onTrail &&
+                flat(sim->GetCharacter(o.character)->Position(), sim->GetCharacter(cops[static_cast<size_t>(lead)].character)->Position()) < squad.tuning.fileGap + 1.5f)
+                closed = t - downAt;
+        }, &outside);
+        r.True("one behind down: a file of three on the move to take it from", downAt >= 0.0f);
+        r.Max("one behind down: until the last is the first behind", movedUp < 0.0f ? 999.0f : movedUp, 0.1f, "s");
+        r.Max("one behind down: until it has closed up behind the leader", closed < 0.0f ? 999.0f : closed, 10.0f, "s");
+    }
+    // ---- One left far behind: it leaves the file, and the leader does not wait for it --------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        int       who = -1, from = -1;
+        float     movedAt = -1.0f, left = -1.0f;
+        HuntInFile(*sim, fw, w, 40.0f, 0.0f, [&](float t) {
+            const auto& cops = squad.Cops();
+            if (movedAt < 0.0f) {
+                for (size_t f = 0; f < squad.Files().size(); ++f) {
+                    const PoliceSquad::File& file = squad.Files()[f];
+                    if (file.who.size() < 2 || file.gone + file.trail.size() < 12) continue;
+                    who = file.who.back(), from = static_cast<int>(f), movedAt = t;
+                    Character* c = sim->GetCharacter(cops[static_cast<size_t>(who)].character);
+                    glm::vec3  at;
+                    const glm::vec3 lc = sim->GetCharacter(cops[static_cast<size_t>(file.who[0])].character)->Position();
+                    // (Somewhere on the floor 35 m or more from its leader.)
+                    for (const glm::vec3 p : {glm::vec3(40.0f, 0.0f, 40.0f), glm::vec3(-40.0f, 0.0f, 40.0f), glm::vec3(40.0f, 0.0f, -40.0f), glm::vec3(-40.0f, 0.0f, -40.0f)}) {
+                        if (flat(p, lc) > 35.0f && squad.Nav().Nearest(p, at, 4.0f)) {
+                            c->Teleport(at, 0.0f);
+                            break;
+                        }
+                    }
+                    break;
+                }
+                return;
+            }
+            if (left < 0.0f && cops[static_cast<size_t>(who)].file != from) left = t - movedAt;
+        }, &outside);
+        r.True("left behind: one taken out of its file", movedAt >= 0.0f);
+        r.Max("left behind: until it was out of the file", left < 0.0f ? 999.0f : left, 0.1f, "s");
+        r.Max("left behind: the longest a leader stood for the one behind it", fw.waited, squad.tuning.fileWait + 0.05f, "s");
+    }
+    // ---- Found from behind: the last in line sees them; everyone knows at once ---------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        float     putAt = -1.0f;
+        FileHunt  h = HuntInFile(*sim, fw, w, 45.0f, 1.0f, [&](float t) {
+            if (putAt >= 0.0f) return;
+            for (const PoliceSquad::File& f : squad.Files()) {
+                const Cop& tail = squad.Cops()[static_cast<size_t>(f.who.back())];
+                if (f.who.size() < 2 || !tail.onTrail || tail.trailAt < f.gone) continue;
+                // On the footsteps, a good way back from the last in line, in its sight.
+                const Character* last = sim->GetCharacter(tail.character);
+                glm::vec3        at;
+                for (size_t k = tail.trailAt - f.gone; k-- > 0;) {
+                    if (flat(f.trail[k], last->Position()) > 7.0f && squad.Nav().Nearest(f.trail[k], at, 1.0f) && CoverMap::Clear(last->HeadWorld(), at + kUp * 1.2f, sim->Physics())) {
+                        sim->TeleportPlayer(at, 0.0f);
+                        putAt = t;
+                        break;
+                    }
+                }
+                if (putAt >= 0.0f) break;
+            }
+        }, &outside);
+        r.True("from behind: the player put behind a file", putAt >= 0.0f);
+        r.Max("from behind: until they were seen", h.found < 0.0f ? 999.0f : h.found - putAt, 1.0f, "s");
+        r.Info("from behind: seen first by the leader of a file (0), one behind (1, 2), one alone (-1)", static_cast<float>(h.firstRank));
+        r.Max("from behind: until everyone who was searching had stopped", h.allOut < 0.0f ? 999.0f : h.allOut, 0.6f, "s");
+        r.Max("from behind: until the files were gone", h.filesGone < 0.0f ? 999.0f : h.filesGone, 0.05f, "s");
+    }
+    // ---- Found in the middle of a sweep: the sweep ends there --------------------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        int       who = -1;
+        float     putAt = -1.0f, ended = -1.0f;
+        FileHunt  h = HuntInFile(*sim, fw, w, 90.0f, 1.0f, [&](float t) {
+            const auto& cops = squad.Cops();
+            if (putAt < 0.0f) {
+                for (size_t i = 0; i < cops.size(); ++i) {
+                    const Cop& cop = cops[i];
+                    if (cop.sweepFor <= 0.0f || cop.sweepLen - cop.sweepFor > 0.3f) continue;
+                    // Where it is about to look: the way on, a few metres past the corner.
+                    const Character* c = sim->GetCharacter(cop.character);
+                    const glm::vec3  d{std::sin(cop.sweepTo), 0.0f, std::cos(cop.sweepTo)};
+                    glm::vec3        at;
+                    for (float m : {4.0f, 3.0f, 2.0f}) {
+                        if (squad.Nav().Nearest(c->Position() + d * m, at, 0.6f) && CoverMap::Clear(c->HeadWorld(), at + kUp * 1.2f, sim->Physics())) {
+                            sim->TeleportPlayer(at, 0.0f);
+                            putAt = t, who = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    if (putAt >= 0.0f) break;
+                }
+                return;
+            }
+            const Cop& cop = cops[static_cast<size_t>(who)];
+            if (ended < 0.0f && cop.sweepFor <= 0.0f && cop.state != Cop::State::Search) ended = t - putAt;
+        });
+        r.True("mid-sweep: the player put where a sweeping leader is about to look", putAt >= 0.0f);
+        r.Max("mid-sweep: until they were seen", h.found < 0.0f ? 999.0f : h.found - putAt, 0.6f, "s");
+        r.Max("mid-sweep: until the sweep was over and the leader no longer searching", ended < 0.0f ? 999.0f : ended, 0.8f, "s");
+    }
+    // ---- The player dies while they search: the files are gone, and the squad stands down ----------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god = true;
+        FileWatch fw;
+        Watch     w;
+        float     diedAt = -1.0f, gone = -1.0f, idle = -1.0f;
+        HuntInFile(*sim, fw, w, 40.0f, 0.0f, [&](float t) {
+            if (diedAt < 0.0f) {
+                if (squad.Files().empty()) return;
+                sim->Player().tuning.god = false;
+                sim->Player().SetHealth(0.0f);
+                diedAt = t;
+                return;
+            }
+            if (gone < 0.0f && squad.Files().empty()) gone = t - diedAt;
+            bool any = false;
+            for (const Cop& cop : squad.Cops()) any = any || cop.state == Cop::State::Search;
+            if (idle < 0.0f && !squad.Alerted() && !any) idle = t - diedAt;
+        }, &outside);
+        r.True("player dead: they died while the squad searched in file", diedAt >= 0.0f);
+        r.Max("player dead: until the files were gone", gone < 0.0f ? 999.0f : gone, 0.05f, "s");
+        r.Max("player dead: until the squad stood down, nobody searching", idle < 0.0f ? 999.0f : idle, 3.0f, "s");
+    }
+    // ---- Never found: the search ends, and the files with it ---------------------------------------
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad = *sim->Police();
+        sim->Player().tuning.god     = true;
+        squad.tuning.searchFor       = 12.0f;
+        FileWatch fw;
+        Watch     w;
+        float     ended = -1.0f;
+        int       inFile = 0;
+        FileHunt  h = HuntInFile(*sim, fw, w, 40.0f, 0.0f, [&](float t) {
+            inFile = std::max(inFile, static_cast<int>(squad.Files().size()));
+            if (ended < 0.0f && inFile > 0 && !squad.Alerted()) ended = t;
+        }, &outside);
+        r.True("never found: not seen again", h.found < 0.0f);
+        r.Min("never found: files while they searched", static_cast<float>(inFile), 1.0f);
+        r.True("never found: the squad stood down", ended >= 0.0f);
+        r.Near("never found: files left once it had", static_cast<float>(squad.Files().size()), 0.0f, 0.0f);
+        int searching = 0;
+        for (const Cop& cop : squad.Cops()) searching += cop.state == Cop::State::Search || cop.file >= 0 ? 1 : 0;
+        r.Near("never found: officers still searching, or still in a file", static_cast<float>(searching), 0.0f, 0.0f);
+    }
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> PoliceScenarios() {
@@ -4224,6 +4798,7 @@ std::vector<kit::Scenario> PoliceScenarios() {
         {"police_stand_off_fire", StandOffFire},
         {"police_flanks_nav", FlanksNav},
         {"police_flanks", Flanks},
+        {"police_file", FileAdvance},
         {"npc_reacts", NpcReacts},
         {"player_under_fire", PlayerUnderFire},
         {"dead_drop_items", DeadDropItems},
