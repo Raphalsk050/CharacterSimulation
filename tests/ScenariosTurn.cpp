@@ -201,8 +201,12 @@ void OnTheMove(Simulation& sim, Report& r) {
         r.Max("fastest while it came round, of its pace", rec.speed.Max() / std::max(pace, 0.1f), 1.2f);
         r.True("no NaN in pose", rec.nanFrames == 0);
         r.Max("foot slide p95", rec.slide.Pct(0.95f), 0.30f, "m/s");
-        r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), 900.0f, "rad/s2");
+        // (Held to 900 rad/s2, or to the turning clip played as recorded when that is more, as
+        // match_on_the_move is: the sprinter's turn about brakes from 6 m/s at some 1000 on its own.)
+        const float own = which >= 0 ? ClipAccel(*p.Turns()[static_cast<size_t>(which)].clip, p.Skel()).Pct(0.99f) : 0.0f;
+        r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), std::max(900.0f, 1.1f * own), "rad/s2");
         r.Info("pose accel max", rec.poseAccel.Max(), "rad/s2");
+        if (own > 0.0f) r.Info("... the turning clip's own p99", own, "rad/s2");
         r.Info("corrective steps", static_cast<float>(rec.resteps));
         r.prefix.clear();
     }

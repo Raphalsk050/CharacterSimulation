@@ -154,6 +154,11 @@ class Inertializer {
    private:
     std::vector<glm::vec3> rotOff_, rotVel_;
     std::vector<glm::vec3> posOff_, posVel_;
+    // The new source's first pose, and how many times Apply has run since the switch: its own
+    // velocity is known only once its second pose is in (see Apply).
+    std::vector<glm::quat> nextRot_;
+    std::vector<glm::vec3> nextPos_;
+    int                    since_   = 2;
     float                  halflife_ = 0.1f, energy_ = 0.0f;
 };
 

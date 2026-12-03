@@ -20,6 +20,34 @@
 using namespace kit;
 using namespace loco;
 
+Stat kit::ClipAccel(const Clip& c, const Skeleton& sk, float rate) {
+    const auto&      m = sk.Map();
+    std::vector<int> bones{m.hips};
+    bones.insert(bones.end(), m.spineChain.begin(), m.spineChain.end());
+    bones.insert(bones.end(), m.neckChain.begin(), m.neckChain.end());
+    for (int s = 0; s < 2; ++s)
+        for (int b : {m.upperArm[s], m.lowerArm[s], m.thigh[s], m.calf[s]}) bones.push_back(b);
+    const float            dt = 1.0f / 60.0f;
+    Pose                   p;
+    std::vector<Xform>     g, was;
+    std::vector<glm::vec3> vel(static_cast<size_t>(sk.Count()), glm::vec3(0.0f));
+    Stat                   out;
+    for (int i = 0; static_cast<float>(i) * dt * rate <= c.duration; ++i) {
+        c.Sample(static_cast<float>(i) * dt * rate, p, sk);
+        ComputeGlobals(sk, p, g);
+        float most = 0.0f;
+        for (int b : bones) {
+            if (b < 0 || i == 0) continue;
+            const glm::vec3 w = QuatToScaledAxis(g[static_cast<size_t>(b)].rot * glm::conjugate(was[static_cast<size_t>(b)].rot)) / dt;
+            if (i >= 2) most = std::max(most, glm::length(w - vel[static_cast<size_t>(b)]) / dt);
+            vel[static_cast<size_t>(b)] = w;
+        }
+        if (i >= 2) out.Add(most);
+        was = g;
+    }
+    return out;
+}
+
 namespace {
 
 enum class Gait { Walk, Jog, Sprint };
@@ -38,35 +66,6 @@ const std::string& Slot(const Character& p) {
     return db && e >= 0 && p.Debug().match.on ? db->Entries()[static_cast<size_t>(e)].slot : none;
 }
 
-// The pose acceleration a clip has on its own, played at its pace: per tick the fastest change of
-// any bone's turning speed, as CharacterMetrics::poseAccel measures it (trunk, neck, arms, legs).
-Stat ClipAccel(const Clip& c, const Skeleton& sk) {
-    const auto&      m = sk.Map();
-    std::vector<int> bones{m.hips};
-    bones.insert(bones.end(), m.spineChain.begin(), m.spineChain.end());
-    bones.insert(bones.end(), m.neckChain.begin(), m.neckChain.end());
-    for (int s = 0; s < 2; ++s)
-        for (int b : {m.upperArm[s], m.lowerArm[s], m.thigh[s], m.calf[s]}) bones.push_back(b);
-    const float            dt = 1.0f / 60.0f;
-    Pose                   p;
-    std::vector<Xform>     g, was;
-    std::vector<glm::vec3> vel(static_cast<size_t>(sk.Count()), glm::vec3(0.0f));
-    Stat                   out;
-    for (int i = 0; static_cast<float>(i) * dt <= c.duration; ++i) {
-        c.Sample(static_cast<float>(i) * dt, p, sk);
-        ComputeGlobals(sk, p, g);
-        float most = 0.0f;
-        for (int b : bones) {
-            if (b < 0 || i == 0) continue;
-            const glm::vec3 w = QuatToScaledAxis(g[static_cast<size_t>(b)].rot * glm::conjugate(was[static_cast<size_t>(b)].rot)) / dt;
-            if (i >= 2) most = std::max(most, glm::length(w - vel[static_cast<size_t>(b)]) / dt);
-            vel[static_cast<size_t>(b)] = w;
-        }
-        if (i >= 2) out.Add(most);
-        was = g;
-    }
-    return out;
-}
 
 Character& Matched(Simulation& sim) {
     sim.Reset();

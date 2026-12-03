@@ -197,4 +197,9 @@ inline void GaitChecks(Report& r, const Recorder& rec, float slideP95 = 0.25f, f
     r.Info("anim/capsule speed err mean", rec.speedError.Mean(), "m/s");
 }
 
+// The pose acceleration a clip has on its own, played at `rate` times its pace: per tick the
+// fastest change of any bone's turning speed, as CharacterMetrics::poseAccel measures it (trunk,
+// neck, arms, legs). (ScenariosMatch.cpp)
+Stat ClipAccel(const loco::Clip& c, const loco::Skeleton& sk, float rate = 1.0f);
+
 }  // namespace kit

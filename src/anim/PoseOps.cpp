@@ -546,6 +546,7 @@ void Inertializer::Reset(int boneCount) {
     rotVel_.assign(static_cast<size_t>(boneCount), glm::vec3(0.0f));
     posOff_.assign(static_cast<size_t>(boneCount), glm::vec3(0.0f));
     posVel_.assign(static_cast<size_t>(boneCount), glm::vec3(0.0f));
+    since_  = 2;
     energy_ = 0.0f;
 }
 
@@ -571,11 +572,32 @@ void Inertializer::Transition(const Pose& prev, const Pose& prevPrev, const Pose
         posOff_[i] = prev.local[i].pos - next.local[i].pos;
         posVel_[i] = pvel;
     }
+    nextRot_.resize(static_cast<size_t>(n));
+    nextPos_.resize(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) nextRot_[static_cast<size_t>(i)] = next.local[i].rot, nextPos_[static_cast<size_t>(i)] = next.local[i].pos;
+    since_  = 0;
     energy_ = 1.0f;
 }
 
 void Inertializer::Apply(Pose& pose, float dt) {
     if (energy_ <= 1e-4f || static_cast<int>(rotOff_.size()) != pose.Count()) return;
+    // The offset's velocity is the old pose's against the new one's: the output goes on at the old
+    // velocity, whatever the new source does. On the switch's own tick the new source's velocity
+    // is not known yet (the output goes on at the old one: the offset grows by it); on the next it
+    // is, and comes off the offset's. (Left on, the new source's own movement was added to the old
+    // one's for the whole decay: a sprinting leg handed over from a turn swung its thigh out
+    // 0.48 m to the side, the foot was planted out there, and whipped back in when it lifted.)
+    if (since_ == 1 && dt > 1e-5f && static_cast<int>(nextRot_.size()) == pose.Count()) {
+        for (int i = 0; i < pose.Count(); ++i) {
+            const size_t k  = static_cast<size_t>(i);
+            glm::vec3    tv = QuatToScaledAxis(pose.local[i].rot * glm::conjugate(nextRot_[k])) / dt;
+            // (Clamped as the old velocity is: a pop in the new source is not carried either.)
+            if (const float l = glm::length(tv); l > 12.0f) tv *= 12.0f / l;
+            rotVel_[k] -= tv;
+            posVel_[k] -= (pose.local[i].pos - nextPos_[k]) / dt;
+        }
+    }
+    since_ = std::min(since_ + 1, 2);
     float sum = 0.0f;
     for (int i = 0; i < pose.Count(); ++i) {
         DecaySpring(rotOff_[i], rotVel_[i], halflife_, dt);
