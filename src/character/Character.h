@@ -198,6 +198,10 @@ struct CharacterTuning {
     // capsule falls with a game gravity; the body starts at the speed real gravity gives for the
     // height, so that landings hurt by the height, not by the game's feel.)
     float bodyFallHeight = 1.8f;
+    // ... or once it has fallen this far (m) with the ground under it that far below: the body then
+    // has the rest of the drop to get its legs under it.
+    float bodyFallCommit = 0.6f;
+    float bodyFallRun    = 1.5f;  // m/s across the ground from which the drop is left to the animation until bodyFallHeight
     // Landing: no harm below fallHurtSpeed (m/s of the centre of mass: a drop of about 2.5 m),
     // death from fallDeathSpeed (about 9 m), the harm growing as the 1.5th power between them.
     float fallHurtSpeed = 7.0f, fallDeathSpeed = 13.0f;
@@ -603,6 +607,7 @@ class Character {
     // sight of `from` (the hips): where the animation takes the body back.
     glm::vec3 RoomToStand(const glm::vec3& feet, const glm::vec3& from) const;
     void HurtByLanding(float speed);  // downward m/s at touch-down
+    bool LongDropBelow() const;       // falling, with the ground under the feet more than bodyFallHeight below the peak
     int  FindPickup() const;
     // Animation
     void BuildBlendSpaces();
@@ -884,6 +889,7 @@ class Character {
     const Clip*        riseClip_ = nullptr;  // the get-up clip chosen for how the body lies
     std::vector<Xform> riseGlobals_;
     BodyMode lastBodyMode_ = BodyMode::Off;  // to see the body touch down after a long fall
+    bool     airFall_      = false;           // airborne since the last touch: the next one is the landing
     float    airPeakY_     = 0.0f;           // highest the feet were in this jump or fall
     Pose  ragdollTarget_;
     std::vector<Xform> ragdollTargetGlobals_;

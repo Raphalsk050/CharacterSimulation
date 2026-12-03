@@ -33,7 +33,7 @@ O que os docs mandam os braços fazerem, e como está o código:
 |---|---|---|
 | Em pé, empurrado | Abrem para os lados por até 1,1 s, conforme a velocidade de tombar; caem a 10% quando o corpo já volta (06 §2.1) | Feito: abrem após 0,10 s, entram em 0,35 s, braço do lado de longe sobe, mãos 0,30 m contra a queda, saem em 0,5 s |
 | Andando ou dando passos | Balançam ao contrário dos quadris, cotovelo dobra (`bendElbowsGait` 0,7) (06 §2.1) | Falta |
-| Tronco ou braço atingido | Cotovelo dobra para se proteger (1,9 rad por 0,3 s) ou o outro braço sobe (06 §2.1) | Falta |
+| Tronco ou braço atingido | Cotovelo dobra para se proteger (1,9 rad por 0,3 s) ou o outro braço sobe (06 §2.1) | Feito: golpe de 4 N·s ou mais (inteiro a 20), não bala; cotovelo do lado do golpe (os dois no meio) dobra a 1,9 rad na frente do peito de 0,10 a 0,45 s, entra em 0,25 s e desce em 0,4 s; braço atingido, o outro sobe ao rosto; some se o golpe tira os pés (severidade 0,10–0,25); braço amortecido e punho firme enquanto cobre (`body_hit_flex`, tour 74) |
 | Cambaleando para a frente ou de lado | Braços à frente, prontos para aparar (`ArmsBrace`) (06 §2.2) | Feito (item 1, `body_stagger`, tour 72) |
 | Cambaleando para trás | Braços girando para recuperar o equilíbrio (`ArmsWindmill`) (06 §2.2) | Feito (item 1) |
 | Caindo | Raio por ombro na direção da queda; IK de dois ossos (0,4 m no mínimo) (06 §2.3) | Feito: mão vai ao chão sob ela (escada, rampa, caixote, mesmo caixote empurrado), 0,05 m à frente do ombro para tocar com o braço quase reto (`body_catch_fall`, tour 73) |
@@ -48,11 +48,41 @@ O que os docs mandam os braços fazerem, e como está o código:
 | Agarrar | Mão gruda em borda, corrimão ou capô com junta que rompe (04 §3) | Falta (item 12) |
 
 Ordem dos braços: ~~braços no cambaleio~~, ~~mão no chão real com a palma e cedendo aos
-poucos~~, cotovelo de proteção no impacto, balanço com os passos, desvio do tronco, braço
+poucos~~, ~~cotovelo de proteção no impacto~~, balanço com os passos, desvio do tronco, braço
 baleado junto ao corpo.
 
 Visto no vídeo da queda para a frente: os pés sobem ~0,3 m (joelhos dobrados na queda),
 igual com ou sem braços; não é dos braços, fica para quando mexer nas pernas da queda.
+
+## Aterrissar uma queda (feito 2026-12-03)
+
+O corpo assume no ar assim que o chão está a mais de 1,8 m do ponto mais alto, depois de
+cair 0,6 m e andando a menos de 1,5 m/s (`bodyFallCommit`, `bodyFallRun`); correndo, a
+animação segue até 1,8 m. No ar: pernas sob o centro de massa, quase retas 0,3 s antes
+do toque, braços para os lados, tronco firme. Tocando de pé (tronco a menos de 35°):
+`StartLanding` desce o quadril por um caminho que freia a no máximo 6 pesos do corpo
+(o joelho satura em ~4), até o agachamento de 45% da altura do quadril; a força excêntrica
+é 1,6 vez a concêntrica. O tronco, a cabeça e os braços tomam a forma de `land_heavy` no
+quadro cuja descida do quadril é a do corpo. O tronco pode dobrar até 75° sobre os joelhos
+enquanto o ponto de captura está a menos de um passo dos pés. Segura um instante e sobe
+de onde o quadril está, no máximo 6 cm à frente dele (sem mola).
+
+| Queda | Resultado (`body_drop_landing`, tour 75) |
+|---|---|
+| 1 a 1,5 m | A animação aterrissa |
+| 2 a 3,5 m parado | Agacha (quadril a 0,40–0,23 m), levanta sem cair; vida 100–95 |
+| 4 a 7 m parado | Pernas freiam 0,7–4 s e cedem: mãos, joelho ou assento primeiro, nunca cabeça ou peito; vida 90/75/58/42 |
+| 2,5 m andando | Segura 0,75 s, o resto do embalo leva a um joelho |
+| 5 m andando | Pernas cedem em 0,15 s, mãos |
+| Empurrado no ar | Mãos à frente antes do toque (antebraço primeiro, 5,5 m/s) |
+| Morto no ar | Mole, não pousa nem levanta |
+| Baleado na coxa agachado | A perna cede, cai, levanta |
+
+Falta: sair correndo de uma queda com embalo (passos a partir do agachamento fundo
+tropeçam: o pé que pisa fica na ponta e não conta como apoiado).
+
+Armadilha: todo clipe novo no animset precisa de `"hinges": false`, e tirar um clipe
+medido muda os eixos também (o `roll` fica no animset só para a medida).
 
 Fora por agora (trabalho profundo): resolvedor Featherstone (`btMultiBody`), corpo
 dividido (metade animada, metade física), gerenciador de tarefas com máscaras,

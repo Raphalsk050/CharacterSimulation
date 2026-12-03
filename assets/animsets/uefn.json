@@ -136,6 +136,8 @@
     "jump_land":   { "file": "packs/uefn/M_Neutral_Jump_F_Land_Stand_Light_Lfoot.FBX", "loop": false, "root": "none", "trimStart": 0.5 },
     // Never played (the roll is gone): its frames stay in the measure of the elbow and knee hinges the ragdoll is built on. (Taken out, the hinges moved and a shove from behind was caught in half the steps.)
     "roll":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Roll", "loop": false },
+    // A hard landing (a drop of 2 m and more), the shape the body takes while its legs brake the fall (ActiveBody landing).
+    "land_heavy":  { "file": "packs/uefn/M_Neutral_Jump_F_Land_Stand_Heavy_Lfoot.FBX", "loop": false, "root": "none", "hinges": false },
     "climb_1m":    { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "ClimbUp_1m", "loop": false },
     // Climbing and vaulting (CharacterTraverse.cpp): trav_<move>_<gait>_<lead foot>. Mantle and hurdle
     // clips are made against a 1.0 m obstacle, the climb against 2.5 m; the character reads the rest

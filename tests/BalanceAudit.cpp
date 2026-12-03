@@ -288,11 +288,16 @@ int RunBalanceAudit(int argc, char** argv) {
                                                            {"staggerLean", &t.staggerLean}, {"staggerAhead", &t.staggerAhead}, {"staggerTire", &t.staggerTire},
                                                            {"staggerLegs", &t.staggerLegs}, {"armGive", &t.armGive}, {"armRegain", &t.armRegain},
                                                            {"armFloor", &t.armFloor}, {"palmTime", &t.palmTime}, {"palmGap", &t.palmGap},
-                                                           {"catchAhead", &t.catchAhead}, {"catchShoulder", &t.catchShoulder}};
+                                                           {"catchAhead", &t.catchAhead}, {"catchShoulder", &t.catchShoulder},
+                                                           {"hitFlexIn", &t.hitFlexIn}, {"hitFlexOut", &t.hitFlexOut}, {"hitFlexHold", &t.hitFlexHold},
+                                                           {"landBrake", &t.landBrake}, {"landSquat", &t.landSquat}, {"landHold", &t.landHold},
+                                                           {"landRise", &t.landRise}, {"landHz", &t.landHz}, {"landTilt", &t.landTilt}, {"landEccentric", &t.landEccentric}, {"landFloor", &t.landFloor}, {"landLegsAt", &t.landLegsAt}, {"landShift", &t.landShift}, {"landAimMax", &t.landAimMax}, {"landLead", &t.landLead}, {"landLegsLean", &t.landLegsLean}, {"landDamping", &t.landDamping}, {"landAhead", &t.landAhead}, {"landStuck", &t.landStuck}, {"landReady", &t.landReady}, {"landLegsWorldAt", &t.landLegsWorldAt}, {"landTiltMost", &t.landTiltMost}};
             for (const auto& [name, ptr] : keys)
                 if (k == name) *ptr = v;
             if (k == "maxSteps") t.maxSteps = static_cast<int>(v);
             if (k == "armHold") t.armHold = v != 0.0f;
+            if (k == "hitFlexOn") t.hitFlexOn = v != 0.0f;
+            if (k == "landOn") t.landOn = v != 0.0f;
         }
         Run(sim, 0.3f, nullptr);
         const float floorY = p.Position().y;

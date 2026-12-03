@@ -984,6 +984,469 @@ void CatchesFall(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
+// --- Covering a blow with an elbow (doc 06 2.1) ----------------------------------------------
+// Struck on the trunk, the elbow on that side bends in front of the body for a moment (both, for a
+// blow in the middle); struck on an arm, the other arm comes up. Not for a bullet, not dead, not
+// for a tap.
+struct FlexRun {
+    float elbow[2]   = {0.0f, 0.0f};    // most the elbow bent within 0.6 s of the blow, rad
+    float flex[2]    = {0.0f, 0.0f};    // most of the covering elbow (0..1)
+    float flexLate[2] = {0.0f, 0.0f};   // the covering elbow 0.9 s after (held to 0.45, down over 0.4)
+    float wristUp[2] = {-9.0f, -9.0f};  // highest wrist above its shoulder within 0.6 s, m
+    float elbowRate = 0.0f;             // fastest an elbow bent or straightened, rad/s
+    float guard     = 0.0f;
+    bool  fell = false, handsFirst = false;
+    int   nan  = 0;
+};
+
+// `blow(p, t)` every tick from t = 0 (the first call is the blow itself, before the first step).
+template <class B>
+FlexRun FlexAt(Simulation& sim, bool on, B&& blow) {
+    sim.Reset();
+    sim.TeleportPlayerTo("shove");
+    Run(sim, 0.6f, nullptr);
+    Character& p              = sim.Player();
+    p.Body().tuning.hitFlexOn = on;
+    FlexRun e;
+    float   prev[2] = {0.0f, 0.0f};
+    bool    first   = true;
+    blow(p, 0.0f);
+    Run(sim, 2.0f, nullptr, nullptr, [&](float t) {
+        blow(p, t);
+        for (const auto& g : p.Globals()) e.nan += std::isfinite(g.pos.x + g.pos.y + g.pos.z + g.rot.w) ? 0 : 1;
+        if (p.State() != BodyState::Ragdoll && p.State() != BodyState::Dead) return;
+        const auto&    s  = p.Body().State();
+        const Ragdoll& rd = p.GetRagdoll();
+        for (int sd = 0; sd < 2; ++sd) {
+            const int   fa = sd == kLeft ? Ragdoll::ForeArmL : Ragdoll::ForeArmR, ua = sd == kLeft ? Ragdoll::UpperArmL : Ragdoll::UpperArmR;
+            const int   ha = sd == kLeft ? Ragdoll::HandL : Ragdoll::HandR;
+            // (The bend from the bones, not HingeFlex: that is the sine of it, 1 at 90 deg and past.)
+            const glm::vec3 sh = rd.BoneWorld(ua).pos, el = rd.BoneWorld(fa).pos, wr = rd.BoneWorld(ha).pos;
+            const float     f  = std::acos(std::clamp(glm::dot(SafeNormalize(el - sh, kUp), SafeNormalize(wr - el, kUp)), -1.0f, 1.0f));
+            if (t < 0.6f) {
+                e.elbow[sd]   = std::max(e.elbow[sd], f);
+                e.wristUp[sd] = std::max(e.wristUp[sd], rd.BoneWorld(ha).pos.y - rd.BoneWorld(ua).pos.y);
+            }
+            if (!first) e.elbowRate = std::max(e.elbowRate, std::abs(f - prev[sd]) / kDt);
+            prev[sd]    = f;
+            e.flex[sd]  = std::max(e.flex[sd], s.hitFlex[sd]);
+            if (t > 0.9f && t < 0.95f) e.flexLate[sd] = std::max(e.flexLate[sd], s.hitFlex[sd]);
+        }
+        first   = false;
+        e.guard = std::max(e.guard, s.guard);
+        if (p.Body().Mode() == BodyMode::Fall) e.fell = true, e.handsFirst = e.handsFirst || s.handsFirst;
+    });
+    p.Body().tuning.hitFlexOn = true;
+    return e;
+}
+
+void FlexLine(Report& r, const char* name, const FlexRun& e) {
+    char b[300];
+    std::snprintf(b, sizeof b, "%s: elbows L %.2f R %.2f rad | covering L %.2f R %.2f (0.9 s on: %.2f %.2f) | wrists over shoulders L %.2f R %.2f m | elbow rate %.1f rad/s | guard %.2f%s", name,
+                  e.elbow[0], e.elbow[1], e.flex[0], e.flex[1], e.flexLate[0], e.flexLate[1], e.wristUp[0], e.wristUp[1], e.elbowRate, e.guard, e.fell ? " | fell" : "");
+    r.Summary(b);
+    r.True("no NaN", e.nan == 0);
+}
+
+void CoversBlows(Simulation& sim, Report& r) {
+    // A shove on the chest `lat` m to the character's left of the middle, from the front.
+    auto chest = [](float j, float lat) {
+        return [j, lat, done = false](Character& p, float) mutable {
+            if (done) return;
+            done                = true;
+            const glm::vec3 fwd = p.Forward(), left = glm::normalize(glm::cross(kUp, fwd));
+            p.Push(Ragdoll::Torso, -fwd * j, p.ChestWorld() + left * lat + fwd * 0.1f);
+        };
+    };
+    const float j = 20.0f;  // hitFlexFull: the whole of it
+
+    r.prefix = "middle";
+    {
+        const FlexRun on = FlexAt(sim, true, chest(j, 0.0f)), off = FlexAt(sim, false, chest(j, 0.0f));
+        FlexLine(r, "20 N s on the middle of the chest", on);
+        FlexLine(r, "the same, covering off", off);
+        for (int sd = 0; sd < 2; ++sd) {
+            const char* n = sd == kLeft ? "left" : "right";
+            // (20 N s is the whole of it less the little a blow of 0.11 severity takes for the feet.)
+            r.Min((std::string(n) + " covering").c_str(), on.flex[sd], 0.85f);
+            // (Measured, not the aim: the muscle gets an elbow most of the way to 1.9 rad in the time.)
+            r.Min((std::string(n) + " elbow bent most").c_str(), on.elbow[sd], 1.4f, "rad");
+            r.Min((std::string(n) + " elbow, against covering off").c_str(), on.elbow[sd] - off.elbow[sd], 0.3f, "rad");
+            r.Max((std::string(n) + " covering 0.9 s on (over)").c_str(), on.flexLate[sd], 0.0f);
+        }
+        r.True("kept its feet", !on.fell);
+        // (An elbow driven to 1.9 rad in 0.08 s: not a snap. Arms flung out by the push alone bend
+        // and unbend near this fast; the margin is for the covering on top.)
+        r.Max("fastest elbow, against covering off", on.elbowRate - off.elbowRate, 8.0f, "rad/s");
+    }
+
+    const float lats[2]   = {0.12f, -0.12f};
+    const char* sides[2]  = {"on the left", "on the right"};
+    for (int i = 0; i < 2; ++i) {
+        r.prefix        = sides[i];
+        const FlexRun e = FlexAt(sim, true, chest(j, lats[i]));
+        FlexLine(r, (std::string("20 N s ") + sides[i] + " of the chest").c_str(), e);
+        const int hitSide = i == 0 ? kLeft : kRight, other = 1 - hitSide;
+        r.Min("that side's elbow covering", e.flex[hitSide], 0.85f);
+        r.Max("the other's", e.flex[other], 0.0f);
+        r.Min("that side's elbow bent more than the other", e.elbow[hitSide] - e.elbow[other], 0.3f, "rad");
+    }
+
+    r.prefix = "arm struck";
+    {
+        auto onArm = [j](bool on) {
+            return [j, on, done = false](Character& p, float) mutable {
+                (void)on;
+                if (done) return;
+                done                = true;
+                const glm::vec3 fwd = p.Forward(), left = glm::normalize(glm::cross(kUp, fwd));
+                p.Push(Ragdoll::UpperArmL, -left * j, p.GetRagdoll().PartPose(Ragdoll::UpperArmL).pos);
+            };
+        };
+        const FlexRun e = FlexAt(sim, true, onArm(true)), off = FlexAt(sim, false, onArm(false));
+        FlexLine(r, "20 N s on the left upper arm", e);
+        FlexLine(r, "the same, covering off", off);
+        r.Min("the right arm comes up (covering)", e.flex[kRight], 0.85f);
+        r.Max("the struck arm does not cover", e.flex[kLeft], 0.0f);
+        r.Min("right wrist up, against covering off", e.wristUp[kRight] - off.wristUp[kRight], 0.15f, "m");
+    }
+
+    // Off the path: a tap, a bullet, a dead body, two blows on top of each other, a fall.
+    r.prefix = "tap";
+    {
+        const FlexRun e = FlexAt(sim, true, chest(3.0f, 0.0f));
+        FlexLine(r, "3 N s on the chest", e);
+        r.Max("covering", std::max(e.flex[0], e.flex[1]), 0.0f);
+    }
+    r.prefix = "bullet";
+    {
+        const FlexRun e = FlexAt(sim, true, [done = false](Character& p, float) mutable {
+            if (done) return;
+            done = true;
+            HitInfo h;
+            h.part = Ragdoll::Torso, h.point = p.ChestWorld(), h.dir = -p.Forward(), h.impulse = 20.0f, h.damage = 20.0f, h.bullet = true;
+            p.OnHit(h);
+        });
+        FlexLine(r, "a round in the chest", e);
+        r.Max("covering (a shot is not a blow)", std::max(e.flex[0], e.flex[1]), 0.0f);
+        r.Min("a hand goes to the wound", e.guard, 0.3f);
+    }
+    r.prefix = "dead";
+    {
+        const FlexRun e = FlexAt(sim, true, [j, step = 0](Character& p, float t) mutable {
+            if (step == 0) {
+                step = 1;
+                HitInfo h;
+                h.part = Ragdoll::Head, h.point = p.GetRagdoll().PartPose(Ragdoll::Head).pos, h.dir = -p.Forward(), h.impulse = 5.0f, h.damage = 1000.0f, h.bullet = true;
+                p.OnHit(h);
+            } else if (step == 1 && t > 0.1f) {
+                step = 2;
+                p.Push(Ragdoll::Torso, -p.Forward() * j, p.ChestWorld());
+            }
+        });
+        FlexLine(r, "dead, then struck", e);
+        r.Max("covering", std::max(e.flex[0], e.flex[1]), 0.0f);
+    }
+    r.prefix = "two blows";
+    {
+        const FlexRun e = FlexAt(sim, true, [j, step = 0](Character& p, float t) mutable {
+            const glm::vec3 fwd = p.Forward(), left = glm::normalize(glm::cross(kUp, fwd));
+            if (step == 0) step = 1, p.Push(Ragdoll::Torso, -fwd * j, p.ChestWorld() + left * 0.12f + fwd * 0.1f);
+            else if (step == 1 && t > 0.15f) step = 2, p.Push(Ragdoll::Torso, -fwd * j, p.ChestWorld() - left * 0.12f + fwd * 0.1f);
+        });
+        const FlexRun one = FlexAt(sim, true, chest(j, 0.12f));
+        FlexLine(r, "left, then right 0.15 s later", e);
+        r.Min("left covered", e.flex[kLeft], 0.85f);
+        r.Min("then the right", e.flex[kRight], 0.85f);
+        r.Max("fastest elbow, against one blow", e.elbowRate - one.elbowRate, 8.0f, "rad/s");
+    }
+    r.prefix = "thrown";
+    {
+        // A real 3 kg medicine ball at 8 m/s, through the prop hits (a blow that hurts: a hand goes to it after).
+        const FlexRun e = FlexAt(sim, true, [&sim, done = false](Character& p, float) mutable {
+            if (done) return;
+            done = true;
+            PropDef def;
+            def.name        = "medball";
+            def.mass        = 3.0f;
+            def.restitution = 0.25f;
+            def.harm        = 1.0f;
+            def.shape.type   = ShapeDesc::Sphere;
+            def.shape.radius = 0.12f;
+            sim.Launch(def, p.ChestWorld() + p.Forward() * 1.8f, p.ChestWorld(), 8.0f);
+        });
+        FlexLine(r, "3 kg ball at 8 m/s on the chest", e);
+        // (24 N s, 0.13 severity: a fifth of it gone to the feet.)
+        r.Min("covering", std::max(e.flex[0], e.flex[1]), 0.6f);
+    }
+    r.prefix = "heavy shove";
+    {
+        // A shove that takes the feet: the arms go out for balance, nothing covers.
+        const FlexRun e = FlexAt(sim, true, chest(60.0f, 0.0f));
+        FlexLine(r, "60 N s on the chest", e);
+        r.Max("covering", std::max(e.flex[0], e.flex[1]), 0.0f);
+    }
+    r.prefix = "falls";
+    {
+        const float   past = PastSaving(sim.Player());
+        const FlexRun e    = FlexAt(sim, true, [past, done = false](Character& p, float) mutable {
+            if (done) return;
+            done = true;
+            p.Push(Ragdoll::Torso, p.Forward() * past, p.ChestWorld());
+        });
+        FlexLine(r, "shoved past saving from behind", e);
+        r.Max("covering", std::max(e.flex[0], e.flex[1]), 0.0f);
+        r.True("fell", e.fell);
+        r.True("hands first all the same", e.handsFirst);
+    }
+    r.prefix.clear();
+}
+
+// ---- Landing a drop ------------------------------------------------------------------------
+struct DropRun {
+    bool        body = false, fell = false, ground = false, stood = false, nan = false;
+    float       impact = 0.0f, touchAt = -1.0f, lowPelvis = 10.0f, standAt = -1.0f, health = 0.0f, fellAfter = -1.0f;
+    float       kneeMin = 10.0f;      // the smallest knee angle (rad between thigh and shin lines; pi = straight)
+    int         firstOther = -1;      // the first part other than a foot on the ground after touching
+    std::string lost, modes;
+};
+
+// Dropped from `h` m (feet) over the open pad, standing still; or walked off a tower (`marker`).
+// The knee's inner angle (180 straight), degrees.
+float KneeDeg(const Ragdoll& rd, int sd) {
+    const glm::vec3 hip = rd.BoneWorld(sd == kLeft ? Ragdoll::ThighL : Ragdoll::ThighR).pos, knee = rd.BoneWorld(sd == kLeft ? Ragdoll::CalfL : Ragdoll::CalfR).pos,
+                    ank = rd.BoneWorld(sd == kLeft ? Ragdoll::FootL : Ragdoll::FootR).pos;
+    return Degrees(std::acos(std::clamp(glm::dot(SafeNormalize(hip - knee, kUp), SafeNormalize(ank - knee, -kUp)), -1.0f, 1.0f)));
+}
+
+// The trunk's lean, pelvis to chest, degrees: + forwards (the character faces +z).
+float Lean(const Ragdoll& rd) {
+    const glm::vec3 t = rd.BoneWorld(Ragdoll::Torso).pos - rd.BoneWorld(Ragdoll::Pelvis).pos;
+    return Degrees(std::atan2(t.z, t.y));
+}
+
+// Pelvis to chest, unit.
+glm::vec3 Trunk(const Ragdoll& rd) { return SafeNormalize(rd.BoneWorld(Ragdoll::Torso).pos - rd.BoneWorld(Ragdoll::Pelvis).pos, kUp); }
+
+// How far a part is turned from its muscle's aim, degrees.
+float AimErr(const ActiveBody& b, const Ragdoll& rd, int part) {
+    const glm::quat d = glm::normalize(b.Targets()[part] * glm::conjugate(rd.PartPose(part).rot));
+    // (Signed about +x, the character's left as it faces +z: + when the aim is pitched further
+    // forward than the part.)
+    glm::quat q = d.w < 0.0f ? -d : d;
+    const float ang = Degrees(2.0f * std::acos(std::min(q.w, 1.0f)));
+    const glm::vec3 ax(q.x, q.y, q.z);
+    return glm::length(ax) > 1e-5f && ax.x < 0.0f ? -ang : ang;
+}
+
+// A foot from the pelvis across the ground (x, z), and its height (y), metres.
+glm::vec3 FootOff(const Ragdoll& rd, int sd) {
+    const glm::vec3 f = rd.PartPose(sd == kLeft ? Ragdoll::FootL : Ragdoll::FootR).pos, p = rd.PartPose(Ragdoll::Pelvis).pos;
+    return {f.x - p.x, f.y, f.z - p.z};
+}
+
+// `setup` runs once the player stands at the start; `during` every tick of the drop (the unhappy
+// paths: a shot, a shove in the air, the landing behaviour off).
+using DropHook = std::function<void(Character&, float, const DropRun&)>;
+DropRun DropFrom(Simulation& sim, float h, const char* marker = nullptr, const std::function<void(Character&)>& setup = {}, const DropHook& during = {}) {
+    sim.Reset();
+    sim.TeleportPlayerTo(marker ? marker : "shove");
+    Run(sim, 0.4f, nullptr);
+    Character& p = sim.Player();
+    if (setup) setup(p);
+    if (!marker) sim.TeleportPlayer(p.Position() + kUp * h, p.Yaw());
+    DropRun e;
+    BodyMode last = BodyMode::Off;
+    Run(sim, 12.0f, [&](float t) { return marker && t < 1.6f && p.State() != BodyState::Ragdoll ? Move(1.0f) : PlayerControls{}; }, nullptr, [&](float t) {
+        for (const auto& g : p.Globals()) e.nan = e.nan || !std::isfinite(g.pos.x + g.pos.y + g.pos.z + g.rot.w);
+        if (during) during(p, t, e);
+        if (p.State() != BodyState::Ragdoll && p.State() != BodyState::Dead) {
+            if (e.body && e.standAt < 0.0f && p.State() == BodyState::Locomotion) e.standAt = t;
+            return;
+        }
+        e.body           = true;
+        const auto&    b  = p.Body();
+        const auto&    s  = b.State();
+        const Ragdoll& rd = p.GetRagdoll();
+        if (b.Mode() != last) {
+            e.modes += (e.modes.empty() ? "" : ">") + std::string(ToString(b.Mode()));
+            last = b.Mode();
+        }
+        e.impact = std::max(e.impact, s.impactSpeed);
+        const bool down = s.touching[Ragdoll::FootL] || s.touching[Ragdoll::FootR];
+        if (e.touchAt < 0.0f && down && b.Mode() != BodyMode::Airborne) e.touchAt = t;
+        if (e.touchAt < 0.0f) {
+            if (std::getenv("LOCO_LAND_TRACE"))
+                std::printf("#A %5.2f %-8s lean %4.0f err pel %3.0f tor %3.0f thL %3.0f | hips %.2f vy %5.2f | trunk %5.2f %5.2f vel %5.2f %5.2f yaw %4.0f face %4.0f tilt %4.1f\n", t, ToString(b.Mode()), Lean(rd),
+                            AimErr(b, rd, Ragdoll::Pelvis), AimErr(b, rd, Ragdoll::Torso), AimErr(b, rd, Ragdoll::ThighL), s.hipsHeight, s.comVel.y, Trunk(rd).x, Trunk(rd).z,
+                            s.comVel.x, s.comVel.z, Degrees(YawOfQuat(rd.PartPose(Ragdoll::Pelvis).rot)), Degrees(b.FacingYaw()), s.tilt);
+            return;
+        }
+        if (std::getenv("LOCO_LAND_TRACE") && t - e.touchAt < 1.6f)
+            std::printf("#L %5.2f %-8s pel %.2f want %.2f kneeL %3.0f kneeR %3.0f fL %5.2f %5.2f %4.2f fR %5.2f %5.2f %4.2f | err pel %3.0f tor %3.0f com-sup %5.2f cap %5.2f lean %4.0f | hips %.2f vy %5.2f landing %.2f depth %.2f gave %d tilt %4.1f | L hip %3.0f/%3.0f knee %3.0f/%3.0f ankle %3.0f/%3.0f hz %.1f lim %3.0f planted %d%d sup %d%d sw %d %.2f fup %.2f %.2f v %5.2f %5.2f\n",
+                        t - e.touchAt, ToString(b.Mode()), rd.BoneWorld(Ragdoll::Pelvis).pos.y, s.hipsWant.y, KneeDeg(rd, kLeft), KneeDeg(rd, kRight), FootOff(rd, kLeft).x, FootOff(rd, kLeft).z, FootOff(rd, kLeft).y, FootOff(rd, kRight).x, FootOff(rd, kRight).z, FootOff(rd, kRight).y, AimErr(b, rd, Ragdoll::Pelvis), AimErr(b, rd, Ragdoll::Torso), s.com.z - s.support.z, s.captureOut, Lean(rd), s.hipsHeight, s.comVel.y, s.landing, s.landDepth, s.landGave ? 1 : 0, s.tilt,
+                        glm::length(rd.Joint(Ragdoll::ThighL).driveTorque), b.Muscles()[Ragdoll::ThighL].maxTorque, glm::length(rd.Joint(Ragdoll::CalfL).driveTorque),
+                        b.Muscles()[Ragdoll::CalfL].maxTorque, glm::length(rd.Joint(Ragdoll::FootL).driveTorque), b.Muscles()[Ragdoll::FootL].maxTorque,
+                        b.Muscles()[Ragdoll::CalfL].hertz, rd.Joint(Ragdoll::CalfL).limitTorque[0] + rd.Joint(Ragdoll::CalfL).limitTorque[1], s.planted[0] ? 1 : 0,
+                        s.planted[1] ? 1 : 0, s.supported[Ragdoll::FootL] ? 1 : 0, s.supported[Ragdoll::FootR] ? 1 : 0, s.swingSide, s.swingPhase,
+                        (rd.PartPose(Ragdoll::FootL).rot * kUp).y, (rd.PartPose(Ragdoll::FootR).rot * kUp).y, s.comVel.x, s.comVel.z);
+        e.lowPelvis = std::min(e.lowPelvis, rd.PartPose(Ragdoll::Pelvis).pos.y);
+        for (int sd = 0; sd < 2; ++sd) {
+            const glm::vec3 hip = rd.BoneWorld(sd == kLeft ? Ragdoll::ThighL : Ragdoll::ThighR).pos, knee = rd.BoneWorld(sd == kLeft ? Ragdoll::CalfL : Ragdoll::CalfR).pos,
+                            ank = rd.BoneWorld(sd == kLeft ? Ragdoll::FootL : Ragdoll::FootR).pos;
+            e.kneeMin = std::min(e.kneeMin, std::acos(std::clamp(glm::dot(SafeNormalize(hip - knee, kUp), SafeNormalize(ank - knee, -kUp)), -1.0f, 1.0f)));
+        }
+        for (int q = 0; q < Ragdoll::PartCount && e.firstOther < 0; ++q)
+            if (q != Ragdoll::FootL && q != Ragdoll::FootR && s.touching[q]) e.firstOther = q;
+        if ((b.Mode() == BodyMode::Fall || b.Mode() == BodyMode::Ground) && !e.fell) e.fell = true, e.fellAfter = t - e.touchAt, e.lost = s.lostReason ? s.lostReason : "";
+        e.ground = e.ground || b.Mode() == BodyMode::Ground;
+    });
+    e.stood  = p.State() == BodyState::Locomotion;
+    e.health = p.Health();
+    return e;
+}
+
+void DropLine(Report& r, const char* name, const DropRun& e) {
+    char b[400];
+    std::snprintf(b, sizeof b, "%s: %s | impact %.1f m/s | %s | pelvis down to %.2f m | knees to %.0f deg | first else down %s | fell %s%s | stood %s | health %.0f", name,
+                  e.body ? "body" : "animation", e.impact, e.modes.c_str(), e.lowPelvis, Degrees(e.kneeMin), e.firstOther >= 0 ? RagdollPartName(e.firstOther) : "-",
+                  e.fell ? ("after " + std::to_string(e.fellAfter).substr(0, 4) + " s (").c_str() : "no", e.fell ? (e.lost + ")").c_str() : "",
+                  e.standAt >= 0.0f ? ("at " + std::to_string(e.standAt).substr(0, 4) + " s").c_str() : (e.stood ? "yes" : "no"), e.health);
+    r.Summary(b);
+    r.True("no NaN", !e.nan);
+}
+
+bool HandFirst(const DropRun& e) {
+    return e.firstOther == Ragdoll::HandL || e.firstOther == Ragdoll::HandR || e.firstOther == Ragdoll::ForeArmL || e.firstOther == Ragdoll::ForeArmR;
+}
+
+// Dropped onto the feet: a person takes it in the legs and stands back up from a drop of a storey
+// or so; higher, the legs brake what they can and give, the hands go down first, and it hurts more
+// the higher it was.
+void LandsDrops(Simulation& sim, Report& r) {
+    const float hs[] = {2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 5.0f, 6.0f, 7.0f};
+    const char* only = std::getenv("LOCO_LAND_ONLY");  // one case, by its name (tracing)
+    float       prevHealth = 101.0f;
+    for (float h : hs) {
+        char n[32];
+        std::snprintf(n, sizeof n, "%.1f m", h);
+        if (only && std::string(only) != n) continue;
+        r.prefix      = n;
+        const DropRun e = DropFrom(sim, h);
+        DropLine(r, n, e);
+        r.True("taken by the body", e.body);
+        r.True("got up", e.standAt > 0.0f);
+        if (h <= 3.5f) {
+            // A storey: landed in a squat and stood up out of it.
+            r.True("kept its feet", !e.fell);
+            r.Max("knees bent to", Degrees(e.kneeMin), 90.0f, "deg");
+            // (The seat stays off the ground: the pelvis body sits ~0.1 m above its underside.)
+            r.Min("pelvis kept off the ground, down to", e.lowPelvis, 0.18f, "m");
+            r.Min("health", e.health, 90.0f);
+        } else {
+            // Past what the legs stop: they brake first, then give, onto the hands.
+            r.Min("hurt more than the drop below, health under", prevHealth - e.health, 0.5f);
+            if (e.fell) {
+                r.Min("the legs braked a while before giving", e.fellAfter, 0.3f, "s");
+                // Tipped over: onto the hands. The legs giving under it: the seat, a knee or the
+                // hands go down first, as a person crumples; never the head or the chest.
+                if (e.lost == "tipping over") r.True("the hands went down first", HandFirst(e));
+                else r.True("not the head or the chest first", e.firstOther != Ragdoll::Head && e.firstOther != Ragdoll::Torso && e.firstOther != Ragdoll::Spine);
+            }
+        }
+        prevHealth = e.health;
+    }
+    for (const char* m : {"drop2_5", "drop5"}) {
+        if (only && std::string(only) != m) continue;
+        r.prefix        = m;
+        const DropRun e = DropFrom(sim, 0.0f, m);
+        DropLine(r, m, e);
+        r.True("taken by the body", e.body);
+        r.True("got up", e.standAt > 0.0f);
+        // Walked off at a jog: the legs take the landing and hold it a while; what is left of the run
+        // can still pitch the body over afterwards (onto the hands).
+        if (std::string(m) == "drop2_5") {
+            r.Min("held the landing for", e.fell ? e.fellAfter : 9.0f, 0.5f, "s");
+            r.Min("health", e.health, 90.0f);
+        } else {
+            r.Max("hurt, health", e.health, 95.0f);
+        }
+        // (Stumbling out of a running landing, a knee may go down before the hands, as a person's
+        // does: the shin on the ground, not the trunk or the head.)
+        if (e.fell) r.True("a hand or a knee went down first", HandFirst(e) || e.firstOther == Ragdoll::CalfL || e.firstOther == Ragdoll::CalfR);
+    }
+
+    // ---- unhappy paths
+    auto pick = [&](const char* n) { return !only || std::string(only) == n; };
+    if (pick("low")) {
+        // Too low a drop for the body: the animation lands it (the ground is not far enough below).
+        for (float h : {1.0f, 1.5f}) {
+            char n[32];
+            std::snprintf(n, sizeof n, "low %.1f m", h);
+            r.prefix        = n;
+            const DropRun e = DropFrom(sim, h);
+            DropLine(r, n, e);
+            r.True("the animation lands it", !e.body);
+        }
+    }
+    if (pick("no landing")) {
+        // The same 3 m with the landing behaviour off: the legs do not take it, the body falls.
+        r.prefix        = "no landing";
+        const DropRun e = DropFrom(sim, 3.0f, nullptr, [](Character& p) { p.Body().tuning.landOn = false; });
+        DropLine(r, "3 m, landing off", e);
+        r.True("falls without it", e.fell);
+    }
+    if (pick("killed in the air")) {
+        r.prefix  = "killed in the air";
+        bool shot = false;
+        const DropRun e = DropFrom(sim, 3.0f, nullptr, {}, [&](Character& p, float, const DropRun& d) {
+            if (shot || d.touchAt >= 0.0f || p.State() != BodyState::Ragdoll || p.Body().Mode() != BodyMode::Airborne) return;
+            shot = true;
+            HitInfo hi;
+            hi.part = Ragdoll::Torso, hi.point = p.ChestWorld(), hi.dir = p.Forward(), hi.impulse = 5.0f, hi.damage = 1000.0f, hi.bullet = true;
+            p.OnHit(hi);
+        });
+        DropLine(r, "shot dead falling 3 m", e);
+        r.True("shot in the air", shot);
+        r.True("went limp", e.modes.find("Limp") != std::string::npos);
+        r.True("did not land on its feet", e.modes.find("Balance") == std::string::npos);
+        r.True("stays down", e.standAt < 0.0f);
+    }
+    if (pick("shot landing")) {
+        // A bullet in the thigh at the bottom of the squat: that leg is no support any more.
+        r.prefix  = "shot landing";
+        bool shot = false;
+        const DropRun e = DropFrom(sim, 3.0f, nullptr, {}, [&](Character& p, float t, const DropRun& d) {
+            if (shot || d.touchAt < 0.0f || t - d.touchAt < 0.15f || p.State() != BodyState::Ragdoll) return;
+            shot = true;
+            HitInfo hi;
+            hi.part = Ragdoll::ThighL, hi.point = p.GetRagdoll().PartPose(Ragdoll::ThighL).pos, hi.dir = p.Forward(), hi.impulse = 4.0f, hi.damage = 30.0f, hi.bullet = true;
+            p.OnHit(hi);
+        });
+        DropLine(r, "3 m, thigh shot in the squat", e);
+        r.True("shot", shot);
+        r.True("the leg gave, it went down", e.fell);
+        r.True("got up", e.standAt > 0.0f);
+    }
+    if (pick("shoved in the air")) {
+        // Knocked forwards in the air (60 N s on the back): lands pitched over, hands first.
+        r.prefix   = "shoved in the air";
+        bool shoved = false;
+        const DropRun e = DropFrom(sim, 3.0f, nullptr, {}, [&](Character& p, float, const DropRun& d) {
+            if (shoved || d.touchAt >= 0.0f || p.State() != BodyState::Ragdoll || p.Body().Mode() != BodyMode::Airborne) return;
+            shoved = true;
+            HitInfo hi;
+            hi.part = Ragdoll::Torso, hi.point = p.ChestWorld(), hi.dir = p.Forward(), hi.impulse = 60.0f, hi.bullet = false;
+            p.OnHit(hi);
+        });
+        DropLine(r, "3 m, shoved forwards falling", e);
+        r.True("shoved", shoved);
+        if (e.fell) r.True("the hands went down first", HandFirst(e));
+        r.True("got up", e.standAt > 0.0f);
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> BodyRuleScenarios() {
@@ -1004,5 +1467,7 @@ std::vector<kit::Scenario> BodyRuleScenarios() {
         {"body_gets_up_as_it_lies", GetsUpAsItLies},
         {"body_stagger", Staggers},
         {"body_catch_fall", CatchesFall},
+        {"body_hit_flex", CoversBlows},
+        {"body_drop_landing", LandsDrops},
     };
 }

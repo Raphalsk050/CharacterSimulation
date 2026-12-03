@@ -1104,12 +1104,26 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
                 TransitionNow(0.07f);
                 HurtByLanding(std::sqrt(2.0f * 9.81f * std::max(airPeakY_ - mover_.Feet().y, 0.0f)));
                 if (!Alive()) EnterRagdoll(nullptr);
-            } else if (airPeakY_ - mover_.Feet().y > tuning.bodyFallHeight && mover_.VerticalSpeed() < 0.0f) {
+            } else if (mover_.VerticalSpeed() < 0.0f && (airPeakY_ - mover_.Feet().y > tuning.bodyFallHeight ||
+                                                         (airPeakY_ - mover_.Feet().y > tuning.bodyFallCommit && glm::length(Flatten(airVel_)) < tuning.bodyFallRun &&
+                                                          LongDropBelow()))) {
                 // A long drop: the body takes over (flails, braces, lands as it can), falling as
                 // fast as real gravity has it after this height.
+                // (As soon as the ground below is seen to be that far down: taken over only after
+                // falling bodyFallHeight, a body dropping 2 m met the floor 0.2 m later, knees
+                // already bent by the fall clip, 0.76 m of hips left to stop 6 m/s in. Not before it
+                // has fallen bodyFallCommit: a jump across a gap between roofs is over the deep drop
+                // too, on its way to the other side. Nor running: the run's stride puts the feet
+                // ahead of the body and the trunk upright, as a person running off an edge lands;
+                // taken over at the edge, the legs reaching ahead folded the hips in the air and the
+                // trunk came down pitched 30 deg forward.)
                 float real = -std::sqrt(2.0f * 9.81f * (airPeakY_ - mover_.Feet().y));
                 EnterRagdoll(nullptr);
-                ragdoll_.AddVelocity(kUp * (real - mover_.VerticalSpeed()));
+                // (The whole body at one speed, with no turn: the fall clip's moving limbs gave the
+                // parts a spin that tipped the body back 60 deg/s in the air, with nothing to stop
+                // it, and it came down on its feet leaning back 20 deg, the feet 0.6 m in front.)
+                const glm::vec3 v = ragdoll_.ComVelocity();
+                ragdoll_.SetVelocity(glm::vec3(v.x, v.y + real - mover_.VerticalSpeed(), v.z));
                 body_.ResyncVelocity();
             }
             break;
@@ -1171,7 +1185,7 @@ void Character::OnHit(const HitInfo& hit) {
     if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) {
         if (ragdoll_.Simulated() && !hit.physical) ragdoll_.ApplyHit(hit.part, hit.dir * hit.impulse, hit.point);
         body_.OnHit(hit.part, hit.point, hit.dir * hit.impulse, hit.bullet ? 0.15f : Saturate(hit.impulse / (tuning.ragdollImpulse * 3.0f)),
-                    hit.bullet || hit.damage > 0.0f);
+                    hit.bullet || hit.damage > 0.0f, hit.bullet);
         Hurt(hit.damage);
         if (health_ <= 0.0f) {
             SetState(BodyState::Dead);
@@ -1354,7 +1368,8 @@ void Character::EnterRagdoll(const HitInfo* hit, float severity) {
     // The nervous system takes the body: it tries to keep its feet, or to fall well.
     body_.Start(yaw_, health_ > 0.0f, &ragdollTarget_);
     lastBodyMode_ = body_.Mode();
-    if (hit) body_.OnHit(hit->part, hit->point, hit->dir * hit->impulse, severity, hit->bullet || hit->damage > 0.0f);
+    airFall_      = false;
+    if (hit) body_.OnHit(hit->part, hit->point, hit->dir * hit->impulse, severity, hit->bullet || hit->damage > 0.0f, hit->bullet);
     ragdollTime_ = 0.0f;
     settleTime_  = 0.0f;
     riseTime_    = -1.0f;
@@ -1381,8 +1396,15 @@ void Character::UpdateRagdoll(float dt) {
     if (!body_.Active()) body_.Start(yaw_, health_ > 0.0f);
     body_.tuning.tone = tuning.muscleStrength;  // (it was kept in a number nothing read: the slider did nothing)
     body_.Update(dt);
-    // Touch-down after a long fall: the landing hurts by how fast it was.
-    if (lastBodyMode_ == BodyMode::Airborne && body_.Mode() != BodyMode::Airborne && Alive()) {
+    // Touch-down after a long fall: the landing hurts by how fast it was. (At the first touch, not
+    // as the body leaves the airborne behaviour: one about to come down pitched over puts its hands
+    // out a quarter of a second early, and hurt then, at the speed it had then, a shove off the 10 m
+    // tower left 33 hp.)
+    if (body_.Mode() == BodyMode::Airborne) airFall_ = true;
+    bool touched = false;
+    for (int p = 0; p < Ragdoll::PartCount; ++p) touched = touched || body_.State().touching[p] || body_.State().supported[p];
+    if (airFall_ && body_.Mode() != BodyMode::Airborne && (touched || body_.Mode() == BodyMode::Balance) && Alive()) {
+        airFall_ = false;
         HurtByLanding(body_.State().impactSpeed);
         if (!Alive()) {
             SetState(BodyState::Dead);
@@ -1425,6 +1447,15 @@ void Character::UpdateRagdoll(float dt) {
         float off = body_.MatchPose(YawQuat(riseYaw_), riseGlobals_);
         if ((riseTime_ > 0.4f && off < 0.30f && ragdoll_.MaxSpeed() < 1.0f) || riseTime_ > 1.8f) StartGetUp();
     }
+}
+
+bool Character::LongDropBelow() const {
+    // The ground under the feet (what a body lands on: the level, props, vehicles), and how far it
+    // is below the highest point of the jump or the edge stepped off.
+    const glm::vec3 feet = mover_.Feet();
+    RayHit          g;
+    if (!host_->Physics().Raycast(feet + kUp * 0.1f, feet - kUp * 40.0f, g, Layer::Static | Layer::Prop | Layer::Vehicle)) return true;
+    return airPeakY_ - g.point.y > tuning.bodyFallHeight;
 }
 
 void Character::HurtByLanding(float speed) {

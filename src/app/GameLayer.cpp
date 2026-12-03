@@ -647,6 +647,10 @@ PlayerControls GameLayer::TourControls(float t) {
         {36.0f, "side", "Corpo: cambaleio. Empurrao forte: passos cada vez mais longos, pernas cansam, bracos a frente, cai. Depois o mesmo sem cambaleio, e um pela frente (bracos giram)"},
         // Catching a fall on the hands (segment 73; body_catch_fall)
         {28.0f, "side", "Corpo: maos aparam a queda. Bracos quase retos ao tocar, palma no chao, braco cede aos poucos. Depois os bracos de antes (dobrados, cedem de uma vez), e uma queda sobre um caixote"},
+        // Covering a blow with an elbow (segment 74; body_hit_flex)
+        {26.0f, "front34", "Corpo: golpe no tronco, o cotovelo daquele lado dobra na frente do peito; golpe no braco, o outro braco sobe ate o rosto. Depois o mesmo sem cobrir, e um empurrao forte por tras (bracos abrem)"},
+        // Landing a drop standing still (segment 75; body_drop_landing)
+        {33.0f, "side", "Corpo: queda parado de 2, 3 e 3,5 m: as pernas freiam agachando, tronco sobre os joelhos, levanta. 5 m: as pernas freiam, cedem, maos no chao"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -696,7 +700,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 16) seat("pickup", "crossing");
         if (index == 17) seat("hatchback", "strip");
-        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65 || index == 72 || index == 73) sim_.TeleportPlayerTo("shove");
+        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65 || index == 72 || index == 73 || index == 74 || index == 75) sim_.TeleportPlayerTo("shove");
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
@@ -2017,6 +2021,74 @@ PlayerControls GameLayer::TourControls(float t) {
                 shoveUntil_ = t + 0.6f;
             }
             if (lt > 27.0f) arms(true);
+            break;
+        }
+        case 74: {  // blows covered by an elbow: a thrown ball, each side, an arm; uncovered; a hard shove
+            ActiveBodyTuning& T = p->Body().tuning;
+            if (at(1.0f)) throwAt(thing("medball", 3.0f, {0.90f, 0.50f, 0.10f}, 0.12f), Ragdoll::Torso, 180.0f, 5.0f, "bola medicinal no peito");  // (at 8 m/s it takes the feet)
+            struct Beat {
+                float       at, lat, impulse;  // lat: m to the character's left of the chest's middle
+                int         part;
+                bool        cover;
+                const char* what;
+            };
+            static const Beat kBeats[] = {{5.0f, 0.12f, 20.0f, Ragdoll::Torso, true, "golpe no lado esquerdo do peito"},
+                                          {9.0f, -0.12f, 20.0f, Ragdoll::Torso, true, "golpe no lado direito do peito"},
+                                          {13.0f, 0.0f, 20.0f, Ragdoll::UpperArmL, true, "golpe no braco esquerdo: o direito sobe"},
+                                          {17.0f, 0.0f, 20.0f, Ragdoll::Torso, false, "o mesmo golpe no meio sem cobrir (como era)"},
+                                          {21.0f, 0.0f, 55.0f, Ragdoll::Torso, true, "empurrao forte por tras: bracos abrem para o equilibrio"}};
+            for (const Beat& b : kBeats) {
+                if (!at(b.at)) continue;
+                T.hitFlexOn             = b.cover;
+                const glm::vec3 fwd     = p->Forward(), left = glm::normalize(glm::cross(kUp, fwd));
+                const bool      onArm   = b.part == Ragdoll::UpperArmL;
+                const bool      behind  = b.impulse > 30.0f;  // the hard one from behind: kept on its feet (55 N s from the front is not)
+                const glm::vec3 dir     = onArm ? -left : behind ? fwd : -fwd;
+                const glm::vec3 point   = onArm ? p->GetRagdoll().PartPose(b.part).pos : p->ChestWorld() + left * b.lat - dir * 0.1f;
+                p->Push(b.part, dir * b.impulse, point);
+                shoveTo_    = point - dir * 0.1f;
+                shoveFrom_  = shoveTo_ - dir * (b.impulse > 30.0f ? 2.2f : 1.4f);
+                arrowUntil_ = t + 1.0f;
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "%s (%.0f N.s)", b.what, b.impulse);
+                shoveText_  = buf;
+                shoveUntil_ = t + 1.0f;
+            }
+            // How far each arm has come in to cover.
+            const auto& st = p->Body().State();
+            if (p->State() == BodyState::Ragdoll && std::max(st.hitFlex[0], st.hitFlex[1]) > 0.0f && shoveUntil_ < t + 0.2f) {
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "cobrindo | braco E %.0f%% D %.0f%%", st.hitFlex[0] * 100.0f, st.hitFlex[1] * 100.0f);
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.4f;
+            }
+            if (lt > 25.0f) T.hitFlexOn = true;
+            break;
+        }
+        case 75: {  // dropped standing still from 2, 3, 3.5 and 5 m onto the pad
+            struct Beat {
+                float at, height;
+            };
+            static const Beat kBeats[] = {{1.0f, 2.0f}, {9.0f, 3.0f}, {17.0f, 3.5f}, {25.0f, 5.0f}};
+            for (const Beat& b : kBeats) {
+                if (!at(b.at)) continue;
+                sim_.TeleportPlayerTo("shove");
+                p = &sim_.Player();
+                sim_.TeleportPlayer(p->Position() + kUp * b.height, p->Yaw());
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "queda de %.1f m, parado", b.height);
+                shoveText_  = buf;
+                shoveUntil_ = t + 1.5f;
+            }
+            // The landing as it goes: how far down the hips are, and the legs' state.
+            const auto& st = p->Body().State();
+            if (p->State() == BodyState::Ragdoll && st.landing > 0.0f && shoveUntil_ < t + 0.2f) {
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "aterrissando | quadril a %.0f cm | %s | impacto %.1f m/s", st.hipsHeight * 100.0f, st.landGave ? "pernas cederam" : "pernas seguram",
+                              st.impactSpeed);
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.3f;
+            }
             break;
         }
         case 18: {  // shoves on the chest from every side, growing

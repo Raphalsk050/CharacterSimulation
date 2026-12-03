@@ -166,6 +166,8 @@ void ActiveBody::Start(float facingYaw, bool alive, const Pose* fromPose) {
     steadyTime_ = crouch_ = noFootTime_ = restTime_ = freeTime_ = 0.0f;
     armOn_ = armGate_ = 0.0f;
     landing_    = 0.0f;
+    land_ = landUp_ = landGave_ = false;
+    landV_ = landD_ = landTop_ = landHoldT_ = landW_ = landT_ = 0.0f;
     seated_     = 0.0f;
     sinceLand_  = 1e3f;
     lastTilt_   = -1.0f;
@@ -184,6 +186,7 @@ void ActiveBody::Start(float facingYaw, bool alive, const Pose* fromPose) {
     staggerCalm_  = 0.0f;
     staggerWheel_ = 0.0f;
     flinch_     = 0.0f;
+    for (int sd = 0; sd < 2; ++sd) hitFlex_[sd] = 0.0f, hitFlexT_[sd] = 10.0f, hitFlexW_[sd] = 0.0f, hitFlexHigh_[sd] = false;
     flinchDir_  = glm::vec3(0.0f);
     give_ = giveVel_ = velSlow_ = glm::vec3(0.0f);
     {
@@ -225,6 +228,11 @@ void ActiveBody::SetMode(BodyMode m) {
     steadyTime_  = 0.0f;
     restTime_    = 0.0f;
     if (m != BodyMode::Balance) swing_.on = shift_.on = false;
+    // (A landing lost is over: back on its feet later, the body does not pick it up again.)
+    if (m != BodyMode::Balance) {
+        land_ = landUp_ = false;
+        landW_          = 0.0f;
+    }
     if (m == BodyMode::Fall) {
         armStr_[0] = armStr_[1] = 1.0f;
         palmW_[0] = palmW_[1] = 0.0f;
@@ -236,9 +244,36 @@ void ActiveBody::SetMode(BodyMode m) {
     }
 }
 
-void ActiveBody::OnHit(int part, const glm::vec3& point, const glm::vec3& impulse, float severity, bool wound) {
+void ActiveBody::OnHit(int part, const glm::vec3& point, const glm::vec3& impulse, float severity, bool wound, bool bullet) {
     if (!Active() || part < 0 || part >= Ragdoll::PartCount) return;
     knock_ = std::max(knock_, Saturate(severity));
+    // Struck on the trunk or an arm (doc 06 2.1): the elbow on the side of the blow bends in front of
+    // the body to cover it (both, for one in the middle); an arm that was struck, the other one comes
+    // up. Not for a bullet: a shot curls the trunk, and a hand goes to the wound.
+    const float j0 = glm::length(impulse);
+    const bool  trunkOrArm = part == Ragdoll::Torso || part == Ragdoll::Spine || Ragdoll::IsArm(part);
+    if (tuning.hitFlexOn && alive_ && !bullet && trunkOrArm && j0 > tuning.hitFlexFrom) {
+        const auto&     m     = sk_->Map();
+        const Xform     chest = rd_->BoneWorld(Ragdoll::Torso);
+        const glm::quat R     = glm::normalize(chest.rot * glm::conjugate(refG_[m.chest].rot));
+        const float     lat   = (glm::conjugate(R) * (point - chest.pos)).x;  // > 0: on the left
+        const bool high  = Ragdoll::IsArm(part);
+        const int  sides = high ? 1 << (1 - Ragdoll::SideOf(part)) : lat > 0.06f ? 1 << kLeft : lat < -0.06f ? 1 << kRight : 3;
+        // (A blow that takes the feet is answered with the arms out for balance, not covered: with the
+        // elbows in, the 95-135 N s staggers went down in half the steps and a 40 N s shove from in
+        // front took 7 steps.)
+        const float knock = Saturate((severity - tuning.hitFlexKnockFrom) / std::max(tuning.hitFlexKnockTo - tuning.hitFlexKnockFrom, 1e-3f));
+        const float how   = Saturate((j0 - tuning.hitFlexFrom) / std::max(tuning.hitFlexFull - tuning.hitFlexFrom, 1e-3f)) * (1.0f - knock);
+        for (int sd = 0; sd < 2; ++sd) {
+            if (!((sides >> sd) & 1)) continue;
+            // An arm already covering stays (no second wait), held on from this blow; a blow that takes
+            // the feet still sends it out.
+            const bool up    = hitFlexW_[sd] > 0.0f && hitFlexT_[sd] < tuning.hitFlexHold;
+            hitFlex_[sd]     = std::max(how, up ? hitFlex_[sd] * (1.0f - knock) : 0.0f);
+            hitFlexT_[sd]    = up ? tuning.hitFlexLatency : 0.0f;
+            hitFlexHigh_[sd] = high;
+        }
+    }
     // A heavy shove or a blast: more than a push to be stepped out of, a stagger (tuning.stagger).
     if (tuning.stagger && alive_ && severity > tuning.staggerFrom) {
         if (stagger_ <= 0.0f) staggerStep0_ = st_.steps;
@@ -298,6 +333,63 @@ bool ActiveBody::WantsAnimation() const {
     float legHurt = 0.0f;
     for (int p : {Ragdoll::ThighL, Ragdoll::ThighR, Ragdoll::CalfL, Ragdoll::CalfR}) legHurt = std::max(legHurt, injury_[p]);
     return alive_ && st_.mode == BodyMode::Balance && st_.modeTime > 1.2f && steadyTime_ >= tuning.recoverTime && legHurt < 0.2f;
+}
+
+// Feet on the ground after a drop, coming down at `speed` m/s: take it on the legs (UpdateBalance).
+void ActiveBody::StartLanding(float speed) {
+    land_      = true;
+    landUp_    = false;
+    landGave_  = false;
+    landV_     = std::max(speed, 0.0f);
+    landD_     = 0.0f;
+    landT_     = 0.0f;
+    landTop_   = st_.hipsHeight;
+    // Held at the bottom longer the harder it was (a 7 m/s landing the whole of landHold).
+    landHoldT_ = tuning.landHold * Saturate(speed / 7.0f);
+    landing_   = 0.6f;  // (the arms come down from where they were)
+    crouch_    = 0.0f;
+    hipsYSet_  = false;
+}
+
+// The heavy-landing clip, measured: the hips' height in every frame (60 a second) against where
+// they stand at its end; the feet touch where the hips come down through that height for the last
+// time before the lowest frame, and they are back up where they rise to it again.
+void ActiveBody::ReadLandClip() {
+    landClipRead_ = true;
+    landClip_     = anims_ ? anims_->Get("land_heavy") : nullptr;
+    if (!landClip_ || landClip_->duration < 0.5f) {
+        landClip_ = nullptr;
+        return;
+    }
+    const int hb = sk_->Map().hips;
+    const int n  = static_cast<int>(landClip_->duration * 60.0f) + 1;
+    landDrop_.assign(static_cast<size_t>(n), 0.0f);
+    for (int f = 0; f < n; ++f) {
+        landClip_->Sample(std::min(static_cast<float>(f) / 60.0f, landClip_->duration), landPose_, *sk_);
+        ComputeGlobals(*sk_, landPose_, landG_);
+        landDrop_[static_cast<size_t>(f)] = -landG_[static_cast<size_t>(hb)].pos.y;
+        if (f == n - 1) landHipsEnd_ = landPose_.local[static_cast<size_t>(hb)].rot;
+    }
+    const float stand = -landDrop_.back();
+    for (float& d : landDrop_) d += stand;  // m below standing (< 0: above, in the air)
+    landBottomF_ = static_cast<int>(std::max_element(landDrop_.begin(), landDrop_.end()) - landDrop_.begin());
+    landTouchF_  = landBottomF_;
+    while (landTouchF_ > 0 && landDrop_[static_cast<size_t>(landTouchF_ - 1)] >= 0.0f) --landTouchF_;
+    landUpF_ = landBottomF_;
+    while (landUpF_ < n - 1 && landDrop_[static_cast<size_t>(landUpF_)] > 0.02f) ++landUpF_;
+}
+
+float ActiveBody::LandPhase(float drop, bool rising) const {
+    if (!landClip_ || landDrop_.empty()) return 0.0f;
+    drop = std::clamp(drop, 0.0f, landDrop_[static_cast<size_t>(landBottomF_)]);
+    if (!rising) {
+        for (int f = landTouchF_; f <= landBottomF_; ++f)
+            if (landDrop_[static_cast<size_t>(f)] >= drop) return static_cast<float>(f) / 60.0f;
+        return static_cast<float>(landBottomF_) / 60.0f;
+    }
+    for (int f = landBottomF_; f <= landUpF_; ++f)
+        if (landDrop_[static_cast<size_t>(f)] <= drop) return static_cast<float>(f) / 60.0f;
+    return static_cast<float>(landUpF_) / 60.0f;
 }
 
 bool ActiveBody::GroundBelow(const glm::vec3& p, float range, glm::vec3& hit, glm::vec3* normal, float movingFrom) const {
@@ -570,6 +662,24 @@ void ActiveBody::Update(float dt) {
             ComputeGlobals(*sk_, tp_, tg_);
         }
     }
+    // Landing a drop: the hips, trunk, head and arms in the shape of the heavy-landing clip at the
+    // frame whose hips are as far down as the body's are (the legs are the balance's own): the
+    // deeper the legs had to give, the further into the clip's crouch, and back out of it as they
+    // push up. The animation answers what the fall did, rather than the fall playing an animation.
+    if (st_.mode == BodyMode::Balance && landW_ > 0.0f && alive_) {
+        if (!landClipRead_) ReadLandClip();
+        if (landClip_) {
+            const float drop = std::max(refHips_ - st_.hipsHeight, 0.0f);
+            landClip_->Sample(LandPhase(drop, landUp_), landPose_, *sk_);
+            const float     w  = Smooth01(landW_);
+            const int       hb = sk_->Map().hips;
+            const glm::quat dh = glm::normalize(landPose_.local[static_cast<size_t>(hb)].rot * glm::conjugate(landHipsEnd_));
+            tp_.local[static_cast<size_t>(hb)].rot = glm::normalize(glm::slerp(tp_.local[static_cast<size_t>(hb)].rot, dh * tp_.local[static_cast<size_t>(hb)].rot, w));
+            for (size_t b = 0; b < boneKind_.size(); ++b)
+                if (boneKind_[b] != 0) tp_.local[b].rot = glm::normalize(glm::slerp(tp_.local[b].rot, landPose_.local[b].rot, w));
+            ComputeGlobals(*sk_, tp_, tg_);
+        }
+    }
     support_ = 0.0f;
     st_.matching = match_ && st_.mode == BodyMode::Ground;
     // Gone over an edge while falling over or lying (shoved off a roof, rolled off a ledge): nothing
@@ -831,14 +941,77 @@ void ActiveBody::UpdateBalance(float dt) {
     st_.staggerSteps = stagger_ > 0.0f ? staggerSteps : 0;
     st_.legStrength  = legs;
 
+    // Dropping onto the feet (handed over in the last few tens of centimetres of a drop, or shoved
+    // off a ledge): nothing under the feet and coming down fast. That is a landing to be taken, by
+    // the airborne behaviour that puts the legs under the body and lands on them. (Left balancing,
+    // a body handed over 0.2 m above the floor at 6 m/s met it with its legs held straight, and they
+    // folded in a tick.)
+    if (T.landOn && !land_ && !st_.supported[Ragdoll::FootL] && !st_.supported[Ragdoll::FootR] && plantedCount == 0 && st_.comVel.y < -2.5f && alive_) {
+        SetMode(BodyMode::Airborne);
+        UpdateAirborne(dt);
+        return;
+    }
+    // Landing a drop (StartLanding): the hips' aim goes down along a path that brakes the body at a
+    // steady rate, as hard as the legs must to stop it within the squat (no harder than they can,
+    // landBrake body weights; no softer than a person lands, 2.5). Held at the bottom a moment for a
+    // hard landing, then up. Past what the legs push, the aim stops at the bottom of the squat with
+    // the body still sinking: the leg muscles strain at their full strength there and give.
+    if (land_) {
+        landT_ += dt;
+        const float floorD = std::max(landTop_ - refHips_ * T.landSquat, 0.0f);
+        if (!landUp_) {
+            const float most = (T.landBrake - 1.0f) * 9.81f, least = 1.5f * 9.81f;
+            const float need = landD_ < floorD ? landV_ * landV_ / (2.0f * (floorD - landD_)) : most;
+            landV_           = std::max(landV_ - std::clamp(need, least, most) * dt, 0.0f);
+            landD_ += landV_ * dt;
+            if (landD_ >= floorD) {
+                landGave_ = landGave_ || landV_ > 0.3f;
+                landD_    = floorD;
+                landV_    = 0.0f;
+            }
+            if (landV_ <= 0.0f && (landHoldT_ -= dt) <= 0.0f) landUp_ = true;
+        } else {
+            landD_ = std::max(landD_ - T.landRise * dt, 0.0f);
+        }
+        // Once the body has stopped sinking, held and pushed back up from where the hips are, the
+        // aim no more than landAhead over them: a person comes up out of a deep landing, the legs do
+        // not spring it back. (Sunk 0.19 m past the bottom of the path, the legs at full strength
+        // threw the body up at 1.3 m/s, the feet left the floor and one leg came down straight.)
+        // (Not for ever: a body that cannot rise is let go of after landStuck seconds.)
+        const float depth = landTop_ - st_.hipsHeight;
+        if (landV_ <= 0.0f && st_.comVel.y > -0.3f && landT_ < T.landStuck) landD_ = std::max(landD_, std::min(depth - T.landAhead, floorD + 0.3f));
+        if (landUp_ && landD_ <= 0.0f) land_ = false;
+    }
+    landW_         = land_ ? std::min(landW_ + dt / 0.06f, 1.0f) : std::max(landW_ - dt / 0.3f, 0.0f);
+    st_.landing    = landW_;
+    st_.landDepth  = land_ ? landD_ : 0.0f;
+    st_.landGave   = landGave_;
+
     // Lost?
-    // (Landing from a drop the legs give a long way before they push back: not yet a fall.)
+    // (Landing from a drop the legs give a long way before they push back: not yet a fall. Taking
+    // a landing, down to the bottom of the squat, a little past it.)
     landing_         = std::max(landing_ - dt, 0.0f);
-    const float low  = landing_ > 0.0f ? std::min(T.fallHeight, 0.42f) : T.fallHeight;
+    const float low  = land_ ? std::min(T.fallHeight, T.landFloor) : landing_ > 0.0f ? std::min(T.fallHeight, 0.42f) : T.fallHeight;
+    // (Down in a landing the trunk leans over the knees on purpose: the clip leans landTilt more.
+    // By how far down the hips are, as the clip's lean is: by the planned depth, the allowance was
+    // gone while the hips, rising behind the plan, were still 0.33 m down and the trunk leaning 39
+    // deg, and a good landing walked off a 2.5 m wall was called a fall. Fading with the clip's
+    // hold on the trunk once the landing is over.)
+    const float tiltMax = T.fallTilt + T.landTilt * Smooth01(landW_) * Saturate((refHips_ - st_.hipsHeight) / 0.3f);
     // Where the lean is going (its rate smoothed over a few ticks: the trunk shivers as feet land).
     if (lastTilt_ >= 0.0f && dt > 0.0f) tiltRate_ += ((st_.tilt - lastTilt_) / dt - tiltRate_) * Damp(1.0f / 0.05f, dt);
     lastTilt_ = st_.tilt;
-    const bool tipping = st_.tilt > T.fallTilt * 0.6f && st_.tilt + std::max(tiltRate_, 0.0f) * T.lookAhead > T.fallTilt;
+    // Taking a landing with the weight over the feet (the capture point inside them), the trunk may
+    // fold down over the knees, the chest to the thighs, without the body falling: a person landing
+    // off a run folds so. Lost only past landTiltMost. (At 2.8 m/s off a 2.5 m wall the body was
+    // stopped, capture point inside the feet, hips 0.58 m up, when the trunk folding at 500 deg/s
+    // was called tipping over.)
+    // (Within a step of the feet, urgentOut, counts: walked off a 2.5 m wall at a jog, the capture
+    // point 5 cm past the toes was called a fall at 0.17 s, the trunk folding at 400 deg/s, though
+    // one step catches it.)
+    const bool  landHeld  = land_ && st_.captureOut < T.urgentOut;
+    const float tiltLimit = landHeld ? std::max(tiltMax, T.landTiltMost) : tiltMax;
+    const bool tipping = !landHeld && st_.tilt > tiltMax * 0.6f && st_.tilt + std::max(tiltRate_, 0.0f) * T.lookAhead > tiltMax;
     // The chest bent back over the hips (the standing pose's own curve is zero; + is backwards).
     float arch = 0.0f;
     {
@@ -851,7 +1024,7 @@ void ActiveBody::UpdateBalance(float dt) {
     // a car's bonnet, a crate). The legs no longer hold it; it slides off or folds over.
     // (Well bent over: an upright trunk brushing something is leaning on it, not lying over it.)
     const bool draped = (st_.supported[Ragdoll::Torso] || st_.supported[Ragdoll::Spine] || st_.supported[Ragdoll::Head]) && st_.tilt > 25.0f;
-    const char* why = st_.tilt > T.fallTilt                       ? "tilt"
+    const char* why = st_.tilt > tiltLimit                        ? "tilt"
                       : tipping                                   ? "tipping over"
                       : arch > T.archMax                          ? "back arched"
                       : draped                                    ? "bent over something"
@@ -931,8 +1104,13 @@ void ActiveBody::UpdateBalance(float dt) {
                           sinceLand_ > T.stepAlternate && postures_ < T.posturesMax;
         awkward_ = calm && glm::length(XZ(footPose(kLeft).pos) - standBeside(kLeft)) > T.postureOff ? awkward_ + dt : 0.0f;
     }
+    // Down in a landing the heels come up off the ground (a foot on its toes is not counted as
+    // planted): that is no call for a step, nor for squaring up. Only the capture point leaving the
+    // feet is (landing on the run). (Stepping out of the bottom of a 3 m landing, the hips at 0.4 m,
+    // tipped the body over.)
+    const bool deepLand = land_ && st_.hipsHeight < refHips_ * 0.75f;
     // (The need for a step that went away before the reaction time was up is forgotten.)
-    if (swing_.on || plantedCount == 0 || !(st_.captureOut > T.supportMargin || plantedCount == 1)) stepNeed_ = 0.0f;
+    if (swing_.on || plantedCount == 0 || !(st_.captureOut > T.supportMargin || (plantedCount == 1 && !deepLand))) stepNeed_ = 0.0f;
     if (shift_.on && !swing_.on) {
         // Moving the weight over the stance foot (the two-foot balance below aims there); the foot
         // lifts once the centre of mass is over it. Moving fast or a foot off: the reactive
@@ -967,7 +1145,7 @@ void ActiveBody::UpdateBalance(float dt) {
             sinceLand_    = 0.0f;
         }
     } else if (plantedCount == 2 && st_.captureOut > T.supportMargin && glm::length(XZ(st_.comVel)) < T.settleSpeed &&
-               sinceLand_ > T.stepAlternate) {
+               sinceLand_ > T.stepAlternate && !deepLand) {
         // Slow, and the capture point just outside the feet (a stance left awkward by earlier
         // steps): stand on the foot nearer to where it is heading and bring the other one beside
         // it. (Where it is now can be nearer the foot the body is drifting away from: the weight
@@ -975,19 +1153,19 @@ void ActiveBody::UpdateBalance(float dt) {
         glm::vec3 to = st_.capture + XZ(st_.comVel) * T.shiftTime;
         float     dl = glm::length(XZ(footPose(kLeft).pos) - to), dr = glm::length(XZ(footPose(kRight).pos) - to);
         shift_       = Shift{true, false, dl < dr ? kRight : kLeft, 0.0f, glm::vec3(0.0f), st_.captureOut};
-    } else if (awkward_ > T.postureWait) {
+    } else if (awkward_ > T.postureWait && !deepLand) {
         // Squared up as a person does once the stumble is over: the weight onto the foot that
         // carries more of it, the other brought back beside it.
         awkward_ = 0.0f;
         ++postures_;
         const float dl = glm::length(XZ(footPose(kLeft).pos - st_.com)), dr = glm::length(XZ(footPose(kRight).pos - st_.com));
         shift_         = Shift{true, false, dl > dr ? kLeft : kRight, 0.0f, glm::vec3(0.0f), st_.captureOut, true};
-    } else if (plantedCount > 0 && (st_.captureOut > T.supportMargin || plantedCount == 1) &&
+    } else if (plantedCount > 0 && (st_.captureOut > T.supportMargin || (plantedCount == 1 && !deepLand)) &&
                (stepNeed_ += dt) < (st_.captureOut > T.urgentOut || sinceLand_ < 0.6f ? T.urgentTime : T.reactTime)) {
         // A step is needed, and the reaction time is not up yet: the push is fought in place (a
         // foot knocked off the ground reaches back for it). Within a run of steps the next one
         // follows sooner: the legs are already stepping.
-    } else if (plantedCount > 0 && (st_.captureOut > T.supportMargin || plantedCount == 1)) {
+    } else if (plantedCount > 0 && (st_.captureOut > T.supportMargin || (plantedCount == 1 && !deepLand))) {
         stepNeed_ = 0.0f;
         // Staggering on legs as tired as they get, and still running out of its feet: this step is
         // not taken, the body goes down.
@@ -1158,7 +1336,10 @@ void ActiveBody::UpdateBalance(float dt) {
         want = XZ(hips.pos) + (aim - capture) * T.comGain - XZ(st_.comVel) * T.comDamping;
         glm::vec3 d = want - XZ(hips.pos);
         float     l = glm::length(d);
-        if (l > 0.15f) want = XZ(hips.pos) + d * (0.15f / l);
+        // (Taking a landing the knees fold in a tenth of a second and carry the hips back with
+        // them: the aim may run further ahead to keep the weight over the feet.)
+        const float aimMax = land_ ? T.landAimMax : 0.15f;
+        if (l > aimMax) want = XZ(hips.pos) + d * (aimMax / l);
         // Standing steady: settle the facing to the feet, if both are flat and point about the way
         // the body faces (a twisted or tipped foot says nothing about where the person faces).
         float yl = YawOfQuat(footPose(kLeft).rot) - footYaw_[kLeft], yr = YawOfQuat(footPose(kRight).rot) - footYaw_[kRight];
@@ -1176,11 +1357,13 @@ void ActiveBody::UpdateBalance(float dt) {
             wantOffSet_ = true;
         }
         glm::vec3 d   = off - wantOff_;
-        float     l   = glm::length(d), mx = T.hipsShift * dt;
+        float     l   = glm::length(d), mx = (land_ ? T.landShift : T.hipsShift) * dt;
         wantOff_ += l > mx ? d * (mx / l) : d;
         want = XZ(hips.pos) + wantOff_;
     }
     want.y = ground + refHips_ - crouch_;
+    // Taking a landing: down the braking path from where the hips touched.
+    if (land_) want.y = std::min(want.y, ground + landTop_ - landD_);
     // No higher than the legs on the ground can reach with the knees still a little bent (feet wide
     // apart or one ahead of the other put the hips lower than in the standing animation).
     {
@@ -1231,7 +1414,9 @@ void ActiveBody::UpdateBalance(float dt) {
         // Lower: fast, but not in one tick (a target that drops several centimetres at once bends
         // the stance knee faster than the body can follow it down, and the light foot lifts off
         // instead).
-        if (want.y < hipsY_) hipsY_ = std::max(want.y, hipsY_ - T.hipsDrop * dt);
+        // (Not while taking a landing: the path is the rate, metres a second down at first.)
+        if (land_) hipsY_ = want.y;
+        else if (want.y < hipsY_) hipsY_ = std::max(want.y, hipsY_ - T.hipsDrop * dt);
         else if (plantedCount > 0) hipsY_ = std::min(want.y, hipsY_ + T.hipsRise * (plantedCount == 2 && !swing_.on ? 1.0f : 0.5f) * dt);
         want.y = hipsY_;
         // Nor further across from a planted foot than its leg reaches at that height: aimed beyond
@@ -1384,6 +1569,38 @@ void ActiveBody::UpdateBalance(float dt) {
             }
         }
     }
+    // Struck on the trunk or an arm (OnHit): the elbow comes in front of the body, bent to
+    // hitFlexAngle, the wrist across the chest (up to the face for the other arm struck), then out
+    // as the arms answer the push. Each arm eases in over hitFlexIn s and down over hitFlexOut s,
+    // on its own clock: a second blow on the other side does not snap an arm out. (In over 0.08 s
+    // the arm turned some 1.5 rad at once: the hand jumped 23 rad/s in a tick and the shoulder ran
+    // at 13 rad/s, past a person's ~12. Over 0.25 s the shoulder peaks near 9. Down over 0.25 s the
+    // elbow opened 70 deg in 0.15 s and overshot by 15.)
+    for (int sd = 0; sd < 2; ++sd) {
+        hitFlexT_[sd]   += dt;
+        const bool  on   = alive_ && hitFlexT_[sd] >= T.hitFlexLatency && hitFlexT_[sd] < T.hitFlexHold;
+        const float goal = on ? hitFlex_[sd] : 0.0f;
+        hitFlexW_[sd]   += std::clamp(goal - hitFlexW_[sd], -dt / std::max(T.hitFlexOut, 1e-3f), dt / std::max(T.hitFlexIn, 1e-3f));
+        st_.hitFlex[sd]  = hitFlexW_[sd];
+        if (hitFlexW_[sd] <= 0.0f) continue;
+        const float     side = sd == kLeft ? 1.0f : -1.0f;
+        const glm::vec3 sh   = tg_[m.upperArm[sd]].pos;
+        const float     a    = glm::length(refG_[m.lowerArm[sd]].pos - refG_[m.upperArm[sd]].pos);
+        const float     b    = glm::length(refG_[m.hand[sd]].pos - refG_[m.lowerArm[sd]].pos);
+        // The wrist as far from the shoulder as an elbow bent hitFlexAngle puts it.
+        const float     reach = std::sqrt(std::max(a * a + b * b + 2.0f * a * b * std::cos(T.hitFlexAngle), 1e-4f));
+        const glm::vec3 dir   = glm::normalize(hitFlexHigh_[sd] ? glm::vec3(-side * 0.30f, 0.55f, 1.0f) : glm::vec3(-side * 0.35f, 0.10f, 1.0f));
+        const int       bones[3] = {m.upperArm[sd], m.lowerArm[sd], m.hand[sd]};
+        glm::quat       before[3];
+        for (int k = 0; k < 3; ++k) before[k] = tp_.local[static_cast<size_t>(bones[k])].rot;
+        ArmTo(tp_, tg_, placeD, sd, placeD.Apply(sh + dir * reach), placeD.rot * glm::vec3(side * 0.5f, -0.8f, 0.2f));
+        const float w = Smooth01(hitFlexW_[sd]);
+        for (int k = 0; k < 3; ++k) {
+            glm::quat& r = tp_.local[static_cast<size_t>(bones[k])].rot;
+            r            = glm::normalize(glm::slerp(before[k], r, w));
+        }
+        UpdateSubtree(*sk_, tp_, tg_, m.upperArm[sd]);
+    }
     // Shot: the trunk curls about the wound, gives along the bullet, the shoulder that was hit goes
     // back, the head ducks.
     if (fe > 0.001f) {
@@ -1512,9 +1729,17 @@ void ActiveBody::UpdateBalance(float dt) {
         // legs act as stiff velocity servos that fight each other (the feet creep, the hips sink).
         bool  alone = !swingLeg && (swing_.on || plantedCount < 2);
         float ratio = alone ? T.stanceDamping : swingLeg ? 1.0f : T.doubleDamping;
-        muscle_[th] = {hz, ratio, T.hip * legS * (swingLeg ? 0.7f : 1.0f)};
-        muscle_[ca] = {hz, ratio, T.knee * legS * (swingLeg ? 0.6f : 1.0f)};
-        muscle_[fo] = {hz, ratio, T.ankle * legS * (swingLeg ? 0.3f : 1.0f)};
+        // Braking a landing the legs work hard and fast (their strength is what caps the braking),
+        // and hold more than they push while they give (landEccentric).
+        if (land_ && !swingLeg) hz = std::max(hz, T.landHz);
+        // (Damped through: a person's legs soak a landing up, they do not spring it back. At 9 Hz
+        // and the two-foot ratio of 0.37 the hips came back up 0.2 m past their aim and the feet
+        // left the ground, twice.)
+        if (land_ && !swingLeg) ratio = std::max(ratio, T.landDamping);
+        const float give = land_ && !landUp_ && !swingLeg ? T.landEccentric : 1.0f;
+        muscle_[th] = {hz, ratio, T.hip * legS * give * (swingLeg ? 0.7f : 1.0f)};
+        muscle_[ca] = {hz, ratio, T.knee * legS * give * (swingLeg ? 0.6f : 1.0f)};
+        muscle_[fo] = {hz, ratio, T.ankle * legS * give * (swingLeg ? 0.3f : 1.0f)};
         // A planted foot stays flat while the leg leans over it: the ankle hardly resists a roll
         // (as the subtalar joint does), so a sideways load tilts the leg, not the foot onto its edge.
         // Nor does it turn the foot on the spot against the shin (a real ankle hardly can, and a
@@ -1540,10 +1765,15 @@ void ActiveBody::UpdateBalance(float dt) {
         // (Just landed from a drop, the arms come down from where they were, not at once.)
         const float settle = landing_ > 0.0f ? Saturate(1.0f - landing_ / 0.6f) : 1.0f;
         const float armHz  = holds ? 6.0f : glm::mix(1.6f, glm::mix(T.armHz, T.armReactHz, Saturate(react_)), settle);
-        const float armRatio = holds ? 1.0f : glm::mix(1.0f, T.armGiveDamping, Saturate(react_));
+        // (An arm brought in to cover a blow is placed, not swung: damped like the arm on a wound, in
+        // and back down, and the wrist firm. The elbow folds 30 -> 96 deg and back in 0.4 s: under-
+        // damped it overshot to 9 deg on the way down, and the wrist at 5 Hz rang with it, the hand
+        // flapping 4 times in 0.5 s, 20-28 deg, while its target held still; at 10 Hz, still 8 deg.)
+        const float cover    = hitFlex_[sd] > 0.0f ? Saturate((T.hitFlexHold + T.hitFlexOut + 0.35f - hitFlexT_[sd]) / 0.3f) : 0.0f;
+        const float armRatio = holds ? 1.0f : glm::mix(glm::mix(1.0f, T.armGiveDamping, Saturate(react_)), 1.0f, cover);
         muscle_[sd == kLeft ? Ragdoll::UpperArmL : Ragdoll::UpperArmR] = {armHz, armRatio, T.shoulder * std::max(s, 0.4f)};
         muscle_[sd == kLeft ? Ragdoll::ForeArmL : Ragdoll::ForeArmR]   = {armHz, armRatio, T.elbow * std::max(s, 0.4f)};
-        muscle_[sd == kLeft ? Ragdoll::HandL : Ragdoll::HandR]         = {armHz, 1.0f, T.wrist};
+        muscle_[sd == kLeft ? Ragdoll::HandL : Ragdoll::HandR]         = {glm::mix(armHz, std::max(armHz, 14.0f), cover), 1.0f, T.wrist};
     }
 
     // Steady again?
@@ -1573,6 +1803,11 @@ void ActiveBody::UpdateFall(float dt) {
             st_.handsFirst      = Ragdoll::IsArm(p);
         }
     }
+    // Still in the air (it puts the hands out before a landing it cannot take on the feet): the
+    // speed it will land with, as the airborne behaviour keeps it.
+    bool inAir = true;
+    for (int p = 0; p < Ragdoll::PartCount; ++p) inAir = inAir && !st_.supported[p] && !st_.touching[p];
+    if (inAir && st_.comVel.y < 0.0f) st_.impactSpeed = -st_.comVel.y;
     glm::vec3 v = XZ(st_.comVel);
     if (glm::length(v) > 0.4f) fallDir_ = glm::normalize(v);
     else {
@@ -1770,10 +2005,17 @@ void ActiveBody::UpdateAirborne(float dt) {
     for (int p = 0; p < Ragdoll::PartCount; ++p)
         other = other || (st_.supported[p] && !(p == Ragdoll::FootL || p == Ragdoll::FootR) && st_.fallHeight < 0.8f);
     if (feet || other) {
-        // Down. Feet first, upright and not too fast: land and try to stand; otherwise fall.
-        if (feet && !other && st_.tilt < 35.0f && -st_.comVel.y < 6.5f && alive_) {
-            crouch_  = std::clamp(-st_.comVel.y * 0.06f, 0.05f, 0.30f);
-            landing_ = 0.6f;
+        // Down. Feet first and upright: land on the legs and try to stand, however fast (the legs
+        // brake what they can and give under the rest: StartLanding). Otherwise fall.
+        // (Without landOn: only below 6.5 m/s, a shallow crouch, as before. Above it the body went
+        // straight to falling at the touch, from 2 m up, the knees folding to 11 deg unbraked.)
+        if (feet && !other && st_.tilt < T.landFeetTilt && alive_ && (T.landOn || -st_.comVel.y < 6.5f)) {
+            if (T.landOn) {
+                StartLanding(-st_.comVel.y);
+            } else {
+                crouch_  = std::clamp(-st_.comVel.y * 0.06f, 0.05f, 0.30f);
+                landing_ = 0.6f;
+            }
             SetMode(BodyMode::Balance);
         } else {
             SetMode(BodyMode::Fall);
@@ -1785,20 +2027,39 @@ void ActiveBody::UpdateAirborne(float dt) {
     st_.impactSpeed = -st_.comVel.y;
     const float tGround = st_.comVel.y < -0.5f ? (st_.fallHeight - refHips_ * 0.9f) / -st_.comVel.y : 9.0f;
     const bool  brace   = tGround < 0.25f;
+    // About to come down pitched over further than the feet can take (shoved in the air, tipped
+    // off an edge): it will be a fall, and a person sees it coming and puts the hands out to where
+    // the shoulders will land, as falling over does. (Arms kept out to the sides for balance until
+    // the touch, a body shoved forwards off 3 m came down on an upper arm and the chest.)
+    if (T.landOn && alive_ && brace && st_.tilt > T.landFeetTilt) {
+        SetMode(BodyMode::Fall);
+        UpdateFall(dt);
+        return;
+    }
     const Xform placeA  = PlaceOnActualHips();
     const float t       = st_.modeTime;
     const float phase   = kTwoPi * 1.5f * t;
     // A drop of a metre or two (off a ledge, out of a climb) is no long fall: the legs go under
     // the body ready to give, the arms come out to the sides for balance and the eyes go down.
-    const bool shortDrop = st_.fallHeight < T.highFall + refHips_;
+    // (Landing on the feet, any drop a person would take on the legs: from landReady down, the legs
+    // are got under the body from the start, not wheeled and then swung under it at the last moment.)
+    const bool shortDrop = st_.fallHeight < T.highFall + refHips_ || (T.landOn && st_.fallHeight < T.landReady);
+    // The last moment before the feet touch, the legs reach down for the ground nearly straight, as
+    // a person's do: the whole of the squat is then left to brake the landing. (Touching with the
+    // knees bent 31 deg, the hips were already 0.2 m down, and 0.29 m of squat was left to stop
+    // 6 m/s in.)
+    const float reach = T.landOn ? Saturate(1.0f - tGround / std::max(T.landLegsAt, 1e-3f)) : 0.0f;
+    const float thighBend = glm::mix(-0.30f, -0.10f, reach), calfBend = glm::mix(0.55f, 0.25f, reach);
     if (shortDrop) {
         for (int sd = 0; sd < 2; ++sd) {
             const float side = sd == kLeft ? 1.0f : -1.0f;
             Bend(tp_, tg_, m.upperArm[sd], kFwd, side * 0.75f);
-            Bend(tp_, tg_, m.upperArm[sd], kX, -0.45f);
+            // (Out to the sides more than forward when landing: arms swung forward turn the trunk
+            // back.)
+            Bend(tp_, tg_, m.upperArm[sd], kX, T.landOn ? -0.15f : -0.45f);
             Bend(tp_, tg_, m.lowerArm[sd], sd == kLeft ? -kUp : kUp, 0.45f);
-            Bend(tp_, tg_, m.thigh[sd], kX, -0.30f);
-            Bend(tp_, tg_, m.calf[sd], kX, 0.55f);
+            Bend(tp_, tg_, m.thigh[sd], kX, thighBend);
+            Bend(tp_, tg_, m.calf[sd], kX, calfBend);
         }
         Bend(tp_, tg_, m.head, kX, 0.30f);
     } else if (!brace) {
@@ -1813,8 +2074,8 @@ void ActiveBody::UpdateAirborne(float dt) {
     } else {
         for (int sd = 0; sd < 2; ++sd) {
             Bend(tp_, tg_, m.upperArm[sd], kX, -0.9f);
-            Bend(tp_, tg_, m.thigh[sd], kX, -0.35f);
-            Bend(tp_, tg_, m.calf[sd], kX, 0.55f);
+            Bend(tp_, tg_, m.thigh[sd], kX, glm::mix(-0.35f, -0.10f, reach));
+            Bend(tp_, tg_, m.calf[sd], kX, calfBend);
         }
     }
     // Keep upright in the world: the abdomen holds its world orientation (upright, facing).
@@ -1824,9 +2085,34 @@ void ActiveBody::UpdateAirborne(float dt) {
     PartTargets(placeD, tg_, {Ragdoll::Spine, Ragdoll::Head});
     mode_[Ragdoll::Spine] = DriveKeepChild;
     mode_[Ragdoll::Head] = DriveKeepChild;
-    if (shortDrop) {
+    // (Bracing for a long drop that comes down near upright, the legs too: someone who stepped or
+    // was pushed off a roof still lands on the feet, and takes it on them as far as they can.)
+    // (Landing on the feet with the trunk near upright, the legs are aimed from the hips as they
+    // are: aimed down in the world as well, legs and trunk pulled against each other, and with
+    // nothing to push on the legs won: swung under the body in the last 0.2 s, they turned the
+    // trunk back 35 deg.)
+    const bool legsFromHips = T.landOn && st_.tilt < T.landLegsWorldAt;
+    if (!legsFromHips && (shortDrop || (T.landOn && brace && st_.tilt < 50.0f))) {
         // The legs point down in the world however the trunk is tipped: feet first.
-        PartTargets(placeD, tg_, {Ragdoll::ThighL, Ragdoll::ThighR, Ragdoll::CalfL, Ragdoll::CalfR, Ragdoll::FootL, Ragdoll::FootR});
+        // (Under the centre of mass, not under the hips, and as far ahead of it as the body is
+        // moving: where it would come to rest over them. With the trunk leaning back 15 deg in the
+        // air, feet put down under the hips left the weight 9 cm behind them; the braking then
+        // threw the trunk back further, and the body sat down behind its feet at 2 to 3.5 m.)
+        Xform placeL = placeD;
+        if (T.landOn) {
+            const glm::vec3 hip    = placeD.pos;
+            // (A leg's length below the hips: the angle is the one the leg takes as the foot touches.)
+            const glm::vec3 under  = XZ(st_.com + st_.comVel * T.landLead) + glm::vec3(0.0f, hip.y - refHips_, 0.0f);
+            glm::vec3       dir    = SafeNormalize(under - hip, -kUp);
+            const float     ang    = std::acos(std::clamp(-dir.y, -1.0f, 1.0f));
+            const float     most   = Radians(T.landLegsLean);
+            if (ang > most) {
+                const glm::vec3 across = SafeNormalize(XZ(dir), kFwd);
+                dir                    = -kUp * std::cos(most) + across * std::sin(most);
+            }
+            placeL.rot = glm::normalize(FromTo(-kUp, dir) * placeD.rot);
+        }
+        PartTargets(placeL, tg_, {Ragdoll::ThighL, Ragdoll::ThighR, Ragdoll::CalfL, Ragdoll::CalfR, Ragdoll::FootL, Ragdoll::FootR});
         mode_[Ragdoll::ThighL] = mode_[Ragdoll::ThighR] = DriveKeepChild;
     }
     const float s = alive_ ? std::max(st_.strength, 0.5f) : 0.0f;
@@ -1841,6 +2127,13 @@ void ActiveBody::UpdateAirborne(float dt) {
     muscle_[Ragdoll::Spine] = {3.0f, 1.0f, T.spine * 0.5f * s};
     muscle_[Ragdoll::Torso] = {3.0f, 1.0f, T.chest * 0.5f * s};
     muscle_[Ragdoll::Head]  = {4.0f, 1.0f, T.neck * s};
+    // Getting ready to land on the feet, the trunk is held firm, as a person braces: at half
+    // strength and 3 Hz the arms and legs swinging into place bent it 20 to 40 deg off its aim
+    // (walked off a 2.5 m wall, it came down leaning 28 deg and went over at the touch).
+    if (T.landOn && alive_ && shortDrop) {
+        muscle_[Ragdoll::Spine] = {T.trunkHz, 1.0f, T.spine * s};
+        muscle_[Ragdoll::Torso] = {T.trunkHz, 1.0f, T.chest * s};
+    }
 }
 
 // --------------------------------------------------------------------------------------------

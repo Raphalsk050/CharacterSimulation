@@ -158,6 +158,13 @@ struct ActiveBodyTuning {
     // Shot: the body curls about the wound (rad of curl, of giving along the bullet, of the hit
     // shoulder going back, of the head ducking), then a hand goes to the wound and stays for a while.
     float flinchCurl = 0.30f, flinchGive = 0.15f, flinchTwist = 0.30f, flinchDuck = 0.25f;
+    // Struck on the trunk or an arm, not shot (doc 06 2.1): the elbow on that side bends in front
+    // of the body, hitFlexAngle rad, from hitFlexLatency s to hitFlexHold s after the blow; an arm
+    // that was struck, the other comes up. Blows from hitFlexFrom N s, whole from hitFlexFull;
+    // gone again for blows that take the feet (severity hitFlexKnockFrom..To): the arms go out.
+    bool  hitFlexOn = true;
+    float hitFlexFrom = 4.0f, hitFlexFull = 20.0f, hitFlexAngle = 1.9f, hitFlexLatency = 0.10f, hitFlexHold = 0.45f, hitFlexIn = 0.25f, hitFlexOut = 0.4f;
+    float hitFlexKnockFrom = 0.10f, hitFlexKnockTo = 0.25f;
     float guardDelay = 0.20f, guardTime = 4.0f;
     // Balance with the whole body, not the legs alone. The reaction grows as the capture point
     // nears the edge of the feet (from reactAt m inside it to reactFull m outside), and with every
@@ -189,6 +196,44 @@ struct ActiveBodyTuning {
     float groundTone = 0.25f;       // share of strength kept lying down
     float deathFade = 1.2f;         // s for a dead body's muscles to drain
     float highFall = 1.2f;          // m of fall below the feet that starts the airborne behaviour
+    // Landing a drop on the feet (doc 06: a high fall that lands): the hips are taken down along a
+    // path that brakes the body at what a person's legs push, landBrake body weights (a drop landed
+    // well puts 4 to 8 through the legs), down to a squat of landSquat of the standing hips height;
+    // held there up to landHold s (a hard landing), then up at landRise m/s. What the legs cannot
+    // stop by the bottom of the squat they give under, and the hands and knees take the rest. The
+    // trunk, head and arms take the shape of the heavy-landing clip at the depth the hips are at.
+    bool  landOn = true;
+    float landBrake = 6.0f, landSquat = 0.45f, landHold = 0.35f, landRise = 0.55f, landHz = 9.0f;
+    // A muscle stretched under load (the legs giving in a landing) holds up to some 1.4-1.8 times
+    // what it pushes with (the force-velocity curve, its lengthening side): the legs' strength
+    // while they brake a landing.
+    float landEccentric = 1.6f;
+    // Past the bottom of the squat the legs still brake, down to a full squat and the seat on the
+    // heels (the thighs on the calves, the hands to the ground): the landing is lost only when the
+    // hips go below this share of their standing height, sitting on the ground. (A person sinks
+    // there from a 2.5 m drop with ~2.4 m/s left: hard, but crouched, not lying.)
+    float landFloor = 0.20f;
+    float landLegsAt = 0.3f;        // s before the feet touch that the legs reach down for the ground, nearly straight
+    float landTilt = 35.0f;
+    float landFeetTilt = 35.0f;  // deg of trunk tilt past which a body coming down lands as a fall, not on the feet
+    float landTiltMost = 75.0f;  // deg the trunk may fold over a landing that has the weight over the feet
+    // Folding, the knees carry the hips back at 2 m/s and more (measured: the centre of mass went
+    // 0.2-0.5 m behind the feet in 0.2 s, a foot lifted and the body sat down behind them). A person
+    // keeps the weight over the feet by driving the knees forward and the hips with them: the
+    // pelvis aim may move this fast across the ground while landing (m/s), and this far ahead (m).
+    float landShift = 2.5f, landAimMax = 0.30f;
+    // In the air the legs reach for the ground where the body would come to rest over them: the
+    // centre of mass carried on by its speed for this long (s; the capture point of hips 0.4 to
+    // 0.9 m up, sqrt(h/g), is 0.2 to 0.3 s), the legs no more than this far off straight down (deg).
+    // (Only for the last of a running drop: the body takes it over late, see Character's
+    // bodyFallRun. Over a whole drop the legs reaching ahead folded the hips in the air.)
+    float landLead = 0.2f, landLegsLean = 30.0f;
+    // Below this height of the centre of mass over the ground (m) a falling body gets ready to land
+    // on its feet (about a 4.5 m drop: past it the legs cannot take it); with the trunk leaning
+    // less than landLegsWorldAt (deg) the legs are aimed from the hips, more and down in the world.
+    float landReady = 5.5f, landLegsWorldAt = 0.0f;
+    float landDamping = 1.0f;  // the stance legs' damping ratio while landing
+    float landAhead = 0.06f, landStuck = 3.0f;  // m the hips' aim leads them coming back up; s it does so
     // s the aims of the trunk (and head) and of the arms take to come from the pose the body was in
     // when it was let go to the behaviour's own (reflexes act within a tenth of a second or so, a
     // limb's weight takes a little longer to come round).
@@ -232,8 +277,13 @@ struct ActiveBodyState {
     float     stagger = 0.0f;        // 0..1: how hard the body is staggering (tuning.stagger)
     int       staggerSteps = 0;      // steps since the stagger began
     float     legStrength = 1.0f;    // share of the legs' strength left to them by a stagger
+    // Landing a drop on the feet: 0..1 while it lasts, how far down the hips are taken (m below
+    // where they touched), and whether the legs gave (still sinking at the bottom of the squat).
+    float     landing = 0.0f, landDepth = 0.0f;
+    bool      landGave = false;
     // Inner state, for the recorder (tests/BodyTrace.h).
     float     react = 0.0f, crouch = 0.0f, flinch = 0.0f, guard = 0.0f;
+    float     hitFlex[2] = {0.0f, 0.0f};  // 0..1: an elbow bent in to cover a blow on the trunk or the other arm
     glm::vec3 give{0.0f};
     bool      shifting = false;
     bool      matching = false;  // taking the pose the get-up starts from
@@ -255,8 +305,8 @@ class ActiveBody {
     // A hit on a part (the impulse itself goes to the body separately). `severity` 0..1 knocks
     // the balance (a car or a crate: high; a pistol round: low). `wound`: it hurts (a bullet, a
     // blow that does damage): the part's muscles give and the body gives way along the hit. A
-    // shove only pushes.
-    void OnHit(int part, const glm::vec3& point, const glm::vec3& impulse, float severity, bool wound);
+    // shove only pushes. `bullet`: a round (no elbow comes in to cover it).
+    void OnHit(int part, const glm::vec3& point, const glm::vec3& impulse, float severity, bool wound, bool bullet = false);
     void Kill();
     // The body's velocity was set from outside (a fall's real speed): read it afresh rather than
     // smoothing towards it from the old one.
@@ -407,6 +457,22 @@ class ActiveBody {
     int       lastSwing_ = kRight;
     float     armOn_ = 0.0f, armGate_ = 0.0f;  // s the body has been reacting for (the arms join after armLatency)
     float     landing_ = 0.0f;  // s left of taking a landing on the legs (the hips may go far down)
+    // Landing a drop (StartLanding, UpdateBalance): the hips' aim sinks at landV_, landD_ below where
+    // they touched (landTop_ above the ground); held at the bottom landHoldT_ s, then up (landUp_).
+    bool      land_ = false, landUp_ = false, landGave_ = false;
+    float     landV_ = 0.0f, landD_ = 0.0f, landTop_ = 0.0f, landHoldT_ = 0.0f, landW_ = 0.0f, landT_ = 0.0f;
+    // The heavy-landing clip, measured once: the hips' drop below its standing end, per frame; the
+    // frames where the feet touch, the hips are lowest and are back up.
+    const Clip*        landClip_     = nullptr;
+    bool               landClipRead_ = false;
+    std::vector<float> landDrop_;
+    Pose               landPose_;
+    std::vector<Xform> landG_;
+    glm::quat          landHipsEnd_{1.0f, 0.0f, 0.0f, 0.0f};  // the clip's hips, standing at its end
+    int                landTouchF_ = 0, landBottomF_ = 0, landUpF_ = 0;
+    void  StartLanding(float speed);
+    void  ReadLandClip();
+    float LandPhase(float drop, bool rising) const;  // s into the clip whose hips are `drop` m down
     float     seated_  = 0.0f;  // s the buttocks have been down in this fall
     float     sinceLand_ = 1e3f;  // s since a stepping foot last came down
     float     lastTilt_ = -1.0f, tiltRate_ = 0.0f;  // deg, deg/s of the trunk's lean (smoothed)
@@ -442,6 +508,8 @@ class ActiveBody {
     float     woundTime_ = 0.0f;
     glm::vec3 flinchDir_{0.0f};  // the way the bullet went, character space
     float     flinch_ = 0.0f;    // how hard the body flinches from the last wound (0..1)
+    float     hitFlex_[2] = {0.0f, 0.0f}, hitFlexT_[2] = {10.0f, 10.0f}, hitFlexW_[2] = {0.0f, 0.0f};  // per arm, the elbow covering a blow: how hard, since, now
+    bool      hitFlexHigh_[2] = {false, false};  // up to the face (the other arm was struck) rather than across the chest
     int       armBias_ = 1;      // which arm leads this time (+1 left): two arms never do the same thing
     glm::vec3 give_{0.0f}, giveVel_{0.0f};  // rad the trunk's aim leans (character space x, z) and its rate
     glm::vec3 velSlow_{0.0f};               // the body's velocity averaged over trunkGiveLag, character space
