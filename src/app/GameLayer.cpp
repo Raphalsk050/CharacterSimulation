@@ -643,6 +643,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {34.0f, "", "Policia em fila: o jogador some no quarto dos fundos; o lider para na esquina cega, agacha e varre com a arma; os outros pisam onde ele pisou"},
         // The first look of a search, fanned out the way they were going (segment 70; police_fan): LOCO_LEVEL=police
         {40.0f, "", "Policia em leque: o jogador foge correndo para oeste e some; onde o perderam, os lideres se abrem em leque na direcao da fuga (linhas laranja, a partir do X vermelho atras); o raio da busca encolhe"},
+        // The sweep's middle drifting the way the player really is (segment 71; police_drift): LOCO_LEVEL=police
+        {44.0f, "", "Policia: o jogador some atras do muro norte; o meio da busca (ponto cinza) anda devagar, 0,8 m/s, para onde ele esta de verdade, e os policiais procuram cada vez mais perto"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -701,12 +703,12 @@ PlayerControls GameLayer::TourControls(float t) {
             se::Application::Get().Close();
             return c;
         }
-        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 70)) && !sim_.Police()) {
+        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 71)) && !sim_.Police()) {
             std::printf("## tour: segments 39 to 42 are the police yard's: run with LOCO_LEVEL=police\n");
             se::Application::Get().Close();
             return c;
         }
-        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 70)) p->tuning.god = true;
+        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 71)) p->tuning.god = true;
         // Behind the 1.4 m wall in the middle of the yard: the head over it, the chest behind (police_stand_off).
         // (The push after six seconds of stand-off, as the test has it: given fifteen, the squad's own flanking ends it first.)
         if (index == 67) {
@@ -718,7 +720,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (sim_.Police()->CarNav().Nearest(p->Position(), open, 12.0f)) sim_.PutPlayerInCar("sports", open, 0.0f);
             p = &sim_.Player();
         }
-        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 70);
+        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 71);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
@@ -856,7 +858,8 @@ PlayerControls GameLayer::TourControls(float t) {
         case 67:    // a stand-off behind the low wall, and the squad going in
         case 68:    // the ways they take round the player's line of fire, from high up
         case 69:    // searching in file: from behind the last in line
-        case 70: {  // seen running west, gone: the searchers fan out the way they were going
+        case 70:    // seen running west, gone: the searchers fan out the way they were going
+        case 71: {  // seen standing, gone over the north wall: the sweep's middle drifts after them
             if ((index == 41 || index == 69) && at(2.0f)) sim_.TeleportPlayerTo("police_backroom");
             PoliceSquad* squad = sim_.Police();
             static const std::string other = Env("LOCO_TOUR_CAMERA");
@@ -896,6 +899,10 @@ PlayerControls GameLayer::TourControls(float t) {
             // 70: seen standing in the open, then running west, and gone into the hut's back room once
             // 24 m along (a teleport is not seen: the squad has where they were and the way they went).
             static bool hidden = false;
+            if (index == 71) {
+                if (fresh) hidden = false, sim_.TeleportPlayer({-4.0f, 0.0f, 14.0f}, Radians(180.0f));
+                if (!hidden && lt > 2.5f) sim_.TeleportPlayer({0.0f, 0.0f, 56.0f}, Radians(180.0f)), hidden = true;
+            }
             if (index == 70) {
                 if (fresh) hidden = false, sim_.TeleportPlayer({6.0f, 0.0f, -8.0f}, Radians(-90.0f)), yaw = Radians(-90.0f);
                 if (!hidden && lt > 2.5f && p->State() == BodyState::Locomotion) {
@@ -946,6 +953,24 @@ PlayerControls GameLayer::TourControls(float t) {
                 wantEye    = index == 68 ? player - to * 12.0f + kUp * 22.0f : player - to * 7.5f + kUp * 8.0f;
                 wantTarget = player + to * 7.0f + kUp * 0.6f;
                 head       = player + kUp * 1.5f;
+            } else if (index == 71) {
+                // From the south, high above the sweep's middle and the searchers: the grey dot and its
+                // ring creeping up the yard toward where the player really is (past the north wall),
+                // the searchers with it. (High above everything: no pulling in from walls, which put
+                // the eye behind the yard's wall when the player was past it.)
+                glm::vec3 mid = player;
+                if (hidden && squad->Searching()) {
+                    mid   = squad->SearchCentre();
+                    int n = 1;
+                    for (int k = 0; k < count; ++k) {
+                        if (up(k) && cops[static_cast<size_t>(k)].state == Cop::State::Search) mid += body(k)->Position(), ++n;
+                    }
+                    mid /= static_cast<float>(n);
+                }
+                mid        = glm::vec3(mid.x, 0.0f, std::min(mid.z, 44.0f));
+                wantEye    = mid + glm::vec3(0.0f, 18.0f, -20.0f);
+                wantTarget = mid + glm::vec3(0.0f, 0.0f, 6.0f);
+                head       = wantEye;
             } else if (index == 70 && (!hidden || !squad->Searching())) {
                 // Running, and after: behind and above the player, looking the way they run.
                 const glm::vec3 west{-1.0f, 0.0f, 0.0f};
@@ -1049,7 +1074,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 }
                 head = at3 + kUp * 1.5f;
             }
-            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : index == 69 || index == 70 ? 2.5f : 4.0f));
+            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : index >= 69 && index <= 71 ? 2.5f : 4.0f));
             eye    += (wantEye - eye) * k;
             target += (wantTarget - target) * k;
             // Never from inside a wall: the eye comes in to this side of whatever stands between it
@@ -3293,11 +3318,16 @@ void GameLayer::DrawHud() {
             }
             // The search's first look: the point behind where they were lost the fan opens from (a red
             // X), the way they were going (white), the fan's edges (thin orange), each line taken out
-            // to its spot (thick orange), and the sweep's reach round where they were last known (grey).
+            // to its spot (thick orange), and the sweep's reach round its middle (grey).
             const PoliceSquad& sq = *sim_.Police();
             if (sq.Searching()) {
-                const glm::vec3 lk{sq.LastKnown().x, floorY, sq.LastKnown().z};
+                // (Round the sweep's middle, which drifts the way they really are: a grey dot.)
+                const glm::vec3 lk{sq.SearchCentre().x, floorY, sq.SearchCentre().z};
                 const float     reach = sq.SearchRadius();
+                {
+                    ImVec2 c2;
+                    if (screen(lk, c2)) dl->AddCircleFilled(c2, 7.0f, IM_COL32(200, 200, 200, 220));
+                }
                 for (int k = 0; k < 64; ++k) {
                     const float a0 = 6.2831853f * static_cast<float>(k) / 64.0f, a1 = 6.2831853f * static_cast<float>(k + 1) / 64.0f;
                     ImVec2      p0, p1;

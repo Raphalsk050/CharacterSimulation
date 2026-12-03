@@ -204,6 +204,16 @@ struct PoliceTuning {
     float searchFar    = 100.0f;  // m at the start of a search ...
     float searchNear   = 15.0f;   // ... narrowing to this ...
     float searchNarrow = 120.0f;  // ... over this many s
+    // The middle of the sweep does not stay where they were lost: it drifts the way they really
+    // are, slower than a walk, and is never further behind them than a lag (doc 09 1.2: the
+    // searchers stay near enough to matter without being told where the player is).
+    float searchDrift  = 0.8f;    // m/s (0: it stays where they were lost)
+    float searchLag    = 60.0f;   // m behind them at the most, on foot ...
+    float searchLagCar = 30.0f;   // ... and in a car
+    // A spot of the sweep is worth this much per m nearer its middle (against 1 per m nearer the
+    // searcher). At 0.35 the drift did nothing: late in a search the nearest searcher was 64 m
+    // from the player with it and 61 m without; at 0.7, 22 m against 52 (police_drift).
+    float searchPull   = 0.7f;
     // The first look, from where they were lost: out ahead the way they were going, the searchers
     // fanned across it, each on a line of its own (the lines open from a point behind the place
     // they were lost, as if each fled from it). Off, or lost standing still: the nearest spots.
@@ -442,6 +452,7 @@ class PoliceSquad {
     glm::vec3                LostFrom() const { return lostFrom_; }
     glm::vec3                LostDir() const { return lostDir_; }
     glm::vec3                FanFrom() const { return lostFrom_ - lostDir_ * tuning.fanBack; }
+    glm::vec3                SearchCentre() const { return searchCentre_; }  // the middle of the sweep (see searchDrift)
     // Whether what is past a turn of a way (at `corner`, the way going on to `next`) is out of
     // sight from `eye`, at chest height: the way on, `cornerProbe` along it, and round further
     // the way it turns (along the face of what it turns round), as far as there is floor.
@@ -549,6 +560,7 @@ class PoliceSquad {
     std::vector<File>      files_;           // searching in file
     float                  searchTime_ = 0.0f;   // s since the search began
     glm::vec3              lostFrom_{0.0f}, lostDir_{0.0f};  // where they were lost, the way they were going
+    glm::vec3              searchCentre_{0.0f};  // the middle of the sweep
     std::vector<float>     fanTaken_;            // the fan's lines taken (rad round from lostDir_)
     int                orders_[4] = {};
 };

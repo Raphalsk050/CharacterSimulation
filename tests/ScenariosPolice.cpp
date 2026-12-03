@@ -4769,6 +4769,7 @@ struct FanWatch {
     std::vector<int>       who;
     float                  beyond = -1e9f;  // m: a spot chosen this far out past the sweep's reach (<= 0: none)
     int                    chosen = 0;      // spots chosen while searching
+    float                  fromPlayer = 0.0f;  // m, summed: how far each chosen spot was from where the player really is
     void Step(Simulation& sim) {
         const PoliceSquad& squad = *sim.Police();
         const auto&        cops  = squad.Cops();
@@ -4778,7 +4779,8 @@ struct FanWatch {
             if (cop.fans > seen[i]) seen[i] = cop.fans, goals.push_back(cop.fanGoal), angles.push_back(cop.fanAngle), who.push_back(static_cast<int>(i));
             if (squad.Searching() && cop.spot >= 0 && cop.spot != last[i]) {
                 ++chosen;
-                beyond = std::max(beyond, glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - squad.LastKnown())) - squad.SearchRadius());
+                fromPlayer += glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - sim.Player().Position()));
+                beyond = std::max(beyond, glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - squad.SearchCentre())) - squad.SearchRadius());
             }
             last[i] = cop.spot;
         }
@@ -5027,7 +5029,7 @@ void FanOut(Simulation&, Report& r) {
                 const Cop& cop = squad.Cops()[k];
                 if (st > 21.0f && cop.spot >= 0 && cop.spot != lastSpot[k]) {
                     ++lateChosen;
-                    lateFurthest = std::max(lateFurthest, glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - squad.LastKnown())));
+                    lateFurthest = std::max(lateFurthest, glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - squad.SearchCentre())));
                 }
                 lastSpot[k] = cop.spot;
             }
@@ -5035,8 +5037,118 @@ void FanOut(Simulation&, Report& r) {
         r.Near("narrowing: the reach 10 s in (100 m to 15 m over 20 s)", at10, 57.5f, 0.6f, "m");
         r.Near("narrowing: the reach 30 s in", at30, 15.0f, 0.01f, "m");
         r.Min("narrowing: spots chosen once it is at its nearest", static_cast<float>(lateChosen), 3.0f);
-        r.Max("narrowing: ... the furthest of them from where they were last known", lateFurthest, 15.0f, "m");
+        r.Max("narrowing: ... the furthest of them from the sweep's middle", lateFurthest, 15.0f, "m");
         r.Max("narrowing: a spot chosen beyond the reach at the time (m)", std::max(fw.beyond, 0.0f), 0.0f, "m");
+    }
+}
+
+// ---- the sweep's middle drifts the way the player really is (doc 09 1.2) ----------------------
+void SearchDrift(Simulation&, Report& r) {
+    const float     pull = std::getenv("LOCO_SEARCH_PULL") ? static_cast<float>(std::atof(std::getenv("LOCO_SEARCH_PULL"))) : -1.0f;
+    const glm::vec3 start{-4.0f, 0.0f, 14.0f};
+    const glm::vec3 outside{0.0f, 0.0f, 56.0f};  // past the yard's north wall: never found
+    float           meanOn = -1.0f, meanOff = -1.0f, spotsOn = -1.0f, spotsOff = -1.0f;
+    // 1. Seen standing in the yard, gone over the north wall: the sweep's middle goes after them,
+    //    slower than a walk, and the searchers with it.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        if (pull >= 0.0f) squad.tuning.searchPull = pull;
+        FanWatch     fw;
+        Watch        w;
+        glm::vec3    was{0.0f}, at20{0.0f};
+        bool         have = false;
+        float        fastest = 0.0f, nearSum = 0.0f;
+        int          nearN = 0;
+        RunAndHide(*sim, fw, w, start, start, 0.0f, outside, 60.0f, 0.0f, [&](float) {
+            if (!squad.Searching()) return;
+            const glm::vec3 c = squad.SearchCentre();
+            if (have) fastest = std::max(fastest, glm::length(Flatten(c - was)) / kDt);
+            was = c, have = true;
+            if (squad.SearchTime() <= 20.0f) at20 = c;
+            if (squad.SearchTime() < 35.0f) return;  // (late on, with the middle near them)
+            float nearest = 1e9f;
+            for (const Cop& cop : squad.Cops()) nearest = std::min(nearest, glm::length(Flatten(sim->GetCharacter(cop.character)->Position() - outside)));
+            nearSum += nearest, ++nearN;
+        });
+        const glm::vec3 from = squad.LostFrom();
+        const glm::vec3 way  = SafeNormalize(Flatten(outside - from), kFwd);
+        meanOn               = nearN ? nearSum / static_cast<float>(nearN) : -1.0f;
+        spotsOn              = fw.chosen ? fw.fromPlayer / static_cast<float>(fw.chosen) : -1.0f;
+        r.True("drift: they searched", have);
+        r.Min("drift: the sweep's middle went toward where they really are (1: straight at them)", glm::dot(SafeNormalize(Flatten(at20 - from), kFwd), way), 0.95f);
+        r.Near("drift: ... this far in 20 s (0.8 m/s)", glm::length(Flatten(at20 - from)), 16.0f, 1.0f, "m");
+        r.Max("drift: ... never faster than", fastest, 0.81f, "m/s");
+        r.Max("drift: a spot chosen beyond the sweep's reach round its middle (m)", std::max(fw.beyond, 0.0f), 0.0f, "m");
+    }
+    // 2. The same with the drift off: the middle stays where they were lost.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        squad.tuning.searchDrift = 0.0f;
+        if (pull >= 0.0f) squad.tuning.searchPull = pull;
+        FanWatch fw;
+        Watch    w;
+        float    nearSum = 0.0f, moved = 0.0f;
+        int      nearN = 0;
+        RunAndHide(*sim, fw, w, start, start, 0.0f, outside, 60.0f, 0.0f, [&](float) {
+            if (!squad.Searching()) return;
+            moved = std::max(moved, glm::length(Flatten(squad.SearchCentre() - squad.LostFrom())));
+            if (squad.SearchTime() < 35.0f) return;
+            float nearest = 1e9f;
+            for (const Cop& cop : squad.Cops()) nearest = std::min(nearest, glm::length(Flatten(sim->GetCharacter(cop.character)->Position() - outside)));
+            nearSum += nearest, ++nearN;
+        });
+        meanOff  = nearN ? nearSum / static_cast<float>(nearN) : -1.0f;
+        spotsOff = fw.chosen ? fw.fromPlayer / static_cast<float>(fw.chosen) : -1.0f;
+        r.Max("drift off: the sweep's middle moved", moved, 0.01f, "m");
+        r.Info("drift on: the nearest searcher to where they really are, on average after 35 s", meanOn, "m");
+        r.Info("drift off: ...", meanOff, "m");
+        r.Info("drift on: the spots chosen, from where they really are, on average", spotsOn, "m");
+        r.Info("drift off: ...", spotsOff, "m");
+        // (Measured 22 m against 52 m late on, and 49 m against 67 m for the spots: a third of
+        // that is left for where each search happens to go.)
+        r.Max("drift on: late on, the nearest searcher nearer them than with it off (m, on less off)", meanOn - meanOff, -10.0f, "m");
+        r.Max("drift on: the spots chosen nearer them than with it off (m, on less off)", spotsOn - spotsOff, -5.0f, "m");
+    }
+    // 3. A short lag: the middle is never further behind them than that.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        squad.tuning.searchLag = 10.0f;
+        FanWatch fw;
+        Watch    w;
+        float    furthest = 0.0f;
+        RunAndHide(*sim, fw, w, start, start, 0.0f, outside, 15.0f, 0.0f, [&](float) {
+            if (squad.Searching()) furthest = std::max(furthest, glm::length(Flatten(sim->Player().Position() - squad.SearchCentre())));
+        });
+        r.Max("lag 10 m: the furthest the sweep's middle was behind them", furthest, 10.01f, "m");
+    }
+    // 4. A shot heard elsewhere mid-search: the search starts again from there.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        FanWatch        fw;
+        Watch           w;
+        const glm::vec3 heard{20.0f, 0.0f, 10.0f};
+        bool            told = false, again = false;
+        float           off = -1.0f;
+        RunAndHide(*sim, fw, w, start, start, 0.0f, outside, 30.0f, 0.0f, [&](float) {
+            if (!told && squad.Searching() && squad.SearchTime() > 10.0f) squad.Hear(heard), told = true;
+            if (told && !again && !squad.Searching()) again = true;  // (heard: they know about where, for a moment)
+            if (again && off < 0.0f && squad.Searching()) off = glm::length(Flatten(squad.SearchCentre() - heard));
+        });
+        r.True("heard mid-search: heard", told);
+        r.Min("heard mid-search: searched again", off, 0.0f, "m");
+        r.Max("heard mid-search: ... from where the shot was (m)", off, 1.0f, "m");
     }
 }
 
@@ -5092,6 +5204,7 @@ std::vector<kit::Scenario> PoliceScenarios() {
         {"police_flanks", Flanks},
         {"police_file", FileAdvance},
         {"police_fan", FanOut},
+        {"police_drift", SearchDrift},
         {"npc_reacts", NpcReacts},
         {"player_under_fire", PlayerUnderFire},
         {"dead_drop_items", DeadDropItems},

@@ -110,7 +110,7 @@ void PoliceSquad::Rebuild() {
 int PoliceSquad::SpotsLeft() const {
     int         n = 0;
     const float r = SearchRadius();
-    for (const Spot& s : spots_) n += !s.looked && Flat(s.pos, lastKnown_) <= r ? 1 : 0;
+    for (const Spot& s : spots_) n += !s.looked && Flat(s.pos, searchCentre_) <= r ? 1 : 0;
     return n;
 }
 
@@ -167,9 +167,9 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
         for (size_t i = 0; i < spots_.size(); ++i) {
             const Spot& s = spots_[i];
             if (s.looked || s.taker >= 0) continue;
-            const float fromLast = Flat(s.pos, lastKnown_);
+            const float fromLast = Flat(s.pos, searchCentre_);
             if (fromLast > radius) continue;
-            float cost = Flat(s.pos, pos) + 0.35f * fromLast;
+            float cost = Flat(s.pos, pos) + tuning.searchPull * fromLast;
             for (const Cop& o : cops_) {
                 if (&o == &cop || o.spot < 0) continue;
                 const float d = Flat(spots_[static_cast<size_t>(o.spot)].pos, s.pos);
@@ -219,7 +219,7 @@ bool PoliceSquad::FanSpot(Cop& cop, const Character& c) {
         int   pick = -1;
         for (size_t i = 0; i < spots_.size(); ++i) {
             const Spot& s = spots_[i];
-            if (s.looked || s.taker >= 0 || Flat(s.pos, lastKnown_) > radius) continue;
+            if (s.looked || s.taker >= 0 || Flat(s.pos, searchCentre_) > radius) continue;
             // Ahead of where they were lost, on its line (within 0.35 rad of it, seen from behind).
             if (glm::dot(Flatten(s.pos - lostFrom_), lostDir_) < 2.0f) continue;
             const glm::vec3 r     = Flatten(s.pos - from);
@@ -1034,15 +1034,25 @@ void PoliceSquad::Update(float dt) {
         // first look is out ahead that way, the searchers fanned across it.
         const glm::vec3 going = Flatten(lastVel_);
         const float     speed = glm::length(going);
-        lostFrom_   = lastKnown_;
-        lostDir_    = speed >= tuning.fanSpeed ? going / speed : glm::vec3(0.0f);
+        lostFrom_     = lastKnown_;
+        searchCentre_ = lastKnown_;
+        lostDir_      = speed >= tuning.fanSpeed ? going / speed : glm::vec3(0.0f);
         searchTime_ = 0.0f;
         fanTaken_.clear();
         for (Cop& cop : cops_) cop.spot = -1, cop.fanPending = tuning.fan && speed >= tuning.fanSpeed, cop.fanning = false;
         sweeps_ = 0;
     }
-    if (lost) searchTime_ += dt;
-    else if (searching_) {
+    if (lost) {
+        searchTime_ += dt;
+        // The sweep's middle drifts the way they really are, and keeps up with them past its lag.
+        const glm::vec3 to   = Flatten(player.Position() - searchCentre_);
+        const float     gap  = glm::length(to);
+        const float     lag  = player.InVehicle() ? tuning.searchLagCar : tuning.searchLag;
+        if (gap > 1e-3f) {
+            const float step = std::max(std::min(gap, tuning.searchDrift * dt), gap - lag);
+            searchCentre_ += to / gap * step;
+        }
+    } else if (searching_) {
         for (Cop& cop : cops_) cop.fanPending = false, cop.fanning = false;
     }
     searching_ = lost;
