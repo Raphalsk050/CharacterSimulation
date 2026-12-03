@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <string>
 #include <vector>
@@ -476,6 +477,281 @@ void GetsUpAsItLies(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
+
+// --- Staggering (doc 06 2.2) ----------------------------------------------------------------
+// A heavy shove (past the shove matrix's 75 N s) or a blast is a stagger: a run of steps that each
+// land short, the trunk carried ahead, the legs tiring step by step, then down with the arms out.
+struct StaggerRun {
+    bool               fell = false, handsFirst = false, armsOut = false, standing = false;
+    std::string        why;
+    int                steps = 0, nan = 0;
+    float              stagger = 0.0f, legs = 1.0f, fellAt = -1.0f, lowPelvis = 9.0f, fastest = 0.0f, travel = 0.0f, lean = 0.0f;
+    // Arms while staggering: the hands' middle ahead of the chest along the run (m, on average),
+    // and how far a hand went up and down against the chest (a wheel goes round).
+    float              ahead = 0.0f, handLow = 9.0f, handHigh = -9.0f;
+    int                aheadN = 0;
+    // Going down: the first part on the ground, and the trunk's lean along the push as it lands
+    // (chest over pelvis, m: > 0 went down the way it was pushed, < 0 sat back against it).
+    int                firstPart = -1;
+    float              downLean = 0.0f;
+    std::vector<float> stepLen;
+    float Ahead() const { return aheadN > 0 ? ahead / static_cast<float>(aheadN) : 0.0f; }
+    float Mean(size_t from) const {
+        float s = 0.0f;
+        int   n = 0;
+        for (size_t i = from; i < stepLen.size(); ++i) s += stepLen[i], ++n;
+        return n > 0 ? s / static_cast<float>(n) : 0.0f;
+    }
+};
+
+// Shoved on the chest at `marker`, `impulse` N s, `deg` off straight ahead (0 pushes forward, 90 to
+// the left, 180 back). `before` runs once the body stands (a prop to put down, or the push itself
+// when `impulse` is 0); `during` every tick after, with the time since the push.
+template <class B, class D>
+StaggerRun StaggerAt(Simulation& sim, const char* marker, float impulse, float deg, bool on, B&& before, D&& during) {
+    sim.Reset();
+    sim.TeleportPlayerTo(marker);
+    Run(sim, 0.6f, nullptr);
+    Character& p = sim.Player();
+    p.Body().tuning.stagger = on;
+    // (A/B switches for tuning by hand: LOCO_STAGGER_SHORT, LOCO_STAGGER_AHEAD, LOCO_STAGGER_LEAN.)
+    if (const char* v = std::getenv("LOCO_STAGGER_SHORT")) p.Body().tuning.staggerShort = static_cast<float>(std::atof(v));
+    if (const char* v = std::getenv("LOCO_STAGGER_AHEAD")) p.Body().tuning.staggerAhead = static_cast<float>(std::atof(v));
+    if (const char* v = std::getenv("LOCO_STAGGER_LEAN")) p.Body().tuning.staggerLean = static_cast<float>(std::atof(v));
+    before(p);
+    const glm::vec3 start = p.Position();
+    const glm::vec3 dir   = YawQuat(p.Yaw()) * glm::vec3(std::sin(Radians(deg)), 0.0f, std::cos(Radians(deg)));
+    if (impulse > 0.0f) p.Push(Ragdoll::Torso, dir * impulse, p.ChestWorld());
+    StaggerRun e;
+    int        swing = -1;
+    glm::vec3  from(0.0f);
+    Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
+        for (const auto& g : p.Globals()) e.nan += std::isfinite(g.pos.x + g.pos.y + g.pos.z + g.rot.w) ? 0 : 1;
+        if (p.State() != BodyState::Ragdoll && p.State() != BodyState::Dead) {
+            e.standing = p.State() == BodyState::Locomotion;
+            return;
+        }
+        during(p, t);
+        const auto&    s  = p.Body().State();
+        const Ragdoll& rd = p.GetRagdoll();
+        e.stagger         = std::max(e.stagger, s.stagger);
+        e.legs            = std::min(e.legs, s.legStrength);
+        e.lowPelvis       = std::min(e.lowPelvis, rd.PartPose(Ragdoll::Pelvis).pos.y - start.y);
+        e.fastest         = std::max(e.fastest, rd.MaxSpeed());
+        const BodyMode m  = p.Body().Mode();
+        if (m == BodyMode::Balance) {
+            e.steps = s.steps;
+            e.lean  = std::max(e.lean, s.tilt);
+            const glm::vec3 v = Flatten(s.comVel);
+            if (s.steps >= 1 && glm::length(v) > 0.3f) {
+                const glm::vec3 chest = rd.PartPose(Ragdoll::Torso).pos;
+                const glm::vec3 hl = rd.BoneWorld(Ragdoll::HandL).pos, hr = rd.BoneWorld(Ragdoll::HandR).pos;
+                e.ahead += glm::dot(Flatten(0.5f * (hl + hr) - chest), glm::normalize(v));
+                ++e.aheadN;
+                e.handLow  = std::min(e.handLow, hl.y - chest.y);
+                e.handHigh = std::max(e.handHigh, hl.y - chest.y);
+            }
+            // A step's length: where its foot was as it lifted to where it came down.
+            if (s.swingSide != swing) {
+                if (swing >= 0) e.stepLen.push_back(glm::length(Flatten(rd.PartPose(swing == kLeft ? Ragdoll::FootL : Ragdoll::FootR).pos - from)));
+                swing = s.swingSide;
+                if (swing >= 0) from = rd.PartPose(swing == kLeft ? Ragdoll::FootL : Ragdoll::FootR).pos;
+            }
+        } else if (!e.fell) {
+            e.fell   = true;
+            e.fellAt = t;
+            e.why    = s.lostReason;
+        }
+        if (e.firstPart < 0 && s.firstGroundPart >= 0) {
+            e.firstPart = s.firstGroundPart;
+            e.downLean  = glm::dot(Flatten(rd.PartPose(Ragdoll::Torso).pos - rd.PartPose(Ragdoll::Pelvis).pos), dir);
+        }
+        if (m == BodyMode::Fall) {
+            e.handsFirst = e.handsFirst || s.handsFirst;
+            e.armsOut    = e.armsOut || s.handReach[0] || s.handReach[1];
+        }
+        e.travel = glm::length(Flatten(rd.PartPose(Ragdoll::Pelvis).pos - start));
+    });
+    p.Body().tuning.stagger = true;
+    return e;
+}
+
+StaggerRun StaggerAt(Simulation& sim, const char* marker, float impulse, float deg, bool on = true) {
+    return StaggerAt(sim, marker, impulse, deg, on, [](Character&) {}, [](Character&, float) {});
+}
+
+void Line(Report& r, const char* name, const StaggerRun& e) {
+    std::string lens;
+    for (float l : e.stepLen) {
+        char b[16];
+        std::snprintf(b, sizeof b, " %.2f", l);
+        lens += b;
+    }
+    char b[400];
+    std::snprintf(b, sizeof b, "%s: %s (%s) | steps %d | stagger %.2f, legs %.2f | down at %.2f s | lean %.0f deg | %.2f m | hands first %s | first down %s, lean along the push %.2f | hands ahead %.2f, up-down %.2f | steps m:%s", name,
+                  e.fell ? "FELL" : "kept", e.why.c_str(), e.steps, e.stagger, e.legs, e.fellAt, e.lean, e.travel, e.handsFirst ? "yes" : "no",
+                  e.firstPart >= 0 ? RagdollPartName(e.firstPart) : "-", e.downLean, e.Ahead(),
+                  e.aheadN > 0 ? e.handHigh - e.handLow : 0.0f, lens.c_str());
+    r.Summary(b);
+}
+
+// Every run: nothing blew up.
+void Sane(Report& r, const StaggerRun& e) {
+    r.True("no NaN", e.nan == 0);
+    r.Min("pelvis above the floor", e.lowPelvis, 0.05f, "m");
+    r.Max("peak body speed", e.fastest, 20.0f, "m/s");
+}
+
+void Staggers(Simulation& sim, Report& r) {
+    const float heavy = 110.0f;  // N s: severity 0.61, a stagger of 0.46
+    // On and off over shoves of three strengths from behind and the two back corners: each run on
+    // its own is chaotic (a step a few centimetres longer and the next one lands elsewhere), the
+    // averages are not.
+    // (Steps and time are counted over the runs that went down: a run kept on its feet has no time
+    // to fall to, and counting it as the whole run's length weighed the kept ones in.)
+    struct Tally {
+        int   runs = 0, fell = 0, steps = 0, along = 0;
+        float down = 0.0f, ahead = 0.0f, longest = 0.0f;
+    } tally[2];
+    for (int on = 1; on >= 0; --on) {
+        for (float imp : {95.0f, 115.0f, 135.0f}) {
+            for (float deg : {0.0f, 45.0f, 315.0f}) {
+                r.prefix           = on ? "matrix" : "matrix, off";
+                const StaggerRun e = StaggerAt(sim, "shove", imp, deg, on == 1);
+                char name[48];
+                std::snprintf(name, sizeof name, "%s %.0f @%.0f", on ? "on" : "off", imp, deg);
+                Line(r, name, e);
+                Sane(r, e);
+                Tally& t = tally[on];
+                ++t.runs;
+                if (e.fell) {
+                    ++t.fell;
+                    t.steps += e.steps;
+                    t.down += e.fellAt;
+                    t.along += e.downLean > 0.0f ? 1 : 0;
+                }
+                t.ahead += e.Ahead();
+                for (float l : e.stepLen) t.longest = std::max(t.longest, l);
+            }
+        }
+    }
+    r.prefix = "matrix";
+    const float n = static_cast<float>(tally[1].runs);
+    auto per = [](float v, int k) { return k > 0 ? v / static_cast<float>(k) : 0.0f; };
+    r.Info("went down, off (of 9)", static_cast<float>(tally[0].fell));
+    r.Info("steps before going down on average, off", per(static_cast<float>(tally[0].steps), tally[0].fell));
+    r.Info("time to go down on average, off", per(tally[0].down, tally[0].fell), "s");
+    r.Info("hands ahead of the chest on average, off", tally[0].ahead / n, "m");
+    // A stagger ends on the floor more often than a plain catch does, after more steps and later.
+    r.Min("went down (of 9)", static_cast<float>(tally[1].fell), static_cast<float>(tally[0].fell));
+    r.Min("steps before going down on average", per(static_cast<float>(tally[1].steps), tally[1].fell),
+          per(static_cast<float>(tally[0].steps), tally[0].fell) + 1.5f);
+    r.Min("time to go down on average", per(tally[1].down, tally[1].fell), per(tally[0].down, tally[0].fell) + 0.5f, "s");
+    r.Min("hands ahead of the chest on average", tally[1].ahead / n, tally[0].ahead / n + 0.10f, "m");
+    // Down the way it was going, onto the hands: not sat back against the push.
+    // (Measured 7 of 8; off, 5 of 6.)
+    r.Min("went down the way it was pushed (share of falls)", per(static_cast<float>(tally[1].along), tally[1].fell), 0.75f);
+    r.Info("longest step", tally[1].longest, "m");
+
+    r.prefix = "light";
+    const StaggerRun light = StaggerAt(sim, "shove", 75.0f, 0.0f), lightOff = StaggerAt(sim, "shove", 75.0f, 0.0f, false);
+    Line(r, "forward 75", light);
+    Line(r, "forward 75 off", lightOff);
+    r.Max("no stagger below staggerFrom", light.stagger, 0.0f);
+    r.True("as with it off: same steps", light.steps == lightOff.steps && light.fell == lightOff.fell);
+
+    const float dirs[2] = {90.0f, 180.0f};
+    const char* names[2] = {"sideways", "backwards"};
+    for (int i = 0; i < 2; ++i) {
+        r.prefix           = names[i];
+        const StaggerRun e = StaggerAt(sim, "shove", heavy, dirs[i]);
+        Line(r, names[i], e);
+        Sane(r, e);
+        r.Min("staggered", e.stagger, 0.3f);
+        if (i == 1) {
+            // Going back, the arms wheel: a hand goes up and down in front of the chest.
+            const StaggerRun o = StaggerAt(sim, "shove", heavy, dirs[i], false);
+            Line(r, "backwards off", o);
+            const float upDown = e.aheadN > 0 ? e.handHigh - e.handLow : 0.0f, upDownOff = o.aheadN > 0 ? o.handHigh - o.handLow : 0.0f;
+            r.Min("a hand up and down against the chest (the wheel)", upDown, upDownOff + 0.15f, "m");
+        }
+    }
+
+    r.prefix = "into a wall";
+    {
+        const StaggerRun e = StaggerAt(
+            sim, "shove", heavy, 0.0f, true,
+            [&](Character& p) {
+                PropDef wall    = PropLibrary::BigCrate();
+                wall.shape.half = {1.5f, 1.0f, 0.2f};
+                wall.mass       = 5000.0f;
+                sim.AddProp(wall, {p.Position() + p.Forward() * 1.4f + kUp * 1.0f, YawQuat(p.Yaw())});
+                Run(sim, 0.3f, nullptr);
+            },
+            [](Character&, float) {});
+        Line(r, "into a wall 1.4 m ahead", e);
+        Sane(r, e);
+    }
+
+    r.prefix = "killed";
+    {
+        int   stepsAtDeath = -1, stepsAfter = 0;
+        bool  limp         = false;
+        const StaggerRun e = StaggerAt(sim, "shove", heavy, 0.0f, true, [](Character&) {}, [&](Character& p, float) {
+            const auto& s = p.Body().State();
+            if (stepsAtDeath < 0 && s.staggerSteps >= 2) {
+                HitInfo h;
+                h.part = Ragdoll::Torso, h.point = p.ChestWorld(), h.dir = p.Forward(), h.impulse = 5.0f, h.damage = 1000.0f, h.bullet = true;
+                p.OnHit(h);
+                stepsAtDeath = p.Body().State().steps;
+            } else if (stepsAtDeath >= 0) {
+                limp       = limp || p.Body().Mode() == BodyMode::Limp;
+                stepsAfter = std::max(stepsAfter, p.Body().State().steps - stepsAtDeath);
+            }
+        });
+        Line(r, "killed two steps in", e);
+        Sane(r, e);
+        r.True("killed mid-stagger", stepsAtDeath >= 0);
+        r.True("went limp", limp);
+        r.Max("steps after death", static_cast<float>(stepsAfter), 0.0f);
+    }
+
+    r.prefix = "shoved again";
+    {
+        bool             again = false;
+        const StaggerRun e     = StaggerAt(sim, "shove", heavy, 0.0f, true, [](Character&) {}, [&](Character& p, float) {
+            if (again || p.Body().State().staggerSteps < 2) return;
+            again = true;
+            p.Push(Ragdoll::Torso, -p.Forward() * 60.0f, p.ChestWorld());
+        });
+        Line(r, "shoved back 60 two steps in", e);
+        Sane(r, e);
+        r.True("shoved again mid-stagger", again);
+        r.Max("steps", static_cast<float>(e.steps), static_cast<float>(sim.Player().Body().tuning.maxSteps + 1));
+    }
+
+    r.prefix = "a blast";
+    {
+        const StaggerRun e = StaggerAt(sim, "shove", 0.0f, 0.0f, true, [&](Character& p) {
+            // 2.5 m behind, radius 6: (1 - 2.5/6)^2 = 0.34 of 330 N s, 112 N s, thrown forward and a little up.
+            sim.Explode(p.Position() - p.Forward() * 2.5f + kUp * 0.3f, 6.0f, 0.0f, 330.0f, -1);
+        }, [](Character&, float) {});
+        Line(r, "blast 2.5 m behind", e);
+        Sane(r, e);
+        r.Min("staggered", e.stagger, 0.3f);
+    }
+
+    const char* hills[2] = {"stairs", "slope20"};
+    for (const char* h : hills) {
+        r.prefix           = std::string("up the ") + h;
+        const StaggerRun e = StaggerAt(sim, h, heavy, 0.0f);
+        Line(r, r.prefix.c_str(), e);
+        Sane(r, e);
+    }
+    r.prefix.clear();
+}
+
+
 }  // namespace
 
 std::vector<kit::Scenario> BodyRuleScenarios() {
@@ -494,5 +770,6 @@ std::vector<kit::Scenario> BodyRuleScenarios() {
         {"body_let_go_while_tipping", LetGoWhileTipping},
         {"body_arms_held_falling", ArmsHeldFalling},
         {"body_gets_up_as_it_lies", GetsUpAsItLies},
+        {"body_stagger", Staggers},
     };
 }

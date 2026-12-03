@@ -1,0 +1,59 @@
+# Física do personagem e ragdoll: o que falta (docs 01–06)
+
+Comparação feita em 2026-12-03 entre `engine documentation/01`–`06` e o código
+(`src/character/ActiveBody.*`, `src/physics/*`, `src/character/Character*.cpp`).
+
+A base já existe: corpo de 16 partes com músculo implícito, limites em cone e caixa,
+compensação de gravidade, passos pelo ponto de captura, pernas que cedem uma depois
+da outra, mão na ferida, troca para ragdoll com velocidades, levantar com casamento de pose
+e sem estalo, queda longa com braços e pernas.
+
+## Ordem de trabalho (impacto alto, risco baixo primeiro)
+
+| # | Item | Doc | Onde entra |
+|---|---|---|---|
+| 1 | Cambaleio que termina em queda: passos cada vez mais longos, pernas cansam a cada passo | 06 §2.2 | `ActiveBody::OnHit`, `UpdateBalance` (início do passo) |
+| 2 | Cair de joelhos quando a perna baleada cede, vivo | 06 §2.4 | `UpdateBalance` ("leg gave way") e `UpdateFall` |
+| 3 | Proteger-se do carro antes da batida: braços à frente, tronco de lado | 06 §2.5 | `Simulation` (carro vindo), `ActiveBody::Start` com a pose |
+| 4 | Mãos na queda sobre o chão real (escada, rampa), palma no chão, braço cede aos poucos | 06 §2.3 | `UpdateFall` |
+| 5 | Atrito por parte a cada tick: pé de apoio alto, pé no ar quase zero, tronco rolando baixo | 02 §5 | `ActiveBody::Update` depois de `Sense` |
+| 6 | Bacia gira na direção do empurrão (passo cruzado em vez de caranguejo) | 03 §5.1 | `UpdateBalance`, `facing_` |
+| 7 | Impulso do pé de apoio (calcanhar sobe) | 03 §6.4 | alvo do pé de apoio |
+| 8 | Limite macio em joelho e cotovelo | 02 §2 | depois de `Ragdoll::Drive` |
+| 9 | Compensação de gravidade com 0,1 s de previsão | 02 §3.4 | `CompensateGravity` |
+| 10 | Levantar: interromper com o analógico, virar para onde se quer ir, pés na rampa | 05 §3.5 | `Character.cpp` (GetUp) |
+| 11 | Rolar escada/rampa abaixo; contorcer-se no chão ferido | 06 §2.3 | `UpdateFall`, `UpdateGround` |
+| 12 | Agarrar parede, corrimão ou carro com a mão (junta que rompe) | 04 §3 | braços de reação, `PhysicsWorld::AddJoint` |
+
+## Braços (o usuário marcou como importante)
+
+O que os docs mandam os braços fazerem, e como está o código:
+
+| Situação | O que o doc diz | Código |
+|---|---|---|
+| Em pé, empurrado | Abrem para os lados por até 1,1 s, conforme a velocidade de tombar; caem a 10% quando o corpo já volta (06 §2.1) | Feito: abrem após 0,10 s, entram em 0,35 s, braço do lado de longe sobe, mãos 0,30 m contra a queda, saem em 0,5 s |
+| Andando ou dando passos | Balançam ao contrário dos quadris, cotovelo dobra (`bendElbowsGait` 0,7) (06 §2.1) | Falta |
+| Tronco ou braço atingido | Cotovelo dobra para se proteger (1,9 rad por 0,3 s) ou o outro braço sobe (06 §2.1) | Falta |
+| Cambaleando para a frente ou de lado | Braços à frente, prontos para aparar (`ArmsBrace`) (06 §2.2) | Falta (entra no item 1) |
+| Cambaleando para trás | Braços girando para recuperar o equilíbrio (`ArmsWindmill`) (06 §2.2) | Parcial: giram só na queda longa; para trás eles vêm à frente e sobem |
+| Caindo | Raio por ombro na direção da queda; IK de dois ossos (0,4 m no mínimo) (06 §2.3) | Parcial: IK feito; para a frente a altura da mão usa o chão sob o centro de massa (erra em escada e rampa) |
+| Caindo, perto do chão | Palma alinhada à normal do chão a < 0,5 s ou < 0,2 m do impacto (06 §2.3, 04 §2.2) | Falta |
+| Mão no chão | Força do braço cai 2,5/s em contato e volta 2/s no ar: cede sob o peso (06 §2.3) | Parcial: cede de uma vez (ombro 0,5, cotovelo 0,3) |
+| Mão encostada | Punho firma (rigidez 16) quando a mão toca algo (05 §1.3) | Ao contrário: a mão amolece no contato |
+| Baleado | Braço mais próximo vai à ferida; tiro pelas costas é trazido para a frente por um raio de 0,4 m (06 §2.4) | Parcial: mão na ferida feita; sem trazer o tiro das costas para a frente |
+| Braço baleado | É jogado para trás, depois fica junto ao corpo (06 §2.4) | Parcial: fica mole e a outra mão protege; não volta ao corpo |
+| Carro vindo | Braços sobem na altura do capô a 0,7 m, com previsão de 0,4 s (06 §2.5) | Falta (item 3) |
+| Atravessar o corpo | Mão desvia do tronco por um caminho em volta do cilindro do peito (04 §1.2) | Falta: a mão esbarra no peito |
+| Ombro alto | Clavícula divide o ângulo com o ombro (04 §2.1) | Só na animação; o ragdoll não tem clavícula |
+| Agarrar | Mão gruda em borda, corrimão ou capô com junta que rompe (04 §3) | Falta (item 12) |
+
+Ordem dos braços: braços no cambaleio (junto do item 1), mão no chão real com a palma
+e cedendo aos poucos (item 4), cotovelo de proteção no impacto, balanço com os passos,
+desvio do tronco, braço baleado junto ao corpo.
+
+Fora por agora (trabalho profundo): resolvedor Featherstone (`btMultiBody`), corpo
+dividido (metade animada, metade física), gerenciador de tarefas com máscaras,
+bacia sem a "mão invisível" (`Ragdoll::Support`).
+
+Cada item: teste do caminho feliz e dos casos fora dele em `loco_tests`, trecho no tour,
+vídeo; `physical_shove_matrix` e `loco_tests balance` não podem piorar.

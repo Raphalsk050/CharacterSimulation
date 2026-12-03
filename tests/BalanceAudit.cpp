@@ -283,7 +283,10 @@ int RunBalanceAudit(int argc, char** argv) {
                                                            {"flinchCurl", &t.flinchCurl}, {"flinchGive", &t.flinchGive}, {"flinchTwist", &t.flinchTwist},
                                                            {"flinchDuck", &t.flinchDuck}, {"trunkGive", &t.trunkGive}, {"trunkGiveLag", &t.trunkGiveLag}, {"trunkGiveMax", &t.trunkGiveMax}, {"headLevel", &t.headLevel}, {"trunkGiveRate", &t.trunkGiveRate}, {"trunkGiveZeta", &t.trunkGiveZeta}, {"hipsDrop", &t.hipsDrop}, {"hipsRise", &t.hipsRise}, {"trunkHz", &t.trunkHz},
                                                            {"doubleDamping", &t.doubleDamping}, {"stanceDamping", &t.stanceDamping}, {"stanceHz", &t.stanceHz}, {"swingHz", &t.swingHz},
-                                                           {"swingSpeed", &t.swingSpeed}, {"armLatency", &t.armLatency}, {"armEase", &t.armEase}};
+                                                           {"swingSpeed", &t.swingSpeed}, {"armLatency", &t.armLatency}, {"armEase", &t.armEase},
+                                                           {"staggerFrom", &t.staggerFrom}, {"staggerFull", &t.staggerFull}, {"staggerShort", &t.staggerShort},
+                                                           {"staggerLean", &t.staggerLean}, {"staggerAhead", &t.staggerAhead}, {"staggerTire", &t.staggerTire},
+                                                           {"staggerLegs", &t.staggerLegs}};
             for (const auto& [name, ptr] : keys)
                 if (k == name) *ptr = v;
             if (k == "maxSteps") t.maxSteps = static_cast<int>(v);

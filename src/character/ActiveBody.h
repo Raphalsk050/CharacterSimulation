@@ -120,6 +120,17 @@ struct ActiveBodyTuning {
     // Falling, the legs give out one after the other: muscle strength / (1 + rate * joint * side * t),
     // knee 1, hip 0.7, ankle 0.5; the leg on the side the body goes over to 1, the other 0.5.
     float legGiveRate     = 4.0f;
+    // Staggering, from a heavy shove or a blast: from severity staggerFrom (an 81 N s shove; the
+    // shove matrix stops at 75) up to staggerFull. Each step lands short of where it would catch
+    // the body (staggerShort m) and the trunk leans along the run (staggerLean rad), so every step
+    // needs another. After staggerFreeSteps the legs tire, staggerTire of their strength a step,
+    // down to staggerLegs; a body still running out of its feet with legs that tired goes down.
+    bool  stagger          = true;
+    float staggerFrom      = 0.45f, staggerFull = 0.80f;
+    float staggerShort     = 0.10f, staggerLean = 0.25f;
+    float staggerAhead     = 0.12f;  // m ahead along the run the two-foot balance aims the centre of mass
+    int   staggerFreeSteps = 2;
+    float staggerTire      = 0.054f, staggerLegs = 0.62f;
     // A body that gives. While it reacts, the trunk and the arms are driven softly and under-damped
     // (they yield to the blow and swing back past the rest point, as a person's do), the outside
     // postural torque fades to a small share, and the knees bend: the hips come down.
@@ -204,6 +215,9 @@ struct ActiveBodyState {
     int       firstGroundPart = -1;  // the first part to touch the ground after balance was lost
     bool      handsFirst = false;    // a hand touched the ground before the head and the trunk
     float     impactSpeed = 0.0f;    // fastest landing of this fall, m/s
+    float     stagger = 0.0f;        // 0..1: how hard the body is staggering (tuning.stagger)
+    int       staggerSteps = 0;      // steps since the stagger began
+    float     legStrength = 1.0f;    // share of the legs' strength left to them by a stagger
     // Inner state, for the recorder (tests/BodyTrace.h).
     float     react = 0.0f, crouch = 0.0f, flinch = 0.0f, guard = 0.0f;
     glm::vec3 give{0.0f};
@@ -370,6 +384,10 @@ class ActiveBody {
     float     lookYaw_ = 0.0f;       // rad the head is turned towards the fall
     float     stepNeed_ = 0.0f;      // s a step has been needed for and not yet taken
     int       hurtSteps_ = 0;        // steps taken on a leg that has just been shot
+    float     stagger_ = 0.0f;       // 0..1, see tuning.stagger
+    int       staggerStep0_ = 0;     // st_.steps when it began
+    float     staggerCalm_ = 0.0f;   // s on both feet with the capture point inside them
+    float     staggerWheel_ = 0.0f;  // rad round of the arms' wheel staggering backwards
     int       testStepSide_ = -1;
     glm::vec3 testStepOffset_{0.0f};
     int       lastSwing_ = kRight;

@@ -645,6 +645,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {40.0f, "", "Policia em leque: o jogador foge correndo para oeste e some; onde o perderam, os lideres se abrem em leque na direcao da fuga (linhas laranja, a partir do X vermelho atras); o raio da busca encolhe"},
         // The sweep's middle drifting the way the player really is (segment 71; police_drift): LOCO_LEVEL=police
         {44.0f, "", "Policia: o jogador some atras do muro norte; o meio da busca (ponto cinza) anda devagar, 0,8 m/s, para onde ele esta de verdade, e os policiais procuram cada vez mais perto"},
+        // Staggering (segment 72; body_stagger): a shove past what the matrix gives
+        {36.0f, "side", "Corpo: cambaleio. Empurrao forte: passos cada vez mais longos, pernas cansam, bracos a frente, cai. Depois o mesmo sem cambaleio, e um pela frente (bracos giram)"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -694,7 +696,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 16) seat("pickup", "crossing");
         if (index == 17) seat("hatchback", "strip");
-        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65) sim_.TeleportPlayerTo("shove");
+        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65 || index == 72) sim_.TeleportPlayerTo("shove");
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
@@ -1932,6 +1934,39 @@ PlayerControls GameLayer::TourControls(float t) {
                 shoveText_  = "levantando: " + p->Debug().getUpClip;
                 shoveUntil_ = t + 0.5f;
             }
+            break;
+        }
+        case 72: {  // a stagger; the same shove with staggering off; one from the front
+            struct Beat {
+                float       at, sign;
+                bool        stagger;
+                const char* what;
+            };
+            static const Beat kBeats[] = {{1.0f, 1.0f, true, "empurrao forte por tras: cambaleia"},
+                                          {13.0f, 1.0f, false, "o mesmo empurrao sem cambaleio (como era)"},
+                                          {24.0f, -1.0f, true, "empurrao forte pela frente: bracos giram"}};
+            for (const Beat& b : kBeats) {
+                if (!at(b.at)) continue;
+                const glm::vec3 dir = p->Forward() * b.sign, chest = p->ChestWorld();
+                p->Body().tuning.stagger = b.stagger;
+                p->Push(Ragdoll::Torso, dir * 110.0f, chest);
+                shoveTo_    = chest - dir * 0.15f;
+                shoveFrom_  = shoveTo_ - dir * 2.2f;
+                arrowUntil_ = t + 1.0f;
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "%s (110 N.s)", b.what);
+                shoveText_  = buf;
+                shoveUntil_ = t + 3.5f;
+            }
+            // How it is going: the steps, the stagger and the legs' strength left.
+            if (p->State() == BodyState::Ragdoll && p->Body().Mode() == BodyMode::Balance && p->Body().State().stagger > 0.0f && shoveUntil_ < t + 0.2f) {
+                const auto& st = p->Body().State();
+                char        buf[160];
+                std::snprintf(buf, sizeof buf, "cambaleio %.2f | passo %d | forca das pernas %.0f%%", st.stagger, st.staggerSteps, st.legStrength * 100.0f);
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.2f;
+            }
+            if (lt > 35.0f) p->Body().tuning.stagger = true;
             break;
         }
         case 18: {  // shoves on the chest from every side, growing

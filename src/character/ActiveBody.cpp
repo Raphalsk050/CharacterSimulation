@@ -162,6 +162,10 @@ void ActiveBody::Start(float facingYaw, bool alive, const Pose* fromPose) {
     lookYaw_    = 0.0f;
     stepNeed_   = 0.0f;
     hurtSteps_  = 0;
+    stagger_    = 0.0f;
+    staggerStep0_ = 0;
+    staggerCalm_  = 0.0f;
+    staggerWheel_ = 0.0f;
     flinch_     = 0.0f;
     flinchDir_  = glm::vec3(0.0f);
     give_ = giveVel_ = velSlow_ = glm::vec3(0.0f);
@@ -214,6 +218,12 @@ void ActiveBody::SetMode(BodyMode m) {
 void ActiveBody::OnHit(int part, const glm::vec3& point, const glm::vec3& impulse, float severity, bool wound) {
     if (!Active() || part < 0 || part >= Ragdoll::PartCount) return;
     knock_ = std::max(knock_, Saturate(severity));
+    // A heavy shove or a blast: more than a push to be stepped out of, a stagger (tuning.stagger).
+    if (tuning.stagger && alive_ && severity > tuning.staggerFrom) {
+        if (stagger_ <= 0.0f) staggerStep0_ = st_.steps;
+        stagger_     = std::max(stagger_, Saturate((severity - tuning.staggerFrom) / std::max(tuning.staggerFull - tuning.staggerFrom, 1e-3f)));
+        staggerCalm_ = 0.0f;
+    }
     // A shove only pushes: the push itself is what has to be stepped out of.
     if (!wound) return;
     float     j   = glm::length(impulse);
@@ -784,6 +794,21 @@ void ActiveBody::UpdateBalance(float dt) {
     // (Only a third off for a flinch: with 80% off, a string of shots kept the trunk unheld for seconds
     // and pistol rounds in the chest put people on the floor.)
     support_ = s * glm::mix(T.supportShare, T.supportReact, Saturate(react_)) * (1.0f - 0.35f * fe);
+    // Staggering, the legs tire with every step after the first few.
+    const int   staggerSteps = st_.steps - staggerStep0_;
+    const float tire = std::max(T.staggerLegs, 1.0f - T.staggerTire * static_cast<float>(std::max(staggerSteps - T.staggerFreeSteps, 0)));
+    const float legs = 1.0f - stagger_ * (1.0f - tire);
+    // (Staggering, the legs are not stunned by the blow, they are run: they carry the body at full
+    // strength at first and tire step by step. Stunned as well, a 110 N s shove folded them in two
+    // steps. From stunned to run over the first 0.3 of a stagger: switched at once, a shove just
+    // past staggerFrom had legs a sixth stronger than one just short of it.)
+    const float legS = alive_ ? glm::mix(s, legs, Saturate(stagger_ / 0.3f)) : 0.0f;
+    // The lean into the run comes in over the first steps (doc 06 2.2: progressive).
+    // (All at once, a 147 N s shove tipped the body over in 0.35 s before a foot had moved.)
+    const float staggerIn = Saturate(static_cast<float>(staggerSteps) / static_cast<float>(T.staggerFreeSteps + 1));
+    st_.stagger      = stagger_;
+    st_.staggerSteps = stagger_ > 0.0f ? staggerSteps : 0;
+    st_.legStrength  = legs;
 
     // Lost?
     // (Landing from a drop the legs give a long way before they push back: not yet a fall.)
@@ -836,7 +861,8 @@ void ActiveBody::UpdateBalance(float dt) {
         float     w      = std::sqrt(9.81f / std::max(st_.com.y - st_.support.y, 0.5f));
         glm::vec3 cp     = st_.planted[stance] ? sc + (st_.capture - sc) * std::exp(w * std::max(timeLeft, 0.0f)) : st_.capture;
         glm::vec3 dir    = SafeNormalize(cp - (st_.planted[stance] ? sc : XZ(st_.support)), face * kFwd);
-        glm::vec3 t      = cp + dir * T.stepOvershoot;
+        // (Staggering, short of it: the body is still going when the foot lands.)
+        glm::vec3 t      = cp + dir * (T.stepOvershoot - T.staggerShort * stagger_);
         // Keep the feet apart sideways (no crossing) and the step within reach.
         float lat  = glm::dot(t - sc, left) * (side == kLeft ? 1.0f : -1.0f);
         if (lat < T.stanceWidth) t += left * ((T.stanceWidth - lat) * (side == kLeft ? 1.0f : -1.0f));
@@ -942,6 +968,14 @@ void ActiveBody::UpdateBalance(float dt) {
         // follows sooner: the legs are already stepping.
     } else if (plantedCount > 0 && (st_.captureOut > T.supportMargin || plantedCount == 1)) {
         stepNeed_ = 0.0f;
+        // Staggering on legs as tired as they get, and still running out of its feet: this step is
+        // not taken, the body goes down.
+        if (stagger_ > 0.0f && tire <= T.staggerLegs + 1e-4f) {
+            st_.lostReason = "stumbled off its feet";
+            SetMode(BodyMode::Fall);
+            UpdateFall(dt);
+            return;
+        }
         // The capture point left the feet, or a foot is off the ground and not stepping (knocked
         // up, or a landing that bounced): step, the free foot first.
         // Which foot: the one on the side the body is falling to, otherwise the one behind.
@@ -992,6 +1026,11 @@ void ActiveBody::UpdateBalance(float dt) {
     }
 
     st_.postureStep = (swing_.on && swing_.posture) || (shift_.on && shift_.posture);
+    // A stagger is over once the body stands on both feet with the capture point inside them.
+    if (stagger_ > 0.0f) {
+        staggerCalm_ = plantedCount == 2 && !swing_.on && st_.captureOut < 0.0f ? staggerCalm_ + dt : 0.0f;
+        if (staggerCalm_ > 0.4f) stagger_ = std::max(0.0f, stagger_ - dt * 2.0f);
+    }
 
     // --- Where the pelvis should be -----------------------------------------------------------
     const Xform hips = rd_->BoneWorld(Ragdoll::Pelvis);
@@ -1091,6 +1130,10 @@ void ActiveBody::UpdateBalance(float dt) {
         float     hgt     = std::max(st_.com.y - ground, 0.5f);
         glm::vec3 capture = com + XZ(st_.comVel) * std::sqrt(hgt / 9.81f);
         glm::vec3 aim     = comRef_ + lean_;
+        // Staggering, the balance does not stop the run: it aims ahead of the body along it, so the
+        // next step is needed as soon as this one lands. (Without it the legs, strong at first,
+        // caught a 147 N s shove in eight steps.)
+        if (stagger_ > 0.0f && glm::length(XZ(st_.comVel)) > 0.2f) aim += SafeNormalize(XZ(st_.comVel), kFwd) * (T.staggerAhead * stagger_ * staggerIn);
         want = XZ(hips.pos) + (aim - capture) * T.comGain - XZ(st_.comVel) * T.comDamping;
         glm::vec3 d = want - XZ(hips.pos);
         float     l = glm::length(d);
@@ -1225,6 +1268,8 @@ void ActiveBody::UpdateBalance(float dt) {
         glm::vec3 pull  = (vel - velSlow_) * T.trunkGive;
         float     pl    = glm::length(pull);
         if (pl > T.trunkGiveMax) pull *= T.trunkGiveMax / pl;
+        // Staggering, the trunk is carried ahead of the hips along the run, and held there.
+        if (stagger_ > 0.0f && spd > 0.2f) pull += vel / spd * (T.staggerLean * stagger_ * staggerIn);
         const float w = kTwoPi * T.trunkGiveRate;
         giveVel_     += ((pull - give_) * (w * w) - giveVel_ * (2.0f * T.trunkGiveZeta * w)) * dt;
         give_        += giveVel_ * dt;
@@ -1244,6 +1289,9 @@ void ActiveBody::UpdateBalance(float dt) {
     armOn_   = react_ > 0.08f ? armOn_ + dt : 0.0f;
     armGate_ = armOn_ > T.armLatency ? std::min(1.0f, armGate_ + dt / T.armEase) : react_ > 0.08f ? armGate_ : std::max(0.0f, armGate_ - dt / 0.5f);
     const float armGate = Smooth01(armGate_);
+    // (The wheel turns once a second. At 1.5, as the arms in a long fall turn, the shoulder could
+    // not keep up: 44 deg behind its aim with the muscle past its strength.)
+    if (stagger_ > 0.0f) staggerWheel_ = std::fmod(staggerWheel_ + dt * kTwoPi, kTwoPi);
     if (react_ > 0.01f) {
         const glm::vec3 d = reactDir_;  // already scaled by the reaction
         // Trunk: leans against the fall, most of it in the chest.
@@ -1280,10 +1328,26 @@ void ActiveBody::UpdateBalance(float dt) {
             // (A shot is not a shove: the arms do not fly out for it.)
             const float     shot = wound_ >= 0 && woundTime_ < 1.5f ? 0.3f : 1.0f;
             const float     w    = std::sqrt(Saturate(react_ * T.armReact * (lead > 0.0f ? 1.0f : 0.8f) * shot)) * armGate;
-            const glm::vec3 goal = glm::mix(tg_[m.hand[sd]].pos, sh + rel, w);
+            glm::vec3 goal = glm::mix(tg_[m.hand[sd]].pos, sh + rel, w);
+            // Staggering (doc 06 2.2): going forward or to a side, both hands come out ahead the way
+            // it is going, low, to catch the ground (ArmsBrace); going back, they wheel in circles
+            // that go back over the top, both together, turning the body forward against the fall
+            // (ArmsWindmill: a limb swung the way the body tips takes the tip out of the body).
+            const float sw = Saturate(stagger_ / 0.3f) * armGate;
+            if (sw > 0.0f) {
+                const glm::vec3 f    = SafeNormalize(d, kFwd);
+                const float     back = Saturate((-f.z - 0.3f) / 0.4f);
+                glm::vec3       brace = glm::vec3(side * 0.15f + f.x * 0.55f, -0.35f, std::max(f.z, 0.0f) * 0.55f + 0.25f) * arm;
+                const float     a     = staggerWheel_ + (sd == kLeft ? 0.0f : 0.5f);
+                glm::vec3       wheel = glm::vec3(side * 0.30f, 0.05f + 0.45f * std::sin(a), 0.20f + 0.45f * std::cos(a)) * arm;
+                glm::vec3       want  = glm::mix(brace, wheel, back);
+                const float     wl    = glm::length(want);
+                if (wl > arm * 0.84f) want *= arm * 0.84f / wl;
+                goal = glm::mix(goal, sh + want, sw);
+            }
             // The solved arm fades in from the standing one: the solve bends the elbow its own way
             // even with the hand where it was, and switched on whole it snapped the elbow round.
-            const float blend = Saturate(w * 5.0f);
+            const float blend = Saturate(std::max(w, sw) * 5.0f);
             if (blend > 0.0f) {
                 const int bones[3] = {m.upperArm[sd], m.lowerArm[sd], m.hand[sd]};
                 glm::quat before[3];
@@ -1427,9 +1491,9 @@ void ActiveBody::UpdateBalance(float dt) {
         // legs act as stiff velocity servos that fight each other (the feet creep, the hips sink).
         bool  alone = !swingLeg && (swing_.on || plantedCount < 2);
         float ratio = alone ? T.stanceDamping : swingLeg ? 1.0f : T.doubleDamping;
-        muscle_[th] = {hz, ratio, T.hip * s * (swingLeg ? 0.7f : 1.0f)};
-        muscle_[ca] = {hz, ratio, T.knee * s * (swingLeg ? 0.6f : 1.0f)};
-        muscle_[fo] = {hz, ratio, T.ankle * s * (swingLeg ? 0.3f : 1.0f)};
+        muscle_[th] = {hz, ratio, T.hip * legS * (swingLeg ? 0.7f : 1.0f)};
+        muscle_[ca] = {hz, ratio, T.knee * legS * (swingLeg ? 0.6f : 1.0f)};
+        muscle_[fo] = {hz, ratio, T.ankle * legS * (swingLeg ? 0.3f : 1.0f)};
         // A planted foot stays flat while the leg leans over it: the ankle hardly resists a roll
         // (as the subtalar joint does), so a sideways load tilts the leg, not the foot onto its edge.
         // Nor does it turn the foot on the spot against the shin (a real ankle hardly can, and a
@@ -1468,7 +1532,8 @@ void ActiveBody::UpdateBalance(float dt) {
     const float spin    = std::max(glm::length(rd_->PartAngularVelocity(Ragdoll::Pelvis)), glm::length(rd_->PartAngularVelocity(Ragdoll::Torso)));
     const bool  squared = postures_ >= T.posturesMax || glm::length(XZ(footPose(kLeft).pos) - standBeside(kLeft)) <= T.postureOff;
     bool steady = plantedCount == 2 && !swing_.on && !shift_.on && squared && glm::length(st_.comVel) < T.recoverSpeed && (spin < T.recoverSpin) &&
-                  st_.tilt < T.recoverTilt && st_.captureOut < 0.0f && knock_ < 0.4f && react_ < 0.2f && !(wound_ >= 0 && woundTime_ < 2.0f);
+                  st_.tilt < T.recoverTilt && st_.captureOut < 0.0f && knock_ < 0.4f && react_ < 0.2f && !(wound_ >= 0 && woundTime_ < 2.0f) &&
+                  stagger_ < 0.05f;
     steadyTime_ = steady ? steadyTime_ + dt : 0.0f;
 }
 
