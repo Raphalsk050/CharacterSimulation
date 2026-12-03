@@ -179,6 +179,13 @@ struct ActiveBodyTuning {
     float armLatency = 0.10f, armEase = 0.35f;  // s before the arms begin to answer, and s they take to come in
     // Fall, ground, death
     float catchArms = 0.7f;         // strength of the arms reaching out
+    // Catching a fall (doc 06 2.3): a hand on the ground gives under the weight (armGive of its
+    // strength a second, down to armFloor) and comes back at armRegain a second off it. Within
+    // palmTime s or palmGap m of the ground the palm is laid to it, fingers along the fall.
+    float armGive = 2.5f, armRegain = 2.0f, armFloor = 0.2f;
+    bool  armHold = true;
+    float catchAhead = 0.05f, catchShoulder = 0.55f;  // hand ahead of the shoulder along the fall (+40% forward); shoulder height it is aimed for           // a hand on the ground holds the arm as it met it (off: aimed at the ground each tick)
+    float palmTime = 0.5f, palmGap = 0.2f;
     float groundTone = 0.25f;       // share of strength kept lying down
     float deathFade = 1.2f;         // s for a dead body's muscles to drain
     float highFall = 1.2f;          // m of fall below the feet that starts the airborne behaviour
@@ -211,6 +218,13 @@ struct ActiveBodyState {
     float     airTime = 0.0f, fallHeight = 0.0f;
     glm::vec3 handTarget[2]{};
     bool      handReach[2] = {false, false};
+    // Falling: the palm laid to the ground as the hand comes near it (palmOn 0..1), how far the
+    // palm faces from the ground (deg, -1 when not aimed), the ground's normal under the hand, and
+    // the arm's strength as it gives under the weight (1 in the air).
+    float     palmOn[2] = {0.0f, 0.0f};
+    float     palmError[2] = {-1.0f, -1.0f};
+    glm::vec3 handNormal[2]{glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)};
+    float     armStrength[2] = {1.0f, 1.0f};
     const char* lostReason = "";     // why the balance gave up (tests read it)
     int       firstGroundPart = -1;  // the first part to touch the ground after balance was lost
     bool      handsFirst = false;    // a hand touched the ground before the head and the trunk
@@ -310,7 +324,7 @@ class ActiveBody {
     // stance, over what is low enough to step over (raising `lift` to clear it, `over` set), and
     // short of what is not (a wall, a crate's side, a car).
     glm::vec3 ClearStep(int side, const glm::vec3& fromXZ, glm::vec3 toXZ, float& lift, bool& over) const;
-    bool  GroundBelow(const glm::vec3& p, float range, glm::vec3& hit, glm::vec3* normal = nullptr) const;
+    bool  GroundBelow(const glm::vec3& p, float range, glm::vec3& hit, glm::vec3* normal = nullptr, float movingFrom = 0.3f) const;
     // Edits the target pose's leg / arm so the end bone reaches a world pose (placement `place`).
     float LegTo(Pose& pose, std::vector<Xform>& g, const Xform& place, int side, const Xform& footBodyWorld) const;  // returns the stretch
     void  ArmTo(Pose& pose, std::vector<Xform>& g, const Xform& place, int side, const glm::vec3& handWorld, const glm::vec3& poleWorld) const;
@@ -434,6 +448,12 @@ class ActiveBody {
 
     // Fall / ground / death
     glm::vec3 fallDir_{0.0f, 0.0f, 1.0f};
+    glm::vec3 handFinger_[2]{}, handPalm_[2]{};  // hand bone frame: where the fingers point, where the palm faces
+    float     palmW_[2] = {0.0f, 0.0f};          // 0..1: palm laid to the ground (UpdateFall)
+    float     armStr_[2] = {1.0f, 1.0f};         // falling arm's strength, gives on the ground (UpdateFall)
+    float     handDown_[2] = {0.0f, 0.0f};       // s left of "the hand is on the ground" since it last touched
+    bool      armHeld_[2] = {false, false};      // the arm's pose taken as the hand met the ground (UpdateFall)
+    glm::quat armHold_[2][2]{};                  // upper arm, forearm in the chest's frame then
     float     deathTime_ = 0.0f, strengthAtDeath_ = 1.0f;
     float     writhe_ = 0.0f;
     bool               match_ = false;  // MatchPose was asked for this tick

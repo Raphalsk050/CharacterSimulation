@@ -752,6 +752,238 @@ void Staggers(Simulation& sim, Report& r) {
 }
 
 
+// --- Catching a fall (doc 06 2.3) ------------------------------------------------------------
+// The hands go to the ground under them (a step up, a slope, a crate), not the ground under the
+// body; the palm is laid to it as the hand comes near; the arm gives under the weight a little at
+// a time, not all at once.
+struct CatchRun {
+    bool  fell = false, handsFirst = false, limp = false;
+    int   nan = 0;
+    float aimGap = 0.0f;                          // worst |hand's aim - the ground under it| while reaching, m
+    float touchGap[2] = {-1.0f, -1.0f};           // the hand above the ground under it the tick it touched, m
+    float palmAtTouch[2] = {-1.0f, -1.0f};        // how far the palm faced from the ground then, deg
+    float strengthAtTouch[2] = {-1.0f, -1.0f};    // the arm's strength then
+    float strengthLow[2] = {1.0f, 1.0f};          // its weakest after
+    float palmOn = 0.0f, lowPelvis = 9.0f, fastest = 0.0f;
+    float down[2]  = {0.0f, 0.0f};                // s the hand was on the ground while falling
+    float chestHit = -1.0f;                       // the chest's fastest down over its last 0.35 m to the ground, m/s
+    float feetUp   = 0.0f;                        // highest a foot went off the ground once falling, m
+    int   Touched() const { return (touchGap[0] >= 0.0f ? 1 : 0) + (touchGap[1] >= 0.0f ? 1 : 0); }
+    float Mean(const float (&v)[2]) const {
+        float s = 0.0f;
+        int   n = 0;
+        for (int i = 0; i < 2; ++i)
+            if (v[i] >= 0.0f) s += v[i], ++n;
+        return n > 0 ? s / static_cast<float>(n) : -1.0f;
+    }
+};
+
+float GroundUnder(Simulation& sim, const glm::vec3& p) {
+    RayHit h;
+    return sim.Physics().Raycast(p + kUp * 1.0f, p - kUp * 3.0f, h, Layer::Static | Layer::Prop | Layer::Vehicle) ? h.point.y : -1e9f;
+}
+
+template <class B, class D>
+CatchRun CatchAt(Simulation& sim, const char* marker, float deg, float impulse, B&& before, D&& during) {
+    sim.Reset();
+    sim.TeleportPlayerTo(marker);
+    Run(sim, 0.6f, nullptr);
+    Character& p = sim.Player();
+    before(p);
+    const glm::vec3 dir = YawQuat(p.Yaw()) * glm::vec3(std::sin(Radians(deg)), 0.0f, std::cos(Radians(deg)));
+    p.Push(Ragdoll::Torso, dir * impulse, p.ChestWorld());
+    // (A/B by hand: LOCO_CATCH_AHEAD, LOCO_CATCH_SHOULDER.)
+    if (const char* v = std::getenv("LOCO_CATCH_AHEAD")) p.Body().tuning.catchAhead = static_cast<float>(std::atof(v));
+    if (const char* v = std::getenv("LOCO_CATCH_SHOULDER")) p.Body().tuning.catchShoulder = static_cast<float>(std::atof(v));
+    CatchRun e;
+    const float floor = p.Position().y;
+    Run(sim, 4.0f, nullptr, nullptr, [&](float t) {
+        for (const auto& g : p.Globals()) e.nan += std::isfinite(g.pos.x + g.pos.y + g.pos.z + g.rot.w) ? 0 : 1;
+        if (p.State() != BodyState::Ragdoll && p.State() != BodyState::Dead) return;
+        if (p.Body().Mode() == BodyMode::Fall) e.fell = true;
+        during(p, t);
+        const auto&    s  = p.Body().State();
+        const Ragdoll& rd = p.GetRagdoll();
+        static const bool trace = std::getenv("LOCO_CATCH_TRACE") != nullptr;
+        if (trace) {
+            const glm::vec3 hl = rd.BoneWorld(Ragdoll::HandL).pos, hr = rd.BoneWorld(Ragdoll::HandR).pos;
+            std::printf("## catch t %.3f mode %d | L touch %d str %.2f aim %.2f under %.2f hand %.2f palm %.2f | R touch %d str %.2f aim %.2f under %.2f hand %.2f palm %.2f | pelvis %.2f chest %.2f vy %.2f trunk %d%d%d\n",
+                        t, static_cast<int>(p.Body().Mode()), s.touching[Ragdoll::HandL] || s.touching[Ragdoll::ForeArmL], s.armStrength[0], s.handTarget[0].y,
+                        GroundUnder(sim, s.handTarget[0]), hl.y, s.palmOn[0], s.touching[Ragdoll::HandR] || s.touching[Ragdoll::ForeArmR], s.armStrength[1],
+                        s.handTarget[1].y, GroundUnder(sim, s.handTarget[1]), hr.y, s.palmOn[1], rd.PartPose(Ragdoll::Pelvis).pos.y - floor,
+                        rd.PartPose(Ragdoll::Torso).pos.y - floor, rd.PartVelocity(Ragdoll::Torso).y, s.touching[Ragdoll::Spine], s.touching[Ragdoll::Torso],
+                        s.touching[Ragdoll::Head]);
+            const glm::vec3 sh = rd.BoneWorld(Ragdoll::UpperArmL).pos, el = rd.BoneWorld(Ragdoll::ForeArmL).pos, wr = rd.BoneWorld(Ragdoll::HandL).pos;
+            const glm::vec3 tg = s.handTarget[0];
+            std::printf("##   armL shoulder y %.2f | hand ahead of shoulder %.2f m | elbow %.0f deg | shoulder->target %.2f m (arm %.2f) | target ahead of shoulder %.2f\n", sh.y - floor,
+                        glm::length(Flatten(wr - sh)), Degrees(std::acos(std::clamp(glm::dot(glm::normalize(el - sh), glm::normalize(wr - el)), -1.0f, 1.0f))),
+                        glm::length(tg - sh), glm::length(el - sh) + glm::length(wr - el), glm::length(Flatten(tg - sh)));
+        }
+        e.lowPelvis       = std::min(e.lowPelvis, rd.PartPose(Ragdoll::Pelvis).pos.y - floor);
+        if (e.fell && (p.Body().Mode() == BodyMode::Fall || p.Body().Mode() == BodyMode::Ground))
+            for (int f : {Ragdoll::FootL, Ragdoll::FootR}) e.feetUp = std::max(e.feetUp, rd.PartPose(f).pos.y - GroundUnder(sim, rd.PartPose(f).pos));
+        e.fastest         = std::max(e.fastest, rd.MaxSpeed());
+        e.limp            = e.limp || p.Body().Mode() == BodyMode::Limp;
+        // (Not read as the trunk touches: the contact flag comes ticks after the contact has
+        // stopped it, and read there every landing was 0.1-0.2 m/s.)
+        if (rd.PartPose(Ragdoll::Torso).pos.y - GroundUnder(sim, rd.PartPose(Ragdoll::Torso).pos) < 0.35f)
+            e.chestHit = std::max(e.chestHit, -rd.PartVelocity(Ragdoll::Torso).y);
+        if (p.Body().Mode() != BodyMode::Fall) return;
+        e.handsFirst = e.handsFirst || s.handsFirst;
+        for (int sd = 0; sd < 2; ++sd) {
+            e.palmOn = std::max(e.palmOn, s.palmOn[sd]);
+            if (s.handReach[sd]) e.aimGap = std::max(e.aimGap, std::abs(s.handTarget[sd].y - 0.03f - GroundUnder(sim, s.handTarget[sd])));
+            const int  ha      = sd == kLeft ? Ragdoll::HandL : Ragdoll::HandR, fa = sd == kLeft ? Ragdoll::ForeArmL : Ragdoll::ForeArmR;
+            const bool touches = s.touching[ha] || s.touching[fa];
+            if (touches && e.touchGap[sd] < 0.0f) {
+                const glm::vec3 h   = rd.BoneWorld(ha).pos;
+                e.touchGap[sd]        = std::max(0.0f, h.y - GroundUnder(sim, h));
+                e.palmAtTouch[sd]     = s.palmError[sd];
+                e.strengthAtTouch[sd] = s.armStrength[sd];
+            }
+            if (e.touchGap[sd] >= 0.0f) e.strengthLow[sd] = std::min(e.strengthLow[sd], s.armStrength[sd]);
+            if (touches) e.down[sd] += kDt;
+        }
+    });
+    return e;
+}
+
+CatchRun CatchAt(Simulation& sim, const char* marker, float deg, float impulse) {
+    return CatchAt(sim, marker, deg, impulse, [](Character&) {}, [](Character&, float) {});
+}
+
+void CatchLine(Report& r, const char* name, const CatchRun& e) {
+    char b[300];
+    std::snprintf(b, sizeof b, "%s: %s | hands first %s | aim off the ground %.3f m | touched %d: gap %.3f m, palm %.0f deg, arm %.2f then %.2f over %.2f s | palm on %.2f | chest hit %.2f m/s", name,
+                  e.fell ? "fell" : "kept", e.handsFirst ? "yes" : "no", e.aimGap, e.Touched(), e.Mean(e.touchGap), e.Mean(e.palmAtTouch),
+                  e.Mean(e.strengthAtTouch), std::min(e.strengthLow[0], e.strengthLow[1]), std::max(e.down[0], e.down[1]), e.palmOn, e.chestHit);
+    r.Summary(b);
+    r.True("no NaN", e.nan == 0);
+    r.Min("pelvis above the floor", e.lowPelvis, 0.05f, "m");
+    r.Max("peak body speed", e.fastest, 20.0f, "m/s");
+}
+
+void CatchesFall(Simulation& sim, Report& r) {
+    const float past = PastSaving(sim.Player());
+
+    r.prefix = "flat";
+    {
+        const CatchRun e = CatchAt(sim, "shove", 0.0f, past);
+        CatchLine(r, "forward on the flat", e);
+        r.True("hands first", e.handsFirst);
+        r.Max("hands aimed at the ground, off it by", e.aimGap, 0.05f, "m");
+        // (The palm faces the ground within a hand's play when it lands: the wrist's own limits
+        // and the forearm's angle leave some 20-40 deg.)
+        r.Max("palm from facing the ground as it touched", e.Mean(e.palmAtTouch), 45.0f, "deg");
+        r.Min("arm's strength as the hand touched (not given at once)", e.Mean(e.strengthAtTouch), 0.85f);
+        // It gives while the hand is down: at least half of armGive a second for the time it was.
+        // (The hand bounces as it lands; the contact is held 0.1 s, so the arm still gives.)
+        const int   sd   = e.down[0] >= e.down[1] ? 0 : 1;
+        const float gave = e.strengthAtTouch[sd] - e.strengthLow[sd];
+        r.Min("time the hand was down falling", e.down[sd], 0.03f, "s");
+        r.Min("arm gave while down, per second", gave / std::max(e.down[sd], 1e-3f), 0.5f * sim.Player().Body().tuning.armGive);
+    }
+
+    // What the catch is for: the hands meet the ground with the arms nearly straight and take the
+    // fall a little at a time, so the chest comes down slower than with the old arms (hands aimed
+    // 0.3 m ahead of the shoulder and at the ground every tick, half the shoulder and a quarter of
+    // the elbow the tick the hand touched) or none. Over pushes ahead and to each side of ahead, harder and
+    // softer. Chaotic one by one: compared on the mean.
+    r.prefix = "chest A/B";
+    {
+        const ActiveBodyTuning t0     = sim.Player().Body().tuning;
+        float                  sum[3] = {0.0f, 0.0f, 0.0f}, feet[3] = {0.0f, 0.0f, 0.0f};
+        int                    n[3]   = {0, 0, 0};
+        // (Set once the body stands, after the reset.) 0: as it is; 1: the old rule; 2: no arms.
+        for (int k = 0; k < 3; ++k) {
+            auto way = [&](Character& p) {
+                ActiveBodyTuning& T = p.Body().tuning;
+                T                   = t0;
+                if (k == 1) T.armGive = 1000.0f, T.armFloor = 0.5f, T.armHold = false, T.catchAhead = 0.22f, T.catchShoulder = 0.25f;
+                if (k == 2) T.catchArms = 0.0f;
+            };
+            for (float deg : {-25.0f, 0.0f, 25.0f})
+                for (float j : {1.0f, 1.25f}) {
+                    const CatchRun e = CatchAt(sim, "shove", deg, past * j, way, [](Character&, float) {});
+                    if (e.chestHit < 0.0f) continue;
+                    sum[k] += e.chestHit;
+                    feet[k] += e.feetUp;
+                    ++n[k];
+                }
+        }
+        sim.Player().Body().tuning = t0;
+        auto        mean    = [&](int k) { return n[k] ? sum[k] / static_cast<float>(n[k]) : 99.0f; };
+        const float gradual = mean(0), atOnce = mean(1);
+        char        b[240];
+        std::snprintf(b, sizeof b, "chest down speed as the trunk lands: arms held and giving a little at a time %.2f m/s (%d), the old arms %.2f m/s (%d), no arms %.2f m/s (%d)", gradual, n[0], atOnce, n[1],
+                      mean(2), n[2]);
+        r.Summary(b);
+        std::snprintf(b, sizeof b, "feet up off the ground in the fall, mean: now %.2f m, the old arms %.2f m, no arms %.2f m", feet[0] / std::max(n[0], 1), feet[1] / std::max(n[1], 1),
+                      feet[2] / std::max(n[2], 1));
+        r.Summary(b);
+        r.Min("falls with the trunk landing, each way", static_cast<float>(std::min({n[0], n[1], n[2]})), 5.0f);
+        // (Six falls each way vary some 0.2 m/s between settings that should match: the margins
+        // are past that. Measured: 3.2 now, 3.9 the old way, 4.1 with no arms.)
+        r.Max("chest down speed, against the old arms", gradual - atOnce, -0.3f, "m/s");
+        r.Max("chest down speed, against no arms", gradual - mean(2), -0.5f, "m/s");
+        // (Arms that hold the chest up could tip the body over them, heels to the sky: not more
+        // than the old arms. The feet rise some 0.28 m either way, from the knees bent in a fall.)
+        r.Max("feet up off the ground, against the old arms", feet[0] / std::max(n[0], 1) - feet[1] / std::max(n[1], 1), 0.08f, "m");
+    }
+
+    // Onto higher ground than the body stands on: the hands go to it, not through it.
+    const char* hills[2] = {"stairs", "slope20"};
+    for (const char* h : hills) {
+        r.prefix         = std::string("up the ") + h;
+        const CatchRun e = CatchAt(sim, h, 0.0f, past);
+        CatchLine(r, r.prefix.c_str(), e);
+        r.True("fell", e.fell);
+        r.Max("hands aimed at the ground, off it by", e.aimGap, 0.05f, "m");
+    }
+
+    r.prefix = "onto a crate";
+    {
+        const CatchRun e = CatchAt(
+            sim, "shove", 0.0f, past,
+            [&](Character& p) {
+                PropDef crate      = PropLibrary::BigCrate();
+                crate.shape.half.y = 0.38f;
+                sim.AddProp(crate, {p.Position() + p.Forward() * 0.9f + kUp * crate.shape.half.y, YawQuat(p.Yaw())});
+                Run(sim, 0.3f, nullptr);
+            },
+            [](Character&, float) {});
+        CatchLine(r, "forward onto a table-high crate", e);
+        r.Max("hands aimed at what is under them, off it by", e.aimGap, 0.05f, "m");
+    }
+
+    const float dirs[2]  = {90.0f, 180.0f};
+    const char* names[2] = {"sideways", "backwards"};
+    for (int i = 0; i < 2; ++i) {
+        r.prefix         = names[i];
+        const CatchRun e = CatchAt(sim, "shove", dirs[i], past);
+        CatchLine(r, names[i], e);
+        r.True("fell", e.fell);
+        r.Max("hands aimed at the ground, off it by", e.aimGap, 0.05f, "m");
+        r.Min("a palm laid to the ground", e.palmOn, 0.5f);
+    }
+
+    r.prefix = "killed falling";
+    {
+        bool           shot = false;
+        const CatchRun e    = CatchAt(sim, "shove", 0.0f, past, [](Character&) {}, [&](Character& p, float) {
+            if (shot || p.Body().Mode() != BodyMode::Fall) return;
+            shot = true;
+            HitInfo h;
+            h.part = Ragdoll::Torso, h.point = p.ChestWorld(), h.dir = p.Forward(), h.impulse = 5.0f, h.damage = 1000.0f, h.bullet = true;
+            p.OnHit(h);
+        });
+        CatchLine(r, "killed as it went over", e);
+        r.True("killed mid-fall", shot);
+        r.True("went limp", e.limp);
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> BodyRuleScenarios() {
@@ -771,5 +1003,6 @@ std::vector<kit::Scenario> BodyRuleScenarios() {
         {"body_arms_held_falling", ArmsHeldFalling},
         {"body_gets_up_as_it_lies", GetsUpAsItLies},
         {"body_stagger", Staggers},
+        {"body_catch_fall", CatchesFall},
     };
 }

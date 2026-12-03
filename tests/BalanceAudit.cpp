@@ -286,10 +286,13 @@ int RunBalanceAudit(int argc, char** argv) {
                                                            {"swingSpeed", &t.swingSpeed}, {"armLatency", &t.armLatency}, {"armEase", &t.armEase},
                                                            {"staggerFrom", &t.staggerFrom}, {"staggerFull", &t.staggerFull}, {"staggerShort", &t.staggerShort},
                                                            {"staggerLean", &t.staggerLean}, {"staggerAhead", &t.staggerAhead}, {"staggerTire", &t.staggerTire},
-                                                           {"staggerLegs", &t.staggerLegs}};
+                                                           {"staggerLegs", &t.staggerLegs}, {"armGive", &t.armGive}, {"armRegain", &t.armRegain},
+                                                           {"armFloor", &t.armFloor}, {"palmTime", &t.palmTime}, {"palmGap", &t.palmGap},
+                                                           {"catchAhead", &t.catchAhead}, {"catchShoulder", &t.catchShoulder}};
             for (const auto& [name, ptr] : keys)
                 if (k == name) *ptr = v;
             if (k == "maxSteps") t.maxSteps = static_cast<int>(v);
+            if (k == "armHold") t.armHold = v != 0.0f;
         }
         Run(sim, 0.3f, nullptr);
         const float floorY = p.Position().y;

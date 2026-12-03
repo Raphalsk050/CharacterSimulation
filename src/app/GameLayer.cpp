@@ -647,6 +647,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {44.0f, "", "Policia: o jogador some atras do muro norte; o meio da busca (ponto cinza) anda devagar, 0,8 m/s, para onde ele esta de verdade, e os policiais procuram cada vez mais perto"},
         // Staggering (segment 72; body_stagger): a shove past what the matrix gives
         {36.0f, "side", "Corpo: cambaleio. Empurrao forte: passos cada vez mais longos, pernas cansam, bracos a frente, cai. Depois o mesmo sem cambaleio, e um pela frente (bracos giram)"},
+        // Catching a fall on the hands (segment 73; body_catch_fall)
+        {28.0f, "side", "Corpo: maos aparam a queda. Bracos quase retos ao tocar, palma no chao, braco cede aos poucos. Depois os bracos de antes (dobrados, cedem de uma vez), e uma queda sobre um caixote"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -696,7 +698,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 16) seat("pickup", "crossing");
         if (index == 17) seat("hatchback", "strip");
-        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65 || index == 72) sim_.TeleportPlayerTo("shove");
+        if (index == 18 || index == 19 || index == 25 || index == 26 || (index >= 52 && index <= 58) || index == 65 || index == 72 || index == 73) sim_.TeleportPlayerTo("shove");
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
@@ -1967,6 +1969,57 @@ PlayerControls GameLayer::TourControls(float t) {
                 shoveUntil_ = t + 0.2f;
             }
             if (lt > 35.0f) p->Body().tuning.stagger = true;
+            break;
+        }
+        case 73: {  // hands catch a fall; the same with the old arms; onto a table-high crate
+            ActiveBodyTuning&             T = p->Body().tuning;
+            static const ActiveBodyTuning kNow;  // the arms as they are
+            auto arms = [&](bool now) {
+                T.armHold       = now ? kNow.armHold : false;
+                T.armGive       = now ? kNow.armGive : 1000.0f;
+                T.armFloor      = now ? kNow.armFloor : 0.5f;
+                T.catchAhead    = now ? kNow.catchAhead : 0.22f;
+                T.catchShoulder = now ? kNow.catchShoulder : 0.25f;
+                T.palmGap       = now ? kNow.palmGap : -1.0f;
+                T.palmTime      = now ? kNow.palmTime : 0.0f;
+            };
+            const float past = 1.8f * 1.05f * p->GetRagdoll().TotalMass();  // past what steps can save
+            struct Beat {
+                float       at;
+                bool        now, crate;
+                const char* what;
+            };
+            static const Beat kBeats[] = {{1.0f, true, false, "empurrao por tras: maos aparam"},
+                                          {10.0f, false, false, "o mesmo com os bracos de antes"},
+                                          {19.0f, true, true, "sobre um caixote"}};
+            for (const Beat& b : kBeats) {
+                if (b.crate && at(b.at - 0.6f)) {
+                    PropDef crate      = PropLibrary::BigCrate();
+                    crate.shape.half.y = 0.38f;
+                    sim_.AddProp(crate, {p->Position() + p->Forward() * 0.9f + kUp * crate.shape.half.y, YawQuat(p->Yaw())});
+                }
+                if (!at(b.at)) continue;
+                arms(b.now);
+                const glm::vec3 dir = p->Forward(), chest = p->ChestWorld();
+                p->Push(Ragdoll::Torso, dir * past, chest);
+                shoveTo_    = chest - dir * 0.15f;
+                shoveFrom_  = shoveTo_ - dir * 2.2f;
+                arrowUntil_ = t + 1.0f;
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "%s (%.0f N.s)", b.what, past);
+                shoveText_  = buf;
+                shoveUntil_ = t + 1.2f;
+            }
+            // The arms on the ground: how much of their strength is left, and the palms.
+            if (p->State() == BodyState::Ragdoll && p->Body().Mode() == BodyMode::Fall && shoveUntil_ < t + 0.2f) {
+                const auto& st = p->Body().State();
+                char        buf[160];
+                std::snprintf(buf, sizeof buf, "caindo | braco E %.0f%% D %.0f%% | palma E %.0f%% D %.0f%%", st.armStrength[0] * 100.0f, st.armStrength[1] * 100.0f,
+                              st.palmOn[0] * 100.0f, st.palmOn[1] * 100.0f);
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.6f;
+            }
+            if (lt > 27.0f) arms(true);
             break;
         }
         case 18: {  // shoves on the chest from every side, growing

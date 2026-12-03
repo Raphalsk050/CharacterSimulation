@@ -98,6 +98,23 @@ void ActiveBody::Init(const Skeleton* sk, const AnimSet* anims, Ragdoll* rd, Phy
     }
     refHips_ = refG_[m.hips].pos.y - sole;
     refCom_  = ComOverFeet(refG_);
+    // The palms (laid flat on the ground in a fall, UpdateFall): in each hand bone's frame, the way
+    // the fingers point and the way the palm faces, from the finger bones as they stand. (Thumb to
+    // the inside, fingers forward, the palm faces down: fingers x (index - little finger) on the
+    // left hand, the other way round on the right.)
+    for (int sd = 0; sd < 2; ++sd) {
+        const int h = m.hand[sd];
+        if (h < 0) continue;
+        const int       mid = m.finger[sd][2][0], idx = m.finger[sd][1][0], pk = m.finger[sd][4][0];
+        const glm::vec3 hp  = refG_[h].pos;
+        const glm::vec3 in  = sd == kLeft ? -kX : kX;
+        glm::vec3 fingers   = SafeNormalize(mid >= 0 ? refG_[mid].pos - hp : hp - refG_[m.lowerArm[sd]].pos, -kUp);
+        glm::vec3 palm      = idx >= 0 && pk >= 0 ? glm::cross(fingers, refG_[idx].pos - refG_[pk].pos) * (sd == kLeft ? 1.0f : -1.0f) : in;
+        palm                = SafeNormalize(palm - fingers * glm::dot(palm, fingers), in);
+        const glm::quat inv = glm::conjugate(refG_[h].rot);
+        handFinger_[sd]     = inv * fingers;
+        handPalm_[sd]       = inv * palm;
+    }
     // Which bones start from the pose the body was let go in: up from the hips, all but the legs.
     boneKind_.assign(static_cast<size_t>(sk->Count()), 0);
     const int* clavicle = m.clavicle;
@@ -209,6 +226,10 @@ void ActiveBody::SetMode(BodyMode m) {
     restTime_    = 0.0f;
     if (m != BodyMode::Balance) swing_.on = shift_.on = false;
     if (m == BodyMode::Fall) {
+        armStr_[0] = armStr_[1] = 1.0f;
+        palmW_[0] = palmW_[1] = 0.0f;
+        handDown_[0] = handDown_[1] = 0.0f;
+        armHeld_[0] = armHeld_[1] = false;
         seated_             = 0.0f;
         st_.firstGroundPart = -1;
         st_.handsFirst      = false;
@@ -279,16 +300,16 @@ bool ActiveBody::WantsAnimation() const {
     return alive_ && st_.mode == BodyMode::Balance && st_.modeTime > 1.2f && steadyTime_ >= tuning.recoverTime && legHurt < 0.2f;
 }
 
-bool ActiveBody::GroundBelow(const glm::vec3& p, float range, glm::vec3& hit, glm::vec3* normal) const {
+bool ActiveBody::GroundBelow(const glm::vec3& p, float range, glm::vec3& hit, glm::vec3* normal, float movingFrom) const {
     // A thing in motion is not ground: something thrown at the body that drops past it under the
     // centre of mass would read as "the floor is 20 cm below the hips", and the body would give up
-    // as if it had sunk to its knees. The ray goes on through such things.
+    // as if it had sunk to its knees. The ray goes on through such things (faster than movingFrom).
     glm::vec3 from = p + kUp * 0.4f;
     const glm::vec3 to = p - kUp * range;
     for (int i = 0; i < 4; ++i) {
         RayHit h;
         if (!world_->Raycast(from, to, h, kGroundMask)) return false;
-        if (h.tag.kind == BodyKind::Prop && glm::length(world_->LinearVelocity(h.body)) > 0.3f) {
+        if (h.tag.kind == BodyKind::Prop && glm::length(world_->LinearVelocity(h.body)) > movingFrom) {
             from = h.point - kUp * 0.01f;
             continue;
         }
@@ -1582,6 +1603,11 @@ void ActiveBody::UpdateFall(float dt) {
     const Xform     chest = rd_->BoneWorld(Ragdoll::Torso);
     const glm::quat R     = glm::normalize(chest.rot * glm::conjugate(refG_[m.chest].rot));
     const Xform     placeC{chest.pos - R * refG_[m.chest].pos, R};
+    glm::vec3 handN[2] = {kUp, kUp};
+    // A crate the falling body has knocked is still something to put the hands on: only a thing
+    // going faster than this (thrown, falling past) is not. (At the ground ray's own 0.3 m/s, the
+    // hands aimed through a table-high crate the body had just bumped, 0.76 m down to the floor.)
+    constexpr float kHandProp = 1.5f;
     for (int sd = 0; sd < 2; ++sd) {
         float     sgn = sd == kLeft ? 1.0f : -1.0f;
         glm::vec3 hand;
@@ -1592,16 +1618,24 @@ void ActiveBody::UpdateFall(float dt) {
             hand                  = XZ(hips) + v * tLand + fallDir_ * 0.30f + left * (0.32f * sgn);
             hand.y                = groundY + 0.03f;
             glm::vec3 under;
-            if (GroundBelow(glm::vec3(hand.x, hips.y, hand.z), 3.0f, under)) hand.y = under.y + 0.03f;
+            if (GroundBelow(glm::vec3(hand.x, hips.y, hand.z), 3.0f, under, &handN[sd], kHandProp)) hand.y = under.y + 0.03f;
         } else {
             // The arm on the side it is going to (both, going forwards) goes to the ground under
             // where that shoulder will come down, a little beyond it; the other comes across in
             // front of the chest.
+            // (Within an arm's reach of where the shoulder will be: a hand aimed 0.4 m ahead of it
+            // met the ground only once the shoulder was 0.25 m up, the arm folded, and the chest
+            // came down at 4 m/s as if there were no arms. Nearly under the shoulder, an arm of
+            // 0.49 m meets the ground nearly straight and takes the weight: chest 3.2 m/s, no arms
+            // 4.1. Aimed 0.05/0.11/0.18 m ahead: 3.2/3.5/3.8; for a shoulder 0.45 m up, 3.4.)
             const glm::vec3 shoulder = rd_->BoneWorld(sd == kLeft ? Ragdoll::UpperArmL : Ragdoll::UpperArmR).pos;
-            const float     tLand    = std::clamp((shoulder.y - groundY - 0.25f) / std::max(-st_.comVel.y, 1.0f), 0.0f, 0.35f);
+            const float     tLand    = std::clamp((shoulder.y - groundY - T.catchShoulder) / std::max(-st_.comVel.y, 1.0f), 0.0f, 0.35f);
             const bool      nearArm  = glm::dot(left * sgn, fallDir_) > -0.3f;
-            hand   = nearArm ? XZ(shoulder) + v * (tLand * 0.6f) + fallDir_ * 0.22f + fwd * 0.10f : XZ(st_.com) + v * tLand + fwd * 0.30f;
+            hand   = nearArm ? XZ(shoulder) + v * (tLand * 0.6f) + fallDir_ * T.catchAhead + fwd * (T.catchAhead * 0.4f) : XZ(st_.com) + v * tLand + fwd * 0.30f;
             hand.y = groundY + 0.03f;
+            // On the ground under that hand (a step, a kerb, a slope), not the ground under the body.
+            glm::vec3 under;
+            if (GroundBelow(glm::vec3(hand.x, shoulder.y, hand.z), 3.0f, under, &handN[sd], kHandProp)) hand.y = under.y + 0.03f;
         }
         st_.handTarget[sd] = hand;
         st_.handReach[sd]  = true;
@@ -1628,6 +1662,43 @@ void ActiveBody::UpdateFall(float dt) {
                               sd == kLeft ? Ragdoll::HandL : Ragdoll::HandR};
         const int bones[3] = {m.upperArm[sd], m.lowerArm[sd], m.hand[sd]};
         for (int i = 0; i < 3; ++i) target_[parts[i]] = rd_->BodyRotFromBone(parts[i], placeC.rot * ag[static_cast<size_t>(bones[i])].rot);
+        // A hand on the ground holds the arm as it was when it met it: the arm takes the weight,
+        // and folds only as its strength gives (armGive). (Aimed at the ground each tick, the arm
+        // bent as fast as the chest came down and took nothing: the chest landed at 4 m/s.)
+        const bool down = st_.touching[parts[2]] || st_.touching[parts[1]];
+        if (T.armHold && alive_ && down && !armHeld_[sd]) {
+            armHeld_[sd] = true;
+            for (int i = 0; i < 2; ++i) armHold_[sd][i] = glm::conjugate(chest.rot) * rd_->BoneWorld(parts[i]).rot;
+        }
+        if (armHeld_[sd] && handDown_[sd] <= 0.0f && !down) armHeld_[sd] = false;
+        if (armHeld_[sd])
+            for (int i = 0; i < 2; ++i) target_[parts[i]] = rd_->BodyRotFromBone(parts[i], chest.rot * armHold_[sd][i]);
+        // The palm to the ground as the hand nears it (doc 06 2.3, 04 2.2): within palmTime s or
+        // palmGap m, laid on the ground's normal with the fingers along the fall and a little out,
+        // the wrist firm. Eased in over 0.15 s: the aim turns up to a right angle.
+        const Xform     hw  = rd_->BoneWorld(parts[2]);
+        const float     gap = hw.pos.y - st_.handTarget[sd].y;
+        const float     vy  = std::max(-rd_->PartVelocity(parts[2]).y, 0.1f);
+        const bool      nearGround = alive_ && (gap < T.palmGap || gap / vy < T.palmTime);
+        palmW_[sd]          = std::clamp(palmW_[sd] + (nearGround ? dt / 0.15f : -dt / 0.3f), 0.0f, 1.0f);
+        st_.palmOn[sd]      = palmW_[sd];
+        st_.handNormal[sd]  = handN[sd];
+        st_.palmError[sd]   = -1.0f;
+        if (palmW_[sd] > 0.0f && glm::length(handFinger_[sd]) > 0.5f) {
+            const float     sgn     = sd == kLeft ? 1.0f : -1.0f;
+            const glm::vec3 n       = handN[sd];
+            const glm::vec3 fingers = SafeNormalize(fallDir_ + left * (0.35f * sgn) - n * glm::dot(fallDir_ + left * (0.35f * sgn), n), fallDir_);
+            const glm::vec3 a = handFinger_[sd], b = handPalm_[sd], A = fingers, B = SafeNormalize(-n - A * glm::dot(-n, A), -n);
+            const glm::mat3 local(a, b, glm::cross(a, b)), world(A, B, glm::cross(A, B));
+            const glm::quat flat = glm::normalize(glm::quat_cast(world * glm::transpose(local)));
+            const glm::quat ik   = placeC.rot * ag[static_cast<size_t>(bones[2])].rot;
+            target_[parts[2]]    = rd_->BodyRotFromBone(parts[2], glm::normalize(glm::slerp(ik, flat, Smooth01(palmW_[sd]))));
+            mode_[parts[2]]      = DriveKeepChild;
+            if (palmW_[sd] > 0.5f) {
+                const glm::vec3 faces = hw.rot * handPalm_[sd];
+                st_.palmError[sd]     = Degrees(std::acos(std::clamp(glm::dot(faces, -n), -1.0f, 1.0f)));
+            }
+        }
     }
     // Head: chin in when falling backwards, up when falling forwards; held in the world.
     {
@@ -1656,11 +1727,22 @@ void ActiveBody::UpdateFall(float dt) {
     for (int sd = 0; sd < 2; ++sd) {
         int  ua = sd == kLeft ? Ragdoll::UpperArmL : Ragdoll::UpperArmR, fa = sd == kLeft ? Ragdoll::ForeArmL : Ragdoll::ForeArmR,
             ha = sd == kLeft ? Ragdoll::HandL : Ragdoll::HandR;
-        bool touched = st_.touching[ha] || st_.touching[fa];
+        // (Landing, the hand bounces: on the ground one tick, off the next. Taken as it came, the arm
+        // got back between ticks what it gave, and gave nothing. On the ground until 0.1 s after
+        // it last touched.)
+        handDown_[sd] = st_.touching[ha] || st_.touching[fa] ? 0.1f : std::max(0.0f, handDown_[sd] - dt);
+        bool touched  = handDown_[sd] > 0.0f;
+        // On the ground the arm gives under the weight, a little at a time; off it, it comes back.
+        // (Given at once, half the shoulder and a third of the elbow the tick the hand touched, the
+        // arms folded like paper.) The elbow gives more than the shoulder.
+        armStr_[sd]          = std::clamp(armStr_[sd] + (touched ? -T.armGive : T.armRegain) * dt, T.armFloor, 1.0f);
+        st_.armStrength[sd]  = armStr_[sd];
         mode_[ua] = DriveKeepChild;
-        muscle_[ua]      = {6.0f * in, 1.0f, T.shoulder * T.catchArms * s * (touched ? 0.5f : 1.0f)};
-        muscle_[fa]      = {6.0f * in, 1.0f, T.elbow * T.catchArms * s * (touched ? 0.3f : 1.0f)};  // the elbows yield on impact
-        muscle_[ha]      = {3.0f, 1.4f, T.wrist * s};
+        muscle_[ua]      = {6.0f * in, 1.0f, T.shoulder * T.catchArms * s * armStr_[sd]};
+        muscle_[fa]      = {6.0f * in, 1.0f, T.elbow * T.catchArms * s * armStr_[sd] * armStr_[sd]};
+        // (A palm laid to the ground is held there: the wrist firm, as a hand that catches a fall.)
+        muscle_[ha]      = palmW_[sd] > 0.0f ? Muscle{glm::mix(3.0f, 8.0f, palmW_[sd]), glm::mix(1.4f, 1.0f, palmW_[sd]), T.wrist * std::max(s, 0.6f)}
+                                             : Muscle{3.0f, 1.4f, T.wrist * s};
         int th = sd == kLeft ? Ragdoll::ThighL : Ragdoll::ThighR, ca = sd == kLeft ? Ragdoll::CalfL : Ragdoll::CalfR,
             fo = sd == kLeft ? Ragdoll::FootL : Ragdoll::FootR;
         muscle_[th] = {back ? 5.0f : 4.0f, 1.0f, T.hip * 0.35f * hold * s * giveOut(sd, 0.7f)};
