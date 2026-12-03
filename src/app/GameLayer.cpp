@@ -634,6 +634,11 @@ PlayerControls GameLayer::TourControls(float t) {
         {29.0f, "front34", "Rifle mirando e andando de lado (motion matching): as pernas"},
         // Getting up as it lies (segment 65; body_gets_up_as_it_lies)
         {17.0f, "side", "Corpo: derrubado de costas, depois de brucos: levanta como caiu e fica de pe sem saltar"},
+        // The squad's orders (segments 66 and 67; police_falls_back, police_stand_off): LOCO_LEVEL=police
+        {40.0f, "", "Policia: dois caem juntos aos 8 s (um terco do esquadrao): ordem de recuar, todos ficam longe"},
+        {50.0f, "", "Policia: impasse atras do muro de 1,4 m; 10 s sem visada limpa: metade dos tiros; 6 s depois um terco cobre e o resto entra pelos lados"},
+        // Going round the player's line of fire (segment 68; police_flanks): LOCO_LEVEL=police
+        {40.0f, "", "Policia: caminho azul contorna a linha de tiro do jogador (cinza: o mais curto); circulo vermelho: onde um policial se feriu no caminho, os outros desviam"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -692,18 +697,24 @@ PlayerControls GameLayer::TourControls(float t) {
             se::Application::Get().Close();
             return c;
         }
-        if (index >= 39 && index <= 42 && !sim_.Police()) {
+        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 68)) && !sim_.Police()) {
             std::printf("## tour: segments 39 to 42 are the police yard's: run with LOCO_LEVEL=police\n");
             se::Application::Get().Close();
             return c;
         }
-        if (index >= 39 && index <= 45) p->tuning.god = true;
+        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 68)) p->tuning.god = true;
+        // Behind the 1.4 m wall in the middle of the yard: the head over it, the chest behind (police_stand_off).
+        // (The push after six seconds of stand-off, as the test has it: given fifteen, the squad's own flanking ends it first.)
+        if (index == 67) {
+            sim_.TeleportPlayer({-18.25f, 0.0f, -16.55f}, 0.0f);
+            if (sim_.Police()) sim_.Police()->tuning.lullFor = 6.0f;
+        }
         if (index == 43 && sim_.Police()) {
             glm::vec3 open;
             if (sim_.Police()->CarNav().Nearest(p->Position(), open, 12.0f)) sim_.PutPlayerInCar("sports", open, 0.0f);
             p = &sim_.Player();
         }
-        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45);
+        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 68);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
@@ -836,7 +847,10 @@ PlayerControls GameLayer::TourControls(float t) {
         case 39:    // the player runs from the squad: from above and behind them
         case 40:    // the same, from over the shoulder of whoever is after them
         case 41:    // seen across the yard, then gone into the hut's back room: with whoever goes to look
-        case 42: {  // one officer behind its cover, from in front: down, up, fire, down
+        case 42:    // one officer behind its cover, from in front: down, up, fire, down
+        case 66:    // two of them go down at once: the squad falls back
+        case 67:    // a stand-off behind the low wall, and the squad going in
+        case 68: {  // the ways they take round the player's line of fire, from high up
             if (index == 41 && at(2.0f)) sim_.TeleportPlayerTo("police_backroom");
             PoliceSquad* squad = sim_.Police();
             static const std::string other = Env("LOCO_TOUR_CAMERA");
@@ -851,6 +865,26 @@ PlayerControls GameLayer::TourControls(float t) {
             const float      step   = tourPrev_ < 0.0f ? 0.0f : lt - tourPrev_;
             const bool       fresh  = tourPrev_ < 0.0f;
             squad->tuning.holdFire  = index == 39;  // (the first run is to see how they move: nobody fires)
+            // Two of them, the two nearest the player, fall at once: a third of the squad.
+            if (index == 66 && at(8.0f)) {
+                std::vector<std::pair<float, int>> near_;
+                for (int k = 0; k < count; ++k) {
+                    if (const Character* oc = sim_.GetCharacter(cops[static_cast<size_t>(k)].character); oc && oc->Alive()) near_.push_back({glm::length(Flatten(oc->Position() - player)), k});
+                }
+                std::sort(near_.begin(), near_.end());
+                for (size_t k = 0; k < near_.size() && k < 2; ++k) sim_.GetCharacter(cops[static_cast<size_t>(near_[k].second)].character)->SetHealth(0.0f);
+            }
+            // An officer hurt on its way somewhere, twice (a red ring where: the others' ways go round
+            // it); and the player in the middle of the yard at 16 s, for ways round the new line.
+            if (index == 68 && (at(7.0f) || at(12.0f))) {
+                for (const Cop& cop : cops) {
+                    Character* oc = sim_.GetCharacter(cop.character);
+                    if (!oc || !oc->Alive() || oc->Health() < 40.0f || (cop.state != Cop::State::ToCover && cop.state != Cop::State::Advance)) continue;
+                    oc->SetHealth(oc->Health() - 10.0f);
+                    break;
+                }
+            }
+            if (index == 68 && at(16.0f)) sim_.TeleportPlayerTo("police_mid");
             auto body = [&](int k) { return sim_.GetCharacter(cops[static_cast<size_t>(k)].character); };
             auto up   = [&](int k) { const Character* c = body(k); return c && c->Alive(); };
             // The player runs: wherever keeps the squad furthest off, looked for again twice a second.
@@ -876,7 +910,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (!other.empty()) break;
             glm::vec3 wantEye, wantTarget, head;
             bool      cut = fresh;
-            if (index == 39) {
+            if (index == 39 || (index >= 66 && index <= 68)) {
                 // Above the player, on the side away from the squad, looking back at it: the one who
                 // runs in front, those who come after and round them beyond.
                 glm::vec3 squadAt(0.0f);
@@ -885,7 +919,8 @@ PlayerControls GameLayer::TourControls(float t) {
                     if (up(k)) squadAt += body(k)->Position(), ++n;
                 }
                 const glm::vec3 to = n ? SafeNormalize(Flatten(squadAt / static_cast<float>(n) - player), sim_.Camera().FlatForward()) : sim_.Camera().FlatForward();
-                wantEye    = player - to * 7.5f + kUp * 8.0f;
+                // (68: high above, for the ways drawn on the floor.)
+                wantEye    = index == 68 ? player - to * 12.0f + kUp * 22.0f : player - to * 7.5f + kUp * 8.0f;
                 wantTarget = player + to * 7.0f + kUp * 0.6f;
                 head       = player + kUp * 1.5f;
             } else {
@@ -3117,6 +3152,34 @@ void GameLayer::DrawHud() {
         static const char* kState[] = {"parado", "indo para a cobertura", "escondido", "atirando", "em campo aberto", "buscando linha de tiro", "indo ao último lugar", "varrendo", "fugindo da granada", "de carro", "caído"};
         static const ImU32 kTint[]  = {IM_COL32(255, 226, 120, 255), IM_COL32(120, 220, 255, 255), IM_COL32(255, 150, 90, 255)};
         const glm::mat4    viewProj = camera_.getProjectionMatrix(io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f)) * camera_.getViewMatrix();
+        // The way each officer is on, drawn on the floor (blue: found going round the player's line
+        // of fire; grey: the shortest way), and the places ways went wrong lately (red).
+        {
+            auto screen = [&](const glm::vec3& w, ImVec2& out) {
+                const glm::vec4 clip = viewProj * glm::vec4(w, 1.0f);
+                if (clip.w <= 0.3f) return false;
+                const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+                out = ImVec2(origin.x + (ndc.x * 0.5f + 0.5f) * io.DisplaySize.x, origin.y + (0.5f - ndc.y * 0.5f) * io.DisplaySize.y);
+                return true;
+            };
+            const float floorY = sim_.Police()->Nav().Ground() + 0.05f;
+            for (const Cop& cop : sim_.Police()->Cops()) {
+                const Character* oc = sim_.GetCharacter(cop.character);
+                if (!oc || cop.state == Cop::State::Down || cop.leg >= cop.path.size()) continue;
+                glm::vec3 from = oc->Position();
+                from.y         = floorY;
+                for (size_t k = cop.leg; k < cop.path.size(); ++k) {
+                    const glm::vec3 to{cop.path[k].x, floorY, cop.path[k].z};
+                    ImVec2          a2, b2;
+                    if (screen(from, a2) && screen(to, b2)) dl->AddLine(a2, b2, cop.flanked ? IM_COL32(90, 170, 255, 220) : IM_COL32(200, 200, 200, 180), 3.0f);
+                    from = to;
+                }
+            }
+            for (const glm::vec4& b : sim_.Police()->BadRoutes()) {
+                ImVec2 c2;
+                if (screen({b.x, floorY, b.y}, c2)) dl->AddCircle(c2, 14.0f, IM_COL32(255, 70, 60, 220), 20, 3.0f);
+            }
+        }
         for (const Cop& cop : sim_.Police()->Cops()) {
             const Character* oc = sim_.GetCharacter(cop.character);
             if (!oc || cop.state == Cop::State::Down) continue;
@@ -3135,7 +3198,9 @@ void GameLayer::DrawHud() {
             const char* kind = kKind[static_cast<int>(sim_.Police()->Who(cop).Read())];
             const char* mood = kMood[static_cast<int>(sim_.Police()->How(cop).Read())];
             const char* stim = cop.stimulusAge < 2.5f ? kStim[static_cast<int>(cop.stimulus)] : "";
-            if (planned) std::snprintf(line, sizeof line, "%s | %s | %s | %s%s%s", kind, kRole[static_cast<int>(cop.role)], doing, mood, *stim ? ": " : "", stim);
+            // (Going in, its part is to stay up and cover, or to go.)
+            const char* role = sim_.Police()->Order() == SquadOrder::Escalate ? (cop.suppress ? "cobre" : "entra") : kRole[static_cast<int>(cop.role)];
+            if (planned) std::snprintf(line, sizeof line, "%s | %s | %s | %s%s%s", kind, role, doing, mood, *stim ? ": " : "", stim);
             else std::snprintf(line, sizeof line, "%s | %s | %s%s%s", kind, doing, mood, *stim ? ": " : "", stim);
             ImFont*      font = ImGui::GetFont();
             const float  size = std::clamp(22.0f * 10.0f / clip.w, 15.0f, 23.0f);
@@ -3143,6 +3208,18 @@ void GameLayer::DrawHud() {
             const ImVec2 at(origin.x + (ndc.x * 0.5f + 0.5f) * io.DisplaySize.x - ext.x * 0.5f, origin.y + (0.5f - ndc.y * 0.5f) * io.DisplaySize.y - ext.y);
             dl->AddRectFilled(ImVec2(at.x - 4.0f, at.y - 2.0f), ImVec2(at.x + ext.x + 4.0f, at.y + ext.y + 2.0f), IM_COL32(8, 10, 14, 150), 3.0f);
             dl->AddText(font, size, at, planned ? kTint[static_cast<int>(cop.role)] : IM_COL32(230, 230, 230, 255), line);
+        }
+        // The squad's order, under the caption.
+        if (sim_.Police()->Alerted()) {
+            static const char* kOrder[] = {"normal", "RECUAR", "IMPASSE (metade dos tiros)", "ENTRAR (um terco cobre)"};
+            const PoliceSquad& squad    = *sim_.Police();
+            char               line[160];
+            std::snprintf(line, sizeof line, "esquadrao: %s ha %.0f s | visada limpa ha %.0f s", kOrder[static_cast<int>(squad.Order())], squad.OrderTime(), squad.ClearAgo());
+            ImFont*      font = ImGui::GetFont();
+            const ImVec2 ext  = font->CalcTextSizeA(21.0f, 1e6f, 0.0f, line);
+            const ImVec2 at(origin.x + (io.DisplaySize.x - ext.x) * 0.5f, origin.y + 64.0f);
+            dl->AddRectFilled(ImVec2(at.x - 10.0f, at.y - 5.0f), ImVec2(at.x + ext.x + 10.0f, at.y + ext.y + 5.0f), IM_COL32(0, 0, 0, 150), 5.0f);
+            dl->AddText(font, 21.0f, at, squad.Order() == SquadOrder::Normal ? IM_COL32(220, 220, 220, 255) : IM_COL32(255, 140, 90, 255), line);
         }
     }
     if (!caption_.empty()) {

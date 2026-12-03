@@ -1,6 +1,7 @@
 #include "sim/Police.h"
 
 #include <algorithm>
+#include <string>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -49,6 +50,23 @@ const char* PoliceSquad::Name(Cop::Role r) {
         case Cop::Role::Cut: return "cutting off";
     }
     return "?";
+}
+
+const char* PoliceSquad::Name(SquadOrder o) {
+    switch (o) {
+        case SquadOrder::Normal: return "normal";
+        case SquadOrder::FallBack: return "falling back";
+        case SquadOrder::Lull: return "a stand-off";
+        case SquadOrder::Escalate: return "going in";
+    }
+    return "?";
+}
+
+float PoliceSquad::Range(const Cop& cop, const Character& c) const {
+    // (Going in, the ones sent are not held off by what they feel: the order is to be near.)
+    if (order_ == SquadOrder::Escalate && !cop.suppress) return tuning.nearRange + (Hurt(c) ? 6.0f : 0.0f);
+    const float base = order_ == SquadOrder::FallBack ? tuning.fallBackRange : tuning.idealRange;
+    return base + (Hurt(c) ? 10.0f : 0.0f) + 12.0f * cop.fearHeld - 5.0f * cop.angerHeld;  // hurt, or afraid: from further back; angry: nearer
 }
 
 float PoliceSquad::Rand() {
@@ -146,7 +164,7 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
             if (cost < best) best = cost, pick = static_cast<int>(i);
         }
         if (pick < 0) return false;
-        if (GoTo(cop, c, spots_[static_cast<size_t>(pick)].pos)) {
+        if (GoTo(cop, c, spots_[static_cast<size_t>(pick)].pos, false)) {
             cop.spot = pick;
             spots_[static_cast<size_t>(pick)].taker = me;
             return true;
@@ -167,7 +185,10 @@ bool PoliceSquad::ChooseVantage(Cop& cop, const Character& c, glm::vec3& out) {
     };
     std::vector<Candidate> list;
     // (How far off it means to stand: nearer when it is angry, further when it is afraid.)
-    const float            mean     = std::clamp(tuning.idealRange - 5.0f * cop.angerHeld + 5.0f * cop.fearHeld, tuning.nearest + 2.0f, tuning.idealRange * 1.6f);
+    // (Going in, the few steps off it was sent to; falling back, as far as it now keeps.)
+    const float mean = order_ == SquadOrder::Escalate && !cop.suppress ? std::max(tuning.nearRange, tuning.nearest + 2.0f)
+                       : order_ == SquadOrder::FallBack                 ? std::min(Range(cop, c), tuning.furthest)
+                                                                        : std::clamp(tuning.idealRange - 5.0f * cop.angerHeld + 5.0f * cop.fearHeld, tuning.nearest + 2.0f, tuning.idealRange * 1.6f);
     const float            radii[3] = {mean, mean * 0.6f, mean * 1.7f};
     for (int k = 0; k < 3; ++k) {
         for (int i = 0; i < 16; ++i) {
@@ -235,7 +256,8 @@ Cop PoliceSquad::Fresh(int character, WeaponModel weapon, size_t number) {
         cop.temper     = 0.15f + 0.75f * part(1);
         cop.discipline = 0.2f + 0.7f * part(2);
     }
-    cop.thinkIn   = 0.05f * static_cast<float>(number % 7);
+    // (Never in the step it joins: a body made anew is work enough for one step, police_reinforce.)
+    cop.thinkIn   = 0.02f + 0.05f * static_cast<float>(number % 7);
     cop.lookIn    = 0.013f * static_cast<float>(number % 8);
     return cop;
 }
@@ -459,6 +481,7 @@ void PoliceSquad::Update(float dt) {
     const Character& player = sim_.Player();
     sinceSeen_  += dt;
     sinceHeard_ += dt;
+    const bool fighting = alerted_;  // (as the step began: an officer who sees the player later in it does not make a fight of losses earlier in it)
     // In a car, what is seen of them is the car (the line to just over its roof: its own body is
     // not a wall they are hidden behind), and it is the car's speed they go at.
     const Car*      theirs = player.InVehicle() ? sim_.GetCar(player.CarIndex()) : nullptr;
@@ -471,6 +494,8 @@ void PoliceSquad::Update(float dt) {
         if (!c->Alive()) {
             if (cop.state != Cop::State::Down) {
                 Enter(cop, Cop::State::Down), cop.cover = -1, cop.sees = false, cop.path.clear();
+                cop.chestFor = 0.0f, cop.suppress = false;
+                if (fighting) fallen_.push_back(clock_);
                 // A colleague down: those who are near enough to see it feel it.
                 for (Cop& o : cops_) {
                     const Character* oc = sim_.GetCharacter(o.character);
@@ -498,8 +523,9 @@ void PoliceSquad::Update(float dt) {
             if (std::abs(cop.anger - cop.angerHeld) > 0.25f) cop.angerHeld = cop.anger;
             cop.stimulusAge += dt;
         }
-        // Hurt: by as much as it was.
+        // Hurt: by as much as it was. (On its way somewhere: the way went where the player shoots.)
         if (cop.healthWas < 0.0f) cop.healthWas = c->Health();
+        if (c->Health() < cop.healthWas - 0.01f && (cop.state == Cop::State::ToCover || cop.state == Cop::State::Advance || cop.state == Cop::State::Chase)) BadRoute(c->Position());
         if (c->Health() < cop.healthWas - 0.01f) Feel(cop, Stimulus::Hit, 0.9f + 3.0f * (cop.healthWas - c->Health()) / std::max(c->tuning.maxHealth, 1.0f));
         cop.healthWas = c->Health();
         // Shot: the alarm, whoever fired and from wherever.
@@ -524,6 +550,7 @@ void PoliceSquad::Update(float dt) {
             sees          = cop.seesChest || cop.seesHead;
             if (sees && !cop.sees) cop.thinkIn = std::min(cop.thinkIn, 0.12f);  // it has come into view: think again soon
             cop.sees = sees;
+            cop.chestFor = cop.seesChest ? cop.chestFor + 0.1f : 0.0f;
             if (searching_ && c->State() == BodyState::Locomotion) LookAtSpots(cop, *c);
         }
         if (tuning.senses && alerted_) Sense(cop, *c, dt);
@@ -543,6 +570,8 @@ void PoliceSquad::Update(float dt) {
     }
     if (sinceSeen_ > 3.0f) missedSince_ = 0;
     firedLately_  *= std::exp(-dt / 15.0f);
+    for (glm::vec4& b : bad_) b.z -= tuning.badFade * dt;
+    bad_.erase(std::remove_if(bad_.begin(), bad_.end(), [](const glm::vec4& b) { return b.z <= 0.0f; }), bad_.end());
     struckLately_ *= std::exp(-dt / 15.0f);
     if (tuning.fleeGrenades) WatchGrenades();
     // Lost: the sweep begins, with nowhere looked at yet.
@@ -560,6 +589,21 @@ void PoliceSquad::Update(float dt) {
         Plan();
     }
     if (!alerted_ || lost) chasing_ = false;
+    // The squad's order: how long since anyone had a clear sight of them, and once a second, what now.
+    clock_     += dt;
+    orderTime_ += dt;
+    {
+        bool clear = false;
+        for (const Cop& cop : cops_) clear = clear || (cop.state != Cop::State::Down && cop.chestFor >= tuning.clearSight);
+        // (Counted only while the squad knows where they are: one that has swept for someone and
+        // found them is not ten seconds into a stand-off with them the moment it does.)
+        clearAgo_ = alerted_ && !clear && !searching_ ? clearAgo_ + dt : 0.0f;
+    }
+    directIn_ -= dt;
+    if (directIn_ <= 0.0f) {
+        directIn_ = 1.0f;
+        Direct();
+    }
     Mount(dt);
     // With the player dead, or nothing seen or heard for a long while, the squad stands down.
     if (alerted_) {
@@ -567,6 +611,9 @@ void PoliceSquad::Update(float dt) {
         const bool over = !player.Alive() ? standDown_ > 2.5f : (sinceSeen_ > tuning.lostAfter + tuning.searchFor && sinceHeard_ > 12.0f);
         if (over) {
             alerted_ = false;
+            SetOrder(SquadOrder::Normal);
+            fallen_.clear();
+            bad_.clear();
             for (Cop& cop : cops_) {
                 if (cop.state != Cop::State::Down) Enter(cop, Cop::State::Idle), cop.cover = -1, cop.path.clear();
             }
@@ -669,7 +716,19 @@ void PoliceSquad::Plan() {
     const glm::vec3  vel    = Flatten(lastVel_);
     const float      speed  = glm::length(vel);
     // Running, and seen doing it: led. (Hysteresis: a step to one side is not running away.)
-    chasing_ = sinceSeen_ < 1.5f && player.Alive() && speed > (chasing_ ? 1.8f : 3.0f);
+    const bool wasChasing = chasing_;
+    chasing_              = sinceSeen_ < 1.5f && player.Alive() && speed > (chasing_ ? 1.8f : 3.0f);
+    // A chase begun: whoever is on a way round the line of fire (found at the alarm, before the
+    // player was seen running) takes the straight one to the same place.
+    if (chasing_) chasedAt_ = clock_;
+    if (chasing_ && !wasChasing) {
+        for (Cop& cop : cops_) {
+            const Character* c = sim_.GetCharacter(cop.character);
+            if (!c || !c->Alive() || !cop.flanked || cop.path.empty() || (cop.state != Cop::State::ToCover && cop.state != Cop::State::Advance && cop.state != Cop::State::Chase)) continue;
+            const glm::vec3 to = cop.goal;
+            GoTo(cop, *c, to);
+        }
+    }
     auto ahead = [&](float seconds) {
         glm::vec3 at = lastKnown_ + vel * seconds, open;
         // (No further than they can get: not through a wall.)
@@ -703,7 +762,9 @@ void PoliceSquad::Plan() {
     }
     std::sort(order.begin(), order.end(), [](const Slot& a, const Slot& b) { return a.angle < b.angle; });
     const int   n    = static_cast<int>(order.size());
-    const float arc  = Radians(chasing_ ? tuning.arcChasing : tuning.arc) * (n >= 3 ? 1.0f : 0.6f);
+    // (Going in, the ends of the arc go round the sides: wider, and still short of two officers
+    // facing each other across the player.)
+    const float arc  = Radians(chasing_ ? tuning.arcChasing : order_ == SquadOrder::Escalate ? std::max(tuning.arc, 170.0f) : tuning.arc) * (n >= 3 ? 1.0f : 0.6f);
     for (int i = 0; i < n; ++i) {
         Cop&        cop = *order[static_cast<size_t>(i)].cop;
         const float a   = n == 1 ? 0.0f : arc * (static_cast<float>(i) / static_cast<float>(n - 1) - 0.5f);
@@ -778,6 +839,79 @@ void PoliceSquad::Plan() {
             ends[i]->focus = at[i];
             ends[i]->block = true;
         }
+    }
+}
+
+void PoliceSquad::SetOrder(SquadOrder o) {
+    if (o == order_) return;
+    if (static const bool trace = std::getenv("LOCO_POLICE_TRACE") != nullptr; trace) {
+        std::printf("## squad order: %s -> %s after %.1f s (clear sight %.1f s ago, %zu down lately)%c", Name(order_), Name(o), orderTime_, clearAgo_, fallen_.size(), 10);
+    }
+    order_     = o;
+    orderTime_ = 0.0f;
+    ++orders_[static_cast<int>(o)];
+    for (Cop& cop : cops_) cop.suppress = false;
+    // Going in: a third stays up to keep their head down, the ones with the best sight of them
+    // (a sight now, from behind something, from the middle of the arc); the rest go.
+    if (o == SquadOrder::Escalate) {
+        std::vector<std::pair<float, Cop*>> who;
+        for (Cop& cop : cops_) {
+            if (cop.state == Cop::State::Down || cop.state == Cop::State::Drive) continue;
+            const float score = (cop.sees ? 0.0f : 10.0f) + (cop.state == Cop::State::Hide || cop.state == Cop::State::Peek ? 0.0f : 4.0f) + (cop.role == Cop::Role::Base ? 0.0f : 2.0f) +
+                                std::min(cop.unseenFor, 5.0f);
+            who.push_back({score, &cop});
+        }
+        std::sort(who.begin(), who.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        const int n    = static_cast<int>(who.size());
+        const int stay = n >= 2 ? std::max(1, (n + 1) / 3) : 0;
+        for (int i = 0; i < n; ++i) {
+            who[static_cast<size_t>(i)].second->suppress = i < stay;
+            who[static_cast<size_t>(i)].second->thinkIn  = std::min(who[static_cast<size_t>(i)].second->thinkIn, 0.1f * static_cast<float>(i));  // (the ones who go, about now: not all in one tick)
+        }
+    }
+    if (o == SquadOrder::FallBack) {
+        for (Cop& cop : cops_) cop.pushing = false, cop.thinkIn = std::min(cop.thinkIn, 0.2f);
+    }
+}
+
+// What the squad is under, once a second (see Police.h).
+void PoliceSquad::Direct() {
+    const Character& player = sim_.Player();
+    while (!fallen_.empty() && clock_ - fallen_.front() > tuning.lostWithin) fallen_.erase(fallen_.begin());
+    if (!tuning.director || !alerted_ || !player.Alive()) {
+        SetOrder(SquadOrder::Normal);
+        return;
+    }
+    int alive = 0;
+    for (const Cop& cop : cops_) alive += cop.state != Cop::State::Down ? 1 : 0;
+    if (alive == 0) {
+        SetOrder(SquadOrder::Normal);  // (nobody left to give an order to)
+        return;
+    }
+    const float share = static_cast<float>(fallen_.size()) / static_cast<float>(std::max(alive + static_cast<int>(fallen_.size()), 1));
+    // (A grenade launcher in their hands: one round of it and a squad bunched up is half a squad.)
+    const bool heavy = player.EquippedModel() == WeaponModel::GrenadeLauncher;
+    if (alive > 0 && (share >= tuning.lostShare - 1e-3f || heavy)) {
+        SetOrder(SquadOrder::FallBack);
+        return;
+    }
+    if (order_ == SquadOrder::FallBack && orderTime_ < tuning.fallBackMin) return;
+    // A stand-off is something that happens to a squad that knows where they are and cannot get
+    // a clear sight of them: not to one sweeping for someone lost, nor to one after a runner.
+    if (searching_ || chasing_ || clearAgo_ < 1.0f) {
+        SetOrder(SquadOrder::Normal);
+        return;
+    }
+    switch (order_) {
+        case SquadOrder::Escalate:
+            if (orderTime_ >= tuning.escalateFor) SetOrder(SquadOrder::Normal), clearAgo_ = 0.0f;  // (it came to nothing: a stand-off is counted again from now)
+            break;
+        case SquadOrder::Lull:
+            if (orderTime_ >= tuning.lullFor) SetOrder(SquadOrder::Escalate);
+            break;
+        default:
+            SetOrder(clearAgo_ >= tuning.lullAfter ? SquadOrder::Lull : SquadOrder::Normal);
+            break;
     }
 }
 
@@ -928,7 +1062,7 @@ void PoliceSquad::Ride(Cop& cop, Character& c, CharacterInput& in, float dt) {
         }
         if (cop.path.empty() || cop.leg >= cop.path.size()) {
             glm::vec3 at;
-            if (!nav_.Nearest(door, at, 3.0f) || !GoTo(cop, c, at)) return quit("no way to its door");
+            if (!nav_.Nearest(door, at, 3.0f) || !GoTo(cop, c, at, false)) return quit("no way to its door");
         }
         Follow(cop, c, in, true, dt);
         if (cop.state != Cop::State::Drive) return;
@@ -1080,20 +1214,36 @@ bool PoliceSquad::FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger
     const glm::vec3 pos = c.Position(), eye = danger + kUp * 0.3f;
     const auto&     points = covers_.Points();
     glm::vec3       goal = pos;
-    float           best = 1e30f;
     int             cover = -1;
+    // (Not one it would still be running to when it goes off: at 4 m/s, as fast as an officer runs
+    // from one (police_grenade), and a third of a second to set off. `until`: when it goes off.)
+    auto inTime = [&](float run) { return run / 4.0f + 0.35f <= until; };
+    std::vector<std::pair<float, int>> near_;
     for (size_t i = 0; i < points.size(); ++i) {
         const CoverPoint& p = points[i];
         const float       run = Flat(p.pos, pos), off = Flat(p.pos, danger);
-        if (run > 12.0f || off < radius * 0.7f || off < Flat(pos, danger) - 1.0f) continue;
-        // (Not one it would still be running to when it goes off.)
-        if (run * 1.25f / 5.0f + 0.35f > until) continue;
+        if (run > 12.0f || off < radius * 0.7f || off < Flat(pos, danger) - 1.0f || !inTime(run)) continue;
         // (Run towards it and past it is no way to get clear of it.)
         if (glm::dot(SafeNormalize(Flatten(p.pos - pos), kFwd), SafeNormalize(Flatten(danger - pos), kFwd)) > 0.3f) continue;
         bool taken = false;
         for (const Cop& o : cops_) taken = taken || (&o != &cop && o.cover == static_cast<int>(i));
-        if (taken || run >= best || !CoverMap::Hides(p, eye, sim_.Physics())) continue;
-        best = run, goal = p.pos, cover = static_cast<int>(i);
+        if (taken || !CoverMap::Hides(p, eye, sim_.Physics())) continue;
+        near_.push_back({run, static_cast<int>(i)});
+    }
+    // The soonest reached of the nearest few, by the way there and not by the straight line (one
+    // beyond a wall is a run round it), and from the way it is going: at a run the other way, it
+    // has to stop and turn first (6 m/s each second: a run of 5.8 m/s turned round took a second).
+    std::sort(near_.begin(), near_.end());
+    std::vector<glm::vec3> way;
+    const glm::vec3        vel  = Flatten(c.Velocity());
+    float                  soon = 1e30f;
+    for (size_t k = 0; k < near_.size() && k < 4; ++k) {
+        const glm::vec3& at = points[static_cast<size_t>(near_[k].second)].pos;
+        if (!nav_.FindPath(pos, at, way) || way.empty()) continue;
+        const float against = std::max(0.0f, -glm::dot(vel, SafeNormalize(Flatten(way.front() - pos), kFwd)));
+        const float run     = NavGrid::Length(way, pos) + 4.0f * against / 6.0f;  // (as metres at a run)
+        if (!inTime(run) || run >= soon) continue;
+        soon = run, goal = at, cover = near_[k].second;
     }
     if (cover < 0) {
         const glm::vec3 away = SafeNormalize(Flatten(pos - danger), -c.Forward());
@@ -1105,10 +1255,10 @@ bool PoliceSquad::FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger
             break;
         }
     }
-    if (Flat(goal, pos) < 0.5f || !GoTo(cop, c, goal)) return false;
+    if (Flat(goal, pos) < 0.5f || !GoTo(cop, c, goal, false)) return false;
     cop.cover    = cover;
     cop.fleeFrom = danger;
-    cop.fleeFor  = until;
+    cop.fleeFor  = until + 0.6f;  // (and a little after)
     cop.blind    = false;
     ++cop.fled;
     Enter(cop, Cop::State::Flee);
@@ -1143,13 +1293,39 @@ void PoliceSquad::WatchGrenades() {
             if (d > radius + 2.5f) continue;
             // It knows of it: it is near enough to hear it land, or sees it.
             if (d > 9.0f && !CoverMap::Clear(c->HeadWorld(), g.pos, sim_.Physics())) continue;
-            FleeFrom(cop, *c, at, radius, until + 0.6f);
+            FleeFrom(cop, *c, at, radius, until);
         }
     }
 }
 
 // ---- where to go ------------------------------------------------------------------------------
-bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal) {
+void PoliceSquad::BadRoute(const glm::vec3& at) {
+    for (glm::vec4& b : bad_) {
+        if (glm::length(glm::vec2(b.x - at.x, b.y - at.z)) < tuning.badRadius) {
+            b.z += 1.0f;  // (the same place again: it is worse, not a second place)
+            return;
+        }
+    }
+    bad_.push_back({at.x, at.z, 1.0f, 0.0f});
+}
+
+PathCost PoliceSquad::FlankCost(const glm::vec3& from) const {
+    PathCost cost;
+    // (LOCO_FLANK=0: never, whatever the tuning says; =noline, =nospots: without that part. Any
+    // scenario run both ways.)
+    static const std::string how = [] { const char* v = std::getenv("LOCO_FLANK"); return std::string(v ? v : ""); }();
+    if (!tuning.flank || how == "0") return cost;
+    // (Not after a runner: ahead of one it is the time that counts, and one running is not lying in
+    // wait along a line of fire.)
+    // (Nor for a moment after: one who stops a second to shoot runs on.)
+    if (alerted_ && !chasing_ && clock_ - chasedAt_ > tuning.flankAfterChase && how != "noline") cost.a = {lastKnown_.x, lastKnown_.z}, cost.b = {from.x, from.z}, cost.radius = tuning.flankRadius, cost.weight = tuning.flankWeight;
+    if (how != "nospots") {
+        for (const glm::vec4& b : bad_) cost.spots.push_back({b.x, b.y, tuning.badRadius, tuning.badWeight * b.z});
+    }
+    return cost;
+}
+
+bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal, bool flank) {
     cop.leg = 0;
     cop.path.clear();
     ++cop.repaths;
@@ -1157,7 +1333,23 @@ bool PoliceSquad::GoTo(Cop& cop, const Character& c, const glm::vec3& goal) {
     bool found;
     {
         Clock clock{thinking_.pathMs};
-        found = nav_.FindPath(c.Position(), goal, cop.path, &looked);
+        // (Not round the line of fire when it runs for anything that hides it: by the shortest way.)
+        PathCost cost = FlankCost(c.Position());
+        // (In a rage it goes more nearly straight at them: three tenths of the way round, furious.)
+        cost.weight *= 1.0f - 0.7f * std::clamp(cop.angerHeld, 0.0f, 1.0f);
+        cop.flanked  = flank && cop.pinned <= 0.0f && cost.Any();
+        found        = nav_.FindPath(c.Position(), goal, cop.path, &looked, cop.flanked ? &cost : nullptr);
+        // A way round is worth a walk half as long again as the shortest, no more: where every way in
+        // crosses the line (the player in a corner), it is the shortest way.
+        if (found && cop.flanked) {
+            const float round = NavGrid::Length(cop.path, c.Position());
+            std::vector<glm::vec3> shortest;
+            if (round > tuning.flankLonger * Flat(goal, c.Position()) + 2.0f && nav_.FindPath(c.Position(), goal, shortest) &&
+                round > tuning.flankLonger * NavGrid::Length(shortest, c.Position()) + 2.0f) {
+                cop.path.swap(shortest), cop.flanked = false;
+                ++cop.flankRefused;
+            }
+        }
     }
     ++thinking_.paths, thinking_.expanded = std::max(thinking_.expanded, looked);
     if (!found) return false;
@@ -1175,7 +1367,7 @@ bool PoliceSquad::ChooseCover(Cop& cop, const Character& c, bool mustSee, bool c
     const auto&     points = covers_.Points();
     const glm::vec3 pos    = c.Position(), eye = ThreatEye(), chest = lastKnown_ + kUp * 1.2f;
     const float     mine   = Flat(pos, lastKnown_);
-    const float     ideal  = tuning.idealRange + (Hurt(c) ? 10.0f : 0.0f) + 12.0f * cop.fearHeld - 5.0f * cop.angerHeld;  // hurt, or afraid: from further back; angry: nearer
+    const float     ideal  = Range(cop, c);
     // Where the others are, as seen from the player: to come at them from another side.
     glm::vec3 others(0.0f);
     int       n = 0;
@@ -1292,7 +1484,7 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
         cop.retargetIn -= 0.35f;
         if (cop.state != Cop::State::Advance || cop.leg >= cop.path.size() || (Flat(cop.goal, at) > 6.0f && cop.retargetIn <= 0.0f)) {
             cop.retargetIn = 0.9f;
-            if (GoTo(cop, c, at)) {
+            if (GoTo(cop, c, at, false)) {  // (ahead of a runner it is the time that counts, not the way)
                 if (cop.state != Cop::State::Advance) ++cop.vantages, Enter(cop, Cop::State::Advance);
                 cop.cover = -1;
             }
@@ -1305,7 +1497,8 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     // Gone up out of cover on someone who was not shooting back: on, and then out there standing
     // to shoot, for as long as that holds. Shot at, hurt or afraid, it is back to thinking of cover.
     if (cop.pushing) {
-        if (sinceHeard_ < 2.0f || (cop.fear >= 0.5f && DriveOf(cop) <= 0.2f) || cop.pinned > 0.0f || c.SinceHurt() < 1.5f || (cop.state != Cop::State::Advance && cop.state != Cop::State::Open)) {
+        // (Sent in, being shot at is what it was sent in against.)
+        if ((sinceHeard_ < 2.0f && order_ != SquadOrder::Escalate) || (cop.fear >= 0.5f && DriveOf(cop) <= 0.2f) || cop.pinned > 0.0f || c.SinceHurt() < 1.5f || (cop.state != Cop::State::Advance && cop.state != Cop::State::Open)) {
             cop.pushing = false;
         } else {
             done();
@@ -1326,10 +1519,19 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
         if (keep && chasing_ && cop.unseenFor > 1.0f && cop.state != Cop::State::ToCover) keep = false, cop.blindPeeks = 2;
         // The one sent ahead does not sit where the runner has already gone by.
         if (keep && cop.role == Cop::Role::Cut && cop.state != Cop::State::ToCover && glm::dot(SafeNormalize(Flatten(p.pos - cop.focus), cop.sector), cop.sector) < -0.2f) keep = false;
+        // Falling back: a place well inside the range it now keeps is left for one further off.
+        if (keep && order_ == SquadOrder::FallBack && cop.state != Cop::State::ToCover && dp < Range(cop, c) - 10.0f) keep = false;
     }
     // The squad closes in when nobody has had a sight for a moment: half of them move at a time.
+    // (Not falling back.)
     bool closer = false;
-    if (keep && sinceSeen_ > 1.6f && cop.state == Cop::State::Hide && cop.stateTime > 0.8f) {
+    const bool fallBack = order_ == SquadOrder::FallBack;
+    // Going in: the ones sent leave a place further off than the few steps they are to be at, for
+    // the next one nearer, round their own side. (The ones staying cover them as they go.)
+    if (keep && order_ == SquadOrder::Escalate && !cop.suppress && (cop.state == Cop::State::Hide || cop.state == Cop::State::Peek) && cop.stateTime > 0.5f &&
+        Flat(points[static_cast<size_t>(cop.cover)].pos, lastKnown_) > tuning.nearRange + 4.0f)
+        closer = true, keep = false;
+    if (keep && !fallBack && sinceSeen_ > 1.6f && cop.state == Cop::State::Hide && cop.stateTime > 0.8f) {
         int moving = 0, alive = 0;
         for (const Cop& o : cops_) {
             if (o.state == Cop::State::Down) continue;
@@ -1346,7 +1548,7 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     // (Only then: from further than a pistol is any use at, or with their rounds going wide of
     // them for a while. A squad that is hitting someone from behind cover stays behind it.)
     const bool wasted = firedLately_ >= 8.0f && struckLately_ < 0.12f * firedLately_;
-    if (keep && !tuning.holdFire && cop.cover >= 0 && cop.state == Cop::State::Hide && (cop.fear < 0.5f || DriveOf(cop) > 0.2f) && sinceHeard_ > 3.5f && sinceSeen_ < 1.0f &&
+    if (keep && !fallBack && !cop.suppress && !tuning.holdFire && cop.cover >= 0 && cop.state == Cop::State::Hide && (cop.fear < 0.5f || DriveOf(cop) > 0.2f) && sinceHeard_ > 3.5f && sinceSeen_ < 1.0f &&
         Flat(points[static_cast<size_t>(cop.cover)].pos, lastKnown_) > tuning.idealRange + 11.0f && (wasted || Flat(points[static_cast<size_t>(cop.cover)].pos, lastKnown_) > 32.0f) && GunsUp(&cop) >= 1) {
         int out = 0;
         for (const Cop& o : cops_) out += &o != &cop && (o.state == Cop::State::Open || o.state == Cop::State::Advance) ? 1 : 0;
@@ -1364,7 +1566,7 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     }
     // They are running and getting away: no sitting behind a wall a long shot off. On, to the
     // next place nearer where they are going.
-    if (keep && chasing_ && cop.cover >= 0 && cop.state != Cop::State::ToCover &&
+    if (keep && !fallBack && chasing_ && cop.cover >= 0 && cop.state != Cop::State::ToCover &&
         Flat(points[static_cast<size_t>(cop.cover)].pos, cop.focus) > tuning.idealRange + 9.0f) {
         // Shot at as they go, it is by bounds: half of them on the move at a time, the rest behind
         // what they have, shooting. (All six running after someone who turns and fires were all
@@ -1390,7 +1592,8 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     // (Shot at, out there: behind anything that hides it, now; the line of fire is found after.)
     const bool underFire = (sinceHeard_ < 3.0f && !chasing_) || cop.pinned > 0.0f;
     const bool mustSee   = cop.blindPeeks >= 2 || closer || (!underFire && (cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees)));
-    if (ChooseCover(cop, c, mustSee, closer) || (closer && ChooseCover(cop, c, false, false))) {
+    const bool goingIn   = closer && order_ == SquadOrder::Escalate && !cop.suppress;
+    if (ChooseCover(cop, c, mustSee, closer) || (closer && !goingIn && ChooseCover(cop, c, false, false))) {
         cop.blindPeeks = 0;
         if (cop.cover != had || cop.state == Cop::State::Open || cop.state == Cop::State::Idle || cop.state == Cop::State::Chase || cop.state == Cop::State::Search) {
             if (GoTo(cop, c, points[static_cast<size_t>(cop.cover)].pos)) {
@@ -1403,6 +1606,28 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
             // No way there: not that one again for a while.
             cop.shunned = cop.cover, cop.shunFor = 6.0f, cop.cover = -1;
         } else {
+            done();
+            return;
+        }
+    }
+    // Sent in, and no cover nearer with a line of fire: to open floor that has one, a few steps
+    // off them, round its own side, and on until it is there (a head over a wall is in sight all
+    // the way: that is not what it was sent for).
+    if (goingIn) {
+        glm::vec3 at;
+        if (ChooseVantage(cop, c, at) && Flat(at, lastKnown_) < dist - 2.0f && GoTo(cop, c, at)) {
+            ++cop.vantages;
+            cop.cover   = -1;
+            cop.storm   = false;
+            cop.pushing = true;
+            Enter(cop, Cop::State::Advance);
+            CallCover(cop);
+            done();
+            return;
+        }
+        // (Nowhere: it stays where it was, and is asked again in a moment.)
+        if (had >= 0) {
+            cop.cover = had;
             done();
             return;
         }
@@ -1435,7 +1660,7 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
             calmer += &o != &cop && o.state != Cop::State::Down && o.fear < cop.fear ? 1 : 0;
         }
         // (The calm ones go: someone frightened goes in only when nobody steadier is left to.)
-        const bool willing = cop.fear < 0.6f || calmer < 2 || DriveOf(cop) > 0.2f;
+        const bool willing = (cop.fear < 0.6f || calmer < 2 || DriveOf(cop) > 0.2f) && !fallBack;
         if (willing && in < 2 && nav_.Nearest(lastKnown_, at, 3.0f) && Flat(at, pos) > 2.5f && GoTo(cop, c, at)) {
             ++cop.storms;
             cop.blindPeeks = 0;
@@ -1479,7 +1704,8 @@ bool PoliceSquad::Follow(Cop& cop, const Character& c, CharacterInput& in, bool 
             ++cop.stuck;
             ++cop.timesStuck;
             const glm::vec3 goal = cop.goal;
-            if (cop.stuck >= 3 || !GoTo(cop, c, goal)) {
+            BadRoute(pos);  // (somebody else's way through here is no better)
+            if (cop.stuck >= 3 || !GoTo(cop, c, goal, cop.flanked)) {
                 // It cannot get there: somewhere else, then.
                 if (cop.cover >= 0) cop.shunned = cop.cover, cop.shunFor = 8.0f;
                 cop.cover = -1, cop.stuck = 0, cop.thinkIn = 0.0f;
@@ -1676,6 +1902,8 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
         cop.fireIn = Rand(0.30f, 0.55f) * (1.0f + 0.8f * cop.care) * (1.0f - 0.3f * cop.anger);
     }
     if (blind) cop.fireIn *= 1.4f;
+    // A stand-off: half the rate, the pause between bursts and the rounds of one alike.
+    if (order_ == SquadOrder::Lull) cop.fireIn /= std::max(tuning.lullFire, 0.05f);
 }
 
 CharacterInput PoliceSquad::Input(int character, float dt) {
@@ -1843,7 +2071,7 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
                 Enter(cop, Cop::State::Peek);
                 cop.stand = false;
                 cop.held  = 0.0f;
-                cop.timer = Rand(tuning.peekMin, tuning.peekMax) * (1.0f - 0.45f * cop.fear) * (1.0f + 0.4f * cop.anger);
+                cop.timer = Rand(tuning.peekMin, tuning.peekMax) * (1.0f - 0.45f * cop.fear) * (1.0f + 0.4f * cop.anger) * (cop.suppress ? 2.5f : 1.0f);  // (keeping their head down: up for longer)
                 cop.burst = 0;
                 cop.fireIn = 0.0f;
             }
@@ -1873,8 +2101,9 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             cop.timer -= dt;
             const bool empty = c.Ammo() <= 0;
             // Its time is up, but a colleague is crossing open ground and nobody else has a weapon
-            // up: it stays, a little, and keeps firing.
-            if (cop.timer <= 0.0f && !empty && cop.sees && cop.held < 2.0f && !Hurt(c) && GunsUp(&cop) == 0) {
+            // up: it stays, a little, and keeps firing. (Told to cover those going in: as long as
+            // their way takes, round the player's line of fire, half as long again as straight.)
+            if (cop.timer <= 0.0f && !empty && cop.sees && cop.held < (cop.suppress ? 10.0f : 2.0f) && !Hurt(c) && (GunsUp(&cop) == 0 || cop.suppress)) {
                 bool crossing = false;
                 for (const Cop& o : cops_) crossing = crossing || (&o != &cop && (o.state == Cop::State::ToCover || o.state == Cop::State::Advance));
                 if (crossing) {
@@ -1886,7 +2115,10 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             if (cop.timer <= 0.0f || empty || c.SinceHurt() < dt * 1.5f) {
                 cop.blindPeeks = cop.unseenFor > cop.stateTime * 0.8f && cop.stateTime > 0.6f ? cop.blindPeeks + 1 : 0;
                 Enter(cop, Cop::State::Hide);
-                cop.timer = Rand(tuning.hideMin, tuning.hideMax) * (Hurt(c) ? 1.8f : 1.0f) * (1.0f + 1.6f * cop.fear) * (1.0f - 0.45f * cop.anger) + (empty ? 0.6f : 0.0f);
+                // (In a stand-off, down for longer as well: half the rounds is half the looking out.)
+                cop.timer = Rand(tuning.hideMin, tuning.hideMax) * (Hurt(c) ? 1.8f : 1.0f) * (1.0f + 1.6f * cop.fear) * (1.0f - 0.45f * cop.anger) * (cop.suppress ? 0.4f : 1.0f) *
+                                (order_ == SquadOrder::Lull ? 1.0f / std::max(tuning.lullFire, 0.05f) : 1.0f) +
+                            (empty ? 0.6f : 0.0f);
                 if (cop.blindPeeks >= 2) cop.thinkIn = 0.0f;
             }
             break;
@@ -1899,7 +2131,7 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
             const float     d      = Flat(pos, lastKnown_);
             const glm::vec3 to     = SafeNormalize(Flatten(lastKnown_ - pos), c.Forward());
             const glm::vec3 across = glm::cross(kUp, to);
-            const float     range  = std::min(tuning.idealRange + 6.0f - 5.0f * cop.angerHeld, cop.reach * 0.8f);
+            const float     range  = std::min(order_ == SquadOrder::Normal || order_ == SquadOrder::Lull ? tuning.idealRange + 6.0f - 5.0f * cop.angerHeld : Range(cop, c) + 4.0f, cop.reach * 0.8f);
             const bool      crowded = d < tuning.nearest + 1.0f, outOfReach = cop.sees && d > cop.reach * 0.95f;
             cop.timer -= dt;
             if (cop.plant) {

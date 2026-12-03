@@ -618,8 +618,17 @@ int RunScenarios(const std::string& filter) {
                 sim.Props().size(), sim.Characters().size());
     int passed = 0, failed = sim.Anims().FailedCount(), ran = 0;
     std::vector<Scenario> all = AllScenarios();
+    // (A filter of several parts, "a|b": a scenario whose name has any of them in it.)
+    std::vector<std::string> parts;
+    for (size_t from = 0; from <= filter.size();) {
+        const size_t bar = std::min(filter.find('|', from), filter.size());
+        if (bar > from) parts.push_back(filter.substr(from, bar - from));
+        from = bar + 1;
+    }
     for (const auto& sc : all) {
-        if (!filter.empty() && std::string(sc.name).find(filter) == std::string::npos) continue;
+        bool wanted = parts.empty();
+        for (const std::string& part : parts) wanted = wanted || std::string(sc.name).find(part) != std::string::npos;
+        if (!wanted) continue;
         sim.Reset();
         Report r;
         r.scenario = sc.name;

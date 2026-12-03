@@ -19,6 +19,21 @@
 
 namespace loco {
 
+// What makes some floor dearer to cross than its length says. A way found with it goes round what
+// costs, as far as going round is worth it; it is never shut by it.
+struct PathCost {
+    // The line of fire: every step taken within `radius` of the segment from `a` to `b` (on the
+    // floor) costs up to `weight` times its length more, the nearer the line the more. (Someone
+    // going at a gunman by the way the gunman looks along goes round by the side instead.)
+    glm::vec2 a{0.0f}, b{0.0f};
+    float     radius = 0.0f, weight = 0.0f;
+    // Places that went wrong for someone before: x, z, radius, weight; the same, about a point.
+    std::vector<glm::vec4> spots;
+    // How much more than its length a step there costs (0: nothing more).
+    float At(const glm::vec2& p) const;
+    bool  Any() const { return (radius > 0.0f && weight > 0.0f) || !spots.empty(); }
+};
+
 class NavGrid {
    public:
     struct Options {
@@ -48,7 +63,12 @@ class NavGrid {
     bool LineClear(const glm::vec3& a, const glm::vec3& b) const;
     // The way from one place to another: the corners to walk to, the last of them the goal (or the
     // open cell nearest to it). False: there is none. `expanded`, where asked: cells looked at.
-    bool FindPath(const glm::vec3& from, const glm::vec3& to, std::vector<glm::vec3>& out, int* expanded = nullptr) const;
+    bool FindPath(const glm::vec3& from, const glm::vec3& to, std::vector<glm::vec3>& out, int* expanded = nullptr) const { return FindPath(from, to, out, expanded, nullptr); }
+    // ... with some floor dearer than its length (`cost`; none: as above). The way is pulled straight
+    // only where the straight line costs no more than the way it replaces.
+    bool FindPath(const glm::vec3& from, const glm::vec3& to, std::vector<glm::vec3>& out, int* expanded, const PathCost* cost) const;
+    // What a straight line costs to walk, its length and what PathCost adds to it.
+    float CostAlong(const glm::vec3& a, const glm::vec3& b, const PathCost* cost) const;
     // The length of a way, m.
     static float Length(const std::vector<glm::vec3>& path, const glm::vec3& from);
     // The share of the grid that is open (the tests: a level is neither all wall nor all floor).
@@ -65,6 +85,12 @@ class NavGrid {
     void      ToCell(const glm::vec3& p, int& x, int& z) const;
     glm::vec3 Middle(int x, int z) const { return {lo_.x + (static_cast<float>(x) + 0.5f) * cell_, ground_, lo_.y + (static_cast<float>(z) + 0.5f) * cell_}; }
     void      Shut(const glm::vec2& centre, const glm::vec2& half, float yaw, float grow);
+    // A way with a cost, looked for over blocks of two cells a side (a quarter of the cells: the
+    // fine grid has too many for a cost the heuristic knows nothing of), then pulled straight over
+    // the fine one. False: none found so (the fine grid is asked then).
+    bool      BlockPath(const glm::vec3& start, const glm::vec3& goal, std::vector<glm::vec3>& out, int* expanded, const PathCost& cost) const;
+    int       BlockOf(const glm::vec3& p) const;
+    glm::vec3 BlockMiddle(int b) const { const int i = rep_[static_cast<size_t>(b)]; return Middle(i % nx_, i / nx_); }
 
     std::vector<uint8_t> open_;
     std::vector<int32_t> region_;  // per cell: its piece of floor, 1.. (0 shut)
@@ -72,10 +98,21 @@ class NavGrid {
     glm::vec2            lo_{0.0f};
     float                cell_ = 0.5f, ground_ = 0.0f;
     int                  nx_ = 0, nz_ = 0;
+    // The blocks: per block, the open cell that stands for it (-1: none open), which of the eight
+    // round it are reached from it by a straight line over open cells, and its piece of floor so.
+    int                  bx_ = 0, bz_ = 0;
+    std::vector<int32_t> rep_, blockRegion_;
+    std::vector<uint8_t> links_;
     // (Kept between searches: asked for many times a second.)
     mutable std::vector<float>    cost_;
     mutable std::vector<int32_t>  from_;
     mutable std::vector<uint32_t> seen_;
+    mutable std::vector<uint32_t> shut_;  // (looked at, in the search of this stamp)
+    mutable std::vector<float>    extra_;    // (what PathCost adds in a cell, worked out ...
+    mutable std::vector<uint32_t> extraAt_;  // ... in the search of this stamp)
+    mutable std::vector<float>    bCost_, bExtra_;  // (the same, for the blocks)
+    mutable std::vector<int32_t>  bFrom_;
+    mutable std::vector<uint32_t> bSeen_, bShut_, bExtraAt_;
     mutable uint32_t              stamp_ = 0;
 };
 

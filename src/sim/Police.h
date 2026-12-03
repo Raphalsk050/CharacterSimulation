@@ -94,6 +94,21 @@
  * look at, each crossed off once an officer has had a clear sight of it, and each officer goes
  * to the nearest one nobody has looked at or is going to. Whatever the place, there is nowhere
  * in it the sweep does not come to.
+ *
+ * And the squad as a whole takes stock once a second, and is under one of four orders
+ * (SquadOrder), which change what each officer does:
+ *   - Normal: all of the above.
+ *   - FallBack: a quarter of the squad has gone down within half a minute, or the player holds
+ *     a weapon that kills several at once (a grenade launcher). Everyone keeps well off (the range
+ *     each likes goes from fifteen metres to over thirty), and nobody goes up out of cover, closes
+ *     in or goes in after them. For five seconds at least, and for as long as either holds.
+ *   - Lull: for ten seconds nobody has had a clear sight of them (a head that bobs up over a wall
+ *     is not one; the chest held in view for a moment is): a stand-off. Rounds at a head that drops
+ *     again are rounds wasted: half the rate of fire. Fifteen seconds at most, then:
+ *   - Escalate: the stand-off is broken. A third of the squad (those with the best sight of them)
+ *     stays up and keeps their head down; the other two thirds go in, round the sides, to a few
+ *     steps off. Over as soon as somebody has a clear sight of them, and after thirty seconds
+ *     however it went.
  */
 
 #include <memory>
@@ -146,7 +161,33 @@ struct PoliceTuning {
     bool  senses        = true;   // (tests) off: nobody notices a weapon on it, someone running at it, being found
     bool  dodgeCars     = true;   // (tests) off: nobody gets out of a car's way
     float blindWorse    = 6.0f;   // times as wide as an aimed shot, fired blind
+    // The squad's orders (SquadOrder, above).
+    bool  director      = true;   // (tests) off: the order is always Normal
+    float lostShare     = 0.25f;  // of the squad down within `lostWithin`: it falls back
+    float lostWithin    = 30.0f;  // s
+    float fallBackMin   = 5.0f;   // s it falls back for at the least
+    float fallBackRange = 32.0f;  // m from the player it likes to shoot from, falling back
+    float clearSight    = 0.6f;   // s the player's chest is held in view for: a clear sight (less is a glimpse)
+    float lullAfter     = 10.0f;  // s without a clear sight: a stand-off
+    float lullFor       = 15.0f;  // s of it before the squad goes in
+    float lullFire      = 0.5f;   // the rate of fire in a stand-off, of what it was
+    float escalateFor   = 30.0f;  // s the push lasts at the most
+    float nearRange     = 8.0f;   // m: where the ones who go in make for
+    // Going round, not at them: a way to somewhere is found as if the floor along the line from the
+    // officer to the player cost more to cross (up to `flankWeight` times its length more, out to
+    // `flankRadius` from the line): it comes at them from the side. And where a colleague was shot
+    // or got stuck on its way, the floor costs more for a while (a bad route, remembered).
+    bool  flank        = true;    // (tests) off: the shortest way, whatever it crosses
+    float flankRadius  = 20.0f;   // m
+    float flankWeight  = 5.0f;
+    float badRadius    = 5.0f;    // m round where a way went wrong
+    float badWeight    = 2.0f;    // what it adds there, for each time it went wrong
+    float badFade      = 0.02f;   // ... less a second
+    float flankLonger  = 1.6f;    // a way round at most this many times the shortest (in a corner every way in crosses the line)
+    float flankAfterChase = 3.0f; // s after a chase before the line counts again (a runner stopping to shoot runs on: chase_runs_and_shoots)
 };
+
+enum class SquadOrder { Normal, FallBack, Lull, Escalate };
 
 struct Cop {
     enum class State { Idle, ToCover, Hide, Peek, Open, Advance, Chase, Search, Flee, Drive, Down };
@@ -158,6 +199,8 @@ struct Cop {
     float     cutFor = 0.0f;             // s it stays the one sent ahead (a part is not handed from one to another at every plan)
     float     retargetIn = 0.0f;         // s before the place it runs to may be moved again
     bool      longWay = false;           // the way it is on is long enough to run (a few steps are jogged, not sprinted)
+    bool      flanked = false;           // ... and was found going round the line of fire (found again so, when it is stuck)
+    int       flankRefused = 0;          // ways round found too long to be worth it (the shortest taken)
     int   character = -1;  // id of its Character in the simulation
     State state     = State::Idle;
     int   cover     = -1;  // index into CoverMap::Points; -1: none
@@ -169,6 +212,8 @@ struct Cop {
     bool      sees = false;
     bool      seesChest = false, seesHead = false;  // which of the two it has a clear line to
     float     seenFor = 0.0f, unseenFor = 1e9f;
+    float     chestFor = 0.0f;   // s it has had the chest in view without a break
+    bool      suppress = false;  // the squad is going in (SquadOrder::Escalate) and this one stays up and keeps their head down
     glm::vec3 lastSeen{0.0f};
     // Its clocks.
     float stateTime = 0.0f, timer = 0.0f, thinkIn = 0.0f, lookIn = 0.0f, fireIn = 0.0f, strafeIn = 0.0f, noiseIn = 0.0f;
@@ -275,7 +320,7 @@ class PoliceSquad {
     // The officer that was this character is somebody new (the body was handed out again, the
     // character made anew): its own nerve, hand and temper, nothing of what the last one knew or did.
     void Renew(int character, WeaponModel weapon = WeaponModel::None);
-    void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f; }
+    void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f, order_ = SquadOrder::Normal, orderTime_ = 0.0f, clearAgo_ = 0.0f, chasedAt_ = -1e9f, fallen_.clear(), bad_.clear(); }
     // Once a step, before the officers' inputs are asked for.
     void Update(float dt);
     // What the officer does this step.
@@ -315,8 +360,23 @@ class PoliceSquad {
     int                      SpotsLeft() const;
     bool                     Searching() const { return searching_; }
     bool                     Chasing() const { return chasing_; }   // the player is running, and is led
+    float                    SinceChased() const { return clock_ - chasedAt_; }  // s since the player was last chased
     glm::vec3                Focus() const { return focus_; }       // where the squad takes them to be
     static const char*       Name(Cop::Role r);
+    // The squad's order (see above), how long it has been under it, the times it has been given
+    // each, and how long since anyone had a clear sight of the player.
+    SquadOrder               Order() const { return order_; }
+    float                    OrderTime() const { return orderTime_; }
+    int                      Orders(SquadOrder o) const { return orders_[static_cast<int>(o)]; }
+    float                    ClearAgo() const { return clearAgo_; }
+    static const char*       Name(SquadOrder o);
+    // The range this officer likes to shoot from now (m): its own state of mind, and the order.
+    float                    Range(const Cop& cop, const Character& c) const;
+    // Where ways went wrong lately (x, z, how many times, fading), and what a way from `from` costs
+    // to cross for an officer going round the player's line of fire.
+    const std::vector<glm::vec4>& BadRoutes() const { return bad_; }
+    void                     BadRoute(const glm::vec3& at);
+    PathCost                 FlankCost(const glm::vec3& from) const;
     // Where someone at `from`, going `going`, would run to keep away from the squad: the open way
     // that leaves the officers furthest off, without doubling back for nothing. (The tour and
     // the tests run the player by it.)
@@ -359,9 +419,11 @@ class PoliceSquad {
     void       LookAtSpots(Cop& cop, const Character& c);
     bool       Hurt(const Character& c) const;
     void       Plan();
+    void       Direct();                     // the squad's order, once a second
+    void       SetOrder(SquadOrder o);
     int        GunsUp(const Cop* but) const;   // officers showing themselves with a sight of the player
     void       CallCover(Cop& mover);
-    bool       GoTo(Cop& cop, const Character& c, const glm::vec3& goal);
+    bool       GoTo(Cop& cop, const Character& c, const glm::vec3& goal, bool flank = true);
     bool       Follow(Cop& cop, const Character& c, CharacterInput& in, bool sprint, float dt);
     void       Enter(Cop& cop, Cop::State state);
     void       Release(Cop& cop);
@@ -374,7 +436,7 @@ class PoliceSquad {
     void       Mount(float dt);
     void       Ride(Cop& cop, Character& c, CharacterInput& in, float dt);
     void       Drive(Cop& cop, Character& c, Car& car, CharacterInput& in, float dt);
-    bool       FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger, float radius, float until);
+    bool       FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger, float radius, float until);  // until: s to the burst
     void       Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, float settle);
     glm::vec3  ThreatEye() const;
 
@@ -399,6 +461,12 @@ class PoliceSquad {
     glm::vec3        focus_{0.0f};
     bool             chasing_ = false;
     float            planIn_ = 0.0f;
+    SquadOrder         order_ = SquadOrder::Normal;
+    float              orderTime_ = 0.0f, directIn_ = 0.0f, clock_ = 0.0f, clearAgo_ = 0.0f;
+    float              chasedAt_ = -1e9f;       // clock_ when the player was last chased
+    std::vector<float> fallen_;              // when officers went down (clock_), the last `lostWithin` s
+    std::vector<glm::vec4> bad_;             // bad routes: x, z, times, (unused)
+    int                orders_[4] = {};
 };
 
 }  // namespace loco
