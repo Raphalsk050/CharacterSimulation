@@ -80,7 +80,11 @@ struct Watch {
                 if (auto it = turns.find(wc); it != turns.end() && time >= it->second.from && time < it->second.to - 0.05f) ++cuts;
                 left[was] = {now, time};
             }
-            if (auto it = left.find(md.entry); it != left.end() && !E[static_cast<size_t>(md.entry)].clip->loop && now - it->second.first < 1.0f && md.time < it->second.second - 0.05f) ++restarts;
+            // (Within the second, not at its end: begun again 1.0000 s after, the two clocks' sums
+            // of sixtieths rounded either side of it.)
+            if (auto it = left.find(md.entry); it != left.end() && !E[static_cast<size_t>(md.entry)].clip->loop && now - it->second.first < 1.0f - 0.5f * dt &&
+                                               md.time < it->second.second - 0.05f)
+                ++restarts;
             if (E[static_cast<size_t>(md.entry)].slot.rfind("turn_", 0) == 0) {
                 ++turnsEntered;
                 if (now > 2.5f) ++turnsLate;
@@ -161,9 +165,17 @@ std::vector<Case> Cases() {
         char*       name = names[seed];
         std::snprintf(name, 64, "wandering, seed %d", seed);
         auto rng   = std::make_shared<std::mt19937>(seed);
-        auto state = std::make_shared<std::array<float, 5>>(std::array<float, 5>{0.0f, 0.0f, 0.0f, 1.0f, 1.0f});  // angle, angle rate, cam rate, gait, hold
-        out.push_back({name, 15.0f, [rng, state](float, float dt) {
+        auto state = std::make_shared<std::array<float, 6>>();  // angle, angle rate, cam rate, gait, hold, time
+        (*state)[5] = 1e9f;
+        out.push_back({name, 15.0f, [rng, state, seed](float t, float dt) {
                            auto& s = *state;
+                           // Each play from the start (the matched run, then the blend): the same
+                           // player, seed and all. (Carried on, the blend was given other keys.)
+                           if (t < s[5]) {
+                               rng->seed(static_cast<unsigned>(seed));
+                               s = {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, t};
+                           }
+                           s[5] = t;
                            std::uniform_real_distribution<float> u(-1.0f, 1.0f);
                            s[4] -= dt;
                            if (s[4] <= 0.0f) {  // every so often the player changes their mind

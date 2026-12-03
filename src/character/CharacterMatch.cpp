@@ -284,7 +284,19 @@ bool Character::EvaluateMatched(float dt, Pose& out, float speed, const glm::vec
             if (mmClock_ - mmLeftAt_[i] < tuning.mmReselect) notBefore[i] = std::max(notBefore[i], mmLeftTime_[i]);
             if (static_cast<int>(i) == mmEntry_) notBefore[i] = force ? 1e30f : std::max(notBefore[i], mmTime_ - 0.1f * entries[i].rate);
         }
-        const DB::Result best = db.Search(query, mask, use, -1, notBefore.data());
+        DB::Result best = db.Search(query, mask, use, -1, notBefore.data());
+        // Nor jumped along: a turn, start or stop playing is played on (a moment off is the same
+        // motion, below), or left. (Skipped to its run-out as a key swapped, then left for another
+        // turn the next tick: two changes for one, and the planted foot skated 1.7 cm in a tick.)
+        if (best.frame >= 0 && mmEntry_ >= 0 && !force) {
+            const DB::Entry& ce = entries[static_cast<size_t>(mmEntry_)];
+            const DB::Frame& bf = db.FrameAt(best.frame);
+            if (!ce.clip->loop && entries[static_cast<size_t>(bf.entry)].clip == ce.clip && bf.time > mmTime_ + 0.2f * ce.rate) {
+                for (size_t i = 0; i < entries.size(); ++i)
+                    if (entries[i].clip == ce.clip) notBefore[i] = 1e30f;
+                best = db.Search(query, mask, use, -1, notBefore.data());
+            }
+        }
         DB::Result cur = mmEntry_ >= 0 ? db.Cost(now, query, use, mmEntry_) : DB::Result{};
         // A gait playing on is also weighed bent the other ways, at the step it is on: when one of
         // those is as near as anything, the bend changes and the step does not (a stick swept to
