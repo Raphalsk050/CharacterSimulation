@@ -36,7 +36,7 @@ namespace loco {
 struct CharacterInput {
     glm::vec3 move{0.0f};  // world-space direction, length 0..1
     bool      sprint = false, walk = false, crouch = false, aim = false, fire = false;
-    bool      jump = false, interact = false, drop = false, throwItem = false, roll = false, reload = false;  // edges
+    bool      jump = false, interact = false, drop = false, throwItem = false, reload = false;  // edges
     int       equip = -1;                   // edge: 0 holster, 1 pistol, 2 rifle
     bool      vehicle = false;              // edge: get into the nearest car / get out of this one
     glm::vec3 aimDir{0.0f, 0.0f, 1.0f};     // view direction (world)
@@ -218,7 +218,7 @@ enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp,
 // Where a character is in getting into, driving or leaving a car.
 enum class CarPhase { None, Approach, OpenDoor, PullOut, GetIn, ShutIn, Seated, OpenOut, GetOut, ShutOut };
 const char* ToString(CarPhase p);
-enum class ActionKind { None, Roll, Pickup, Climb, Knockback, Interact, Vault, Turn };
+enum class ActionKind { None, Pickup, Climb, Knockback, Interact, Vault, Turn };
 const char* ToString(BodyState s);
 const char* ToString(ActionKind a);
 

@@ -33,6 +33,7 @@
     "jump_start":  { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jump_Start", "loop": false, "root": "none" },
     "jump_loop":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jump_Loop", "root": "none" },
     "jump_land":   { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Jump_Land", "loop": false, "root": "none" },
+    // Never played (the roll is gone): its frames stay in the measure of the elbow and knee hinges the ragdoll is built on. (Taken out, the hinges moved and a shove from behind was caught in half the steps.)
     "roll":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Roll", "loop": false },
     "climb_1m":    { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "ClimbUp_1m", "loop": false },
 

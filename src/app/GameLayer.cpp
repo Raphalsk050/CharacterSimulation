@@ -364,7 +364,6 @@ PlayerControls GameLayer::ReadControls(float dt) {
         c.interact  = Pressed(se::Key::E);
         c.drop      = Pressed(se::Key::G);
         c.throwItem = Pressed(se::Key::Q);
-        c.roll      = Pressed(se::Key::LeftControl);
         c.reload    = Pressed(se::Key::R);
         c.ragdoll   = Pressed(se::Key::K);
         if (!wheel_.open && wheel_.pick < 0) {  // with the wheel open the number keys pick from it
@@ -413,7 +412,6 @@ PlayerControls GameLayer::ReadControls(float dt) {
         runHeld     |= padRun_;
         c.jump      |= pad.IsButtonPressed(id, se::Gamepad::A);
         c.interact  |= pad.IsButtonPressed(id, se::Gamepad::X);
-        c.roll      |= pad.IsButtonPressed(id, se::Gamepad::RightBumper);
         c.throwItem |= padThrow_;  // the left bumper, tapped (held: the weapon wheel)
         c.drop      |= pad.IsButtonPressed(id, se::Gamepad::DPadDown);
         c.reload    |= pad.IsButtonPressed(id, se::Gamepad::DPadUp);
@@ -545,7 +543,7 @@ PlayerControls GameLayer::TourControls(float t) {
     };
     static const Segment kSegments[] = {
         {12.0f, "front34", "Andar, trote, corrida e parar"},
-        {11.5f, "side", "Agachar, pulo e rolamento"},
+        {11.5f, "side", "Agachar e pulo"},
         {22.0f, "front34", "Pistola: pegar, guardar, sacar, mirar andando em todas as direções, atirar"},
         {9.5f, "side", "Parede: a arma recolhe e não atira"},
         {21.0f, "front34", "Rifle: mirar andando em todas as direções, atirar, correr, agachar"},
@@ -1545,11 +1543,10 @@ PlayerControls GameLayer::TourControls(float t) {
             c.walk   = lt < 4.0f;
             c.sprint = lt >= 7.0f && lt < 10.0f;
             break;
-        case 1:  // crouch, jump, roll
+        case 1:  // crouch, jump
             crouchToggle_ = lt >= 0.5f && lt < 6.0f;
             if ((lt >= 2.0f && lt < 5.0f) || (lt >= 7.0f && lt < 10.6f)) c.move = {0.0f, 1.0f};
             c.jump = at(8.0f);
-            c.roll = at(9.8f);
             break;
         case 2:  // pistol
             if (at(0.3f)) spawn(PropLibrary::Pistol(), 0.9f);
@@ -2851,7 +2848,7 @@ void GameLayer::OnUpdate(float ts) {
             if (glm::length(go) > 1.0f) go = glm::normalize(go);
             p.Teleport(p.Position() + go * ((keyDown_[se::Key::LeftShift] ? 32.0f : 11.0f) * dt), YawOf(sim_.Camera().FlatForward()));
             controls.move = {0.0f, 0.0f};
-            controls.jump = controls.roll = controls.sprint = controls.vehicle = false;
+            controls.jump = controls.sprint = controls.vehicle = false;
         }
     }
     auto t0 = std::chrono::steady_clock::now();
@@ -3529,7 +3526,7 @@ void GameLayer::DrawHud() {
     }
     if (state_.showHelp) {
         const char* lines[] = {
-            "WASD walk   Mouse look   Shift sprint (jog after, until you stop)   C crouch   Space jump   Ctrl roll",
+            "WASD walk   Mouse look   Shift sprint (jog after, until you stop)   C crouch   Space jump",
             "E pick up   G drop   Q throw   1 pistol   2 rifle   3 holster   R reload",
             "Tab (hold) weapon wheel: point with the mouse, let go to take it   RMB aim   LMB fire / throw",
             "K ragdoll test   F5 reset level   F3 god mode   F4 endless rounds   V fly   M mute   F1 debug panels   F2 skeleton   Tab (tap) free the mouse   P pause   H hide this",

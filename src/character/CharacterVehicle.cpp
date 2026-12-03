@@ -118,7 +118,7 @@ CharacterInput Character::ApproachCar(const CharacterInput& in, float dt) {
     float     dist  = glm::length(to);
     float     want  = YawOfQuat(car->vehicle.Origin().rot * stand.rot);
     CharacterInput out = in;
-    out.sprint = out.crouch = out.aim = out.fire = out.jump = out.interact = out.roll = false;
+    out.sprint = out.crouch = out.aim = out.fire = out.jump = out.interact = false;
     if (dist > 0.12f) {
         // Jog while far, slow to a walk for the last metre so the stop is on the spot.
         out.move = to / dist * std::clamp(dist / 1.2f, 0.28f, 1.0f);

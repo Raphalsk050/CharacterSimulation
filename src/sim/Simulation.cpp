@@ -1095,7 +1095,6 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     }
     in.drop      = controls.drop;
     in.throwItem = controls.throwItem;
-    in.roll      = controls.roll;
     in.reload    = controls.reload;
     in.equip     = controls.equip;
     if (controls.pickWeapon >= 0 && controls.pickWeapon < static_cast<int>(WeaponModel::Count)) SelectWeapon(player, static_cast<WeaponModel>(controls.pickWeapon));

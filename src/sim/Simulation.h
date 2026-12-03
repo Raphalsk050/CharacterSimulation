@@ -33,7 +33,7 @@ struct PlayerControls {
     glm::vec2 move{0.0f};               // x: right, y: forward (camera relative), length 0..1
     float     lookYaw = 0.0f, lookPitch = 0.0f;  // radians this tick (yaw > 0 turns left)
     bool      sprint = false, walk = false, crouch = false, aim = false, fire = false;
-    bool      jump = false, interact = false, drop = false, throwItem = false, roll = false, reload = false;  // edges
+    bool      jump = false, interact = false, drop = false, throwItem = false, reload = false;  // edges
     int       equip = -1;
     int       pickWeapon = -1;  // the weapon menu: a WeaponModel to take out (0 = None: put it away), -1 none (edge)
     bool      ragdoll = false;  // debug: knock the player over

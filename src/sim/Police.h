@@ -299,7 +299,7 @@ struct Cop {
     float    keepDown = 0.0f;    // s it stays down for whoever calls it up: a round just went past its head
     float    dodgeFor = 0.0f, dodgeIn = 0.0f;  // s it is getting out of a car's way; s before it can again
     glm::vec3 dodgeDir{0.0f};
-    bool     dodgeRoll = false, backing = false;
+    bool     backing = false;
     int      founds = 0, dodges = 0, aimedDucks = 0, backedOff = 0, stoodGround = 0;
     // Its shooting.
     float sigma = 0.0f;      // rad: how wide of the mark it is shooting just now (one standard deviation)

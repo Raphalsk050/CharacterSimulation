@@ -805,7 +805,6 @@ void PoliceSquad::Sense(Cop& cop, Character& c, float dt) {
             cop.dodgeFor  = 0.85f;
             cop.dodgeIn   = 2.2f;
             cop.dodgeDir  = aside;
-            cop.dodgeRoll = in < 0.75f;
             ++cop.dodges;
             Feel(cop, Stimulus::CarComing);
             break;
@@ -2440,7 +2439,6 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
         in.move    = cop.dodgeDir;
         in.sprint  = true;
         in.dropAim = true;
-        if (cop.dodgeRoll) in.roll = true, cop.dodgeRoll = false;
         cop.steadyFor = 0.0f;
         cop.thinkIn   = 0.0f;
         return in;

@@ -473,26 +473,6 @@ void Jump(Simulation& sim, Report& r) {
     r.True("no NaN in pose", rec.nanFrames == 0);
 }
 
-void Roll(Simulation& sim, Report& r) {
-    sim.TeleportPlayerTo("track");
-    Settle(sim);
-    Run(sim, 1.0f, [](float) { return Move(1.0f); });
-    glm::vec3 start = sim.Player().Position();
-    bool      rolled = false;
-    Recorder  rec;
-    Run(sim, 2.5f, [](float t) {
-        PlayerControls c = Move(1.0f);
-        c.roll           = t < kDt * 0.5f;
-        return c;
-    }, &rec, [&](float) { rolled |= sim.Player().Action() == ActionKind::Roll; });
-    r.True("rolled", rolled);
-    r.True("back to Locomotion", sim.Player().State() == BodyState::Locomotion);
-    r.Min("distance covered", glm::length(Flatten(sim.Player().Position() - start)), 4.0f, "m");
-    r.Max("sideways drift", std::abs(sim.Player().Position().x - start.x), 0.2f, "m");
-    r.Max("pose accel p99", rec.poseAccel.Pct(0.99f), 2500.0f, "rad/s2");
-    r.True("no NaN in pose", rec.nanFrames == 0);
-}
-
 void Determinism(Simulation& sim, Report& r) {
     glm::vec3 end[2];
     for (int pass = 0; pass < 2; ++pass) {
@@ -543,7 +523,6 @@ std::vector<Scenario> All() {
         {"rough_ground_standing", [](Simulation& s, Report& r) { SoleOnGround(s, r, false); }},
         {"stairs_soles", [](Simulation& s, Report& r) { SoleOnGround(s, r, true); }},
         {"jump", Jump},
-        {"roll", Roll},
         {"determinism", Determinism},
         {"perf", Perf},
     };

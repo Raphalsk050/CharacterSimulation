@@ -24,6 +24,7 @@
     "jump_start":  { "file": "packs/uefn/M_Neutral_Jump_F_Start_Stand_Lfoot.FBX", "loop": false, "root": "none" },
     "jump_loop":   { "file": "packs/uefn/M_Neutral_Jump_Loop_Fall.FBX", "root": "none" },
     "jump_land":   { "file": "packs/uefn/M_Neutral_Jump_F_Land_Stand_Light_Lfoot.FBX", "loop": false, "root": "none", "trimStart": 0.5 },
+    // Never played (the roll is gone): its frames stay in the measure of the elbow and knee hinges the ragdoll is built on. (Taken out, the hinges moved and a shove from behind was caught in half the steps.)
     "roll":        { "file": "packs/ual1/UAL1_Standard_RM.glb", "take": "Roll", "loop": false },
     "climb_1m":    { "file": "packs/ual2/UAL2_Standard_RM.glb", "take": "ClimbUp_1m", "loop": false },
 

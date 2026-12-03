@@ -23,7 +23,6 @@ const char* ToString(BodyState s) {
 const char* ToString(ActionKind a) {
     switch (a) {
         case ActionKind::None: return "None";
-        case ActionKind::Roll: return "Roll";
         case ActionKind::Pickup: return "Pickup";
         case ActionKind::Climb: return "Climb";
         case ActionKind::Knockback: return "Knockback";
@@ -924,11 +923,6 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
                 SetState(BodyState::JumpStart);
                 TransitionNow(0.085f);
             }
-        }
-        if (in.roll && state_ == BodyState::Locomotion && twoHand_ < 0 && glm::length(in.move) > 0.3f) {
-            yaw_ = YawOf(in.move);
-            StartAction(ActionKind::Roll, anims_->Get("roll"), 0.07f);
-            if (state_ == BodyState::Action) actionRate_ = 1.25f;
         }
     }
     // A jump pressed on the way to something to climb waits a moment for the right distance.
