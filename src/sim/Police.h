@@ -142,10 +142,10 @@ struct PoliceTuning {
     float lostAfter  = 3.5f;       // s with nobody seeing the player before the squad goes to look
     float searchFor  = 75.0f;      // s it searches before it stands down
     float duckWithin = 1.1f;       // m: a round passing this near its head sends it down
-    float searchRadius = 75.0f;    // m round where they were last seen: the sweep goes no further
     float spotSight  = 22.0f;      // m: a spot of the sweep is looked at from no further
     float hurtBelow  = 0.45f;      // of its health: under this it is careful
     float closeFire  = 7.0f;       // m: nearer than this it fires on the move (it has to); further, it stands to shoot
+    float closeHold  = 10.0f;      // m: nearer than this, with a sight of someone not shooting at it, it keeps the sight (no cover that gives it up)
     float arc        = 150.0f;     // degrees the squad stands round a player who stays
     float arcChasing = 250.0f;     // ... and round one who runs (its ends get ahead of them)
     float lead       = 1.6f;       // s ahead of a running player the squad plans for
@@ -198,6 +198,21 @@ struct PoliceTuning {
     float cornerDot    = 0.98f;   // a turn of the way sharper than this (the cosine of its angle) ...
     float cornerProbe  = 4.0f;    // ... with the way past it out of sight this far along: a blind corner
     float sweepTime    = 1.2f;    // s it sweeps round one (up to twice that, by its discipline)
+    // The sweep's reach round where they were last seen narrows as it goes on: early they could
+    // be anywhere they could have run to; the longer nobody turns up further out, the likelier
+    // they are hiding near where they went. (Doc 09 3.4: 100 m to 15 m over 120 s.)
+    float searchFar    = 100.0f;  // m at the start of a search ...
+    float searchNear   = 15.0f;   // ... narrowing to this ...
+    float searchNarrow = 120.0f;  // ... over this many s
+    // The first look, from where they were lost: out ahead the way they were going, the searchers
+    // fanned across it, each on a line of its own (the lines open from a point behind the place
+    // they were lost, as if each fled from it). Off, or lost standing still: the nearest spots.
+    bool  fan      = true;
+    float fanAngle = 0.75f;       // rad either side of the way they were going
+    float fanBack  = 6.0f;        // m behind where they were lost: the point the fan opens from
+    float fanReach = 22.0f;       // m from where they were lost: how far out the first look goes
+    float fanSpeed = 1.0f;        // m/s: slower than this when last seen, they were going nowhere
+    float fanFor   = 15.0f;       // s into a search: a searcher that comes to choose later looks where it is
 };
 
 enum class SquadOrder { Normal, FallBack, Lull, Escalate };
@@ -336,6 +351,12 @@ struct Cop {
     float     waited = 0.0f;       // (leading) s it has stood for the one behind it to close up
     int       cornersSwept = 0;    // blind corners it stopped at and swept round
     int       cornersSeen = 0;     // turns it could see past, gone round without stopping
+    bool      fanPending = false;  // its first look of this search is to be out along the fan
+    bool      fanning = false;     // on its way out along its line of the fan ...
+    float     fanAngle = 0.0f;     // ... this far round from the way they were going (rad, + to their right)
+    glm::vec3 fanGoal{0.0f};       // ... to this spot
+    int       fans = 0;            // times it went out along the fan
+    int       closeHolds = 0;      // times it kept a sight of someone a few steps off rather than take cover
 };
 
 class PoliceSquad {
@@ -348,7 +369,7 @@ class PoliceSquad {
     // The officer that was this character is somebody new (the body was handed out again, the
     // character made anew): its own nerve, hand and temper, nothing of what the last one knew or did.
     void Renew(int character, WeaponModel weapon = WeaponModel::None);
-    void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f, order_ = SquadOrder::Normal, orderTime_ = 0.0f, clearAgo_ = 0.0f, chasedAt_ = -1e9f, fallen_.clear(), bad_.clear(), files_.clear(); }
+    void Clear() { cops_.clear(), alerted_ = false, sinceSeen_ = 1e9f, order_ = SquadOrder::Normal, orderTime_ = 0.0f, clearAgo_ = 0.0f, chasedAt_ = -1e9f, fallen_.clear(), bad_.clear(), files_.clear(), fanTaken_.clear(), searchTime_ = 0.0f; }
     // Once a step, before the officers' inputs are asked for.
     void Update(float dt);
     // What the officer does this step.
@@ -413,6 +434,14 @@ class PoliceSquad {
         int                    turns = 0;    // times it turned about (the way on went back past it: the last led)
     };
     const std::vector<File>& Files() const { return files_; }
+    // The search: s since it began, how far round where they were last seen it reaches now,
+    // where they were lost and the way they were going then (zero: standing, or not known), and
+    // the point behind that place the fan opens from.
+    float                    SearchTime() const { return searchTime_; }
+    float                    SearchRadius() const;
+    glm::vec3                LostFrom() const { return lostFrom_; }
+    glm::vec3                LostDir() const { return lostDir_; }
+    glm::vec3                FanFrom() const { return lostFrom_ - lostDir_ * tuning.fanBack; }
     // Whether what is past a turn of a way (at `corner`, the way going on to `next`) is out of
     // sight from `eye`, at chest height: the way on, `cornerProbe` along it, and round further
     // the way it turns (along the face of what it turns round), as far as there is floor.
@@ -460,6 +489,7 @@ class PoliceSquad {
     bool       ChooseCover(Cop& cop, const Character& c, bool mustSee, bool closer);
     bool       ChooseVantage(Cop& cop, const Character& c, glm::vec3& out);
     bool       ChooseSpot(Cop& cop, const Character& c);
+    bool       FanSpot(Cop& cop, const Character& c);  // its line of the fan, and the spot out along it
     void       LookAtSpots(Cop& cop, const Character& c);
     void       KeepFiles();
     bool       TurnAbout(Cop& lead);
@@ -517,6 +547,9 @@ class PoliceSquad {
     std::vector<float> fallen_;              // when officers went down (clock_), the last `lostWithin` s
     std::vector<glm::vec4> bad_;             // bad routes: x, z, times, (unused)
     std::vector<File>      files_;           // searching in file
+    float                  searchTime_ = 0.0f;   // s since the search began
+    glm::vec3              lostFrom_{0.0f}, lostDir_{0.0f};  // where they were lost, the way they were going
+    std::vector<float>     fanTaken_;            // the fan's lines taken (rad round from lostDir_)
     int                orders_[4] = {};
 };
 

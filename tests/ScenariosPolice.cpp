@@ -238,7 +238,13 @@ struct Watch {
             if (c->Aiming() && c->State() == BodyState::Locomotion && time - blindAt[i] > 0.6f && !(cop.state == Cop::State::Peek && cop.stateTime < 1.0f)) {
                 ++aimTicks;
                 const glm::vec3 muzzle = c->Debug().muzzleWorld;
-                if (!cop.sees && !CoverMap::Clear(muzzle, muzzle + SafeNormalize(c->Debug().muzzleDirWorld, c->Forward()) * 3.0f, sim.Physics())) ++aimAtWall;
+                if (!cop.sees && !CoverMap::Clear(muzzle, muzzle + SafeNormalize(c->Debug().muzzleDirWorld, c->Forward()) * 3.0f, sim.Physics())) {
+                    ++aimAtWall;
+                    if (static const bool trace = std::getenv("LOCO_POLICE_TRACE") != nullptr; trace && aimAtWall % 10 == 1) {
+                        std::printf("## at wall t %.2f officer %zu %s for %.2f s, cover %d, unseen %.2f, speed %.1f, crouched %d%c", time, i, PoliceSquad::Name(cop.state), cop.stateTime, cop.cover, cop.unseenFor, glm::length(Flatten(c->Velocity())),
+                                    c->Crouched() ? 1 : 0, 10);
+                    }
+                }
             }
             ++stateTicks[static_cast<int>(cop.state)];
             if (shotsOf.size() <= i) shotsOf.resize(i + 1, 0);
@@ -678,9 +684,14 @@ void Hunts(Simulation&, Report& r) {
     }
     CheckWalls(r, fight, "player in the back room");
     // Found at a few metres, in a room seen from nowhere outside: the ones who found them keep
-    // them in sight. (They went back out behind the hut's walls: nobody saw them for 5.5 s of 8.
-    // A second and a half is room for a step to the jamb and the 0.1 s looks.)
-    r.Max("player in the back room: time nobody had a sight of them, of 8 s", unseen, 1.5f, "s");
+    // them in sight. (They went back out behind the hut's walls: nobody saw them for 5.5 s of 8,
+    // and nobody came back. A frightened one, surprised a few steps off, backs away for 3 s by
+    // its nature, and all three in the hut can be frightened ones: 3.5 s is that and a moment to
+    // come back to the doorway.)
+    r.Max("player in the back room: time nobody had a sight of them, of 8 s", unseen, 3.5f, "s");
+    int holds = 0;
+    for (const Cop& cop : squad.Cops()) holds += cop.closeHolds;
+    r.Info("player in the back room: times an officer kept its sight of them a few steps off, not taking cover", static_cast<float>(holds));
     // ... and then no longer safe from harm: the room is no shelter.
     player.tuning.god = false;
     Watch end;
@@ -4748,6 +4759,287 @@ void FileAdvance(Simulation&, Report& r) {
     }
 }
 
+// ---- the first look of a search: fanned out the way they were going (doc 09 3.4) ---------------
+// What the searchers did with the fan: each line taken (by whom, the spot it went out to), the
+// worst a chosen spot of the sweep stood beyond its reach at the time, and where the reach was.
+struct FanWatch {
+    std::vector<int>       seen, last;
+    std::vector<glm::vec3> goals;
+    std::vector<float>     angles;
+    std::vector<int>       who;
+    float                  beyond = -1e9f;  // m: a spot chosen this far out past the sweep's reach (<= 0: none)
+    int                    chosen = 0;      // spots chosen while searching
+    void Step(Simulation& sim) {
+        const PoliceSquad& squad = *sim.Police();
+        const auto&        cops  = squad.Cops();
+        seen.resize(cops.size(), 0), last.resize(cops.size(), -1);
+        for (size_t i = 0; i < cops.size(); ++i) {
+            const Cop& cop = cops[i];
+            if (cop.fans > seen[i]) seen[i] = cop.fans, goals.push_back(cop.fanGoal), angles.push_back(cop.fanAngle), who.push_back(static_cast<int>(i));
+            if (squad.Searching() && cop.spot >= 0 && cop.spot != last[i]) {
+                ++chosen;
+                beyond = std::max(beyond, glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - squad.LastKnown())) - squad.SearchRadius());
+            }
+            last[i] = cop.spot;
+        }
+    }
+};
+
+struct FanRun {
+    bool      seen = false;      // the squad had them in sight as they went out of it
+    float     found = -1.0f;     // s into the search they were seen again (-1: not)
+    float     t = 0.0f;          // s since they went
+};
+
+// Seen standing in the open, then running `to` (sprint), then gone, at `hide`, once they are past
+// `at` m along the way (a teleport is not seen: the squad has where they were and the way they
+// were going at its last look). `limit` s of the search, `after` more once found; `each` every step.
+template <class Each>
+FanRun RunAndHide(Simulation& sim, FanWatch& fw, Watch& w, const glm::vec3& start, const glm::vec3& to, float at, const glm::vec3& hide, float limit, float after, Each&& each) {
+    PoliceSquad& squad = *sim.Police();
+    FanRun       run;
+    const glm::vec3 way = SafeNormalize(Flatten(to - start), kFwd);
+    sim.TeleportPlayer(start, std::atan2(way.x, way.z));
+    Watch before;
+    RunWatched(sim, before, 2.5f);
+    if (at > 0.0f) {
+        Route r;
+        r.points = {to};
+        r.loop   = false;
+        for (int i = 0; i < 12 * 60 && glm::dot(Flatten(sim.Player().Position() - start), way) < at; ++i) {
+            sim.Step(r.Step(sim), kDt);
+            before.Step(sim);
+        }
+    }
+    run.seen = squad.SinceSeen() < 0.3f;
+    sim.TeleportPlayer(hide, 0.0f);
+    bool lost = false;
+    for (int i = 0; i < static_cast<int>(limit * 60.0f) && (run.found < 0.0f || run.t < run.found + after); ++i) {
+        sim.Step(PlayerControls{}, kDt);
+        run.t += kDt;
+        w.Step(sim);
+        fw.Step(sim);
+        each(run.t);
+        lost = lost || squad.Searching();
+        if (lost && run.found < 0.0f && squad.SinceSeen() < 0.1f) run.found = run.t;
+        if (static const bool trace = std::getenv("LOCO_FILE_TRACE") != nullptr; trace && i % 60 == 0) {
+            std::printf("## fan t %.0f searching %d radius %.1f lost at %.1f %.1f going %.2f %.2f%c", run.t, squad.Searching() ? 1 : 0, squad.SearchRadius(), squad.LostFrom().x, squad.LostFrom().z, squad.LostDir().x, squad.LostDir().z, 10);
+            for (size_t k = 0; k < squad.Cops().size(); ++k) {
+                const Cop&       cop = squad.Cops()[k];
+                const Character* c   = sim.GetCharacter(cop.character);
+                std::printf("##   %zu %s at %.1f %.1f, file %d rank %d, fanning %d line %.2f to %.1f %.1f, fans %d%c", k, PoliceSquad::Name(cop.state), c->Position().x, c->Position().z, cop.file, cop.rank, cop.fanning ? 1 : 0,
+                            cop.fanAngle, cop.fanGoal.x, cop.fanGoal.z, cop.fans, 10);
+            }
+        }
+    }
+    return run;
+}
+
+void FanOut(Simulation&, Report& r) {
+    const glm::vec3 west{-1.0f, 0.0f, 0.0f};
+    const glm::vec3 start{6.0f, 0.0f, -8.0f}, end{-24.0f, 0.0f, -8.0f};
+    glm::vec3       backroom{-36.4f, 0.0f, -4.2f};
+    const glm::vec3 outside{0.0f, 0.0f, 56.0f};  // past the yard's north wall: never found
+    // 1. Seen running west across the open, gone into the hut's back room ahead of them: the
+    //    searchers go out the way they were going, each on a line of its own, and find them.
+    float foundFan = -1.0f;
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        if (const auto* m = sim->GetLevel().FindMarker("police_backroom")) backroom = m->pos;
+        FanWatch fw;
+        Watch    w;
+        glm::vec3 lostDir{0.0f}, lostFrom{0.0f};
+        FanRun h = RunAndHide(*sim, fw, w, start, end, 24.0f, backroom, 90.0f, 1.0f, [&](float) {
+            if (squad.Searching()) lostDir = squad.LostDir(), lostFrom = squad.LostFrom();
+        });
+        foundFan = h.found;
+        r.True("seen running west as they went out of sight", h.seen);
+        r.Min("... the way the squad took them to be going (west: 1)", glm::dot(lostDir, west), 0.9f);
+        r.Max("... where it lost them, from where they were (m)", glm::length(Flatten(lostFrom - (start + west * 24.0f))), 3.0f, "m");
+        r.Min("searchers who went out along the fan", static_cast<float>(fw.goals.size()), 2.0f);
+        // (The lines are the way they were going +-0.75 rad, seen from 6 m behind where they were
+        // lost; a spot within 0.35 rad of its line: no further round than 1.1 rad.)
+        float widest = 0.0f, aheadLeast = 1e9f, left = 1e9f, right = -1e9f, apart = 1e9f;
+        const glm::vec3 from = lostFrom - lostDir * squad.tuning.fanBack;
+        for (size_t i = 0; i < fw.goals.size(); ++i) {
+            const glm::vec3 g = Flatten(fw.goals[i] - from);
+            widest            = std::max(widest, std::acos(std::clamp(glm::dot(SafeNormalize(g, kFwd), lostDir), -1.0f, 1.0f)));
+            aheadLeast        = std::min(aheadLeast, glm::dot(Flatten(fw.goals[i] - lostFrom), lostDir));
+            const float side  = glm::dot(g, glm::vec3(-lostDir.z, 0.0f, lostDir.x));
+            left = std::min(left, side), right = std::max(right, side);
+            for (size_t k = i + 1; k < fw.angles.size(); ++k) apart = std::min(apart, std::abs(fw.angles[i] - fw.angles[k]));
+        }
+        r.Max("... the furthest round from the way they were going a first look went", widest, 1.12f, "rad");
+        r.Min("... the least a first look went ahead of where they were lost", aheadLeast, 2.0f, "m");
+        r.Min("... how wide across the way the first looks spread", right - left, 10.0f, "m");
+        r.Min("... the nearest two lines taken (none on the same line)", apart, 0.2f, "rad");
+        r.Min("found again", h.found, 0.0f, "s");
+        r.Info("... after", h.found, "s");
+        r.Max("the sweep: a spot chosen beyond its reach at the time (m)", std::max(fw.beyond, 0.0f), 0.0f, "m");
+        int stuck = 0;
+        for (const Cop& cop : squad.Cops()) stuck += cop.timesStuck;
+        r.Max("times an officer got nowhere for over a second", static_cast<float>(stuck), 8.0f);
+        r.Max("an officer standing in a wall (ticks)", static_cast<float>(w.offFloor), 0.0f);
+    }
+    // 2. The same with the fan off: the nearest spots first. (Said, not judged: how much sooner
+    //    the fan finds them depends on where each first look happens to end.)
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        squad.tuning.fan = false;
+        FanWatch fw;
+        Watch    w;
+        FanRun   h = RunAndHide(*sim, fw, w, start, end, 24.0f, backroom, 90.0f, 1.0f, [](float) {});
+        r.Near("fan off: searchers who went out along it", static_cast<float>(fw.goals.size()), 0.0f, 0.0f);
+        r.Info("fan off: found again after", h.found, "s");
+        r.Info("fan on: found again after", foundFan, "s");
+    }
+    // 3. Lost standing still: no way they were going, no fan; the sweep finds them all the same.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        FanWatch fw;
+        Watch    w;
+        FanRun   h = RunAndHide(*sim, fw, w, {-31.2f, 0.0f, 6.0f}, {-31.2f, 0.0f, 0.0f}, 0.0f, backroom, 90.0f, 0.5f, [](float) {});
+        r.True("lost standing: seen as they went", h.seen);
+        r.Near("lost standing: the way they were going (none)", glm::length(squad.LostDir()), 0.0f, 0.0f);
+        r.Near("lost standing: searchers who went out along a fan", static_cast<float>(fw.goals.size()), 0.0f, 0.0f);
+        r.Min("lost standing: found again", h.found, 0.0f, "s");
+    }
+    // 4. Lost running at the yard's east wall: nothing out that way. Each searches from where it is,
+    //    and nobody stands about for want of a line.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        FanWatch fw;
+        Watch    w;
+        int      most = 0;
+        FanRun   h = RunAndHide(*sim, fw, w, {20.0f, 0.0f, -8.0f}, {49.0f, 0.0f, -8.0f}, 27.0f, outside, 30.0f, 0.0f, [&](float) {
+            // (In a file only the leader has a spot: the ones behind go where it goes.)
+            int going = 0;
+            for (const Cop& cop : squad.Cops()) going += cop.state == Cop::State::Search && (cop.spot >= 0 || (cop.file >= 0 && cop.rank > 0)) ? 1 : 0;
+            most = std::max(most, going);
+        });
+        r.True("at the wall: seen running at it", h.seen);
+        r.True("at the wall: not found (they are not there)", h.found < 0.0f);
+        r.Info("at the wall: searchers who found a line of the fan with anywhere on it", static_cast<float>(fw.goals.size()));
+        r.Min("at the wall: searchers with somewhere to go at once (a spot, or behind a leader with one), at the most", static_cast<float>(most), 5.0f);
+        int moved = 0, stuck = 0;
+        for (size_t i = 0; i < w.moved.size(); ++i) moved += w.moved[i] > 8.0f ? 1 : 0;
+        for (const Cop& cop : squad.Cops()) stuck += cop.timesStuck;
+        r.Min("at the wall: officers who went looking (moved 8 m or more), of 6", static_cast<float>(moved), 5.0f);
+        r.Max("at the wall: times an officer got nowhere for over a second", static_cast<float>(stuck), 8.0f);
+    }
+    // 5. Found while they are still going out along the fan: nobody goes on out along it.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        FanWatch fw;
+        Watch    w;
+        bool     shown = false;
+        int      fanningAfter = 0;
+        float    shownAt = -1.0f;
+        RunAndHide(*sim, fw, w, start, end, 24.0f, outside, 25.0f, 0.0f, [&](float t) {
+            if (!shown && !fw.goals.empty()) {
+                for (const Cop& cop : squad.Cops()) {
+                    if (!cop.fanning) continue;
+                    const Character* c = sim->GetCharacter(cop.character);
+                    sim->TeleportPlayer(c->Position() + SafeNormalize(Flatten(cop.fanGoal - c->Position()), kFwd) * 7.0f, 0.0f);
+                    shown = true, shownAt = t;
+                    break;
+                }
+            }
+            if (shown && t > shownAt + 1.5f) {
+                for (const Cop& cop : squad.Cops()) fanningAfter += cop.fanning || cop.fanPending ? 1 : 0;
+            }
+        });
+        r.True("found mid-fan: shown to one going out along it", shown);
+        r.True("found mid-fan: the squad is no longer searching", !squad.Searching());
+        r.Near("found mid-fan: officer ticks still going out along the fan, 1.5 s on", static_cast<float>(fanningAfter), 0.0f, 0.0f);
+    }
+    // 6. The player dead while they go out along it: the squad stands down, nobody fans on.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        FanWatch fw;
+        Watch    w;
+        bool     killed = false;
+        float    downAt = -1.0f, ended = -1.0f;
+        RunAndHide(*sim, fw, w, start, end, 24.0f, outside, 20.0f, 0.0f, [&](float t) {
+            if (!killed && !fw.goals.empty()) sim->Player().tuning.god = false, sim->Player().SetHealth(0.0f), killed = true, downAt = t;
+            if (killed && ended < 0.0f && !squad.Alerted()) ended = t - downAt;
+        });
+        int fanning = 0;
+        for (const Cop& cop : squad.Cops()) fanning += cop.fanning || cop.fanPending ? 1 : 0;
+        r.True("dead mid-fan: killed while they went out along it", killed);
+        r.Min("dead mid-fan: the squad stood down", ended, 0.0f, "s");
+        r.Max("... after", ended < 0.0f ? 99.0f : ended, 4.0f, "s");
+        r.Near("dead mid-fan: officers still going out along it", static_cast<float>(fanning), 0.0f, 0.0f);
+    }
+    // 7. One officer left: it goes out ahead by itself.
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        for (size_t i = 1; i < squad.Cops().size(); ++i) sim->GetCharacter(squad.Cops()[i].character)->SetHealth(0.0f);
+        FanWatch fw;
+        Watch    w;
+        RunAndHide(*sim, fw, w, start, end, 24.0f, outside, 30.0f, 0.0f, [](float) {});
+        r.Near("one left: lines of the fan taken", static_cast<float>(fw.goals.size()), 1.0f, 0.0f);
+        if (!fw.goals.empty()) r.Min("one left: its first look ahead of where they were lost", glm::dot(Flatten(fw.goals[0] - squad.LostFrom()), squad.LostDir()), 2.0f, "m");
+    }
+    // 8. A long search for someone who is not there: the sweep's reach narrows as it goes on, and
+    //    no spot is chosen beyond it. (Narrowed over 20 s instead of 120, to see it to its end.)
+    {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        sim->Player().tuning.god = true;
+        PoliceSquad& squad = *sim->Police();
+        squad.tuning.searchNarrow = 20.0f;
+        squad.tuning.searchFor    = 60.0f;
+        FanWatch fw;
+        Watch    w;
+        float    at10 = -1.0f, at30 = -1.0f;
+        int      lateChosen = 0;
+        float    lateFurthest = 0.0f;
+        int      lastSpot[16];
+        std::fill(std::begin(lastSpot), std::end(lastSpot), -1);
+        RunAndHide(*sim, fw, w, start, end, 24.0f, outside, 45.0f, 0.0f, [&](float) {
+            if (!squad.Searching()) return;
+            const float st = squad.SearchTime();
+            if (at10 < 0.0f && st >= 10.0f) at10 = squad.SearchRadius();
+            if (at30 < 0.0f && st >= 30.0f) at30 = squad.SearchRadius();
+            for (size_t k = 0; k < squad.Cops().size() && k < 16; ++k) {
+                const Cop& cop = squad.Cops()[k];
+                if (st > 21.0f && cop.spot >= 0 && cop.spot != lastSpot[k]) {
+                    ++lateChosen;
+                    lateFurthest = std::max(lateFurthest, glm::length(Flatten(squad.Spots()[static_cast<size_t>(cop.spot)].pos - squad.LastKnown())));
+                }
+                lastSpot[k] = cop.spot;
+            }
+        });
+        r.Near("narrowing: the reach 10 s in (100 m to 15 m over 20 s)", at10, 57.5f, 0.6f, "m");
+        r.Near("narrowing: the reach 30 s in", at30, 15.0f, 0.01f, "m");
+        r.Min("narrowing: spots chosen once it is at its nearest", static_cast<float>(lateChosen), 3.0f);
+        r.Max("narrowing: ... the furthest of them from where they were last known", lateFurthest, 15.0f, "m");
+        r.Max("narrowing: a spot chosen beyond the reach at the time (m)", std::max(fw.beyond, 0.0f), 0.0f, "m");
+    }
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> PoliceScenarios() {
@@ -4799,6 +5091,7 @@ std::vector<kit::Scenario> PoliceScenarios() {
         {"police_flanks_nav", FlanksNav},
         {"police_flanks", Flanks},
         {"police_file", FileAdvance},
+        {"police_fan", FanOut},
         {"npc_reacts", NpcReacts},
         {"player_under_fire", PlayerUnderFire},
         {"dead_drop_items", DeadDropItems},

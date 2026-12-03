@@ -641,6 +641,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {40.0f, "", "Policia: caminho azul contorna a linha de tiro do jogador (cinza: o mais curto); circulo vermelho: onde um policial se feriu no caminho, os outros desviam"},
         // Searching in file (segment 69; police_file): LOCO_LEVEL=police
         {34.0f, "", "Policia em fila: o jogador some no quarto dos fundos; o lider para na esquina cega, agacha e varre com a arma; os outros pisam onde ele pisou"},
+        // The first look of a search, fanned out the way they were going (segment 70; police_fan): LOCO_LEVEL=police
+        {40.0f, "", "Policia em leque: o jogador foge correndo para oeste e some; onde o perderam, os lideres se abrem em leque na direcao da fuga (linhas laranja, a partir do X vermelho atras); o raio da busca encolhe"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -699,12 +701,12 @@ PlayerControls GameLayer::TourControls(float t) {
             se::Application::Get().Close();
             return c;
         }
-        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 69)) && !sim_.Police()) {
+        if (((index >= 39 && index <= 45) || (index >= 66 && index <= 70)) && !sim_.Police()) {
             std::printf("## tour: segments 39 to 42 are the police yard's: run with LOCO_LEVEL=police\n");
             se::Application::Get().Close();
             return c;
         }
-        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 69)) p->tuning.god = true;
+        if ((index >= 39 && index <= 45) || (index >= 66 && index <= 70)) p->tuning.god = true;
         // Behind the 1.4 m wall in the middle of the yard: the head over it, the chest behind (police_stand_off).
         // (The push after six seconds of stand-off, as the test has it: given fifteen, the squad's own flanking ends it first.)
         if (index == 67) {
@@ -716,7 +718,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (sim_.Police()->CarNav().Nearest(p->Position(), open, 12.0f)) sim_.PutPlayerInCar("sports", open, 0.0f);
             p = &sim_.Player();
         }
-        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 69);
+        dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 70);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
@@ -853,7 +855,8 @@ PlayerControls GameLayer::TourControls(float t) {
         case 66:    // two of them go down at once: the squad falls back
         case 67:    // a stand-off behind the low wall, and the squad going in
         case 68:    // the ways they take round the player's line of fire, from high up
-        case 69: {  // searching in file: from behind the last in line
+        case 69:    // searching in file: from behind the last in line
+        case 70: {  // seen running west, gone: the searchers fan out the way they were going
             if ((index == 41 || index == 69) && at(2.0f)) sim_.TeleportPlayerTo("police_backroom");
             PoliceSquad* squad = sim_.Police();
             static const std::string other = Env("LOCO_TOUR_CAMERA");
@@ -890,6 +893,23 @@ PlayerControls GameLayer::TourControls(float t) {
             if (index == 68 && at(16.0f)) sim_.TeleportPlayerTo("police_mid");
             auto body = [&](int k) { return sim_.GetCharacter(cops[static_cast<size_t>(k)].character); };
             auto up   = [&](int k) { const Character* c = body(k); return c && c->Alive(); };
+            // 70: seen standing in the open, then running west, and gone into the hut's back room once
+            // 24 m along (a teleport is not seen: the squad has where they were and the way they went).
+            static bool hidden = false;
+            if (index == 70) {
+                if (fresh) hidden = false, sim_.TeleportPlayer({6.0f, 0.0f, -8.0f}, Radians(-90.0f)), yaw = Radians(-90.0f);
+                if (!hidden && lt > 2.5f && p->State() == BodyState::Locomotion) {
+                    if (player.x <= -18.0f) {
+                        sim_.TeleportPlayerTo("police_backroom");
+                        hidden = true;
+                    } else {
+                        yaw += std::clamp(WrapAngle(Radians(-90.0f) - yaw), -3.2f * step, 3.2f * step);
+                        sim_.Camera().SetAngles(yaw, 0.05f);
+                        c.move   = {0.0f, 1.0f};
+                        c.sprint = true;
+                    }
+                }
+            }
             // The player runs: wherever keeps the squad furthest off, looked for again twice a second.
             if (index <= 40) {
                 if (fresh) fleeIn = 0.0f, fleeTo = player, yaw = std::atan2(sim_.Camera().FlatForward().x, sim_.Camera().FlatForward().z);
@@ -926,6 +946,25 @@ PlayerControls GameLayer::TourControls(float t) {
                 wantEye    = index == 68 ? player - to * 12.0f + kUp * 22.0f : player - to * 7.5f + kUp * 8.0f;
                 wantTarget = player + to * 7.0f + kUp * 0.6f;
                 head       = player + kUp * 1.5f;
+            } else if (index == 70 && (!hidden || !squad->Searching())) {
+                // Running, and after: behind and above the player, looking the way they run.
+                const glm::vec3 west{-1.0f, 0.0f, 0.0f};
+                wantEye    = player - west * 6.0f + kUp * 4.0f;
+                wantTarget = player + west * 8.0f + kUp * 0.8f;
+                head       = player + kUp * 1.5f;
+            } else if (index == 70) {
+                // The search: above and behind the point the fan opens from, looking out along it,
+                // far enough back to hold the ones going out along their lines.
+                const glm::vec3 dir = glm::dot(squad->LostDir(), squad->LostDir()) > 0.5f ? squad->LostDir() : glm::vec3(-1.0f, 0.0f, 0.0f);
+                glm::vec3       mid = squad->LostFrom();
+                int             n   = 1;
+                for (int k = 0; k < count; ++k) {
+                    if (up(k) && (cops[static_cast<size_t>(k)].fanning || cops[static_cast<size_t>(k)].file >= 0)) mid += body(k)->Position(), ++n;
+                }
+                mid /= static_cast<float>(n);
+                wantEye    = mid - dir * 11.0f + kUp * 10.0f;
+                wantTarget = mid + dir * 7.0f + kUp * 0.5f;
+                head       = mid + kUp * 1.5f;
             } else if (index == 69) {
                 // Behind the last of the longest file, under the hut's roof, looking past the file to
                 // its leader; once the files are gone, on with the same two a while.
@@ -1010,7 +1049,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 }
                 head = at3 + kUp * 1.5f;
             }
-            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : index == 69 ? 2.5f : 4.0f));
+            const float k = cut ? 1.0f : 1.0f - std::exp(-step * (index == 39 ? 2.2f : index == 69 || index == 70 ? 2.5f : 4.0f));
             eye    += (wantEye - eye) * k;
             target += (wantTarget - target) * k;
             // Never from inside a wall: the eye comes in to this side of whatever stands between it
@@ -3252,6 +3291,45 @@ void GameLayer::DrawHud() {
                 ImVec2          n2;
                 if (screen(o + SafeNormalize(Flatten(now - o), kFwd) * 4.5f, n2)) dl->AddLine(o2, n2, IM_COL32(255, 120, 40, 255), 4.0f);
             }
+            // The search's first look: the point behind where they were lost the fan opens from (a red
+            // X), the way they were going (white), the fan's edges (thin orange), each line taken out
+            // to its spot (thick orange), and the sweep's reach round where they were last known (grey).
+            const PoliceSquad& sq = *sim_.Police();
+            if (sq.Searching()) {
+                const glm::vec3 lk{sq.LastKnown().x, floorY, sq.LastKnown().z};
+                const float     reach = sq.SearchRadius();
+                for (int k = 0; k < 64; ++k) {
+                    const float a0 = 6.2831853f * static_cast<float>(k) / 64.0f, a1 = 6.2831853f * static_cast<float>(k + 1) / 64.0f;
+                    ImVec2      p0, p1;
+                    if (screen(lk + glm::vec3(std::sin(a0), 0.0f, std::cos(a0)) * reach, p0) && screen(lk + glm::vec3(std::sin(a1), 0.0f, std::cos(a1)) * reach, p1)) dl->AddLine(p0, p1, IM_COL32(200, 200, 200, 150), 2.0f);
+                }
+                const glm::vec3 dir = sq.LostDir();
+                if (glm::dot(dir, dir) > 0.5f) {
+                    const glm::vec3 from{sq.FanFrom().x, floorY, sq.FanFrom().z}, lost{sq.LostFrom().x, floorY, sq.LostFrom().z};
+                    const glm::vec3 side{-dir.z, 0.0f, dir.x};
+                    ImVec2          f2, l2, e2;
+                    if (screen(from, f2)) {
+                        dl->AddLine(ImVec2(f2.x - 9.0f, f2.y - 9.0f), ImVec2(f2.x + 9.0f, f2.y + 9.0f), IM_COL32(255, 60, 50, 255), 4.0f);
+                        dl->AddLine(ImVec2(f2.x - 9.0f, f2.y + 9.0f), ImVec2(f2.x + 9.0f, f2.y - 9.0f), IM_COL32(255, 60, 50, 255), 4.0f);
+                        const float len = sq.tuning.fanBack + sq.tuning.fanReach;
+                        for (float edge : {-sq.tuning.fanAngle, sq.tuning.fanAngle}) {
+                            if (screen(from + (dir * std::cos(edge) + side * std::sin(edge)) * len, e2)) dl->AddLine(f2, e2, IM_COL32(255, 170, 80, 140), 2.0f);
+                        }
+                    }
+                    if (screen(lost, l2) && screen(lost + dir * 4.0f, e2)) {
+                        dl->AddCircleFilled(l2, 6.0f, IM_COL32(255, 255, 255, 230));
+                        dl->AddLine(l2, e2, IM_COL32(255, 255, 255, 230), 3.0f);
+                    }
+                    for (const Cop& cop : cops) {
+                        if (!cop.fanning) continue;
+                        ImVec2 g2;
+                        if (screen(from, f2) && screen({cop.fanGoal.x, floorY, cop.fanGoal.z}, g2)) {
+                            dl->AddLine(f2, g2, IM_COL32(255, 140, 40, 240), 4.0f);
+                            dl->AddCircle(g2, 10.0f, IM_COL32(255, 140, 40, 240), 16, 3.0f);
+                        }
+                    }
+                }
+            }
         }
         for (const Cop& cop : sim_.Police()->Cops()) {
             const Character* oc = sim_.GetCharacter(cop.character);
@@ -3268,7 +3346,7 @@ void GameLayer::DrawHud() {
             const bool planned = sim_.Police()->Alerted() && !sim_.Police()->Searching();
             const auto& files = sim_.Police()->Files();
             const bool  inLine = cop.file >= 0 && cop.file < static_cast<int>(files.size()) && files[static_cast<size_t>(cop.file)].who.size() > 1;
-            const char* filed  = cop.sweepFor > 0.0f ? "agachado, varre a esquina" : !inLine ? nullptr : cop.rank == 0 ? "lidera a fila" : cop.rank == 1 ? "2º da fila" : "3º da fila";
+            const char* filed  = cop.fanning ? "leque: vai na direcao da fuga" : cop.sweepFor > 0.0f ? "agachado, varre a esquina" : !inLine ? nullptr : cop.rank == 0 ? "lidera a fila" : cop.rank == 1 ? "2º da fila" : "3º da fila";
             const char* doing = cop.dodgeFor > 0.0f ? "saindo da frente do carro" : cop.reactIn > 0.0f ? "surpreendido" : cop.backing ? "recuando" : cop.blind ? "atirando sem olhar"
                               : cop.steadyFor > 0.0f ? "parou para mirar" : filed ? filed : kState[static_cast<int>(cop.state)];
             const char* kind = kKind[static_cast<int>(sim_.Police()->Who(cop).Read())];
@@ -3296,6 +3374,13 @@ void GameLayer::DrawHud() {
             const ImVec2 at(origin.x + (io.DisplaySize.x - ext.x) * 0.5f, origin.y + 64.0f);
             dl->AddRectFilled(ImVec2(at.x - 10.0f, at.y - 5.0f), ImVec2(at.x + ext.x + 10.0f, at.y + ext.y + 5.0f), IM_COL32(0, 0, 0, 150), 5.0f);
             dl->AddText(font, 21.0f, at, squad.Order() == SquadOrder::Normal ? IM_COL32(220, 220, 220, 255) : IM_COL32(255, 140, 90, 255), line);
+            if (squad.Searching()) {
+                std::snprintf(line, sizeof line, "busca ha %.0f s | alcance %.0f m (encolhe: %.0f -> %.0f m em %.0f s)", squad.SearchTime(), squad.SearchRadius(), squad.tuning.searchFar, squad.tuning.searchNear, squad.tuning.searchNarrow);
+                const ImVec2 ext2 = font->CalcTextSizeA(19.0f, 1e6f, 0.0f, line);
+                const ImVec2 at2(origin.x + (io.DisplaySize.x - ext2.x) * 0.5f, at.y + ext.y + 14.0f);
+                dl->AddRectFilled(ImVec2(at2.x - 10.0f, at2.y - 4.0f), ImVec2(at2.x + ext2.x + 10.0f, at2.y + ext2.y + 4.0f), IM_COL32(0, 0, 0, 150), 5.0f);
+                dl->AddText(font, 19.0f, at2, IM_COL32(200, 200, 200, 255), line);
+            }
         }
     }
     if (!caption_.empty()) {

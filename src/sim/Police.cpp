@@ -108,9 +108,15 @@ void PoliceSquad::Rebuild() {
 }
 
 int PoliceSquad::SpotsLeft() const {
-    int n = 0;
-    for (const Spot& s : spots_) n += !s.looked && Flat(s.pos, lastKnown_) <= tuning.searchRadius ? 1 : 0;
+    int         n = 0;
+    const float r = SearchRadius();
+    for (const Spot& s : spots_) n += !s.looked && Flat(s.pos, lastKnown_) <= r ? 1 : 0;
     return n;
+}
+
+float PoliceSquad::SearchRadius() const {
+    const float k = tuning.searchNarrow > 0.0f ? std::min(searchTime_ / tuning.searchNarrow, 1.0f) : 1.0f;
+    return std::max(tuning.searchNear, tuning.searchFar + (tuning.searchNear - tuning.searchFar) * k);
 }
 
 void PoliceSquad::Release(Cop& cop) {
@@ -148,6 +154,13 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
     const int       me  = static_cast<int>(&cop - cops_.data());
     const glm::vec3 pos = c.Position();
     Release(cop);
+    cop.fanning = false;
+    // Its first look of the search: out along a line of the fan, if there is one to look along.
+    if (cop.fanPending) {
+        cop.fanPending = false;
+        if (searchTime_ < tuning.fanFor && FanSpot(cop, c)) return true;
+    }
+    const float radius = SearchRadius();
     for (int attempt = 0; attempt < 3; ++attempt) {
         float best = 1e30f;
         int   pick = -1;
@@ -155,7 +168,7 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
             const Spot& s = spots_[i];
             if (s.looked || s.taker >= 0) continue;
             const float fromLast = Flat(s.pos, lastKnown_);
-            if (fromLast > tuning.searchRadius) continue;
+            if (fromLast > radius) continue;
             float cost = Flat(s.pos, pos) + 0.35f * fromLast;
             for (const Cop& o : cops_) {
                 if (&o == &cop || o.spot < 0) continue;
@@ -168,6 +181,65 @@ bool PoliceSquad::ChooseSpot(Cop& cop, const Character& c) {
         if (GoTo(cop, c, spots_[static_cast<size_t>(pick)].pos, false)) {
             cop.spot = pick;
             spots_[static_cast<size_t>(pick)].taker = me;
+            return true;
+        }
+        spots_[static_cast<size_t>(pick)].looked = true;  // nobody can get there: nobody is there
+    }
+    return false;
+}
+
+// The first look of a search, from where they were lost (doc 09 3.4): out ahead the way they
+// were going, on a line of the fan of its own. The lines open from a point behind the place
+// (`FanFrom`), so that going out along one is going away from that point: the searchers spread
+// forward across the way the player most likely went, not all to the nearest corner.
+bool PoliceSquad::FanSpot(Cop& cop, const Character& c) {
+    if (!tuning.fan || glm::dot(lostDir_, lostDir_) < 0.5f || spots_.empty()) return false;
+    const int       me   = static_cast<int>(&cop - cops_.data());
+    const glm::vec3 pos  = c.Position(), from = FanFrom();
+    const glm::vec3 side{-lostDir_.z, 0.0f, lostDir_.x};  // to the right of the way they were going
+    const float     wide = tuning.fanAngle;
+    // Where it stands across the fan, seen from the point it opens from ...
+    const glm::vec3 rel  = Flatten(pos - from);
+    const float     own  = std::clamp(std::atan2(glm::dot(rel, side), std::max(glm::dot(rel, lostDir_), 0.5f)), -wide, wide);
+    // ... and its line: of seven across the fan, the one furthest from the lines already taken,
+    // nearest its own side (nobody crosses the others to get to theirs).
+    float angle = 0.0f, best = -1e30f;
+    for (int k = 0; k < 7; ++k) {
+        const float a     = -wide + 2.0f * wide * static_cast<float>(k) / 6.0f;
+        float       apart = 2.0f * wide;
+        for (float t : fanTaken_) apart = std::min(apart, std::abs(a - t));
+        const float score = apart - 0.5f * std::abs(a - own);
+        if (score > best) best = score, angle = a;
+    }
+    const glm::vec3 dir    = lostDir_ * std::cos(angle) + side * std::sin(angle);
+    const glm::vec3 across = glm::vec3(-dir.z, 0.0f, dir.x);
+    const float     radius = SearchRadius();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        float cost = 1e30f;
+        int   pick = -1;
+        for (size_t i = 0; i < spots_.size(); ++i) {
+            const Spot& s = spots_[i];
+            if (s.looked || s.taker >= 0 || Flat(s.pos, lastKnown_) > radius) continue;
+            // Ahead of where they were lost, on its line (within 0.35 rad of it, seen from behind).
+            if (glm::dot(Flatten(s.pos - lostFrom_), lostDir_) < 2.0f) continue;
+            const glm::vec3 r     = Flatten(s.pos - from);
+            const float     along = glm::dot(r, dir);
+            if (along <= 0.0f) continue;
+            const float off = std::abs(std::atan2(glm::dot(r, across), along));
+            if (off > 0.35f) continue;
+            // As far out as the reach, nearest the line, and not the far side of the yard from it.
+            const float k = std::abs(Flat(s.pos, lostFrom_) - tuning.fanReach) + 10.0f * off + 0.15f * Flat(s.pos, pos);
+            if (k < cost) cost = k, pick = static_cast<int>(i);
+        }
+        if (pick < 0) return false;  // nowhere out that way (a wall, the edge of the yard): the nearest spots, then
+        if (GoTo(cop, c, spots_[static_cast<size_t>(pick)].pos, false)) {
+            cop.spot     = pick;
+            cop.fanning  = true;
+            cop.fanAngle = angle;
+            cop.fanGoal  = spots_[static_cast<size_t>(pick)].pos;
+            ++cop.fans;
+            spots_[static_cast<size_t>(pick)].taker = me;
+            fanTaken_.push_back(angle);
             return true;
         }
         spots_[static_cast<size_t>(pick)].looked = true;  // nobody can get there: nobody is there
@@ -958,8 +1030,20 @@ void PoliceSquad::Update(float dt) {
     const bool lost = alerted_ && player.Alive() && sinceSeen_ >= tuning.lostAfter;
     if (lost && !searching_) {
         for (Spot& s : spots_) s.looked = false, s.taker = -1;
-        for (Cop& cop : cops_) cop.spot = -1;
+        // Where they were lost, and the way they were going (if they were going anywhere): the
+        // first look is out ahead that way, the searchers fanned across it.
+        const glm::vec3 going = Flatten(lastVel_);
+        const float     speed = glm::length(going);
+        lostFrom_   = lastKnown_;
+        lostDir_    = speed >= tuning.fanSpeed ? going / speed : glm::vec3(0.0f);
+        searchTime_ = 0.0f;
+        fanTaken_.clear();
+        for (Cop& cop : cops_) cop.spot = -1, cop.fanPending = tuning.fan && speed >= tuning.fanSpeed, cop.fanning = false;
         sweeps_ = 0;
+    }
+    if (lost) searchTime_ += dt;
+    else if (searching_) {
+        for (Cop& cop : cops_) cop.fanPending = false, cop.fanning = false;
     }
     searching_ = lost;
     KeepFiles();
@@ -1894,8 +1978,9 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
         keep = CoverMap::Hides(p, eye, sim_.Physics()) && dp > tuning.nearest * 0.8f && dp < std::min(tuning.furthest * 1.15f, cop.reach);
         // (On its way to one further off than that: it is let get there, and goes on from it.)
         if (!keep && cop.state == Cop::State::ToCover && CoverMap::Hides(p, eye, sim_.Physics()) && dp > tuning.nearest * 0.8f) keep = true;
-        // Shown twice running without a sight of them: this is not a place to shoot from.
-        if (keep && cop.blindPeeks >= 2) keep = false;
+        // Shown twice running without a sight of them: this is not a place to shoot from. (Once,
+        // a few steps from them: a room's doorway that sees nothing of the room is no use at all.)
+        if (keep && cop.blindPeeks >= (dp <= tuning.closeHold ? 1 : 2)) keep = false;
         // They are running and it has lost them: no waiting behind a wall for them to come back.
         if (keep && chasing_ && cop.unseenFor > 1.0f && cop.state != Cop::State::ToCover) keep = false, cop.blindPeeks = 2;
         // The one sent ahead does not sit where the runner has already gone by.
@@ -1976,8 +2061,23 @@ void PoliceSquad::Think(Cop& cop, Character& c) {
     // them is a retreat, not cover. (Found in a room at six metres, all three in the hut went
     // back out behind walls that see nothing of it, and fired four rounds in eight seconds.)
     const bool found     = cop.state == Cop::State::Search && !underFire;
-    const bool mustSee   = cop.blindPeeks >= 2 || closer || found || (!underFire && (cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees)));
+    const bool mustSee   = cop.blindPeeks >= (dist <= tuning.closeHold ? 1 : 2) || closer || found || (!underFire && (cop.state == Cop::State::Advance || (cop.state == Cop::State::Open && cop.sees)));
     const bool goingIn   = closer && order_ == SquadOrder::Escalate && !cop.suppress;
+    // Face to face at a few metres with someone who is not shooting at it, and a sight of them:
+    // it keeps that sight and fights from where it stands, the weapon on them. (Found in the back
+    // room, the ones in the hut each left a doorway that saw them for a cover point that did not:
+    // nobody saw them for 2.7 s of 8, and weapons were up at walls.)
+    if (cop.seesChest && !underFire && dist <= tuning.closeHold && cop.state != Cop::State::Hide && cop.state != Cop::State::Peek && cop.state != Cop::State::ToCover) {
+        if (cop.state != Cop::State::Open) {
+            cop.cover = -1;
+            cop.path.clear();
+            Enter(cop, Cop::State::Open);
+            cop.strafeIn = 0.0f;
+            ++cop.closeHolds;
+        }
+        done();
+        return;
+    }
     if (ChooseCover(cop, c, mustSee, closer) || (closer && !goingIn && ChooseCover(cop, c, false, false))) {
         cop.blindPeeks = 0;
         if (cop.cover != had || cop.state == Cop::State::Open || cop.state == Cop::State::Idle || cop.state == Cop::State::Chase || cop.state == Cop::State::Search) {
@@ -2211,9 +2311,14 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
     // (Not so behind its own cover: there the weapon comes up at the top of it on purpose, and the
     // character rises over it by its own rule.)
     const bool rising = cop.state == Cop::State::Peek && cop.cover >= 0 && covers_.Points()[static_cast<size_t>(cop.cover)].low && !cop.stand;
+    // (From the eyes, and from where the muzzle is with the weapon up, at the right shoulder: in a
+    // doorway the eyes see through it while the barrel is against the jamb.)
     if (tuning.mindWalls && !cop.sees && !rising && !blind) {
-        RayHit hit;
-        if (sim_.Physics().Raycast(head, head + in.aimDir * 4.5f, hit, Layer::Static | Layer::Vehicle | Layer::Prop)) {
+        RayHit          hit;
+        const glm::vec3 right  = SafeNormalize(glm::cross(in.aimDir, kUp), c.Forward());
+        const glm::vec3 muzzle = head + right * 0.22f - kUp * 0.12f + in.aimDir * 0.45f;
+        if (sim_.Physics().Raycast(head, head + in.aimDir * 4.5f, hit, Layer::Static | Layer::Vehicle | Layer::Prop) ||
+            sim_.Physics().Raycast(muzzle, muzzle + in.aimDir * 3.0f, hit, Layer::Static | Layer::Vehicle | Layer::Prop)) {
             in.aim     = false;
             in.dropAim = true;  // (down now, not a second after its last shot)
             return;
@@ -2504,7 +2609,7 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
                 cop.timer = Rand(tuning.hideMin, tuning.hideMax) * (Hurt(c) ? 1.8f : 1.0f) * (1.0f + 1.6f * cop.fear) * (1.0f - 0.45f * cop.anger) * (cop.suppress ? 0.4f : 1.0f) *
                                 (order_ == SquadOrder::Lull ? 1.0f / std::max(tuning.lullFire, 0.05f) : 1.0f) +
                             (empty ? 0.6f : 0.0f);
-                if (cop.blindPeeks >= 2) cop.thinkIn = 0.0f;
+                if (cop.blindPeeks >= (Flat(pos, lastKnown_) <= tuning.closeHold ? 1 : 2)) cop.thinkIn = 0.0f;
             }
             break;
         }
@@ -2721,10 +2826,11 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
     }
     // ---- The hand between the mind and the body ------------------------------------------------
     // The weapon is not flicked up and down: up, it stays up most of a second; down, it stays
-    // down a moment. (Unless it is told to come down at once: ducking, a wall in front of it.)
+    // down a moment. (Unless it is told to come down at once: ducking, a wall in front of it, or
+    // nothing in sight: held up on where they were, it was up at a door jamb for half a second.)
     cop.aimHold -= dt;
     if (in.aim != cop.aimOn) {
-        if (cop.aimHold <= 0.0f || in.dropAim) {
+        if (cop.aimHold <= 0.0f || in.dropAim || (!in.aim && !cop.sees)) {
             cop.aimOn   = in.aim;
             cop.aimHold = in.aim ? 0.8f : 0.45f;
         } else if (cop.aimOn) {
