@@ -307,6 +307,15 @@ std::shared_ptr<se::VertexArray> MeshBuilder::Build() const {
     auto va = std::make_shared<se::VertexArray>();
     va->AddVertexBuffer(vb);
     va->SetIndexBuffer(ib);
+    // The box the positions lie in (8 floats a vertex, the position first): what it is culled by.
+    if (vertices_.size() >= 8) {
+        glm::vec3 lo(vertices_[0], vertices_[1], vertices_[2]), hi = lo;
+        for (size_t i = 0; i + 2 < vertices_.size(); i += 8) {
+            const glm::vec3 q(vertices_[i], vertices_[i + 1], vertices_[i + 2]);
+            lo = glm::min(lo, q), hi = glm::max(hi, q);
+        }
+        va->SetLocalBounds(lo, hi);
+    }
     return va;
 }
 

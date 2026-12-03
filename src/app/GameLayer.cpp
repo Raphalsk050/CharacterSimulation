@@ -3302,6 +3302,11 @@ void GameLayer::RunDevHooks(float ts) {
         }
     }
     if (frames_ > 30) frameTimes_.push_back(ts * 1000.0f);  // skip the loading hitch
+    if (frames_ > 30) {
+        const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
+        if (rs.ShadowGpuMs > 0.0f) shadowGpu_.push_back(rs.ShadowGpuMs);
+        if (rs.CascadeCasters > 0) shadowCasters_ = rs.CascadeCasters, shadowCulled_ = rs.CascadeCulled, sunMapDrawn_ = rs.SunMapDrawn;
+    }
     if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");
     if (!dev_.record.empty() && !recordFailed_ && frames_ > 3) {
         int w = 0, h = 0;
@@ -3354,6 +3359,12 @@ void GameLayer::PrintStats() {
     std::printf("## cars: %d triangles drawn of %d (levels of detail), particles %zu\n", render_.CarTrianglesDrawn(), render_.CarTrianglesFull(), render_.Fx().Count());
     std::printf("## frames=%zu avg_ms=%.3f p50_ms=%.3f p99_ms=%.3f max_ms=%.3f avg_fps=%.1f\n", ft.size(), sum / ft.size(), ft[ft.size() / 2],
                 ft[static_cast<size_t>(0.99 * (ft.size() - 1))], ft.back(), 1000.0 * ft.size() / sum);
+    if (std::vector<float> sg = shadowGpu_; !sg.empty()) {
+        std::sort(sg.begin(), sg.end());
+        double total = 0.0;
+        for (float f : sg) total += f;
+        std::printf("## sun shadows gpu avg_ms=%.3f p50_ms=%.3f | casters %u, left out %u, wide map %u%c", total / sg.size(), sg[sg.size() / 2], shadowCasters_, shadowCulled_, sunMapDrawn_, 10);
+    }
     std::vector<float> st = simTimes_;
     if (!st.empty()) {
         std::sort(st.begin(), st.end());

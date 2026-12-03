@@ -661,6 +661,10 @@ void RenderWorld::ApplySettings() {
     if (int v = env("LOCO_RENDER_DEBUG"); v >= 0) renderer.SetDebugMode(v);
     if (int v = env("LOCO_AO"); v >= 0) renderer.SetAOStrength(static_cast<float>(v) * 0.01f);  // LOCO_AO=0: no ambient occlusion (percent)
     if (int v = env("LOCO_CSM"); v >= 0) renderer.SetCSMEnabled(v != 0);
+    // LOCO_SUN_MAP=1: the sun's single wide shadow map drawn even with the cascades (it is not read
+    // then); LOCO_CASCADE_CULL=0: every caster into every cascade. Both only to compare.
+    if (int v = env("LOCO_SUN_MAP"); v >= 0) renderer.SetSunMapAlways(v != 0);
+    if (int v = env("LOCO_CASCADE_CULL"); v >= 0) renderer.SetCascadeCulling(v != 0);
     if (int v = env("LOCO_SSGI"); v >= 0) renderer.SetSSGIEnabled(v != 0);
     if (int v = env("LOCO_POST"); v >= 0) renderer.SetPostProcessEnabled(v != 0);
     auto& t = sun_.GetComponent<se::TransformComponent>();
@@ -1139,6 +1143,13 @@ void RenderWorld::UploadCarMesh(Car& car, CarMeshVisual& v, bool indices) {
         f[6] = src.vertices[i].uv.x, f[7] = src.vertices[i].uv.y;
     }
     v.vertices->SetData(scratch_.data(), static_cast<uint32_t>(scratch_.size() * sizeof(float)));
+    // The box it lies in now (a dented panel moves): what the renderer culls it by, at every level.
+    if (!live.positions.empty()) {
+        glm::vec3 lo = live.positions[0], hi = lo;
+        for (const glm::vec3& q : live.positions) lo = glm::min(lo, q), hi = glm::max(hi, q);
+        v.array->SetLocalBounds(lo, hi);
+        for (auto& level : v.lods) level->SetLocalBounds(lo, hi);
+    }
     if (indices) {
         bool any = !live.indices.empty();
         if (any) v.array->SetIndexBuffer(std::make_shared<se::IndexBuffer>(live.indices.data(), static_cast<uint32_t>(live.indices.size())));
@@ -1168,6 +1179,7 @@ void RenderWorld::BuildCarLods(CarMeshVisual& v, const LiveMesh& live) {
     for (se::MeshLodLevel& level : se::MeshLod::Build(&live.positions[0].x, live.positions.size(), sizeof(glm::vec3), live.indices.data(), live.indices.size(), options)) {
         auto array = std::make_shared<se::VertexArray>();
         array->AddVertexBuffer(v.vertices);
+        if (v.array->HasLocalBounds()) array->SetLocalBounds(v.array->LocalBoundsMin(), v.array->LocalBoundsMax());
         array->SetIndexBuffer(std::make_shared<se::IndexBuffer>(level.Indices.data(), static_cast<uint32_t>(level.Indices.size())));
         v.lods.push_back(array);
         v.errors.push_back(level.Error);

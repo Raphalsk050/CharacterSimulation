@@ -79,11 +79,14 @@ foreach ($name in $views.Keys) {
     try { $log = & $exe 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location }
     $frames = ($log | Where-Object { $_ -match '^## frames=' } | Select-Object -Last 1)
     $image  = ($log | Where-Object { $_ -match '^## image ' } | Select-Object -Last 1)
+    $sun    = ($log | Where-Object { $_ -match '^## sun shadows gpu ' } | Select-Object -Last 1)
     $png = Get-ChildItem $dir -Filter *.png | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($png) { Copy-Item $png.FullName (Join-Path $Out "$name.png") -Force }
     $ms = if ($frames -match 'avg_ms=([\d\.]+).*p99_ms=([\d\.]+)') { "avg {0} ms, p99 {1} ms" -f $Matches[1], $Matches[2] } else { "no frame line" }
     $im = if ($image -match 'luma_mean=([\d\.]+).*luma_std=([\d\.]+).*dark=([\d\.]+).*bright=([\d\.]+)') { "luma {0} +-{1}, dark {2}, burnt {3}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4] } else { "no image line" }
-    "{0,-20} {1} | {2}" -f $name, $ms, $im
+    # (The GPU's own time for the sun's shadow maps: the frame's time is a poor measure of one pass.)
+    $sunMs = if ($sun -match 'avg_ms=([\d\.]+).*casters (\d+), left out (\d+), wide map (\d+)') { " | sun shadows gpu {0} ms, casters {1}, left out {2}, wide map {3}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4] } else { "" }
+    "{0,-20} {1} | {2}{3}" -f $name, $ms, $im, $sunMs
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }

@@ -50,7 +50,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
@@ -71,7 +71,7 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
     $bytes = New-Object byte[] ($data.Stride * $bmp.Height)
     [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
     $bmp.UnlockBits($data)
-    $shot = [pscustomobject]@{ Px = $bytes; W = $bmp.Width; H = $bmp.Height; Stride = $data.Stride; Ms = if (($line -join " ") -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; Errors = @($bad) }
+    $shot = [pscustomobject]@{ Px = $bytes; W = $bmp.Width; H = $bmp.Height; Stride = $data.Stride; Ms = if (($line -join " ") -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SunMs = if (($line -join " ") -match 'sun shadows gpu ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SunLine = if (($line -join " ") -match '(casters \d+, left out \d+, wide map \d)') { $Matches[1] } else { "" }; Errors = @($bad) }
     $bmp.Dispose()
     $script:shots[$key] = $shot
     $shot
@@ -231,6 +231,21 @@ if (Wanted "clusters") {
         $d = Changed $on $off $whole 8
         Check "$view`: the same picture as with every lamp for every pixel (changed)" (($d[0] + $d[1]) * $pct) "<=" 0.6 "%"
         Cost "sorting ($view)" $on $off
+    }
+}
+if (Wanted "sun") {
+    "## --- the sun's shadow: the cascades alone, each with only what can shadow it"
+    # (Before: the single wide map drawn too, though nothing reads it with the cascades on, and every
+    # caster drawn into all four cascades.)
+    foreach ($view in "gym_spawn", "gym_track", "lab_shadows") {
+        $now = Shot $view; $was = Shot $view @{ LOCO_SUN_MAP = "1"; LOCO_CASCADE_CULL = "0" }
+        NoErrors $now "$view"
+        $d = Changed $now $was $whole 6
+        Check "$view`: the same picture as before (changed)" (($d[0] + $d[1]) * $pct) "<=" 0.3 "%"
+        Cost "the frame ($view, now against before; the GPU's clock moves with its load)" $now $was
+        # The pass itself, timed on the GPU: it is what was taken out of it that has to show.
+        Check "$view`: the GPU's time for the sun's shadow maps, of what it was" ($now.SunMs / [Math]::Max($was.SunMs, 0.001)) "<=" 0.95
+        "##        {0,-66} {1,9:N3} ms now ({2}), {3:N3} ms before ({4})" -f "... the sun's shadow maps on the GPU", $now.SunMs, $now.SunLine, $was.SunMs, $was.SunLine
     }
 }
 "## ==== render checks: {0} passed, {1} failed ({2} pictures)" -f $script:passed, $script:failed, $script:shots.Count
