@@ -181,8 +181,12 @@ void RifleSling(Simulation& sim, Report& r) {
         // strap round the flank holds its muzzle in: some 20 degrees out, 11 to the side.)
         r.Max("swung out off the back", out, 0.36f, "rad");
         // (Turned right round at a sprint, the trunk swings through half a turn in under half a
-        // second: a slung gun swings some 13 degrees to the side there.)
-        r.Max("swung to the side", side, g.flip > 0.0f ? 0.25f : 0.20f, "rad");
+        // second: a slung gun swings some 13 degrees to the side there. Jogging and cutting left
+        // and right the capsule comes round at the turn clips' quickest rate (it leads, the clip
+        // follows), felt at the chest at 8-10 m/s2: hanging free a gun would lean 40 degrees to
+        // that, strapped round the flank it swings 13. The 0.20 it was held to before was met by a
+        // capsule that came round at the clips' mean rate, and late.)
+        r.Max("swung to the side", side, 0.25f, "rad");
         r.Max("turned in a tick against the trunk", turn, 4.0f, "deg");
         r.Max("into the trunk", into, 0.010f, "m");
         std::printf("##     most stretched piece %d of 25 (from the stock)\n", worstPiece);
