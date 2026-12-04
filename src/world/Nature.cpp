@@ -1,5 +1,6 @@
 #include "world/Nature.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -75,6 +76,28 @@ std::string Nature::Path(const std::string& role) const {
         return fs::exists(p, ec) ? p.generic_string() : std::string();
     }
     return {};
+}
+
+NatureTextures Nature::Textures(const std::string& role) const {
+    namespace fs = std::filesystem;
+    NatureTextures    t;
+    const std::string dir = Path(role);
+    std::error_code   ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return t;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        std::string name = e.path().filename().string();
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const std::string ext = fs::path(name).extension().string();
+        if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") continue;
+        const std::string full = e.path().generic_string();
+        auto has = [&](const char* part) { return name.find(part) != std::string::npos; };
+        if (has("_diff_") || has("_color")) t.colour = full;
+        else if (has("_disp_") || has("_displacement")) t.height = full;
+        else if (has("_nor_gl") || has("_normalgl")) t.normal = full;
+        else if (has("_arm_")) t.arm = full;
+    }
+    return t;
 }
 
 std::vector<std::string> Nature::Roles(const std::string& prefix) const {

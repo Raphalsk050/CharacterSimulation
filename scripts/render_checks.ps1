@@ -46,11 +46,24 @@ public static class Img {
         if (n == 0) n = 1;
         return new double[] { r / n, g / n, b / n, (0.2126 * r + 0.7152 * g + 0.0722 * b) / n };
     }
+    // Where one material meets another, against inside each: rules is the same view drawn with
+    // each layer in a flat colour (a step of more than 40 in any colour there: an edge between
+    // layers; under 3: inside one). { mean step in a's brightness at the edges, inside, edge pixels }.
+    public static double[] Seams(byte[] a, byte[] rules, int w, int h, int stride, double x0, double y0, double x1, double y1) {
+        double se = 0, si = 0; long ne = 0, ni = 0;
+        for (int y = (int)(y0 * h); y < (int)(y1 * h) - 1; ++y) for (int x = (int)(x0 * w); x < (int)(x1 * w) - 1; ++x) {
+            int i = y * stride + x * 4, edge = 0;
+            for (int c = 0; c < 3; ++c) edge = System.Math.Max(edge, System.Math.Max(System.Math.Abs(rules[i + c] - rules[i + 4 + c]), System.Math.Abs(rules[i + c] - rules[i + stride + c])));
+            double step = System.Math.Abs(Luma(a, i + 4) - Luma(a, i)) + System.Math.Abs(Luma(a, i + stride) - Luma(a, i));
+            if (edge > 40) { se += step; ++ne; } else if (edge < 3) { si += step; ++ni; }
+        }
+        return new double[] { ne > 0 ? se / ne : 0, ni > 0 ? si / ni : 0, ne };
+    }
 }
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
@@ -109,6 +122,40 @@ if (Wanted "water_depth") {
     Check "... deep water over the shallows, brightness (photos 0.4-0.6)" ($pitMid[3] / [Math]::Max($shallowMean[3], 1)) "<=" 0.65
     Check "... (and not black)" ($pitMid[3] / [Math]::Max($shallowMean[3], 1)) ">=" 0.33
     Check "... its green over its blue (photos 0.94; navy would be under 0.6)" ($pitMid[1] / [Math]::Max($pitMid[2], 1)) ">=" 0.75
+}
+if (Wanted "ground_layers") {
+    "## --- the ground's layered material (engine LayeredMaterial: sand, stones, grass, rock by height, slope, patches)"
+    # Each material comes up through the one under it bump by bump: never a line between them,
+    # never the two smeared together. The rules' own picture (each layer in a flat colour) says where
+    # the edges are: come up tuft by tuft, the edge between sand and grass runs round every tuft,
+    # many times the length of a line along the contour (on flat ground, the top of the beach
+    # turning to grass: on a slope the light's own crease would be counted too).
+    $top = Shot "ground_top"; $rules = Shot "ground_top" @{ LOCO_GROUND_DEBUG = "1" }
+    NoErrors $top "ground_layers"
+    $s = [Img]::Seams($top.Px, $rules.Px, $top.W, $top.H, $top.Stride, 0.0, 0.4, 1.0, 1.0)
+    $hardRules = Shot "ground_top" @{ LOCO_GROUND_HARD = "1"; LOCO_GROUND_DEBUG = "1" }
+    $h = [Img]::Seams($hardRules.Px, $hardRules.Px, $top.W, $top.H, $top.Stride, 0.0, 0.4, 1.0, 1.0)
+    Check "sand to grass: the edge's length, pixels" $s[2] ">=" 1000
+    Check "... over its length cut off at the contour (LOCO_GROUND_HARD: a line)" ($s[2] / [Math]::Max($h[2], 1)) ">=" 3.0
+    Check "... (and that line is there to see)" $h[2] ">=" 50
+    $shore = Shot "ground_shore"; $plain = Shot "ground_shore" @{ LOCO_GROUND_LAYERS = "0" }
+    Check "the beach: textured (its detail over the old ground's, made from noise)" ((Sharp $shore @(0.0, 0.62, 1.0, 1.0)) / [Math]::Max((Sharp $plain @(0.0, 0.62, 1.0, 1.0)), 1e-6)) ">=" 1.5
+    $sand = Mean $shore @(0.0, 0.7, 1.0, 1.0); $was = Mean $plain @(0.0, 0.7, 1.0, 1.0)
+    Check "... dry sand, not mud: blue over red (it was 0.59 with the textures as they came)" ($sand[2] / [Math]::Max($sand[0], 1)) ">=" 0.7
+    Check "... as bright as the old sand, near enough (over it)" ($sand[3] / [Math]::Max($was[3], 1)) ">=" 0.85
+    Cost "the layered ground (the beach)" $shore $plain
+    Check "cost: the beach, ms (the swash's film mirrors: its reflections most of it)" ($shore.Ms - $plain.Ms) "<=" 3.0
+    # The archipelago's forest floor: eight layers (soil, leaves, grass, mud, rock, the sands).
+    $forest = Shot "islands_forest"; $forestPlain = Shot "islands_forest" @{ LOCO_GROUND_LAYERS = "0" }
+    NoErrors $forest "ground_layers, the archipelago"
+    Cost "the layered ground (the forest)" $forest $forestPlain
+    Check "cost: the forest floor, ms (from run to run 0.4 to 1.2)" ($forest.Ms - $forestPlain.Ms) "<=" 1.5
+    # Off the happy path: the textures not there (the set not downloaded). The old ground, and nothing
+    # fails to load.
+    $none = Shot "ground_shore" @{ LOCO_NATURE_DIR = (Join-Path $Out "no_nature") }
+    NoErrors $none "ground_layers, no textures"
+    $d = Changed $none $plain @(0.0, 0.62, 1.0, 1.0) 6
+    Check "without the textures: the old ground as it was (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 1.0 "%"
 }
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"

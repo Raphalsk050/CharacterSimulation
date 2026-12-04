@@ -1,5 +1,7 @@
 #include "app/WaterRender.h"
 
+#include "app/GroundLayers.h"
+
 #include <filesystem>
 #include <vector>
 
@@ -69,7 +71,9 @@ void WaterRender::Init(const Level& L) {
     s.groundLook->ShadingParams[3] = {0.34f, 0.31f, 0.27f, 0.70f};  // rock where steep
     s.groundLook->ShadingParams[4] = {0.62f, 0.58f, 0.44f, 0.20f};  // the sea floor's sand; its share under sea grass
     s.groundLook->ShadingParams[5] = {0.07f, 0.10f, 0.04f, 1.0f};   // sea grass; caustics
-    s.waterLook                    = std::make_shared<se::TextureMaterial>();
+    // The textured ground, where its textures are there (else the ground above, made from noise).
+    UseGroundLayers(*s.groundLook, MakeWaterLabGround());
+    s.waterLook                   = std::make_shared<se::TextureMaterial>();
     s.waterLook->Shading           = se::TextureMaterial::kShadingWater;
     s.waterLook->RoughnessFactor   = 0.05f;
     s.waterLook->ShadingParams[0]  = {0.38f, 0.065f, 0.048f, 0.06f};   // absorption /m (red goes first); scattering /m (clear coastal water)

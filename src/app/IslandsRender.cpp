@@ -1,5 +1,7 @@
 #include "app/IslandsRender.h"
 
+#include "app/GroundLayers.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -852,6 +854,8 @@ void IslandsRender::Init(std::shared_ptr<const IslandMap> map, const std::shared
     s.terrainLook->ShadingParams[3] = {0.30f, 0.26f, 0.20f, 0.80f};  // limestone and soil where steep
     s.terrainLook->ShadingParams[4] = {0.62f, 0.58f, 0.44f, 0.35f};  // the sea floor's sand; its share under sea grass
     s.terrainLook->ShadingParams[5] = {0.07f, 0.10f, 0.04f, 1.0f};   // sea grass; caustics
+    // The textured ground, where its textures are there (else the ground above, made from noise).
+    UseGroundLayers(*s.terrainLook, MakeIslandsGround());
     s.waterLook                    = std::make_shared<se::TextureMaterial>();
     s.waterLook->Shading           = se::TextureMaterial::kShadingWater;
     s.waterLook->RoughnessFactor   = 0.05f;

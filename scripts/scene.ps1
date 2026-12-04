@@ -55,6 +55,15 @@ $views = [ordered]@{
     # The water lab: the beach going down from ankle deep to 4.5 m, and the 11 m pit from its edge.
     "water_slope"        = @("agua_praia",     $water,  @(0.0, 3.2, -23.0),  @(0.0, -2.5, -4.0),  "water")
     "water_pit"          = @("agua_praia",     $water,  @(-20.0, 5.0, 19.0), @(-20.0, -7.0, 31.0), "water")
+    # The water lab's ground (its layered material): dry sand, wet sand, the water's edge, the sand under it.
+    "ground_shore"       = @("agua_praia",     $water,  @(5.0, 2.2, -36.0),  @(0.0, -0.3, -24.0),  "water")
+    # ... and the east bank from above, where sand, rock on its slope and grass on its top meet.
+    "ground_bank"        = @("agua_praia",     $water,  @(34.0, 9.0, -36.0), @(44.0, 0.0, -24.0),  "water")
+    # ... and the top of the beach from above, flat: sand turning to grass by height alone (no crease, no water).
+    "ground_top"         = @("agua_praia",     $water,  @(6.0, 8.0, -36.0),  @(6.0, 0.6, -45.0),   "water")
+    # The archipelago's ground, from the game's own camera behind the player: the big island's forest, a beach.
+    "islands_forest"     = @("ilhas_mata",     $gym,    @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "islands")
+    "islands_beach"      = @("ilhas_praia",    $gym,    @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "islands")
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture

@@ -16,12 +16,21 @@
 
 namespace loco {
 
+// A surface's maps, found in a role's folder by their names (Poly Haven's *_diff_*, *_disp_*,
+// *_nor_gl_*, *_arm_*; ambientCG's *_Color, *_Displacement, *_NormalGL). Empty where not there.
+struct NatureTextures {
+    std::string colour, height, normal, arm;
+    bool        Found() const { return !colour.empty(); }
+};
+
 class Nature {
    public:
     static const Nature& Get();  // read once, from assets/nature.json
 
     // The file for a role, absolute; empty when the role is unknown or its file is not there.
     std::string Path(const std::string& role) const;
+    // The maps in the folder a role names (nothing found: none of them).
+    NatureTextures Textures(const std::string& role) const;
     // Every role starting with `prefix` ("tree." gives all the trees), in the file's order.
     std::vector<std::string> Roles(const std::string& prefix) const;
     const std::string& Root() const { return root_; }

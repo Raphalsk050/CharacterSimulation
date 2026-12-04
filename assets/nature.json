@@ -1,7 +1,17 @@
 {
-  "about": "Where the game finds its nature assets, by role (src/world/Nature.h). Paths are under root unless absolute. Swap what is drawn by changing a path; LOCO_NATURE_DIR overrides root. The set, its sources and licences (all CC0): <root>/manifest.json and <root>/README.md.",
+  "about": "Where the game finds its nature assets, by role (src/world/Nature.h). Paths are under root unless absolute. Swap what is drawn by changing a path; LOCO_NATURE_DIR overrides root. A ground.* role names a folder of maps (colour, displacement, GL normal, ARM), found by their names. The set, its sources and licences (all CC0): <root>/manifest.json and <root>/README.md.",
   "root": "C:/dev/_assets/nature",
   "roles": {
-    "water.foam": "textures/water/Foam003/Foam003_lace_rank_1k.png"
+    "water.foam": "textures/water/Foam003/Foam003_lace_rank_1k.png",
+    "ground.seabed": "textures/sand/coast_sand_01",
+    "ground.seabed_rocks": "textures/sand/coast_sand_rocks_02",
+    "ground.beach": "textures/sand/sand_01",
+    "ground.grass": "textures/grass/sparse_grass",
+    "ground.leafy_grass": "textures/forest_floor/leafy_grass",
+    "ground.forest": "textures/forest_floor/forest_leaves_02",
+    "ground.forest_soil": "textures/forest_floor/forrest_ground_01",
+    "ground.mud": "textures/mud/brown_mud_02",
+    "ground.rock": "textures/rock/seaside_rock",
+    "ground.mossy_rock": "textures/rock/mossy_rock"
   }
 }
