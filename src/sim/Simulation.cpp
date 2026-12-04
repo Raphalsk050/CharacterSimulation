@@ -45,7 +45,7 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     if (!anims_.Load(json, skeleton_, error)) return false;
     lap("animations");
 
-    level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.level == "forest" ? BuildForestLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     lap("level laid out");
     Reset();
     lap("physics, people, cars");

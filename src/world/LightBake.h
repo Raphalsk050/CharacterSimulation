@@ -86,7 +86,7 @@ BakeSky SkyOfZone(const LevelZone& zone, const glm::vec3& toSun, float scale);
 // Raise it when a change to the bake's code changes what it makes: the files kept from before
 // (cache\light_*.bin) are then not used again. Nothing else makes a kept bake stale but the level
 // and the sun themselves.
-constexpr int kBakeVersion = 1;
+constexpr int kBakeVersion = 2;
 
 struct BakeOptions {
     glm::vec3 spacing{0.5f, 0.45f, 0.5f};  // m between probes

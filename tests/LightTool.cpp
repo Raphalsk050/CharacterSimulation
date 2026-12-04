@@ -83,6 +83,7 @@ int RunLightTool(int argc, char** argv) {
     }
     Simulation  sim;
     SimOptions  opt;
+    if (const char* lv = std::getenv("LOCO_LEVEL")) opt.level = lv;  // (the forest, the islands: their markers)
     std::string err;
     if (!sim.Init(opt, &err)) {
         std::fprintf(stderr, "## FAIL simulation init: %s\n", err.c_str());

@@ -25,23 +25,24 @@
 #include <unordered_map>
 #include <vector>
 
+#include "engine/physics/OceanWaves.h"
 #include "physics/PhysicsWorld.h"
 
 namespace loco {
 
-// A swell: a deep-water wave along `dir`. `height` is from the middle to a crest (m).
-struct WaterWave {
-    glm::vec2 dir{1.0f, 0.0f};
-    float     length = 30.0f;  // m crest to crest
-    float     height = 0.15f;
-    float     phase  = 0.0f;
-};
+// A swell: a deep-water wave along `dir`. `height` is from the middle to a crest (m). The waves
+// are Gerstner waves (se::OceanWaves): the water goes round as they pass, so their crests are
+// sharper than their troughs, as the renderer draws them (the same sums).
+using WaterWave = se::OceanWave;
 
 struct WaterVolume {
     glm::vec2 min{-1e6f}, max{1e6f};  // where it is, in x and z
     float     level   = 0.0f;         // m: the surface at rest
     float     density = 1025.0f;      // kg/m^3: sea water (fresh: 1000)
     std::vector<WaterWave> waves;
+    float     chop     = 1.0f;        // the water's sideways reach over its rise (1: a real swell)
+    float     foamFold = -1e9f;       // whitecaps where a crest's face folds past this (se::OceanWaves)
+    se::OceanFloor floor;             // the ground under it, for the waves to feel (empty: deep)
     glm::vec2 current{0.0f};          // m/s the water moves at, as a whole
     bool      drawn = true;           // the game draws its surface (false: the level draws it itself)
     // Its look, for the renderer: the colour light takes on going through a metre of it, and how
@@ -49,6 +50,11 @@ struct WaterVolume {
     glm::vec3 tint{0.10f, 0.45f, 0.42f};
     float     clarity = 18.0f;
 };
+
+// Its waves as one description, for the renderer as for Water.
+se::OceanWaves Swell(const WaterVolume& v, float gravity = 9.81f);
+// Waves the wind raises, from `speed` m/s blowing towards `way` (se::OceanWaves::FromWind).
+void WindWaves(WaterVolume& v, float speed, glm::vec2 way, uint32_t seed = 1);
 
 // A room of a hollow body (a box, body-local): its cells take their water through its own gaps, and
 // keep it apart from the rest (a car's boot fills long after its cabin; a boat's holds one by one).
@@ -175,6 +181,7 @@ class Water {
 
     PhysicsWorld&                 physics_;
     std::vector<WaterVolume>      volumes_;
+    std::vector<se::OceanWaves>   swells_;  // each volume's
     std::unordered_map<int, Body> bodies_;
     std::unordered_map<int, WaterBodyParams> pending_;  // SetBody before the body was first seen
     std::vector<WaterSplash>      splashes_;

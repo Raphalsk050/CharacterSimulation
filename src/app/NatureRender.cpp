@@ -1,0 +1,390 @@
+#include "app/NatureRender.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "core/Json.h"
+#include "core/Math.h"
+#include "engine/renderer/Frustum.h"
+#include "engine/renderer/Impostor.h"
+#include "engine/renderer/LodModel.h"
+#include "engine/renderer/SceneRenderer.h"
+#include "engine/renderer/Texture.h"
+#include "engine/renderer/TextureMaterial.h"
+#include "engine/resources/MaterialManager.h"
+#include "world/Level.h"
+#include "world/NatureModels.h"
+
+namespace loco {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// A glTF file and its one buffer.
+struct Gltf {
+    Json                 j;
+    std::vector<uint8_t> bin;
+    fs::path             dir;
+};
+
+bool Load(const std::string& file, Gltf& g) {
+    if (!Json::ParseFile(file, g.j)) return false;
+    g.dir                  = fs::path(file).parent_path();
+    const std::string uri  = g.j["buffers"].Items().empty() ? "" : g.j["buffers"].Items()[0]["uri"].Str();
+    std::ifstream     in(g.dir / uri, std::ios::binary);
+    if (uri.empty() || !in) return false;
+    g.bin.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !g.bin.empty();
+}
+
+// An accessor's data: where its first element is, how far apart they are, how many.
+struct View {
+    const uint8_t* at     = nullptr;
+    size_t         stride = 0, count = 0;
+    int            type   = 0;  // componentType
+};
+
+View Access(const Gltf& g, int accessor) {
+    View        v;
+    const Json& a = g.j["accessors"].Items()[static_cast<size_t>(accessor)];
+    if (!a.Has("bufferView")) return v;
+    const Json& bv    = g.j["bufferViews"].Items()[static_cast<size_t>(a["bufferView"].Int())];
+    const size_t off  = static_cast<size_t>(bv["byteOffset"].Int()) + static_cast<size_t>(a["byteOffset"].Int());
+    const std::string t = a["type"].Str();
+    const size_t comps = t == "SCALAR" ? 1 : t == "VEC2" ? 2 : t == "VEC3" ? 3 : 4;
+    v.type             = a["componentType"].Int();
+    const size_t size  = v.type == 5126 || v.type == 5125 ? 4 : v.type == 5123 || v.type == 5122 ? 2 : 1;
+    v.stride           = bv.Has("byteStride") ? static_cast<size_t>(bv["byteStride"].Int()) : comps * size;
+    v.count            = static_cast<size_t>(a["count"].Int());
+    if (off + (v.count ? (v.count - 1) * v.stride + comps * size : 0) > g.bin.size()) return View{};
+    v.at = g.bin.data() + off;
+    return v;
+}
+
+uint32_t Index(const View& v, size_t i) {
+    const uint8_t* p = v.at + i * v.stride;
+    if (v.type == 5125) {
+        uint32_t x;
+        std::memcpy(&x, p, 4);
+        return x;
+    }
+    if (v.type == 5123) {
+        uint16_t x;
+        std::memcpy(&x, p, 2);
+        return x;
+    }
+    return *p;
+}
+
+glm::vec3 Vec3(const View& v, size_t i) {
+    float f[3];
+    std::memcpy(f, v.at + i * v.stride, sizeof(f));
+    return {f[0], f[1], f[2]};
+}
+glm::vec2 Vec2(const View& v, size_t i) {
+    float f[2];
+    std::memcpy(f, v.at + i * v.stride, sizeof(f));
+    return {f[0], f[1]};
+}
+
+std::string ImageOf(const Gltf& g, const Json& textureRef) {
+    if (!textureRef.Has("index")) return "";
+    const Json& tex = g.j["textures"].Items()[static_cast<size_t>(textureRef["index"].Int())];
+    const Json& img = g.j["images"].Items()[static_cast<size_t>(tex["source"].Int())];
+    return (g.dir / img["uri"].Str()).string();
+}
+
+std::string Replace(std::string s, const std::string& from, const std::string& to) {
+    const size_t at = s.rfind(from);
+    return at == std::string::npos ? std::string() : s.replace(at, from.size(), to);
+}
+
+bool Has(const std::string& s, const char* word) { return s.find(word) != std::string::npos; }
+
+}  // namespace
+
+struct NatureRender::Impl {
+    std::shared_ptr<se::Material>                         material;
+    std::map<std::string, std::shared_ptr<se::Texture>>   textures;
+    std::map<std::string, std::shared_ptr<se::LodModel>>  models;  // "role#variant"
+    struct Plant {
+        const se::LodModel* model = nullptr;
+        const std::string*  key   = nullptr;  // its model's, "role#variant"
+        glm::mat4           transform{1.0f};
+        glm::vec3           centre{0.0f};
+        float               radius = 1.0f, scale = 1.0f;
+        bool                shadows = true;
+    };
+    std::vector<Plant> plants;
+    se::LodBatch       batch;
+    Counts             last;
+    uint64_t           frames = 0;
+
+    std::shared_ptr<se::Texture> Tex(const std::string& path) {
+        if (path.empty() || !fs::exists(path)) return nullptr;
+        auto it = textures.find(path);
+        if (it == textures.end()) it = textures.emplace(path, se::Texture::Create(path)).first;
+        return it->second;
+    }
+
+    // The look of a file's material, and whether it is made of leaves or blades.
+    std::shared_ptr<se::TextureMaterial> Look(const Gltf& g, int index, bool& leafy) {
+        auto        look = std::make_shared<se::TextureMaterial>();
+        const Json& m    = g.j["materials"].Items()[static_cast<size_t>(index)];
+        const Json& pbr  = m["pbrMetallicRoughness"];
+        const std::string name = m["name"].Str(), colour = ImageOf(g, pbr["baseColorTexture"]);
+        const std::string alpha = Replace(colour, "_diff_", "_alpha_");
+        const bool        cut   = !alpha.empty() && fs::exists(alpha);
+        leafy = cut || m["alphaMode"].Str("OPAQUE") != "OPAQUE" || Has(name, "leaves") || Has(name, "twigs");
+        look->Albedo = cut ? se::Texture::CreateCutout(colour, alpha, 0.5f) : Tex(colour);
+        look->Normal = Tex(ImageOf(g, m["normalTexture"]));
+        const std::string mr = ImageOf(g, pbr["metallicRoughnessTexture"]);
+        if (Has(mr, "_arm_")) look->Packed = Tex(mr);          // AO, roughness, metal
+        else if (Has(mr, "rough")) look->Roughness = Tex(mr);  // roughness alone
+        look->RoughnessFactor = 1.0f;
+        look->MetallicFactor  = 0.0f;
+        if (cut) look->AlphaCutoff = 0.5f;
+        if (leafy) look->TwoSided = true, look->Translucency = 0.35f;
+        return look;
+    }
+
+    // One variant of a model file as a LodModel.
+    std::shared_ptr<se::LodModel> Build(const Gltf& g, const NatureVariant& v, const std::string& label) {
+        std::map<int, se::LodPartDesc> parts;  // by material
+        std::map<int, std::shared_ptr<se::TextureMaterial>> looks;
+        std::map<int, bool>                                  leafy;
+        const Json& meshes = g.j["meshes"];
+        for (size_t n = 0; n < v.nodes.size(); ++n) {
+            const Json&     node  = g.j["nodes"].Items()[static_cast<size_t>(v.nodes[n])];
+            const glm::mat3 basis = v.basis[n];
+            const glm::mat3 normalBasis = glm::transpose(glm::inverse(basis));
+            for (const Json& prim : meshes.Items()[static_cast<size_t>(node["mesh"].Int())]["primitives"].Items()) {
+                const Json& attr = prim["attributes"];
+                if (!attr.Has("POSITION") || !prim.Has("indices")) continue;
+                const int mat = prim["material"].Int(-1);
+                if (mat >= 0 && !looks.count(mat)) {
+                    bool l      = false;
+                    looks[mat]  = Look(g, mat, l);
+                    leafy[mat]  = l;
+                }
+                const View pos = Access(g, attr["POSITION"].Int()), idx = Access(g, prim["indices"].Int());
+                const View nor = attr.Has("NORMAL") ? Access(g, attr["NORMAL"].Int()) : View{};
+                const View uv  = attr.Has("TEXCOORD_0") ? Access(g, attr["TEXCOORD_0"].Int()) : View{};
+                if (!pos.at || !idx.at) continue;
+                // The texture's own transform (KHR_texture_transform: offset, turn, scale), as the
+                // colour map has it.
+                glm::vec2 offset(0.0f), scale(1.0f);
+                float     turn = 0.0f;
+                if (mat >= 0) {
+                    const Json& t = g.j["materials"].Items()[static_cast<size_t>(mat)]["pbrMetallicRoughness"]["baseColorTexture"]["extensions"]["KHR_texture_transform"];
+                    if (t.IsObject()) {
+                        if (t["offset"].Items().size() == 2) offset = {t["offset"].Items()[0].Float(), t["offset"].Items()[1].Float()};
+                        if (t["scale"].Items().size() == 2) scale = {t["scale"].Items()[0].Float(), t["scale"].Items()[1].Float(1.0f)};
+                        turn = t["rotation"].Float(0.0f);
+                    }
+                }
+                const float      cs = std::cos(turn), sn = std::sin(turn);
+                se::LodPartDesc& d  = parts[mat];
+                const uint32_t   base = static_cast<uint32_t>(d.vertices.size() / 8);
+                d.vertices.reserve(d.vertices.size() + pos.count * 8);
+                for (size_t i = 0; i < pos.count; ++i) {
+                    const glm::vec3 p = basis * Vec3(pos, i);
+                    const glm::vec3 nn = nor.at ? glm::normalize(normalBasis * Vec3(nor, i)) : glm::vec3(0.0f, 1.0f, 0.0f);
+                    glm::vec2       t  = uv.at ? Vec2(uv, i) : glm::vec2(0.0f);
+                    t                  = offset + glm::vec2(cs * scale.x * t.x + sn * scale.y * t.y, -sn * scale.x * t.x + cs * scale.y * t.y);
+                    // (The engine's images are loaded bottom row first: glTF's v runs down.)
+                    d.vertices.insert(d.vertices.end(), {p.x, p.y, p.z, nn.x, nn.y, nn.z, t.x, 1.0f - t.y});
+                }
+                d.indices.reserve(d.indices.size() + idx.count);
+                for (size_t i = 0; i < idx.count; ++i) d.indices.push_back(base + Index(idx, i));
+            }
+        }
+        std::vector<se::LodPartDesc> list;
+        for (auto& [mat, d] : parts) {
+            d.name   = label + (mat >= 0 ? "/" + g.j["materials"].Items()[static_cast<size_t>(mat)]["name"].Str() : "");
+            d.look   = mat >= 0 ? looks[mat] : nullptr;
+            d.pieces = mat >= 0 && leafy[mat];
+            if (d.pieces) {
+                // Leaves: far off fewer and bigger, up to four times as big, but never sparse
+                // (a crown's cover kept; past that, an impostor).
+                d.growth = 4.0f, d.minCover = 0.85f;
+            } else if (Has(d.name, "branches")) {
+                // A crown's branches: hundreds of small separate twigs that no simplifying joins
+                // (stuck at a tenth, 50 000 triangles a tree): thinned instead, the small ones going
+                // first by chance, the rest a little thicker; under the leaves the gaps are not seen.
+                d.pieces = true, d.growth = 1.4f, d.minCover = 0.0f;
+            }
+            list.push_back(std::move(d));
+        }
+        se::LodModelOptions o;
+        // Coarser sooner than the engine's default (under the mist, at these sizes, unseen): a
+        // trunk's levels once they stray by 3 pixels, leaves once their growth covers 8, and down
+        // to 2% of a trunk (the island trees' branches are half a million triangles).
+        o.ratios            = {0.5f, 0.25f, 0.1f, 0.04f, 0.015f};
+        o.keeps             = {0.5f, 0.25f, 0.12f, 0.06f, 0.03f};
+        o.maxError          = 0.25f;
+        o.pixels            = 3.0f;
+        o.piecePixels       = 8.0f;
+        o.maxPieceTriangles = 250000;  // a tree's million leaves: a quarter of them, each grown, even nearest
+        return se::LodModel::Build(std::move(list), o);
+    }
+};
+
+NatureRender::NatureRender() : impl_(std::make_unique<Impl>()) {}
+NatureRender::~NatureRender() = default;
+
+bool NatureRender::Empty() const { return impl_->plants.empty(); }
+NatureRender::Counts NatureRender::LastFrame() const { return impl_->last; }
+
+void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>& material) {
+    Impl& s     = *impl_;
+    // The scene's model shader (what reads the looks' maps), as the water and its ground use.
+    {
+        const fs::path dir    = fs::current_path() / "assets" / "shaders" / "core";
+        auto           shader = se::MaterialManager::GetShader("ModelShader", dir / "model.vert", dir / "model.frag");
+        s.material            = shader ? se::MaterialManager::CreateMaterial(shader) : material;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    // The models each plant needs, file by file (each file read once).
+    std::map<std::string, std::vector<int>> wanted;
+    for (const LevelPlant& p : level.plants) {
+        std::vector<int>& v = wanted[p.role];
+        if (std::find(v.begin(), v.end(), p.variant) == v.end()) v.push_back(p.variant);
+    }
+    for (const auto& [role, vars] : wanted) {
+        const NatureModel& m = NatureModelFor(role);
+        Gltf               g;
+        if (m.Empty() || !Load(m.file, g)) {
+            std::printf("## nature: %s not loaded (%s)\n", role.c_str(), m.file.c_str());
+            continue;
+        }
+        for (int var : vars) {
+            if (var < 0 || var >= static_cast<int>(m.variants.size())) continue;
+            const std::string key = role + "#" + std::to_string(var);
+            s.models[key]         = s.Build(g, m.variants[static_cast<size_t>(var)], m.variants[static_cast<size_t>(var)].name);
+        }
+    }
+    // The trees' impostors: from where a texel of their pictures is a pixel and a half or less, a
+    // picture of the tree on a card in its place (LOCO_IMPOSTORS=0: none, to compare).
+    {
+        const char* off  = std::getenv("LOCO_IMPOSTORS");
+        int         made = 0;
+        se::ImpostorOptions io;
+        io.cellWidth = 384;  // (sharp enough to stand in from some 20 m, under the mist)
+        if (!(off && std::string(off) == "0"))
+            for (auto& [key, m] : s.models)
+                if (m && key.rfind("model.tree.", 0) == 0)
+                    if (auto imp = se::Impostor::Bake(*m, io)) {
+                        m->SetImpostor(imp, 2.5f), ++made;
+                        std::printf("nature: %s impostor from %.1f m (at its own size, 1080 lines)\n", key.c_str(), m->ImpostorFrom(1.047f, 1080.0f));
+                    }
+        std::printf("nature: %d impostors\n", made);
+    }
+    for (const LevelPlant& p : level.plants) {
+        auto it = s.models.find(p.role + "#" + std::to_string(p.variant));
+        if (it == s.models.end() || !it->second) continue;
+        Impl::Plant d;
+        d.model     = it->second.get();
+        d.key       = &it->first;
+        d.transform = glm::translate(glm::mat4(1.0f), p.pos) * glm::rotate(glm::mat4(1.0f), p.yaw, glm::vec3(0.0f, 1.0f, 0.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(p.scale));
+        d.centre    = glm::vec3(d.transform * glm::vec4(d.model->Centre(), 1.0f));
+        d.radius    = d.model->Radius() * p.scale;
+        d.scale     = p.scale;
+        d.shadows   = p.shadows;
+        s.plants.push_back(d);
+    }
+    uint64_t tris = 0;
+    for (const auto& [k, m] : s.models)
+        if (m) tris += m->Triangles(0);
+    // LOCO_STATS: each model's parts, level by level: triangles @ the distance (m, at scale 1, 1080
+    // lines, 60 degrees) from which it is drawn alone.
+    if (std::getenv("LOCO_STATS"))
+        for (const auto& [k, m] : s.models) {
+            if (!m || m->Triangles(0) < 20000) continue;
+            for (const se::LodModel::Part& part : m->Parts()) {
+                std::string line;
+                for (size_t i = 0; i < part.levels.size(); ++i) {
+                    char b[48];
+                    std::snprintf(b, sizeof b, " %uk@%.0f", part.levels[i].triangles / 1000, m->From(part, static_cast<int>(i), 1.047f, 1080.0f));
+                    line += b;
+                }
+                std::printf("## nature lod: %s %s%s:%s\n", k.c_str(), part.name.c_str(), part.pieces ? " (pieces)" : "", line.c_str());
+            }
+        }
+    std::printf("nature: %zu plants, %zu models (%llu triangles at their finest), %zu textures, %.1f s\n", s.plants.size(), s.models.size(),
+                static_cast<unsigned long long>(tris), s.textures.size(), std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
+}
+
+void NatureRender::Shutdown() {
+    impl_->plants.clear(), impl_->models.clear(), impl_->textures.clear(), impl_->material.reset();
+}
+
+void NatureRender::Frame(se::SceneRenderer& r) {
+    Impl&      s     = *impl_;
+    const bool stats = ++s.frames % 240 == 0 && std::getenv("LOCO_STATS");
+    if (stats && s.last.drawn > 0)
+        std::printf("## nature: drawn %d of %d, %.2f M triangles (%.2f M casting), %zu batches, %zu impostors\n", s.last.drawn, s.last.plants,
+                    static_cast<double>(s.last.triangles) * 1e-6, static_cast<double>(s.last.casting) * 1e-6, s.last.batches, s.last.impostors);
+    s.last        = Counts{};
+    s.last.plants = static_cast<int>(s.plants.size());
+    se::Frustum view;
+    view.ExtractPlanes(r.GetViewProjection());
+    const glm::vec3 eye = r.GetCameraPosition();
+    // LOCO_NATURE_BATCH=0: each plant's parts drawn one by one (as before the batches; to compare).
+    static const bool single = [] {
+        const char* v = std::getenv("LOCO_NATURE_BATCH");
+        return v && std::string(v) == "0";
+    }();
+    std::map<std::string, uint64_t> byModel;  // (LOCO_STATS: the triangles each model costs)
+    s.batch.Begin(r);
+    // LOCO_SHADOW_LOD: how much coarser the level casting the shadow is (1: the level drawn).
+    static const float shadowLod = [] {
+        const char* v = std::getenv("LOCO_SHADOW_LOD");
+        return v ? static_cast<float>(std::atof(v)) : -1.0f;
+    }();
+    if (shadowLod > 0.0f) s.batch.SetShadowLod(shadowLod);
+    for (const Impl::Plant& p : s.plants) {
+        // What casts no shadow is not needed out of sight; what does may shade what is in it (the
+        // renderer leaves each copy out of each view it is not in).
+        if (!p.shadows && !view.IsSphereInside(p.centre, p.radius)) continue;
+        // Shadows from near enough only: past 40 m the mist hides them (and they cost the most).
+        const float distance = std::max(glm::length(p.centre - eye) - 0.5f * p.radius, 0.1f);
+        const bool  cast     = p.shadows && distance < 40.0f;
+        const uint64_t before = s.batch.Triangles();
+        if (single) p.model->Submit(r, s.material, p.transform, cast);
+        else s.batch.Add(*p.model, p.transform, cast);
+        if (stats && !single) byModel[*p.key] += s.batch.Triangles() - before;
+        ++s.last.drawn;
+    }
+    if (!single) {
+        s.batch.Submit(r, s.material);
+        s.last.triangles = s.batch.Triangles();
+        s.last.casting   = s.batch.ShadowTriangles();
+        s.last.batches   = s.batch.Batches();
+        s.last.impostors = s.batch.Impostors();
+    }
+    if (stats && !byModel.empty()) {
+        std::vector<std::pair<uint64_t, std::string>> heavy;
+        for (const auto& [k, t] : byModel) heavy.emplace_back(t, k);
+        std::sort(heavy.rbegin(), heavy.rend());
+        std::string line;
+        for (size_t i = 0; i < std::min<size_t>(heavy.size(), 6); ++i) {
+            char b[96];
+            std::snprintf(b, sizeof b, "%s%s %.2f M", i ? ", " : "", heavy[i].second.c_str(), static_cast<double>(heavy[i].first) * 1e-6);
+            line += b;
+        }
+        std::printf("## nature: heaviest %s\n", line.c_str());
+    }
+}
+
+}  // namespace loco

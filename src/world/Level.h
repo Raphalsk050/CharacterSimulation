@@ -49,6 +49,10 @@ struct LevelBox {
     float     clearCoat = 0.0f, clearCoatRoughness = 0.05f, anisotropy = 0.0f;
     glm::vec3 sheen{0.0f};
     int       body     = -1;
+    // A mass light goes partly through (a tree's crown): the share of the rays that cross it
+    // unstopped, each time. Above 0 the bake sees it, drawn or not (it is not drawn: the leaves
+    // are); 0: a box like any other.
+    float     porosity = 0.0f;
 };
 
 // A lamp: a point light without shadows (the renderer draws the nearest ones).
@@ -108,6 +112,9 @@ struct LevelZone {
     float       fogDensity = 0.0f, fogFalloff = 0.2f, fogBase = 0.0f;
     float       fogFar = 600.0f;  // m the fog is summed to for the sky and what is farther (an open sea seen to its horizon: 20 km)
     float       dust     = 0.0f;  // specks in the air that catch the light (0: none; a lived-in room 1)
+    // The light from all round that the air scatters, besides the sun's (linear). Negative: the
+    // open day's sky. Under trees far less, and not blue: the crowns hide most of the sky.
+    glm::vec3   airLight{-1.0f};
     // An open sky's colours (linear, HDR): straight up, at the horizon, below it; and how much of
     // the sun the place has (0: none, a test under an even light).
     glm::vec3   skyZenith{0.10f, 0.26f, 0.62f}, skyHorizon{0.50f, 0.66f, 0.86f}, skyBelow{0.03f, 0.14f, 0.22f};
@@ -215,6 +222,13 @@ struct LevelHeightfield {
     int       columns = 0, rows = 0;
     float     spacing = 1.0f;
     std::shared_ptr<std::vector<float>> heights;
+    // How it is drawn: "" the water lab's sand and sea floor, "forest" the forest's floor
+    // (app/GroundLayers). A forest floor's paint: RGBA, paintSize x paintSize texels over the whole
+    // field, row by row from the corner; R the trail, G the clearing's grass, B the mud round the
+    // puddles, A the rocky ground (LayeredMaterialDesc::paint).
+    std::string                           look;
+    std::shared_ptr<std::vector<uint8_t>> paint;
+    int                                   paintSize = 0;
     bool Covers(float x, float z) const {
         const float fx = (x - corner.x) / spacing, fz = (z - corner.y) / spacing;
         return heights && fx >= 0.0f && fz >= 0.0f && fx <= static_cast<float>(columns - 1) && fz <= static_cast<float>(rows - 1);
@@ -229,8 +243,20 @@ struct LevelHeightfield {
     }
 };
 
+// A model of the nature set put in the level (a tree, a fern, a rock: assets/nature.json's model.*
+// roles, world/NatureModels.h): one of its variants, at its own origin, turned about y and scaled.
+// Drawn by app/NatureRender; it collides by the boxes the level adds for it, if any.
+struct LevelPlant {
+    std::string role;
+    int         variant = 0;
+    glm::vec3   pos{0.0f};
+    float       yaw = 0.0f, scale = 1.0f;
+    bool        shadows = true;  // casts any (the ground cover does not: too small to be missed)
+};
+
 struct Level {
     std::vector<LevelClouds> clouds;
+    std::vector<LevelPlant>  plants;
     // Open ground and sea made from a height map (world/Islands.h): the archipelago level. Null elsewhere.
     std::shared_ptr<const IslandMap> islands;
     std::vector<LevelHeightfield>    fields;  // ground from height maps (the water lab's basin)
@@ -256,6 +282,9 @@ struct Level {
     }
     glm::vec3               playerSpawn{0.0f};
     float                   playerYaw = 0.0f;
+    // Where the sun is, its height and its bearing in degrees (as RenderSettings::sunAngles).
+    // Height 0: the settings' (the test level's).
+    glm::vec2               sunAngles{0.0f};
     // Named spots the tests teleport to.
     struct Marker {
         std::string name;
@@ -286,6 +315,9 @@ Level BuildPoliceLevel();
 // a beach to wade in from, a basin deep enough to sink in, a pier, a tower to jump from, a ramp a
 // car can roll into the sea from, things that float and things that sink.
 Level BuildWaterLevel();
+// The forest (SimOptions::level = "forest"): a small wood, about 50 m across, a trail through it
+// from south to north past a clearing, puddles in its hollows (world/ForestLevel.cpp).
+Level BuildForestLevel();
 // The two places reached through the pads by the spawn (each is its own zone of the level):
 // a flat by the sea on a 10th floor, by day, and a container yard by night, entered through a
 // drain pipe, seen through night vision.

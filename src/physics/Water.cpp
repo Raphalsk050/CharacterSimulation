@@ -247,12 +247,30 @@ Water::~Water() {
     if (physics_.GetWater() == this) physics_.SetWater(nullptr);
 }
 
+se::OceanWaves Swell(const WaterVolume& v, float gravity) {
+    se::OceanWaves o;
+    o.waves    = v.waves;
+    o.level    = v.level;
+    o.chop     = v.chop;
+    o.gravity  = gravity;
+    o.foamFold = v.foamFold;
+    o.min = v.min, o.max = v.max;
+    o.floor = v.floor;
+    return o;
+}
+
+void WindWaves(WaterVolume& v, float speed, glm::vec2 way, uint32_t seed) {
+    const se::OceanWaves o = se::OceanWaves::FromWind(speed, way, seed);
+    v.waves = o.waves, v.chop = o.chop, v.foamFold = o.foamFold;
+}
+
 int Water::Add(const WaterVolume& v) {
     volumes_.push_back(v);
+    swells_.push_back(Swell(v, Gravity()));
     return static_cast<int>(volumes_.size()) - 1;
 }
 void Water::Clear() {
-    volumes_.clear(), splashes_.clear();
+    volumes_.clear(), swells_.clear(), splashes_.clear();
 }
 
 float Water::Gravity() const { return std::abs(physics_.Gravity()); }
@@ -265,22 +283,52 @@ int Water::VolumeAt(float x, float z) const {
     return -1;
 }
 
-void Water::Wave(const WaterVolume& v, float x, float z, float& height, glm::vec3* flowTop, float depth, glm::vec3* flow) const {
-    height = v.level;
-    if (flow) *flow = glm::vec3(v.current.x, 0.0f, v.current.y);
-    const float g = Gravity();
-    for (const WaterWave& w : v.waves) {
-        if (w.length <= 0.0f || w.height == 0.0f) continue;
-        // A deep-water wave: omega^2 = g k; the water under it turns in circles that shrink as e^-kz.
-        const float     k = 2.0f * kPi / w.length, om = std::sqrt(g * k);
-        const glm::vec2 d = glm::length(w.dir) > 0.0f ? glm::normalize(w.dir) : glm::vec2(1.0f, 0.0f);
-        const float     th = k * (d.x * x + d.y * z) - om * time_ + w.phase;
-        height += w.height * std::sin(th);
-        if (flow) {
-            const float o = w.height * om * std::exp(-k * std::max(depth, 0.0f));
-            *flow += glm::vec3(d.x, 0.0f, d.y) * (o * std::sin(th)) + glm::vec3(0.0f, -o * std::cos(th), 0.0f);
-        }
+namespace {
+
+// The surface over one body's ground plan for a substep: worked out exactly at the points of a small
+// grid over it (where its water rests and how high it stands), bilinear in between. The waves are
+// several times longer than the grid's steps, so this is as good as the sums at each of the body's
+// many cells and faces, at a few of them.
+struct SurfaceGrid {
+    static constexpr int kMax = 8;
+    const se::OceanWaves* o = nullptr;
+    float     t = 0.0f, step = 1.0f;
+    glm::vec2 lo{0.0f};
+    int       nx = 0, nz = 0;
+    float     h[kMax * kMax];
+    glm::vec2 rest[kMax * kMax];
+
+    void Build(const se::OceanWaves& ocean, float time, glm::vec2 a, glm::vec2 b) {
+        o = &ocean, t = time;
+        float shortest = 1e9f;
+        for (size_t i = 0; i < ocean.waves.size() && i < static_cast<size_t>(se::OceanWaves::kMaxWaves); ++i) shortest = std::min(shortest, ocean.waves[i].length);
+        const glm::vec2 size = glm::max(b - a, glm::vec2(1e-3f));
+        step = std::max(std::max(size.x, size.y) / (kMax - 1), std::min(1.0f, shortest / 6.0f));
+        nx = std::clamp(static_cast<int>(std::ceil(size.x / step)) + 1, 2, kMax);
+        nz = std::clamp(static_cast<int>(std::ceil(size.y / step)) + 1, 2, kMax);
+        lo = 0.5f * (a + b) - 0.5f * step * glm::vec2(nx - 1, nz - 1);
+        for (int j = 0; j < nz; ++j)
+            for (int i = 0; i < nx; ++i) h[j * kMax + i] = o->Height(lo + step * glm::vec2(i, j), t, &rest[j * kMax + i]);
     }
+    float At(float x, float z, glm::vec2* r = nullptr) const {
+        const float fx = std::clamp((x - lo.x) / step, 0.0f, nx - 1.001f), fz = std::clamp((z - lo.y) / step, 0.0f, nz - 1.001f);
+        const int   i = static_cast<int>(fx), j = static_cast<int>(fz);
+        const float u = fx - i, v = fz - j;
+        const int   k = j * kMax + i;
+        if (r) *r = glm::mix(glm::mix(rest[k], rest[k + 1], u), glm::mix(rest[k + kMax], rest[k + kMax + 1], u), v);
+        return glm::mix(glm::mix(h[k], h[k + 1], u), glm::mix(h[k + kMax], h[k + kMax + 1], u), v);
+    }
+};
+
+}  // namespace
+
+void Water::Wave(const WaterVolume& v, float x, float z, float& height, glm::vec3* flowTop, float depth, glm::vec3* flow) const {
+    // Gerstner waves (se::OceanWaves, as drawn): the water over (x, z) is from a little way off,
+    // going round; it moves as it goes round, less the deeper (e^-kz).
+    const se::OceanWaves& o = swells_[static_cast<size_t>(&v - volumes_.data())];
+    glm::vec2             rest;
+    height = o.Height({x, z}, time_, &rest);
+    if (flow) *flow = glm::vec3(v.current.x, 0.0f, v.current.y) + o.Velocity(rest, time_, depth);
     (void)flowTop;
 }
 
@@ -415,6 +463,16 @@ void Water::Tick(float dt) {
         // its weight, or it would not be lying there).
         if (physics_.Asleep(id) && b.state.submerged > 0.999f && V.waves.empty() && glm::length(V.current) < 0.01f) continue;
         ++stats_.wet;
+        // The surface over it this substep (and the water's motion), from a small grid over it.
+        const se::OceanWaves& ocean = swells_[static_cast<size_t>(vi)];
+        SurfaceGrid           grid;
+        grid.Build(ocean, time_, glm::vec2(lo.x, lo.z), glm::vec2(hi.x, hi.z));
+        auto surfaceAt = [&](float x, float z) { return grid.At(x, z); };
+        auto flowAt    = [&](float x, float z, float depth) {
+            glm::vec2 r;
+            grid.At(x, z, &r);
+            return glm::vec3(V.current.x, 0.0f, V.current.y) + ocean.Velocity(r, time_, depth);
+        };
         const Xform     pose = physics_.GetPose(id);
         const glm::vec3 com  = pose.pos, v = physics_.LinearVelocity(id), w = physics_.AngularVelocity(id);
         const float     mass = physics_.Mass(id), rho = V.density;
@@ -428,8 +486,7 @@ void Water::Tick(float dt) {
             const glm::vec3 p = com + pose.rot * c.p;
             if (p.y - 0.5f * cellH < lowest) lowest = p.y - 0.5f * cellH, lowestX = p.x, lowestZ = p.z;
         }
-        float surfLow = 0.0f;
-        Wave(V, lowestX, lowestZ, surfLow, nullptr, 0.0f, nullptr);
+        const float surfLow = surfaceAt(lowestX, lowestZ);
         const bool hollow = b.params.hollow > 0.0f || !b.params.rooms.empty();
         auto       shareOf = [&](int r) { return r == 0 ? b.params.hollow : b.params.rooms[static_cast<size_t>(r - 1)].share; };
         auto       openOf  = [&](int r) { return r > 0 && b.params.rooms[static_cast<size_t>(r - 1)].open; };
@@ -473,8 +530,7 @@ void Water::Tick(float dt) {
                 // The flow through its gaps: as fast as the water outside stands over that inside
                 // (Torricelli); out, the other way.
                 const float inLevel = levelFor(in);
-                float       sLow    = 0.0f;
-                Wave(V, lowX, lowZ, sLow, nullptr, 0.0f, nullptr);
+                const float sLow    = surfaceAt(lowX, lowZ);
                 const float gap  = r == 0 ? b.params.gapArea : b.params.rooms[static_cast<size_t>(r - 1)].gapArea;
                 const float head = std::max(sLow - low, 0.0f) - (inLevel - low);  // > 0: the water outside stands higher
                 const float q    = kOrifice * gap * std::sqrt(2.0f * g * std::abs(head)) * (head > 0.0f ? 1.0f : -1.0f);
@@ -491,8 +547,7 @@ void Water::Tick(float dt) {
         float     under = 0.0f, openWater = 0.0f, pushed = 0.0f;
         for (const Cell& c : b.cells) {
             const glm::vec3 p = com + pose.rot * c.p;
-            float           s = 0.0f;
-            Wave(V, p.x, p.z, s, nullptr, 0.0f, nullptr);
+            const float     s = surfaceAt(p.x, p.z);
             const float f = std::clamp((s - p.y) / cellH + 0.5f, 0.0f, 1.0f);
             under += c.v * f;
             // What it puts aside, less the water in it (an open cell is as full as it is under).
@@ -518,8 +573,7 @@ void Water::Tick(float dt) {
         glm::vec3 splashAt{0.0f};
         for (Patch& q : b.skin) {
             const glm::vec3 p = com + pose.rot * q.p, n = pose.rot * q.n;
-            float           s = 0.0f;
-            Wave(V, p.x, p.z, s, nullptr, 0.0f, nullptr);
+            const float     s = surfaceAt(p.x, p.z);
             const float depth = s - p.y;
             const float f     = std::clamp(depth / q.h + 0.5f, 0.0f, 1.0f);
             const glm::vec3 pv = v + glm::cross(w, p - com);
@@ -531,10 +585,7 @@ void Water::Tick(float dt) {
             if (const float dip = 1.0f - std::abs(depth) / std::max(q.h, 0.2f); dip > 0.0f)
                 touches_.push_back({glm::vec3(p.x, s, p.z), pv - glm::vec3(V.current.x, 0.0f, V.current.y), q.a, dip});
             if (f <= 0.0f) continue;
-            glm::vec3 flow{0.0f};
-            float     sh = 0.0f;
-            Wave(V, p.x, p.z, sh, nullptr, depth, &flow);
-            const glm::vec3 u  = pv - flow;
+            const glm::vec3 u  = pv - flowAt(p.x, p.z, depth);
             const float     un = glm::dot(u, n);
             const glm::vec3 ut = u - un * n;
             // The waves a face makes as it moves up and down through the surface carry its energy away

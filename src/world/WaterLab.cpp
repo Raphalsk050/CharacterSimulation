@@ -5,6 +5,7 @@
 // beach; a concrete ramp takes a car down into the sea; things that float (crates, a barrel, a log,
 // a plank, a ball, a bottle) and things that sink (a brick, a block of steel) are about.
 #include <cmath>
+#include <cstdlib>
 
 #include "world/Level.h"
 
@@ -13,6 +14,12 @@ namespace loco {
 namespace {
 
 constexpr float kHalf = 48.0f;  // the basin's ground: 96 m square, a sample a metre
+// The wind over the sea (m/s, the way it blows to); LOCO_WIND=<m/s> for another.
+const float kWind = [] {
+    const char* v = std::getenv("LOCO_WIND");
+    return v && *v ? static_cast<float>(std::atof(v)) : 7.0f;
+}();
+const glm::vec2 kWindWay = {0.2f, -1.0f};
 
 float Smooth(float a, float b, float x) {
     const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
@@ -62,13 +69,17 @@ Level BuildWaterLevel() {
         for (int i = 0; i < f.columns; ++i) (*f.heights)[static_cast<size_t>(j * f.columns + i)] = Ground(-kHalf + static_cast<float>(i), -kHalf + static_cast<float>(j));
     L.fields.push_back(f);
     auto ground = [&](float x, float z) { return L.fields[0].Height(x, z); };
-    // ---- The sea: out to the horizon, a light swell from the south and a slow drift ----
+    // ---- The sea: out to the horizon, the waves of a moderate breeze off the sea and a slow drift ----
     {
         WaterVolume w;
         w.min = {-4000.0f, -4000.0f}, w.max = {4000.0f, 4000.0f};
         w.level   = 0.0f;
         w.density = 1025.0f;
-        w.waves   = {{{0.25f, 1.0f}, 11.0f, 0.05f, 0.0f}, {{-0.55f, 1.0f}, 6.5f, 0.025f, 1.7f}, {{1.0f, 0.2f}, 23.0f, 0.04f, 4.1f}};
+        // 7 m/s (Beaufort 4) blowing in onto the beach: waves of up to about a metre, 4 to 50 m
+        // long, scattered whitecaps; cut down over the shelf and breaking on the beach (the floor).
+        WindWaves(w, kWind, kWindWay, 3);
+        w.floor.corner = f.corner, w.floor.spacing = f.spacing, w.floor.columns = f.columns, w.floor.rows = f.rows;
+        w.floor.heights = f.heights;
         w.current = {0.03f, 0.02f};
         w.tint    = {0.10f, 0.45f, 0.42f};
         w.clarity = 16.0f;
@@ -146,6 +157,7 @@ Level BuildWaterLevel() {
     // ---- What floats and what sinks ----
     auto prop = [&](PropDef d, const glm::vec3& at, const glm::quat& rot = kQuatIdentity) { L.props.push_back({d, {at, rot}}); };
     prop(BigCrate(), {4.0f, 0.6f, -4.0f});
+    prop(Crate(), {-6.0f, 0.4f, 34.0f});  // out over deep water, riding the waves
     prop(Crate(), {1.0f, 0.3f, -9.0f});
     prop(Crate(), {6.5f, 0.3f, -11.0f});
     prop(Barrel(), {8.0f, 0.7f, -2.0f}, glm::angleAxis(1.5708f, glm::vec3(0.0f, 0.0f, 1.0f)));

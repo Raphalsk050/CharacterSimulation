@@ -1,5 +1,6 @@
 #include "app/GroundLayers.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -92,11 +93,61 @@ std::shared_ptr<se::LayeredMaterial> MakeIslandsGround() {
     return Make(d);
 }
 
+std::shared_ptr<se::LayeredMaterial> MakeForestGround(const std::vector<uint8_t>& paint, int paintSize, const glm::vec4& rect) {
+    if (EnvIs("LOCO_GROUND_LAYERS", "0")) return nullptr;
+    se::LayeredMaterialDesc d;
+    se::MaterialLayerDesc   soil, leaves, litter, grass, trail, mud, stones, rock;
+    if (!FromRole("ground.forest_soil", soil) || !FromRole("ground.forest", leaves) || !FromRole("ground.forest_litter", litter) ||
+        !FromRole("ground.leafy_grass", grass) || !FromRole("ground.forest_floor", trail) || !FromRole("ground.mud", mud) ||
+        !FromRole("ground.trail_rocks", stones) || !FromRole("ground.mossy_rock", rock))
+        return nullptr;
+    // Each layer's colour brought to what a forest floor's is (sRGB means; the photographed sets
+    // are all near 0.5, twice too bright, and each its own: the trail had been brought down alone
+    // and read as a black strip between leaves left as they were). The path the brightest (dry,
+    // trodden, dusty: the photos), the leaves a dull orange-brown, the soil under them darker,
+    // the mud darkest.
+    // Under all: dark soil, and the trail's trodden earth where the paint's red has it: packed
+    // dirt with grit and pebbles pressed in (the sandy "dirt floor" set was flat as plaster, and
+    // the trail read as a smooth grey strip).
+    soil.tile = 4.0f, soil.base = 1.0f, soil.albedo = {0.34f, 0.29f, 0.22f};
+    trail.albedo = {0.44f, 0.37f, 0.28f};
+    // (Its edge further out than the leaves': whole under the leaves that come onto it, so the
+    // dark soil does not show as a band between the two.)
+    trail.tile = 3.0f, trail.paint = 0, trail.paintSoft = 0.3f, trail.paintLevel = 0.22f, trail.noise = 0.3f, trail.noiseScale = 0.6f;
+    // Over them, fallen leaves in two kinds, in drifts, everywhere the trail is not: at its edge
+    // they come onto it leaf by leaf (their relief first), and lie on it where the paint thins
+    // (blown in, or where few walk).
+    // (LOCO_TRAIL_LEVEL: the trail's edge level, to see the band it hides: 0.5 is the leaves'.)
+    if (const char* level = std::getenv("LOCO_TRAIL_LEVEL")) trail.paintLevel = std::strtof(level, nullptr);
+    leaves.albedo = {0.40f, 0.31f, 0.19f};
+    leaves.tile = 3.5f, leaves.patches = 0.75f, leaves.noiseScale = 0.05f, leaves.noise = 0.35f;
+    leaves.paint = 0, leaves.paintInverse = true, leaves.paintSoft = 0.7f;
+    litter.albedo = {0.36f, 0.29f, 0.19f};
+    litter.tile = 3.0f, litter.patches = 0.4f, litter.noiseScale = 0.09f, litter.noise = 0.35f;
+    litter.paint = 0, litter.paintInverse = true, litter.paintSoft = 0.6f;
+    // Painted: the clearing's grass, mud round the puddles (in their hollows first, darker and
+    // smoother: wet) and in the trail's ruts, stony ground by the rocks.
+    // (Its edge at the trail wide and broken: the grass thins out over half a metre, not a line.)
+    grass.tile = 3.0f, grass.paint = 1, grass.paintSoft = 0.5f, grass.noise = 0.25f;
+    // (Dark wet mud: the "mud with leaves" set is red earth with clover in it.)
+    mud.tile = 3.0f, mud.paint = 2, mud.paintSoft = 0.2f, mud.fillsHollows = true, mud.roughness = 0.55f, mud.albedo = {0.27f, 0.22f, 0.15f};
+    stones.tile = 4.0f, stones.paint = 3, stones.paintSoft = 0.3f, stones.noise = 0.5f;
+    // Mossy rock where it is steep, projected three ways.
+    rock.tile = 5.0f, rock.slopeHi = 0.70f, rock.slopeSoft = 0.08f, rock.noise = 0.35f, rock.triplanar = true;
+    d.layers    = {soil, trail, leaves, litter, grass, mud, stones, rock};
+    d.blendDepth = 0.2f;
+    if (paintSize == d.size && paint.size() == static_cast<size_t>(paintSize * paintSize * 4)) d.paint = paint, d.paintRect = rect;
+    else std::printf("## ground layers: the forest's paint is %d texels a side, not %d: left out\n", paintSize, d.size);
+    return Make(d);
+}
+
 void UseGroundLayers(se::TextureMaterial& look, const std::shared_ptr<se::LayeredMaterial>& layers) {
     if (!layers) return;
     look.Shading     = se::TextureMaterial::kShadingLayered;
     look.Layers      = layers;
-    look.LayersDebug = EnvIs("LOCO_GROUND_DEBUG", "1") ? 1 : 0;
+    // (1: each layer in a colour; 2 + k: white where layer k shows.)
+    const char* debug = std::getenv("LOCO_GROUND_DEBUG");
+    look.LayersDebug  = debug ? std::max(0, std::atoi(debug)) : 0;
     // (Caustics: ShadingParams[5].w, as the terrain's; left as the look had it.)
 }
 

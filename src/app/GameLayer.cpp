@@ -18,6 +18,7 @@
 
 #include "app/DebugUI.h"
 #include "app/IslandsRender.h"
+#include "app/NatureRender.h"
 #include "app/ProcessMemory.h"
 #include "world/Islands.h"
 #include "engine/Application.h"
@@ -671,6 +672,11 @@ PlayerControls GameLayer::TourControls(float t) {
         {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Agua: debaixo d'agua (o vermelho some primeiro, a superficie vista de baixo, raios de sol, coisas jogadas do pier, o poco de 40 m)"},
         // Foam and ripples (segment 80, LOCO_LEVEL=water): things thrown in, wading, rounds into it, the shore.
         {43.0f, "look:11.5,2.6,24.5,15.5,0,29.5", "Agua: espuma e ondulacao (cratera, anel, espuma que estoura; esteira de quem anda; tiros; a beira)"},
+        // Real waves (segment 81, LOCO_LEVEL=water): the wind's sea, a floater on it, the shallows.
+        {42.0f, "look:0,6,47,0,0,90", "Agua: ondas de verdade (vento 7 m/s): cristas pontudas, carneirinhos onde a crista dobra, caixote subindo e descendo, onda baixando e quebrando no raso"},
+        // The forest (segment 82, LOCO_LEVEL=forest): the trail walked from the south wall to the
+        // crest, through the puddle at the bend, a turn all the way round in the clearing, the valley.
+        {60.0f, "", "Floresta: a trilha do muro ate a crista"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -724,7 +730,7 @@ PlayerControls GameLayer::TourControls(float t) {
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
-        if (index >= 77 && index <= 80 && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
+        if (index >= 77 && index <= 81 && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
             std::printf("## tour: segments 77 to 80 are the water lab's: run with LOCO_LEVEL=water\n");
             se::Application::Get().Close();
             return c;
@@ -733,6 +739,12 @@ PlayerControls GameLayer::TourControls(float t) {
         if (index == 78) seat("hatchback", "agua_cais_carro");
         if (index == 79) sim_.TeleportPlayerTo("agua_fundo");
         if (index == 80) sim_.TeleportPlayerTo("agua_pier");
+        if (index == 81) sim_.TeleportPlayerTo("agua_praia");
+        if (index == 82 && !sim_.GetLevel().FindMarker("floresta_saida")) {
+            std::printf("## tour: segment 82 is the forest's: run with LOCO_LEVEL=forest%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
         if (index == 76 && !sim_.GetLevel().islands) {
             std::printf("## tour: segment 76 is the archipelago's: run with LOCO_LEVEL=islands\n");
             se::Application::Get().Close();
@@ -2358,6 +2370,93 @@ PlayerControls GameLayer::TourControls(float t) {
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.02f;
             }
+            break;
+        }
+        case 82: {  // the forest: the trail walked, a turn round in the clearing, the valley from the crest
+            // The trail's bends (world/ForestLevel.cpp, Ground::trail), walked one after another; the
+            // fifth is the clearing's middle.
+            static const glm::vec2 kWay[] = {{2.0f, -24.0f}, {-2.0f, -18.0f}, {-7.5f, -9.0f}, {-4.0f, 1.0f}, {2.0f, 6.0f}, {7.5f, 13.5f}, {6.5f, 21.0f}, {5.5f, 27.0f}};
+            constexpr int          kWays = static_cast<int>(sizeof(kWay) / sizeof(kWay[0])), kClearing = 4;
+            constexpr float        kRound = 10.0f;  // s for the turn round in the clearing
+            static float           roundFrom = -1.0f;
+            if (tourPick_ < 0) tourPick_ = 0, roundFrom = -1.0f;
+            ThirdPersonCamera& cam  = sim_.Camera();
+            const glm::vec3    feet = p->Position();
+            const glm::vec2    at2{feet.x, feet.z};
+            const char*        what = "a trilha";
+            if (tourPick_ < kWays && glm::length(kWay[tourPick_] - at2) < 1.2f) {
+                if (tourPick_ == kClearing && roundFrom < 0.0f) roundFrom = lt;
+                if (tourPick_ != kClearing || lt > roundFrom + kRound) {
+                    std::printf("## forest walk: bend %d reached at %.1f s%c", tourPick_, lt, 10);
+                    ++tourPick_;
+                }
+            }
+            const bool turning = roundFrom >= 0.0f && lt < roundFrom + kRound;
+            if (std::floor(lt / 4.0f) != std::floor(tourPrev_ / 4.0f))
+                std::printf("## forest walk: %.0f s at (%.1f, %.2f, %.1f), speed %.2f m/s, heading for bend %d%c", lt, feet.x, feet.y, feet.z, glm::length(Flatten(p->Velocity())), tourPick_, 10);
+            if (lt < 2.5f) {
+                what = "o muro sul: a mata fecha na altura do olho";
+            } else if (turning) {
+                // Round once on the spot: the trees all about, near and far (the far ones are cards,
+                // swapped in where nobody sees it).
+                what = "clareira: uma volta inteira (as arvores longe viram cartoes sem aparecer)";
+                cam.SetAngles(cam.Yaw() + 2.0f * kPi / (kRound * 60.0f), -0.05f);
+            } else if (tourPick_ < kWays) {
+                const glm::vec2 to2  = kWay[tourPick_] - at2;
+                const glm::vec3 to   = glm::normalize(glm::vec3(to2.x, 0.0f, to2.y));
+                const float     turn = AngleDiff(YawOf(to), cam.Yaw());
+                cam.SetAngles(cam.Yaw() + glm::clamp(turn, -1.6f / 60.0f, 1.6f / 60.0f), -0.12f);
+                c.move = {glm::dot(to, cam.FlatRight()), glm::dot(to, cam.FlatForward())};
+                c.walk = true;
+                if (glm::length(at2 - glm::vec2(-6.6f, -11.6f)) < 3.0f) what = "a poca na curva da trilha: lama em volta, a agua espelha so o ceu que se ve dali";
+                else if (tourPick_ >= kClearing + 2) what = "a subida para a crista: pedras, raizes";
+            } else {
+                what = "a crista: o vale na nevoa, raios de sol";
+                cam.SetAngles(cam.Yaw() + glm::clamp(AngleDiff(0.0f, cam.Yaw()), -1.0f / 60.0f, 1.0f / 60.0f), -0.10f);
+            }
+            // What it costs, frame by frame: plants drawn and how, the GPU's passes.
+            char line[260] = "";
+            if (const NatureRender* nr = render_.Nature()) {
+                const auto  n  = nr->LastFrame();
+                const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
+                std::snprintf(line, sizeof line, " | plantas %d de %d, %.1f M tri, %zu lotes, %zu cartoes | GPU sombra %.1f + cena %.1f ms", n.drawn, n.plants,
+                              static_cast<double>(n.triangles) / 1e6, n.batches, n.impostors, rs.ShadowGpuMs, rs.SceneGpuMs);
+            }
+            shoveText_  = std::string(what) + line;
+            shoveUntil_ = t + 0.02f;
+            break;
+        }
+        case 81: {  // real waves: the wind's sea, a floater riding it, the waves cut down in the shallows
+            auto look = [&](const glm::vec3& eye, const glm::vec3& target) {
+                char cam[200];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+                dev_.camera = cam;
+            };
+            const char* what   = "";
+            glm::vec3   target = {0.0f, 0.0f, 90.0f};
+            if (lt < 12.0f) {
+                what = "mar aberto, vento 7 m/s: cristas pontudas e cavados largos; carneirinhos onde a crista dobra, a espuma fica e se desfaz";
+                look({0.0f, 6.0f, 47.0f}, target);
+            } else if (lt < 22.0f) {
+                what   = "caixote boiando: sobe na crista, desce no cavado (a mesma conta na fisica e no desenho)";
+                target = {-6.0f, 0.2f, 34.0f};
+                look({-9.5f, 1.6f, 28.0f}, target);
+            } else if (lt < 32.0f) {
+                what   = "no raso a onda baixa (no maximo 0,4 da profundidade) e quebra: espuma na crista";
+                target = {3.0f, 0.0f, -14.0f};
+                look({7.0f, 2.4f, -29.0f}, target);
+            } else {
+                what   = "do alto: os carneirinhos espalhados, cada um com o rastro de espuma atras";
+                target = {0.0f, 0.0f, 75.0f};
+                look({0.0f, 24.0f, 30.0f}, target);
+            }
+            // What the water there is doing, as the physics has it.
+            float h = 0.0f;
+            if (sim_.GetWater()) sim_.GetWater()->Surface(target.x, target.z, h);
+            char buf[220];
+            std::snprintf(buf, sizeof buf, "%s | superficie no alvo %+.2f m", what, h);
+            shoveText_  = buf;
+            shoveUntil_ = t + 0.02f;
             break;
         }
         case 75: {  // dropped standing still from 2, 3, 3.5 and 5 m onto the pad
@@ -4029,6 +4128,7 @@ void GameLayer::RunDevHooks(float ts) {
     if (frames_ > 30) {
         const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
         if (rs.ShadowGpuMs > 0.0f) shadowGpu_.push_back(rs.ShadowGpuMs);
+        if (rs.SceneGpuMs > 0.0f) depthGpu_.push_back(rs.DepthGpuMs), sceneGpu_.push_back(rs.SceneGpuMs), afterGpu_.push_back(rs.AfterGpuMs), prepassGpu_.push_back(rs.PrepassGpuMs);
         if (rs.CascadeCasters > 0) shadowCasters_ = rs.CascadeCasters, shadowCulled_ = rs.CascadeCulled, sunMapDrawn_ = rs.SunMapDrawn;
     }
     if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");
@@ -4089,6 +4189,16 @@ void GameLayer::PrintStats() {
         double total = 0.0;
         for (float f : sg) total += f;
         std::printf("## sun shadows gpu avg_ms=%.3f p50_ms=%.3f | casters %u, left out %u, wide map %u%c", total / sg.size(), sg[sg.size() / 2], shadowCasters_, shadowCulled_, sunMapDrawn_, 10);
+    }
+    // The rest of the GPU's frame, pass by pass (the G-buffer and what is worked out from it, the
+    // picture, then the glass, particles and lens).
+    if (!sceneGpu_.empty()) {
+        auto mean = [](const std::vector<float>& v) {
+            double t = 0.0;
+            for (float f : v) t += f;
+            return v.empty() ? 0.0 : t / static_cast<double>(v.size());
+        };
+        std::printf("## passes gpu avg_ms: depth %.3f, scene %.3f (prepass %.3f), after %.3f%c", mean(depthGpu_), mean(sceneGpu_), mean(prepassGpu_), mean(afterGpu_), 10);
     }
     std::vector<float> st = simTimes_;
     if (!st.empty()) {

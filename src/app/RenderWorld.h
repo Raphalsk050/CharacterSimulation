@@ -64,6 +64,7 @@ struct RenderSettings {
 };
 
 class IslandsRender;
+class NatureRender;
 class WaterRender;
 
 class RenderWorld {
@@ -71,6 +72,7 @@ class RenderWorld {
     RenderSettings settings;
     // The archipelago's ground, sea, plants and boats (null on any other level).
     IslandsRender* Islands() const { return islands_.get(); }
+    NatureRender*  Nature() const { return nature_.get(); }
 
     bool Init(se::Scene& scene, Simulation& sim);
     // Init, a step at a time (0 .. kInitSteps - 1, in order), and what each step makes.
@@ -225,6 +227,7 @@ class RenderWorld {
     int                          lampsLit_ = 0, appliedLook_ = -1;  // the zone, night and night vision as last applied
     bool                         zoneOpenSky_ = false;
     float                        zoneAmbient_ = 1.0f, zoneExposure_ = 0.0f, zoneHaze_ = 0.0f;
+    glm::vec3                    zoneAirLight_{-1.0f};
     float                        zoneFog_[3] = {0.0f, 0.2f, 0.0f}, zoneDust_ = 0.0f;  // fog: density, falloff, base
     float                        zoneFogFar_ = 600.0f;
     // Baked light probes, one volume for each zone that asks for one (empty for the others); the
@@ -254,6 +257,7 @@ class RenderWorld {
     std::shared_ptr<se::Material>                            material_;
     std::shared_ptr<IslandsRender>                           islands_;
     std::shared_ptr<WaterRender>                             waterDraw_;
+    std::shared_ptr<NatureRender>                            nature_;  // the level's plants and rocks (Level::plants)
     std::unordered_map<uint64_t, std::shared_ptr<se::Texture>> textures_;
     std::vector<se::Entity>                                  levelEntities_, walkwayEntities_;
     std::vector<CharacterVisual>                             characters_;

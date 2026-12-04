@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 
 namespace loco {
@@ -24,6 +25,116 @@ struct TraceBox {
     bool      ball  = false;       // a ball filling the box, not the box
     bool      plain = false;       // a box drawn as a box: its faces are flat (LitPatches cuts them up)
     bool      mirror = false;      // smooth metal: what it shows is what it mirrors (BakePanorama), tinted by its colour
+    float     porosity = 0.0f;     // a tree's crown: the share of rays that cross it unstopped
+};
+
+// Whether a ray crossing a see-through mass (box `box`, porosity `share`) goes through it: by a
+// hash of the ray, so that the same ray always fares the same and rays from one point, each
+// another way, go through about `share` of the time.
+bool PassesThrough(const glm::vec3& o, const glm::vec3& d, int box, float share) {
+    uint32_t bits[6];
+    std::memcpy(bits, &o[0], 12), std::memcpy(bits + 3, &d[0], 12);
+    uint32_t h = 2166136261u ^ static_cast<uint32_t>(box) * 0x9E3779B9u;
+    for (uint32_t b : bits) h = (h ^ b) * 16777619u, h ^= h >> 15;
+    h *= 0x2C1B3C6Du, h ^= h >> 12;
+    return static_cast<float>(h & 0xffffffu) / 16777216.0f < share;
+}
+
+// A height map's ground as the rays meet it: marched in steps of half its spacing, a block of 8 x 8
+// of its squares at a time passed over whole where the ray runs above the block's highest point.
+struct TraceField {
+    LevelHeightfield f;
+    int              box = -1;  // the stand-in box it answers as (its colour)
+    float            lowest = 0.0f, highest = 0.0f;
+    int              bx = 0, bz = 0;  // blocks across, along
+    std::vector<float> blockTop;
+    static constexpr int kBlock = 8;
+
+    explicit TraceField(const LevelHeightfield& field) : f(field) {
+        lowest = 1e30f, highest = -1e30f;
+        for (float h : *f.heights) lowest = std::min(lowest, h), highest = std::max(highest, h);
+        bx = (f.columns - 2) / kBlock + 1, bz = (f.rows - 2) / kBlock + 1;
+        blockTop.assign(static_cast<size_t>(bx * bz), -1e30f);
+        for (int j = 0; j < f.rows; ++j)
+            for (int i = 0; i < f.columns; ++i) {
+                // (A sample on a block's edge belongs to the blocks either side.)
+                for (int dj = -1; dj <= 0; ++dj)
+                    for (int di = -1; di <= 0; ++di) {
+                        const int b = std::min((i + di) / kBlock, bx - 1), c = std::min((j + dj) / kBlock, bz - 1);
+                        if (i + di < 0 || j + dj < 0) continue;
+                        float& top = blockTop[static_cast<size_t>(c * bx + b)];
+                        top        = std::max(top, f.At(i, j));
+                    }
+            }
+    }
+    glm::vec3 Lo() const { return {f.corner.x, lowest, f.corner.y}; }
+    glm::vec3 Hi() const { return {f.corner.x + static_cast<float>(f.columns - 1) * f.spacing, highest, f.corner.y + static_cast<float>(f.rows - 1) * f.spacing}; }
+    bool      Under(const glm::vec3& p, float grow) const { return f.Covers(p.x, p.z) && p.y < f.Height(p.x, p.z) + grow; }
+    glm::vec3 Normal(float x, float z) const {
+        const float e = 0.5f * f.spacing;
+        return glm::normalize(glm::vec3(f.Height(x - e, z) - f.Height(x + e, z), 2.0f * e, f.Height(x, z - e) - f.Height(x, z + e)));
+    }
+    bool Hit(const glm::vec3& o, const glm::vec3& d, float tMax, float& t, glm::vec3& n) const {
+        // Where the ray is over the map, between its lowest and highest ground.
+        const glm::vec3 lo = Lo(), hi = Hi();
+        float           t0 = 1e-4f, t1 = tMax;
+        for (int a = 0; a < 3; ++a) {
+            if (std::abs(d[a]) < 1e-9f) {
+                if (o[a] < lo[a] || o[a] > hi[a]) return false;
+                continue;
+            }
+            float ta = (lo[a] - o[a]) / d[a], tb = (hi[a] - o[a]) / d[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) return false;
+        }
+        {
+            const glm::vec3 p = o + d * t0;
+            if (p.y < f.Height(p.x, p.z) - 1e-3f) return false;  // it starts under the ground: it leaves without meeting it
+        }
+        const float block = static_cast<float>(kBlock) * f.spacing, step = 0.5f * f.spacing;
+        float       tt    = t0;
+        while (tt < t1) {
+            const glm::vec3 p  = o + d * tt;
+            const int       b  = std::clamp(static_cast<int>((p.x - f.corner.x) / block), 0, bx - 1);
+            const int       c  = std::clamp(static_cast<int>((p.z - f.corner.y) / block), 0, bz - 1);
+            // Where the ray leaves this block (across x or z).
+            float out = t1;
+            for (int a : {0, 2}) {
+                if (std::abs(d[a]) < 1e-9f) continue;
+                const float edge = (a == 0 ? f.corner.x + static_cast<float>(b + (d.x > 0.0f ? 1 : 0)) * block : f.corner.y + static_cast<float>(c + (d.z > 0.0f ? 1 : 0)) * block);
+                out              = std::min(out, (edge - o[a]) / d[a]);
+            }
+            out = std::max(out, tt + 1e-4f);
+            const float top = blockTop[static_cast<size_t>(c * bx + b)];
+            if (std::min(p.y, o.y + d.y * out) > top) {  // over the whole block
+                tt = out + 1e-4f;
+                continue;
+            }
+            // Stepped through it; the crossing found between two steps, then halved down.
+            float prev = tt;
+            for (float s = tt; s <= out + 1e-5f; s += step) {
+                const float     ss = std::min(s, out);
+                const glm::vec3 q  = o + d * ss;
+                if (q.y <= f.Height(q.x, q.z)) {
+                    float a = prev, z = ss;
+                    for (int k = 0; k < 10; ++k) {
+                        const float     m = 0.5f * (a + z);
+                        const glm::vec3 r = o + d * m;
+                        (r.y <= f.Height(r.x, r.z) ? z : a) = m;
+                    }
+                    if (z < 1e-4f || z > tMax) return false;
+                    t = z;
+                    const glm::vec3 at = o + d * z;
+                    n                  = Normal(at.x, at.z);
+                    return true;
+                }
+                prev = ss;
+            }
+            tt = out + 1e-4f;
+        }
+        return false;
+    }
 };
 
 struct Hit {
@@ -81,7 +192,8 @@ class Tracer {
    public:
     explicit Tracer(const Level& level) {
         for (const LevelBox& lb : level.boxes) {
-            if (!lb.visible || lb.walkway) continue;  // glass lets the light through; walkways are not there
+            // Glass lets the light through; walkways are not there; crowns are seen though not drawn.
+            if ((!lb.visible && lb.porosity <= 0.0f) || lb.walkway) continue;
             TraceBox b;
             b.center = lb.center;
             // Half a millimetre over: two boxes that meet face to face then overlap by a hair, and
@@ -98,6 +210,8 @@ class Tracer {
             b.mirror   = lb.metallic >= 0.5f && lb.roughness >= 0.0f && lb.roughness < 0.25f;
             const float thin = std::min(b.half.x, std::min(b.half.y, b.half.z));
             b.solid          = lb.shape == BoxShape::Box && thin >= 0.04f && (lb.collide || thin >= 0.1f);
+            b.porosity       = std::clamp(lb.porosity, 0.0f, 1.0f);
+            if (b.porosity > 0.0f) b.solid = false, b.plain = false, b.lamp = false, b.mirror = false;
             const glm::mat3 m = glm::mat3_cast(lb.rot);
             const glm::vec3 e = glm::abs(m[0]) * b.half.x + glm::abs(m[1]) * b.half.y + glm::abs(m[2]) * b.half.z;
             b.lo             = b.center - e;
@@ -109,6 +223,19 @@ class Tracer {
         for (int i = 0; i < static_cast<int>(boxes_.size()); ++i) {  // (after the build: it puts the boxes in its own order)
             if (boxes_[static_cast<size_t>(i)].lamp) emitters_.push_back(i);
         }
+        // The ground from height maps: each answers as a box of its own (out of the tree, after
+        // the rest), with the ground's colour.
+        for (const LevelHeightfield& lf : level.fields) {
+            if (!lf.heights || lf.columns < 2 || lf.rows < 2) continue;
+            fields_.emplace_back(lf);
+            TraceField& tf = fields_.back();
+            TraceBox    b;
+            b.lo = tf.Lo(), b.hi = tf.Hi();
+            b.center = 0.5f * (b.lo + b.hi), b.half = 0.5f * (b.hi - b.lo);
+            b.albedo = lf.look == "forest" ? glm::vec3(0.15f, 0.12f, 0.085f) : glm::vec3(0.50f, 0.46f, 0.36f);
+            tf.box   = static_cast<int>(boxes_.size());
+            boxes_.push_back(b);
+        }
     }
     const std::vector<int>& Emitters() const { return emitters_; }  // the boxes that give light
 
@@ -116,11 +243,16 @@ class Tracer {
     const TraceBox& Box(int i) const { return boxes_[static_cast<size_t>(i)]; }
 
     bool Closest(const glm::vec3& o, const glm::vec3& d, float tMax, Hit& hit) const {
-        if (nodes_.empty()) return false;
+        bool found = false;
+        for (const TraceField& f : fields_) {
+            float     t;
+            glm::vec3 n;
+            if (f.Hit(o, d, tMax, t, n)) tMax = t, hit.t = t, hit.n = n, hit.box = f.box, hit.face = 0, found = true;
+        }
+        if (nodes_.empty()) return found;
         const glm::vec3 invD(1.0f / (std::abs(d.x) > 1e-9f ? d.x : 1e-9f), 1.0f / (std::abs(d.y) > 1e-9f ? d.y : 1e-9f), 1.0f / (std::abs(d.z) > 1e-9f ? d.z : 1e-9f));
         int             stack[64], top = 0;
         stack[top++] = 0;
-        bool found   = false;
         while (top > 0) {
             const Node& node = nodes_[static_cast<size_t>(stack[--top])];
             if (!Slab(node, o, invD, tMax)) continue;
@@ -130,6 +262,7 @@ class Tracer {
                     glm::vec3 n;
                     int       face = 0;
                     if (HitBox(boxes_[static_cast<size_t>(i)], o, d, tMax, t, n, &face)) {
+                        if (boxes_[static_cast<size_t>(i)].porosity > 0.0f && PassesThrough(o, d, i, boxes_[static_cast<size_t>(i)].porosity)) continue;
                         tMax     = t;
                         hit.t    = t;
                         hit.n    = n;
@@ -148,6 +281,11 @@ class Tracer {
 
     // Whether anything stands between o and o + d * tMax. `passLamps`: what gives light does not count.
     bool Blocked(const glm::vec3& o, const glm::vec3& d, float tMax, bool passLamps) const {
+        for (const TraceField& f : fields_) {
+            float     t;
+            glm::vec3 n;
+            if (f.Hit(o, d, tMax, t, n)) return true;
+        }
         if (nodes_.empty()) return false;
         const glm::vec3 invD(1.0f / (std::abs(d.x) > 1e-9f ? d.x : 1e-9f), 1.0f / (std::abs(d.y) > 1e-9f ? d.y : 1e-9f), 1.0f / (std::abs(d.z) > 1e-9f ? d.z : 1e-9f));
         int             stack[64], top = 0;
@@ -161,7 +299,7 @@ class Tracer {
                     if (passLamps && b.lamp) continue;
                     float     t;
                     glm::vec3 n;
-                    if (HitBox(b, o, d, tMax, t, n)) return true;
+                    if (HitBox(b, o, d, tMax, t, n) && !(b.porosity > 0.0f && PassesThrough(o, d, i, b.porosity))) return true;
                 }
             } else if (top < 62) {
                 stack[top++] = node.left;
@@ -174,6 +312,8 @@ class Tracer {
     // Whether p is inside anything that stops light, however thin (not what glows), or within
     // `grow` of it.
     bool Inside(const glm::vec3& p, float grow = 0.0f) const {
+        for (const TraceField& f : fields_)
+            if (f.Under(p, grow)) return true;
         if (nodes_.empty()) return false;
         int stack[64], top = 0;
         stack[top++] = 0;
@@ -183,7 +323,7 @@ class Tracer {
             if (node.count > 0) {
                 for (int i = node.first; i < node.first + node.count; ++i) {
                     const TraceBox& b = boxes_[static_cast<size_t>(i)];
-                    if (b.lamp) continue;
+                    if (b.lamp || b.porosity > 0.0f) continue;  // (in a crown: in the open)
                     const glm::vec3 l = b.inv * (p - b.center);
                     if (b.ball) {
                         const glm::vec3 s = l / b.half;
@@ -201,6 +341,8 @@ class Tracer {
     }
     // Whether p is inside something solid.
     bool Buried(const glm::vec3& p) const {
+        for (const TraceField& f : fields_)
+            if (f.Under(p, 0.0f)) return true;
         if (nodes_.empty()) return false;
         int stack[64], top = 0;
         stack[top++] = 0;
@@ -267,9 +409,10 @@ class Tracer {
         nodes_[static_cast<size_t>(index)].right = right;
         return index;
     }
-    std::vector<TraceBox> boxes_;
-    std::vector<Node>     nodes_;
-    std::vector<int>      emitters_;
+    std::vector<TraceBox>   boxes_;
+    std::vector<Node>       nodes_;
+    std::vector<int>        emitters_;
+    std::vector<TraceField> fields_;
 };
 
 float Luma(const glm::vec3& c) { return glm::dot(c, glm::vec3(0.2126f, 0.7152f, 0.0722f)); }

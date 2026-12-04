@@ -2,16 +2,22 @@
 
 #include "app/GroundLayers.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <vector>
 
 #include "core/Math.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Material.h"
+#include "engine/renderer/OceanSurface.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TextureMaterial.h"
 #include "engine/renderer/VertexArray.h"
 #include "engine/resources/MaterialManager.h"
+#include "physics/Water.h"
 #include "world/Level.h"
 
 namespace loco {
@@ -46,6 +52,8 @@ struct WaterRender::Impl {
     std::shared_ptr<se::Material>             model;
     std::shared_ptr<se::TextureMaterial>      groundLook, waterLook;
     std::vector<std::shared_ptr<se::VertexArray>> grounds, waters;
+    std::vector<std::shared_ptr<se::TextureMaterial>> groundLooks, waterLooks;  // each ground's and surface's
+    std::shared_ptr<se::OceanSurface>             ocean;  // the sea's, when it has waves
 };
 
 WaterRender::WaterRender() : impl_(std::make_unique<Impl>()) {}
@@ -83,6 +91,23 @@ void WaterRender::Init(const Level& L) {
     // ---- The ground of each height map ----
     for (const LevelHeightfield& f : L.fields) {
         if (!f.heights || f.columns < 2 || f.rows < 2) continue;
+        // A forest floor: its own layers, painted where the level says (the trail, the mud).
+        std::shared_ptr<se::TextureMaterial> look = s.groundLook;
+        if (f.look == "forest") {
+            look                   = std::make_shared<se::TextureMaterial>();
+            look->Shading          = se::TextureMaterial::kShadingTerrain;
+            look->RoughnessFactor  = 0.9f;
+            look->ShadingParams[0] = {0.20f, 0.16f, 0.11f, 1.0f};   // (no textures: soil)
+            look->ShadingParams[1] = {0.14f, 0.11f, 0.08f, -1e3f};  // (never wet)
+            look->ShadingParams[2] = {0.16f, 0.18f, 0.08f, 1e3f};
+            look->ShadingParams[3] = {0.30f, 0.30f, 0.26f, 0.70f};  // rock where steep
+            look->ShadingParams[4] = {0.20f, 0.16f, 0.11f, 0.0f};
+            look->ShadingParams[5] = {0.0f, 0.0f, 0.0f, 0.0f};      // no caustics
+            static const std::vector<uint8_t> none;
+            const glm::vec4 rect{f.corner.x, f.corner.y, static_cast<float>(f.columns - 1) * f.spacing, static_cast<float>(f.rows - 1) * f.spacing};
+            UseGroundLayers(*look, MakeForestGround(f.paint ? *f.paint : none, f.paintSize, rect));
+        }
+        s.groundLooks.push_back(look);
         Mesh m;
         for (int j = 0; j < f.rows; ++j)
             for (int i = 0; i < f.columns; ++i) {
@@ -101,6 +126,53 @@ void WaterRender::Init(const Level& L) {
     // ---- Each water surface the level does not draw itself: from above, and from below ----
     for (const WaterVolume& w : L.water) {
         if (!w.drawn) continue;
+        // A sea with waves: the engine's grid round the eye, moved by them (as Water feels them);
+        // the shading's own short waves only the chop on them, blown the same way.
+        // (LOCO_OCEAN=0: drawn flat as before, the waves felt but not drawn: what the render check
+        // shows a floater out of step with.)
+        const char* oceanEnv = std::getenv("LOCO_OCEAN");
+        if (!w.waves.empty() && !s.ocean && !(oceanEnv && std::strcmp(oceanEnv, "0") == 0)) {
+            s.ocean                       = se::OceanSurface::Create(Swell(w));
+            s.waterLook->Ocean            = s.ocean;
+            s.waterLook->ShadingParams[2] = {0.035f, 3.5f, 1.0f, 1.0f};
+            const glm::vec2 way           = glm::normalize(w.waves[0].dir);
+            s.waterLook->ShadingParams[3].x = way.x, s.waterLook->ShadingParams[3].y = way.y;
+            continue;
+        }
+        // Still water (a puddle, a pond): its own look, from its colour and how far one sees in it.
+        // It takes on its tint going down and back up; what floats in it (silt) clouds it.
+        std::shared_ptr<se::TextureMaterial> look = s.waterLook;
+        if (w.waves.empty()) {
+            look                   = std::make_shared<se::TextureMaterial>(*s.waterLook);
+            look->Ocean            = nullptr;
+            const glm::vec3 absorb = -2.0f * glm::log(glm::clamp(w.tint, glm::vec3(0.02f), glm::vec3(1.0f)));
+            look->ShadingParams[0] = {absorb, 1.0f / std::max(w.clarity, 0.05f)};
+            look->ShadingParams[1] = {0.35f * w.tint, 0.3f};
+            look->ShadingParams[2] = {0.004f, 0.5f, 0.3f, 0.0f};   // hardly a ripple, no foam
+            look->ShadingParams[3] = {1.0f, 0.0f, 0.0f, 0.015f};   // no chop: a mirror
+        }
+        // Still water in a hollow of a height map (a puddle): only where the ground is under it,
+        // square by square of the map; from above alone.
+        const LevelHeightfield* under = nullptr;
+        for (const LevelHeightfield& f : L.fields)
+            if (w.waves.empty() && f.heights && f.Covers(w.min.x, w.min.y) && f.Covers(w.max.x, w.max.y)) under = &f;
+        if (under) {
+            const LevelHeightfield& f = *under;
+            Mesh                    m;
+            const int i0 = static_cast<int>(std::floor((w.min.x - f.corner.x) / f.spacing)), i1 = static_cast<int>(std::ceil((w.max.x - f.corner.x) / f.spacing));
+            const int j0 = static_cast<int>(std::floor((w.min.y - f.corner.y) / f.spacing)), j1 = static_cast<int>(std::ceil((w.max.y - f.corner.y) / f.spacing));
+            for (int j = j0; j < j1; ++j)
+                for (int i = i0; i < i1; ++i) {
+                    const float low = std::min({f.At(i, j), f.At(i + 1, j), f.At(i, j + 1), f.At(i + 1, j + 1)});
+                    if (low >= w.level) continue;
+                    const float    x = f.corner.x + static_cast<float>(i) * f.spacing, z = f.corner.y + static_cast<float>(j) * f.spacing;
+                    const uint32_t a = m.Vert({x, w.level, z}, {0.0f, 1.0f, 0.0f}), b = m.Vert({x + f.spacing, w.level, z}, {0.0f, 1.0f, 0.0f});
+                    const uint32_t c = m.Vert({x, w.level, z + f.spacing}, {0.0f, 1.0f, 0.0f}), d = m.Vert({x + f.spacing, w.level, z + f.spacing}, {0.0f, 1.0f, 0.0f});
+                    m.i.insert(m.i.end(), {a, c, b, b, c, d});
+                }
+            if (!m.i.empty()) s.waters.push_back(Upload(m)), s.waterLooks.push_back(look);
+            continue;
+        }
         const int n = 16;
         for (int side = 0; side < 2; ++side) {
             Mesh m;
@@ -116,12 +188,14 @@ void WaterRender::Init(const Level& L) {
                     else m.i.insert(m.i.end(), {a, b, c, b, d, c});
                 }
             s.waters.push_back(Upload(m));
+            s.waterLooks.push_back(look);
         }
     }
 }
 
 void WaterRender::Shutdown() {
-    impl_->grounds.clear(), impl_->waters.clear();
+    impl_->grounds.clear(), impl_->waters.clear(), impl_->ocean.reset();
+    impl_->groundLooks.clear(), impl_->waterLooks.clear();
     impl_->model.reset(), impl_->groundLook.reset(), impl_->waterLook.reset();
 }
 
@@ -129,12 +203,19 @@ void WaterRender::SetWaterMap(uint32_t map, const glm::vec4& rect, uint32_t deta
     if (!impl_->waterLook) return;
     impl_->waterLook->ShadingMap = map, impl_->waterLook->ShadingMapRect = rect;
     impl_->waterLook->ShadingDetail = detail, impl_->waterLook->ShadingDetailScale = detailScale;
+    for (const auto& look : impl_->waterLooks)
+        look->ShadingMap = map, look->ShadingMapRect = rect, look->ShadingDetail = detail, look->ShadingDetailScale = detailScale;
 }
 
 void WaterRender::Frame(se::SceneRenderer& r) {
     Impl& s = *impl_;
-    for (const auto& g : s.grounds) r.Submit(g, s.model, glm::mat4(1.0f), true, true, 1.0f, s.groundLook);
-    for (const auto& w : s.waters) r.Submit(w, s.model, glm::mat4(1.0f), false, true, 1.0f, s.waterLook);
+    for (size_t i = 0; i < s.grounds.size(); ++i) r.Submit(s.grounds[i], s.model, glm::mat4(1.0f), true, true, 1.0f, s.groundLooks[i]);
+    for (size_t i = 0; i < s.waters.size(); ++i) r.Submit(s.waters[i], s.model, glm::mat4(1.0f), false, true, 1.0f, s.waterLooks[i]);
+    if (s.ocean) {
+        const glm::mat4 at = s.ocean->Transform(r.GetCameraPosition());
+        r.Submit(s.ocean->Top(), s.model, at, false, true, 1.0f, s.waterLook);
+        r.Submit(s.ocean->Under(), s.model, at, false, true, 1.0f, s.waterLook);
+    }
 }
 
 }  // namespace loco

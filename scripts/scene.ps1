@@ -61,9 +61,26 @@ $views = [ordered]@{
     "ground_bank"        = @("agua_praia",     $water,  @(34.0, 9.0, -36.0), @(44.0, 0.0, -24.0),  "water")
     # ... and the top of the beach from above, flat: sand turning to grass by height alone (no crease, no water).
     "ground_top"         = @("agua_praia",     $water,  @(6.0, 8.0, -36.0),  @(6.0, 0.6, -45.0),   "water")
+    "sea_crate"          = @("agua_praia",     $water,  @(-6.0, 2.6, 27.0),  @(-6.0, 0.2, 34.0),   "water")
+    "sea_open"           = @("agua_praia",     $water,  @(0.0, 14.0, 46.0),  @(0.0, 0.0, 112.0),   "water")
     # The archipelago's ground, from the game's own camera behind the player: the big island's forest, a beach.
     "islands_forest"     = @("ilhas_mata",     $gym,    @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "islands")
     "islands_beach"      = @("ilhas_praia",    $gym,    @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "islands")
+    # The forest (LOCO_LEVEL=forest, ForestLevel.cpp), from the game's camera behind the player at
+    # each of its places: the start, the puddle on the trail, the clearing and its tree, the fallen
+    # trunk, the pool among the rocks, the climb to the boulders, the crest over the valley.
+    "forest_spawn"       = @("spawn",              $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_puddle"      = @("floresta_poca",      $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_puddle_small" = @("floresta_poca_pequena", $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_clearing"    = @("floresta_clareira",  $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_trunk"       = @("floresta_tronco",    $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_rocks"       = @("floresta_rochas",    $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_gate"        = @("floresta_portao",    $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    "forest_exit"        = @("floresta_saida",     $gym, @(0.0, 0.0, 0.0), @(0.0, 0.0, 0.0), "forest")
+    # ... the floor close, down the trail to its puddle (the blends: trail, leaves, mud, the wet rim).
+    "forest_ground"      = @("floresta_poca",      $gym, @(-3.6, 2.6, -17.0), @(-6.4, 0.0, -12.0), "forest")
+    # ... and from above, the whole wood (its layout, the trail, the canopy's cover).
+    "forest_above"       = @("spawn",              $gym, @(1.0, 62.0, 2.0), @(0.0, 0.0, 26.0), "forest")
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
@@ -95,13 +112,20 @@ foreach ($name in $views.Keys) {
     $frames = ($log | Where-Object { $_ -match '^## frames=' } | Select-Object -Last 1)
     $image  = ($log | Where-Object { $_ -match '^## image ' } | Select-Object -Last 1)
     $sun    = ($log | Where-Object { $_ -match '^## sun shadows gpu ' } | Select-Object -Last 1)
+    $nature = ($log | Where-Object { $_ -match '^## nature: drawn' } | Select-Object -Last 1)
     $png = Get-ChildItem $dir -Filter *.png | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($png) { Copy-Item $png.FullName (Join-Path $Out "$name.png") -Force }
     $ms = if ($frames -match 'avg_ms=([\d\.]+).*p99_ms=([\d\.]+)') { "avg {0} ms, p99 {1} ms" -f $Matches[1], $Matches[2] } else { "no frame line" }
     $im = if ($image -match 'luma_mean=([\d\.]+).*luma_std=([\d\.]+).*dark=([\d\.]+).*bright=([\d\.]+)') { "luma {0} +-{1}, dark {2}, burnt {3}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4] } else { "no image line" }
     # (The GPU's own time for the sun's shadow maps: the frame's time is a poor measure of one pass.)
     $sunMs = if ($sun -match 'avg_ms=([\d\.]+).*casters (\d+), left out (\d+), wide map (\d+)') { " | sun shadows gpu {0} ms, casters {1}, left out {2}, wide map {3}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4] } else { "" }
+    if ($nature) { $sunMs += " | " + $nature.Substring(3) }
     "{0,-20} {1} | {2}{3}" -f $name, $ms, $im, $sunMs
+    # (Which models cost the triangles, as the nature drawing sums them.)
+    $heavy = ($log | Where-Object { $_ -match '^## nature: heaviest' } | Select-Object -Last 1)
+    if ($heavy) { "    " + $heavy.Substring(3) }
+    $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
+    if ($passes) { "    " + $passes.Substring(3) }
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }

@@ -155,6 +155,7 @@ class GameLayer : public se::Layer {
     std::vector<float> frameTimes_;
     std::vector<float> simTimes_;
     std::vector<float> shadowGpu_;  // ms the GPU spent on the sun's shadow maps, each frame (SceneRenderer stats)
+    std::vector<float> depthGpu_, sceneGpu_, afterGpu_, prepassGpu_;  // and on the G-buffer and its passes, the picture, what follows it
     uint32_t           shadowCasters_ = 0, shadowCulled_ = 0, sunMapDrawn_ = 0;  // ... and what went into them, the last frame that drew any
     std::vector<float> phaseTimes_[2];  // LOCO_SPIN: frame times with the camera still and swinging
     bool               spinning_ = false;

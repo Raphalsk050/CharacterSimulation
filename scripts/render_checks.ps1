@@ -37,6 +37,21 @@ public static class Img {
         }
         return n > 0 ? s / n : 0;
     }
+    // The share of a region's pixels of a kind: 0 white (foam: every channel over 120, nearly
+    // grey; the sea round it is under 70), 1 the tan of a wooden crate (red over green, well over
+    // blue; the sea's red is the least of its three), 2 lit (brightness over 15: a layer drawn
+    // alone in white, over the black of the rest and the mist's 5 or so on it).
+    public static double Share(byte[] a, int w, int h, int stride, double x0, double y0, double x1, double y1, int kind) {
+        long hit = 0, n = 0;
+        for (int y = (int)(y0 * h); y < (int)(y1 * h); ++y) for (int x = (int)(x0 * w); x < (int)(x1 * w); ++x) {
+            int i = y * stride + x * 4; int b = a[i], g = a[i + 1], r = a[i + 2]; ++n;
+            int lo = System.Math.Min(r, System.Math.Min(g, b)), hi = System.Math.Max(r, System.Math.Max(g, b));
+            if (kind == 0 && lo > 120 && hi - lo < 70) ++hit;
+            if (kind == 1 && r > g && r > b + 35) ++hit;
+            if (kind == 2 && Luma(a, i) > 15) ++hit;
+        }
+        return n > 0 ? (double)hit / n : 0;
+    }
     // { red, green, blue, brightness } means.
     public static double[] Mean(byte[] a, int w, int h, int stride, double x0, double y0, double x1, double y1) {
         double r = 0, g = 0, b = 0; long n = 0;
@@ -63,7 +78,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
@@ -84,13 +99,14 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
     $bytes = New-Object byte[] ($data.Stride * $bmp.Height)
     [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
     $bmp.UnlockBits($data)
-    $shot = [pscustomobject]@{ Px = $bytes; W = $bmp.Width; H = $bmp.Height; Stride = $data.Stride; Ms = if (($line -join " ") -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SunMs = if (($line -join " ") -match 'sun shadows gpu ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SunLine = if (($line -join " ") -match '(casters \d+, left out \d+, wide map \d)') { $Matches[1] } else { "" }; Errors = @($bad) }
+    $shot = [pscustomobject]@{ Px = $bytes; W = $bmp.Width; H = $bmp.Height; Stride = $data.Stride; Ms = if (($line -join " ") -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SceneMs = if (($line -join " ") -match 'scene ([\d\.]+) \(prepass') { [double]$Matches[1] } else { 0.0 }; SunMs = if (($line -join " ") -match 'sun shadows gpu ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SunLine = if (($line -join " ") -match '(casters \d+, left out \d+, wide map \d)') { $Matches[1] } else { "" }; Errors = @($bad) }
     $bmp.Dispose()
     $script:shots[$key] = $shot
     $shot
 }
 function Changed($a, $b, $region, $thr) { [Img]::Diff($a.Px, $b.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $thr) }
 function Sharp($a, $region, $acrossOnly = $false) { [Img]::Sharp($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $acrossOnly) }
+function Share($a, $region, $kind) { [Img]::Share($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $kind) }
 function Mean($a, $region) { [Img]::Mean($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
 $whole = @(0.0, 0.0, 1.0, 1.0)
 
@@ -108,7 +124,10 @@ if (Wanted "water_depth") {
     "## --- the water's depth (the water lab: the beach going down to 4.5 m then 18 m, the 40 m blue hole)"
     # The floor was as sharp and as bright under 11 m of water as under 1 m (the caustics too): the
     # water read as a thin sheet. Now the floor goes soft, then dim, then lost in the water's blue.
-    $slope = Shot "water_slope"; $pit = Shot "water_pit"
+    # (A calm sea, 1 m/s: the floor seen through still water. The wind's waves bend and break up
+    # what is under them, and their own detail on the surface would be counted as the floor's.)
+    $calmSea = @{ LOCO_WIND = "1" }
+    $slope = Shot "water_slope" $calmSea; $pit = Shot "water_pit" $calmSea
     NoErrors $slope "water_depth"
     $shallow = Sharp $slope @(0.2, 0.625, 0.8, 0.75); $deep = Sharp $slope @(0.2, 0.375, 0.8, 0.5)
     Check "the beach: floor past the drop-off, its detail over the floor 1 m down (was 1.07; no blur, lost in the water)" ($deep / [Math]::Max($shallow, 1e-6)) "<=" 0.75
@@ -122,6 +141,34 @@ if (Wanted "water_depth") {
     Check "... deep water over the shallows, brightness (photos 0.4-0.6)" ($pitMid[3] / [Math]::Max($shallowMean[3], 1)) "<=" 0.65
     Check "... (and not black)" ($pitMid[3] / [Math]::Max($shallowMean[3], 1)) ">=" 0.33
     Check "... its green over its blue (photos 0.94; navy would be under 0.6)" ($pitMid[1] / [Math]::Max($pitMid[2], 1)) ">=" 0.75
+}
+if (Wanted "ocean_waves") {
+    "## --- real waves (engine OceanWaves + OceanSurface: Gerstner swells moving the mesh, whitecaps where crests fold)"
+    # The sea was a flat mesh with waves only in its shading; foam only at the edges and on random
+    # spots. Now the mesh rises and falls as the physics' water does, and crests spill white.
+    $sea = Shot "sea_open"; $calm = Shot "sea_open" @{ LOCO_WIND = "2" }; $gale = Shot "sea_open" @{ LOCO_WIND = "11" }
+    NoErrors $sea "ocean_waves"
+    $water = @(0.0, 0.45, 1.0, 1.0)
+    $w2 = Share $calm $water 0; $w7 = Share $sea $water 0; $w11 = Share $gale $water 0
+    "##        white on open water: {0:N4} at 2 m/s, {1:N4} at 7, {2:N4} at 11 (share of its pixels)" -f $w2, $w7, $w11
+    Check "a light breeze (2 m/s): no whitecaps (white share of the open water)" $w2 "<=" 0.0005
+    Check "a moderate breeze (7 m/s): whitecaps (white share)" $w7 ">=" 0.002
+    Check "a fresh breeze (11 m/s): more of them (over 7's)" ($w11 / [Math]::Max($w7, 1e-6)) ">=" 1.5
+    # A crate out on deep water rides the waves the physics works out: drawn on the water as drawn,
+    # how much of it shows stays about the same as it rises and falls. Drawn flat (LOCO_OCEAN=0) it
+    # comes clear of the water on the crests and goes under it in the troughs.
+    $box = @(0.3, 0.25, 0.7, 0.75)
+    $on = @("4", "5.5", "7") | ForEach-Object { Share (Shot "sea_crate" @{} $_) $box 1 }
+    $flat = @("4", "5.5", "7") | ForEach-Object { Share (Shot "sea_crate" @{ LOCO_OCEAN = "0" } $_) $box 1 }
+    $spread = { param($v) (($v | Measure-Object -Maximum).Maximum - ($v | Measure-Object -Minimum).Minimum) / [Math]::Max(($v | Measure-Object -Average).Average, 1e-6) }
+    "##        the crate showing, at 4, 5.5 and 7 s: {0} (drawn flat: {1})" -f (($on | ForEach-Object { "{0:N4}" -f $_ }) -join ", "), (($flat | ForEach-Object { "{0:N4}" -f $_ }) -join ", ")
+    # (It tilts with the wave's face too, showing more or less of its sides: some spread either way.)
+    Check "a floater on the drawn waves: how much of it shows, its spread over its mean" (& $spread $on) "<=" 0.5
+    Check "... on water drawn flat (LOCO_OCEAN=0) out of step: that spread over the drawn waves'" ((& $spread $flat) / [Math]::Max((& $spread $on), 1e-6)) ">=" 2.0
+    Check "... (and the crate is there to see)" (($on | Measure-Object -Average).Average) ">=" 0.004
+    $plain = Shot "sea_open" @{ LOCO_OCEAN = "0" }
+    Cost "the waves' mesh and shading (open sea)" $sea $plain
+    Check "cost: the waves, ms (the open sea)" ($sea.Ms - $plain.Ms) "<=" 1.5
 }
 if (Wanted "ground_layers") {
     "## --- the ground's layered material (engine LayeredMaterial: sand, stones, grass, rock by height, slope, patches)"
@@ -156,6 +203,45 @@ if (Wanted "ground_layers") {
     NoErrors $none "ground_layers, no textures"
     $d = Changed $none $plain @(0.0, 0.62, 1.0, 1.0) 6
     Check "without the textures: the old ground as it was (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 1.0 "%"
+}
+if (Wanted "forest_render") {
+    "## --- the dense wood (LOCO_LEVEL=forest): what is cut out laid into the depth first, shadows cast by coarser levels, the mist and the puddles under the crowns"
+    $wood = Shot "forest_spawn" @{} "9"
+    NoErrors $wood "forest_render"
+    # Leaves were shaded once a layer: a crown's pixel ten times over. Laid into the depth first
+    # (SceneRenderer::SetCutoutDepthPrepass), each pixel once; the picture the same.
+    $noPre = Shot "forest_spawn" @{ LOCO_PREPASS = "0" } "9"
+    NoErrors $noPre "forest_render, no pre-pass"
+    $d = Changed $wood $noPre $whole 6
+    Check "the depth pre-pass: the same picture (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 1.0 "%"
+    Cost "the depth pre-pass (it saves: under 0)" $wood $noPre
+    # (The GPU's own time for the scene pass: the frame's swings by more when the machine is busy.)
+    Check "... it saves GPU time in the scene pass, ms (measured 6.4)" ($wood.SceneMs - $noPre.SceneMs) "<=" -2.0
+    # The shadow cast by the level the tree would be drawn at four times as far (LodBatch::SetShadowLod).
+    $fineShadow = Shot "forest_spawn" @{ LOCO_SHADOW_LOD = "1" } "9"
+    $d = Changed $wood $fineShadow $whole 8
+    Check "shadows from coarser levels: the same picture (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 2.0 "%"
+    Check "... the sun's shadow maps cost less, ms (measured 5.5)" ($wood.SunMs - $fineShadow.SunMs) "<=" -2.0
+    # The mist under the crowns was lit by the open sky: blue. Now grey-green (LevelZone::airLight).
+    $mist = Mean $wood @(0.35, 0.25, 0.65, 0.45)
+    Check "the mist among the trunks: blue over red (the open sky's was over 1.3)" ($mist[2] / [Math]::Max($mist[0], 1)) "<=" 1.15
+    # A puddle under the crowns mirrored the whole open sky: a white hole. Now as much sky as the
+    # baked light says is seen from there.
+    $pool = Shot "forest_puddle" @{} "9"
+    NoErrors $pool "forest_render, the puddle"
+    $left = Mean $pool @(0.36, 0.62, 0.40, 0.69); $right = Mean $pool @(0.48, 0.62, 0.54, 0.69)
+    Check "the puddle on the trail: brightness (0..255; was 200, the open sky)" ([Math]::Max($left[3], $right[3])) "<=" 90
+    # The trail's edge: the trail and the leaves were both half there along it, and the dark soil
+    # under both showed as a band. The trail now reaches further out than the leaves come in
+    # (MaterialLayerDesc::paintLevel). Drawn white where the soil (layer 0) shows, black elsewhere.
+    $soil    = Shot "forest_ground" @{ LOCO_GROUND_DEBUG = "2" } "9"
+    $soilWas = Shot "forest_ground" @{ LOCO_GROUND_DEBUG = "2"; LOCO_TRAIL_LEVEL = "0.5" } "9"
+    NoErrors $soil "forest_render, one layer drawn alone"
+    $band = @(0.25, 0.55, 0.85, 1.0)
+    $now = Share $soil $band 2; $was = Share $soilWas $band 2
+    "##        the soil showing on and beside the trail (share of pixels): {0:N4} now, {1:N4} with both edges at one level" -f $now, $was
+    Check "the trail's edge: soil showing, over what showed with both edges at one level (0.17)" ($now / [Math]::Max($was, 1e-6)) "<=" 0.35
+    Check "... (and it showed then: the view sees the edge; 0.117)" $was ">=" 0.05
 }
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"

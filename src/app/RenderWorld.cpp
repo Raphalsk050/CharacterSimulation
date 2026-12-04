@@ -17,6 +17,7 @@
 #include <cstdlib>
 
 #include "app/IslandsRender.h"
+#include "app/NatureRender.h"
 #include "app/WaterRender.h"
 #include "app/MeshBuilder.h"
 #include "app/Surfaces.h"
@@ -73,6 +74,14 @@ uint64_t BakeKey(const Level& level, const glm::vec3& toSun, const RenderSetting
         h = Mix(h, b.center), h = Mix(h, b.half), h = Mix(h, b.rot), h = Mix(h, b.color), h = Mix(h, b.glow);
         const int flags = (b.visible ? 1 : 0) | (b.walkway ? 2 : 0) | (b.collide ? 4 : 0) | (static_cast<int>(b.shape) << 4) | (static_cast<int>(b.surface) << 8);
         h = Mix(h, flags);
+        if (b.porosity > 0.0f) h = Mix(h, b.porosity);
+    }
+    // The ground from height maps (one height in 61 is enough to tell one ground from another).
+    for (const LevelHeightfield& f : level.fields) {
+        h = Mix(h, f.corner), h = Mix(h, f.columns), h = Mix(h, f.rows), h = Mix(h, f.spacing);
+        h = Mix(h, f.look.data(), f.look.size());
+        if (f.heights)
+            for (size_t i = 0; i < f.heights->size(); i += 61) h = Mix(h, (*f.heights)[i]);
     }
     for (const LevelLight& l : level.lights) h = Mix(h, l.pos), h = Mix(h, l.color), h = Mix(h, l.intensity), h = Mix(h, l.range), h = Mix(h, l.dir), h = Mix(h, l.cone);
     for (const LevelZone& z : level.zones) {
@@ -582,12 +591,21 @@ void RenderWorld::BuildLevel(Simulation& sim) {
         waterDraw_->Init(sim.GetLevel());
         if (waterDraw_->Empty()) waterDraw_.reset();
     }
+    // The nature set's plants, rocks and dead wood (the forest): any level that has them.
+    if (nature_) nature_->Shutdown(), nature_.reset();
+    if (!sim.GetLevel().plants.empty()) {
+        nature_ = std::make_shared<NatureRender>();
+        nature_->Init(sim.GetLevel(), material_);
+        if (nature_->Empty()) nature_.reset();
+    }
     IslandsRender* isl = islands_.get();
     WaterRender*   wat = waterDraw_.get();
-    if (isl || wat) {
-        scene.SetSubmitHook([isl, wat](se::SceneRenderer& r) {
+    NatureRender*  nat = nature_.get();
+    if (isl || wat || nat) {
+        scene.SetSubmitHook([isl, wat, nat](se::SceneRenderer& r) {
             if (isl) isl->Frame(r);
             if (wat) wat->Frame(r);
+            if (nat) nat->Frame(r);
         });
     } else {
         scene.SetSubmitHook(nullptr);
@@ -642,6 +660,8 @@ void RenderWorld::SetupLighting() {
     // world coordinates, so their origin says nothing about where they are. The level is small.
     renderer.SetFrustumCullingEnabled(false);
     renderer.SetOcclusionCullingEnabled(false);
+    // LOCO_PREPASS=0: cut-out foliage shaded layer by layer again, to measure what the depth pre-pass saves.
+    if (const char* pre = std::getenv("LOCO_PREPASS")) renderer.SetCutoutDepthPrepass(std::atoi(pre) != 0);
 
     sun_        = scene_->CreateEntity("Sun");
     auto& light = sun_.AddComponent<se::DirectionalLightComponent>();
@@ -966,6 +986,7 @@ void RenderWorld::InitStep(se::Scene& scene, Simulation& sim, int step) {
         case 0:
             scene_    = &scene;
             material_ = se::MaterialManager::GetDefaultMaterial();
+            if (const glm::vec2 sun = sim.GetLevel().sunAngles; sun.x > 0.0f) settings.sunAngles = {sun.x, sun.y, 0.0f};
             SetupLighting();
             break;
         case 1: BakeLight(sim); break;   // before the level's meshes: they carry their places in the baked light
@@ -1157,7 +1178,8 @@ void RenderWorld::SyncBlasts(Simulation& sim) {
 }
 
 void RenderWorld::Shutdown() {
-    if (islands_ || waterDraw_) se::Application::Get().GetRenderer().GetSceneRenderer().SetSubmitHook(nullptr);
+    if (islands_ || waterDraw_ || nature_) se::Application::Get().GetRenderer().GetSceneRenderer().SetSubmitHook(nullptr);
+    if (nature_) nature_->Shutdown(), nature_.reset();
     if (islands_) {
         islands_->Shutdown();
         islands_.reset();
@@ -1428,6 +1450,7 @@ void RenderWorld::SyncLights(Simulation& sim) {
     zoneAmbient_  = zone ? zone->ambient : 1.0f;
     zoneExposure_ = zone ? zone->exposure : 0.0f;
     zoneHaze_     = zone ? zone->haze : 0.0f;
+    zoneAirLight_ = zone ? zone->airLight : glm::vec3(-1.0f);
     zoneFog_[0]   = zone ? zone->fogDensity : settings.outdoorFog;
     zoneFog_[1]   = zone ? zone->fogFalloff : settings.outdoorFogFalloff;
     zoneFog_[2]   = zone ? zone->fogBase : 0.0f;
@@ -1541,12 +1564,18 @@ void RenderWorld::SyncLights(Simulation& sim) {
                 const char* v = std::getenv("LOCO_AUTOEXPOSURE");
                 return v && v[0] == '0';
             }();
-            tone->SetAutoExposure(settings.autoExposure && !fixedExposure, night_ ? 0.10f : 0.22f, night_ ? 0.8f : 0.45f, night_ ? 7.0f : 2.8f);
-            tone->SetExposure(0.898f * (zoneExposure_ > 0.0f ? zoneExposure_ : 1.0f));
+            // A place's own exposure: with the eye-like exposure, how much further it may open up
+            // in the place's shade (a wood's), the open sky at its edge still seen as anywhere
+            // else; with a fixed exposure, that exposure.
+            const bool  eye  = settings.autoExposure && !fixedExposure;
+            const float zone = zoneExposure_ > 0.0f ? zoneExposure_ : 1.0f;
+            tone->SetAutoExposure(eye, night_ ? 0.10f : 0.22f, night_ ? 0.8f : 0.45f, night_ ? 7.0f : 2.8f * std::max(zone, 1.0f));
+            tone->SetExposure(0.898f * (eye ? 1.0f : zone));
         }
     }
     // The air of the place: what it scatters of the sun and the lamps (mist round a street lamp).
-    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : glm::vec3(0.30f, 0.38f, 0.50f));
+    const glm::vec3 airLight = night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : zoneAirLight_.x >= 0.0f ? zoneAirLight_ : glm::vec3(0.30f, 0.38f, 0.50f);
+    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, airLight);
     renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] : 0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
     // The camera under water: the water's own light and colour take the place of the air's.
     {
