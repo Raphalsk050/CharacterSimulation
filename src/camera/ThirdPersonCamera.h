@@ -19,6 +19,10 @@ struct CameraTuning {
     float followHalflife = 0.07f, zoomHalflife = 0.10f;
     float minPitch = -1.25f, maxPitch = 1.30f;
     float probeRadius = 0.16f;
+    // What is no wider than this (m, across in both directions on the ground: a tree trunk, a
+    // post) does not pull the camera in for coming between it and the player; only the camera
+    // standing in it does, and then only to before it.
+    float thinWidth = 1.4f;
     // Driving: further back, no shoulder offset, wider the faster the car goes, and the view
     // swings round behind the car when the mouse is left alone.
     float carDistance = 5.4f, carPivotHeight = 1.35f, carFov = 64.0f, carSpeedFov = 12.0f, carAlignDelay = 1.1f, carAlignRate = 2.2f;

@@ -76,9 +76,21 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     }
     side += right * shoulder;
 
-    float allowed = wantDistance;
-    if (world.SweepSphere(side, side - fwd * (wantDistance + 0.05f), tuning.probeRadius, hit, Layer::Static, t.ignoreBody)) {
-        allowed = std::max(0.25f, hit.fraction * (wantDistance + 0.05f) - 0.05f);
+    // Pulled in before the first wide thing between it and the pivot (a wall, a car, the old
+    // gnarled tree). A thin one (tuning.thinWidth: a trunk, a post) hides only a strip of the
+    // view: passed over, unless the camera would stand in it. (In a wood each trunk the view swung
+    // past pulled the camera in to the player and eased it back out: a jolt every time.)
+    const float reach   = wantDistance + 0.05f;
+    float       allowed = wantDistance;
+    bool        passed  = false;
+    for (const RayHit& h : world.SweepSphereAll(side, side - fwd * reach, tuning.probeRadius, Layer::Static, t.ignoreBody)) {
+        glm::vec3  lo, hi;
+        const bool thin = h.body >= 0 && world.Aabb(h.body, lo, hi) && hi.x - lo.x <= tuning.thinWidth && hi.z - lo.z <= tuning.thinWidth;
+        if (!thin) {
+            allowed = std::max(0.25f, h.fraction * reach - 0.05f);
+            break;
+        }
+        passed = true;
     }
     // In fast, out slow: never show the inside of a wall, never pump on thin obstacles.
     if (allowed < currentDistance_) {
@@ -86,6 +98,15 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
         distanceVel_     = 0.0f;
     } else {
         SpringDamper(currentDistance_, distanceVel_, allowed, 0.22f, dt);
+    }
+    // Something passed over that the camera's place is now in (a trunk at the end of its line, or
+    // one it eases back out into): in to the farthest free place on the line, 10 cm at a time.
+    if (passed) {
+        auto in = [&](float d) { return world.CapsulePenetration(side - fwd * d, 0.12f, 0.001f, Layer::Static, t.ignoreBody) > 0.02f; };
+        if (in(currentDistance_)) {
+            while (currentDistance_ > 0.25f && in(currentDistance_)) currentDistance_ = std::max(0.25f, currentDistance_ - 0.1f);
+            distanceVel_ = 0.0f;
+        }
     }
     position_ = side - fwd * currentDistance_;
     // A car at speed: the camera trembles, by the square of the speed (nothing in town, a

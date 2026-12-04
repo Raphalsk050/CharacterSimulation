@@ -241,6 +241,8 @@ class PhysicsWorld {
 
     bool Raycast(const glm::vec3& from, const glm::vec3& to, RayHit& out, int mask = Layer::All, int ignoreBody = -1) const;
     bool SweepSphere(const glm::vec3& from, const glm::vec3& to, float radius, RayHit& out, int mask, int ignoreBody = -1) const;
+    // Every body the sphere meets on the way, each once (where it meets it first), nearest first.
+    std::vector<RayHit> SweepSphereAll(const glm::vec3& from, const glm::vec3& to, float radius, int mask, int ignoreBody = -1) const;
     // Capsule with its axis on Y; `from`/`to` are the capsule centre.
     bool SweepCapsule(const glm::vec3& from, const glm::vec3& to, float radius, float height, RayHit& out, int mask, int ignoreBody = -1) const;
     // How deep the deepest thing in `mask` is inside a capsule (axis on Y, `height` between the

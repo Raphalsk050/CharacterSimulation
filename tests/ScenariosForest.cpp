@@ -18,6 +18,9 @@
 //     by it); a file's own coarser levels are not taken as plants; a variant asked past the last
 //     is the last; walking off the trail into the undergrowth is not stopped by it (plants are
 //     not walls), but trunks and rocks are.
+//   - forest_camera: swung round among the trunks the camera is not pulled in and out by each
+//     one it passes, and is never in one; a thin trunk between it and the player is passed over,
+//     unless the camera's place is in it; a wide one still pulls it in.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -389,6 +392,127 @@ void ForestOffPath(Simulation& sim, Report& r) {
     r.True("a trunk stops the walker", gap > 0.1f && gap < 1.0f);
 }
 
+// The camera among the trunks. A trunk that came between it and the player pulled it in to the
+// player at once and let it ease back out: swung round in the wood, it jolted in and out.
+void ForestCamera(Simulation& sim, Report& r) {
+    if (!Load(sim, r)) return;
+    const Level&       L     = sim.GetLevel();
+    const PhysicsWorld& world = sim.Physics();
+    const float         full  = sim.Camera().tuning.distance;
+    auto                inside = [&] { return world.CapsulePenetration(sim.Camera().Position(), 0.1f, 0.001f, Layer::Static, sim.Player().Mover().BodyId()); };
+    // Walking from the start with the view swung round and back, 180 degrees a second: how often
+    // the camera is pulled in by more than half a metre in one tick, and whether it is ever in a
+    // trunk. (thinWidth 0: every trunk pulls it in, as before.)
+    // A jolt is called for when the camera's old place, on its new line, is in something, or
+    // something wide is on the line before it; else the trunk passed should not have moved it.
+    struct Swing {
+        int   jolts = 0, needless = 0, pinned = 0;
+        float nearest = 0.0f, deepest = 0.0f;
+    };
+    auto swing = [&](float thinWidth) {
+        sim.Camera().tuning.thinWidth = thinWidth;
+        sim.TeleportPlayer(L.playerSpawn, 0.0f);
+        sim.Camera().SetAngles(0.0f, -0.15f);
+        Run(sim, 0.5f, nullptr);
+        Swing s;
+        s.nearest  = full;
+        float last = sim.Camera().Distance();
+        for (float t = 0.0f; t < 12.0f; t += kDt) {
+            PlayerControls c = Move(std::fmod(t, 6.0f) < 4.0f ? 1.0f : 0.0f);
+            c.lookYaw        = Radians(180.0f) * kDt * (std::fmod(t, 2.0f) < 1.0f ? 1.0f : -1.0f);
+            sim.Step(c, kDt);
+            const ThirdPersonCamera& cam = sim.Camera();
+            const float              d   = cam.Distance();
+            if (d < last - 0.5f) {
+                ++s.jolts;
+                const glm::vec3 fwd = cam.Forward(), right = glm::normalize(glm::cross(fwd, kUp)), side = cam.Pivot() + right * cam.tuning.shoulder;
+                bool            called = world.CapsulePenetration(side - fwd * last, cam.tuning.probeRadius, 0.001f, Layer::Static, sim.Player().Mover().BodyId()) > 0.02f;
+                std::string     what;
+                for (const RayHit& h : world.SweepSphereAll(side, side - fwd * (last + 0.05f), cam.tuning.probeRadius, Layer::Static, sim.Player().Mover().BodyId())) {
+                    glm::vec3 lo, hi;
+                    world.Aabb(h.body, lo, hi);
+                    if (hi.x - lo.x > CameraTuning{}.thinWidth || hi.z - lo.z > CameraTuning{}.thinWidth) called = true;
+                    char b[64];
+                    std::snprintf(b, sizeof b, " [%.2f m: %.2f x %.2f]", h.fraction * (last + 0.05f), hi.x - lo.x, hi.z - lo.z);
+                    what += b;
+                }
+                if (!called) ++s.needless;
+                if (thinWidth > 0.0f) std::printf("##     jolt at %.2f s: %.2f -> %.2f m (%s);%s\n", t, last, d, called ? "its place taken" : "needless", what.c_str());
+            }
+            last = d, s.nearest = std::min(s.nearest, d);
+            // (At its nearest, 0.25 m, it stops coming in, whatever it is in.)
+            if (d > 0.3f) s.deepest = std::max(s.deepest, inside());
+            else ++s.pinned;
+        }
+        return s;
+    };
+    const float thinWidth = CameraTuning{}.thinWidth;
+    const Swing was = swing(0.0f), now = swing(thinWidth);
+    r.Info("swinging the view among the trunks, every trunk pulling it in: jolts in (times)", static_cast<float>(was.jolts));
+    r.Info("... of them needless (times)", static_cast<float>(was.needless));
+    r.Min("... (the walk does swing it past trunks: the old rule jolts for nothing)", static_cast<float>(was.needless), 2.0f);
+    r.Info("swinging the view among the trunks: pulled in by over 0.5 m in a tick (times)", static_cast<float>(now.jolts));
+    r.Max("... with nothing in its place nor wide in the way (times)", static_cast<float>(now.needless), 0.0f);
+    r.Info("... nearest the camera came (m)", now.nearest, "m");
+    r.Info("... ticks at its nearest, 0.25 m", static_cast<float>(now.pinned));
+    r.Max("... the camera in a trunk or rock, off its nearest: deepest (m)", now.deepest, 0.02f);
+    // The trunks off the trail, thin (under the camera's thinWidth, with room to spare) and wide.
+    std::vector<const LevelBox*> thins, wides;
+    for (const LevelBox& b : L.boxes) {
+        if (!b.collide || b.shape != BoxShape::Cylinder || ToTrail({b.center.x, b.center.z}) < 3.0f) continue;
+        if (b.half.x > 0.2f && 2.0f * b.half.x + 0.2f < thinWidth) thins.push_back(&b);
+        if (2.0f * b.half.x > thinWidth) wides.push_back(&b);
+    }
+    r.True("thin trunks and a wide one to stand by", !thins.empty() && !wides.empty());
+    if (thins.empty() || wides.empty()) return;
+    // The player stands `off` metres from a trunk's axis, the camera looking at them over it (the
+    // trunk on the line between them), at the first of the trunks with room round it for that.
+    auto standBy = [&](const std::vector<const LevelBox*>& trunks, float off) -> const LevelBox* {
+        for (const LevelBox* b : trunks) {
+            const glm::vec2 c{b->center.x, b->center.z};
+            auto            clear = [&](const glm::vec2& q) {
+                for (const LevelBox& o : L.boxes)
+                    if (o.collide && &o != b && glm::length(glm::vec2(o.center.x, o.center.z) - q) < std::max(o.half.x, o.half.z) + 1.0f) return false;
+                return true;
+            };
+            for (int k = 0; k < 16; ++k) {
+                const float     a  = 0.3927f * static_cast<float>(k);
+                const glm::vec2 dir{std::cos(a), std::sin(a)};
+                const glm::vec2 at = c + dir * off;
+                if (!clear(at) || !clear(c + dir * (0.5f * off)) || !clear(c - dir * 1.0f)) continue;
+                // (The camera's line starts a shoulder's width to the player's right.)
+                const glm::vec3 look  = glm::vec3(dir.x, 0.0f, dir.y);
+                const glm::vec3 right = glm::cross(look, kUp) * sim.Camera().tuning.shoulder;
+                const glm::vec2 feet  = at - glm::vec2(right.x, right.z);
+                sim.TeleportPlayer({feet.x, L.fields[0].Height(feet.x, feet.y) + 0.05f, feet.y}, 0.0f);
+                for (float t = 0.0f; t < 1.5f; t += kDt) {
+                    sim.Camera().SetAngles(YawOf(look), -0.15f);
+                    sim.Step(PlayerControls{}, kDt);
+                }
+                return b;
+            }
+        }
+        return nullptr;
+    };
+    // A thin trunk between the player and the camera: passed over, the camera stays back.
+    if (const LevelBox* b = standBy(thins, 1.4f)) {
+        r.Info("a thin trunk (m across)", 2.0f * b->half.x, "m");
+        r.Min("... between the camera and the player: the camera stays back (m)", sim.Camera().Distance(), full - 0.3f);
+        r.Max("... and is not in it (m)", inside(), 0.02f);
+    } else r.True("room by a thin trunk", false);
+    // The camera's place in the thin trunk itself: then it does stop before it.
+    if (standBy(thins, full - 0.1f)) {
+        r.Max("the camera's place in a thin trunk: pulled in before it (m)", sim.Camera().Distance(), full - 0.3f);
+        r.Max("... and is not in it (m)", inside(), 0.02f);
+    } else r.True("room by a thin trunk, farther", false);
+    // A wide trunk (the gnarled tree) between them still pulls it in.
+    if (const LevelBox* b = standBy(wides, 2.2f)) {
+        r.Info("a wide trunk (m across)", 2.0f * b->half.x, "m");
+        r.Max("... between the camera and the player: pulled in before it (m)", sim.Camera().Distance(), 2.2f - b->half.x);
+        r.Max("... and is not in it (m)", inside(), 0.02f);
+    } else r.True("room by a wide trunk", false);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> ForestScenarios() {
@@ -399,5 +523,6 @@ std::vector<kit::Scenario> ForestScenarios() {
         {"forest_bake", ForestBake},
         {"forest_cover", ForestCover},
         {"forest_offpath", ForestOffPath},
+        {"forest_camera", ForestCamera},
     };
 }

@@ -68,6 +68,23 @@ raios de sol, e um anel escuro em volta do personagem quando a câmera gira.
   enquanto a câmera girava. A caixa de cor agora só usa vizinhos com profundidade até 10% da
   do pixel; girando, a borda fica igual à de sem história.
 
+## Câmera entre os troncos
+
+Cada tronco tem um cilindro de colisão. A câmera varria a linha até o personagem e, se um
+tronco cruzasse essa linha, vinha na hora até antes dele e voltava devagar: girando a câmera
+na mata, ela dava trancos para dentro e para fora (15 vezes em 12 s no teste, 13 sem motivo).
+
+Agora (`ThirdPersonCamera::Update`, `PhysicsWorld::SweepSphereAll`) a varredura lista tudo
+na linha. O que tem até `thinWidth` (1.4 m) de largura nas duas direções do chão (tronco,
+poste) é ignorado; só o primeiro obstáculo largo (parede, pedra grande, a árvore retorcida)
+puxa a câmera. Se o lugar da câmera cai dentro de algo ignorado (um tronco no fim da linha,
+ou um em que ela entra ao voltar), ela recua 10 cm por vez até o primeiro ponto livre. O
+tronco fino passa na frente do personagem por um instante, como em jogos do gênero.
+
+`loco_tests run forest_camera`: girando entre troncos, 0 trancos sem motivo (eram 13), 3
+necessários; câmera nunca dentro de tronco ou pedra; tronco fino no meio não puxa; lugar da
+câmera no tronco puxa até antes dele; tronco largo ainda puxa.
+
 ## Luz
 
 - Bake de probes 2 m sobre a mata. Cada copa é uma caixa porosa no bake (deixa passar 60%

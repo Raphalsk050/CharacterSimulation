@@ -653,6 +653,50 @@ bool PhysicsWorld::SweepSphere(const glm::vec3& from, const glm::vec3& to, float
     return ok;
 }
 
+std::vector<RayHit> PhysicsWorld::SweepSphereAll(const glm::vec3& from, const glm::vec3& to, float radius, int mask, int ignoreBody) const {
+    // (Bullet asks the callback about each body met; the closest fraction is left at 1, so that
+    // none is passed over for one nearer.)
+    struct Cb : btCollisionWorld::ConvexResultCallback {
+        const btCollisionObject* ignore = nullptr;
+        std::vector<std::pair<const btCollisionObject*, RayHit>> met;
+        bool needsCollision(btBroadphaseProxy* proxy) const override {
+            if (proxy->m_clientObject == ignore) return false;
+            if (const auto* other = static_cast<const btCollisionObject*>(proxy->m_clientObject); ignore && other && (!ignore->checkCollideWith(other) || !other->checkCollideWith(ignore))) return false;
+            return (proxy->m_collisionFilterGroup & m_collisionFilterMask) != 0;
+        }
+        btScalar addSingleResult(btCollisionWorld::LocalConvexResult& r, bool normalInWorldSpace) override {
+            RayHit h;
+            h.hit      = true;
+            h.fraction = r.m_hitFraction;
+            h.point    = G(r.m_hitPointLocal);  // (in the world for a sweep)
+            h.normal   = G(normalInWorldSpace ? r.m_hitNormalLocal : r.m_hitCollisionObject->getWorldTransform().getBasis() * r.m_hitNormalLocal);
+            h.body     = r.m_hitCollisionObject->getUserIndex();
+            for (auto& m : met)
+                if (m.first == r.m_hitCollisionObject) {
+                    if (h.fraction < m.second.fraction) m.second = h;
+                    return m_closestHitFraction;
+                }
+            met.emplace_back(r.m_hitCollisionObject, h);
+            return m_closestHitFraction;
+        }
+    } cb;
+    std::vector<RayHit> out;
+    if (glm::distance(from, to) < 1e-6f) return out;
+    btSphereShape shape(radius);
+    cb.m_collisionFilterGroup = Layer::All;
+    cb.m_collisionFilterMask  = mask;
+    if (const BodyRec* r = impl_->Rec(ignoreBody)) cb.ignore = r->body;
+    impl_->world.convexSweepTest(&shape, btTransform(btQuaternion::getIdentity(), B(from)), btTransform(btQuaternion::getIdentity(), B(to)), cb, 0.0f);
+    out.reserve(cb.met.size());
+    for (auto& m : cb.met) {
+        if (glm::length(m.second.normal) > 1e-6f) m.second.normal = glm::normalize(m.second.normal);
+        m.second.tag = Tag(m.second.body);
+        out.push_back(m.second);
+    }
+    std::sort(out.begin(), out.end(), [](const RayHit& a, const RayHit& b) { return a.fraction < b.fraction; });
+    return out;
+}
+
 bool PhysicsWorld::SweepCylinder(const glm::vec3& from, const glm::vec3& to, const glm::quat& rot, float radius, float halfWidth, RayHit& out, int mask,
                                  int ignoreBody) const {
     btCylinderShapeX shape(btVector3(halfWidth, radius, radius));
