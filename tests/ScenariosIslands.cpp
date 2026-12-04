@@ -1,7 +1,7 @@
 // The archipelago (world/Islands.h, LOCO_LEVEL=islands), checked without drawing:
 //   - islands_level: the map is made with what it should have (islands, bridges, boats, plants,
-//     a town, its markers); the physics' ground is the drawn ground to the centimetre; one stands
-//     on a street, a beach, a bridge; a car runs the long bridge; the ground under what moves is
+//     its markers), no town: the big island is forest; the physics' ground is the drawn ground to
+//     the centimetre; one stands at the start, in the forest, on a beach, a bridge; a car runs the long bridge; the ground under what moves is
 //     made and let go as it moves, never too much of it at once; the other levels have none.
 //   - islands_cache: the map kept on disk reads back as it was made; made twice from the same
 //     seed it is the same; a damaged file is made anew, not read.
@@ -77,7 +77,7 @@ bool Load(Simulation& sim, Report& r) {
 
 // Away from everything a box stands on: open ground or sea floor only.
 bool Open(const IslandMap& m, const glm::vec2& p) {
-    if (glm::length(p - m.townCentre) < 700.0f || glm::length(p - m.marina) < 250.0f || glm::length(p - m.lighthouse) < 80.0f) return false;
+    if (glm::length(p - m.mainCentre) < 700.0f || glm::length(p - m.cove) < 250.0f || glm::length(p - m.lighthouse) < 80.0f) return false;
     if (m.RoadDistance(p.x, p.y) < 20.0f) return false;
     for (const IslandBridge& b : m.bridges) {
         const glm::vec2 a{b.a.x, b.a.z}, c{b.b.x, b.b.z}, ab = c - a;
@@ -99,7 +99,7 @@ void IslandsLevel(Simulation&, Report& r) {
     r.Info("load (simulation, map from the cache if kept)", loadS, "s");
     r.Info("map made from the cache", m.timing.fromCache ? 1.0f : 0.0f);
     r.Min("the map's side", 2.0f * m.half, 7900.0f, "m");
-    for (const char* name : {"spawn", "ilhas_cidade", "ilhas_marina", "ilhas_praia", "ilhas_ponte", "ilhas_farol"}) r.True((std::string("marker ") + name).c_str(), L.FindMarker(name) != nullptr);
+    for (const char* name : {"spawn", "ilhas_mata", "ilhas_enseada", "ilhas_praia", "ilhas_ponte", "ilhas_farol"}) r.True((std::string("marker ") + name).c_str(), L.FindMarker(name) != nullptr);
     int keys = 0, islets = 0;
     for (const IslandInfo& i : m.islands) keys += i.kind == IslandKind::Key, islets += i.kind == IslandKind::Mangrove || i.kind == IslandKind::Sandbar || i.kind == IslandKind::Hammock;
     r.Min("keys in the chain", static_cast<float>(keys), 6.0f);
@@ -115,7 +115,23 @@ void IslandsLevel(Simulation&, Report& r) {
     for (const PlantInstance& p : m.plants) ++kinds[static_cast<int>(p.kind)];
     r.Min("palms", static_cast<float>(kinds[0]), 1500.0f);
     r.Min("mangroves", static_cast<float>(kinds[1]), 1500.0f);
-    r.Min("boxes (bridges, town, harbour)", static_cast<float>(L.boxes.size()), 3000.0f);
+    r.Min("boxes (bridges, the power line, the lighthouse)", static_cast<float>(L.boxes.size()), 3000.0f);
+    // No town: nothing built on the big island away from its roads; trees all over it instead.
+    {
+        int built = 0;
+        for (const LevelBox& b : L.boxes) {
+            IslandKind  kind = IslandKind::Key;
+            const float in   = m.LandMetres(b.center.x, b.center.z, &kind);
+            if (kind == IslandKind::Main && in > 20.0f && m.RoadDistance(b.center.x, b.center.z) > 25.0f) ++built;
+        }
+        r.Near("boxes on the big island away from its roads (no town)", static_cast<float>(built), 0.0f, 0.0f);
+        const auto* mk    = L.FindMarker("ilhas_mata");
+        int         trees = 0;
+        for (const PlantInstance& p : m.plants) {
+            if (mk && p.kind != PlantKind::Mangrove && glm::length(glm::vec2(p.pos.x - mk->pos.x, p.pos.z - mk->pos.z)) < 150.0f) ++trees;
+        }
+        r.Min("the forest: trees and bushes within 150 m of its marker", static_cast<float>(trees), 250.0f);
+    }
     float longBox = 0.0f;
     for (const LevelBox& b : L.boxes) {
         if (b.collide) longBox = std::max(longBox, 2.0f * std::max(b.half.x, b.half.z));
@@ -155,7 +171,7 @@ void IslandsLevel(Simulation&, Report& r) {
         r.Min("ground points compared with the physics", static_cast<float>(n), 60.0f);
         r.Max("the physics' ground against the drawn one, worst", worst, 0.02f, "m");
     }
-    // Standing: on the street, on a beach, on the bridge.
+    // Standing: at the start, in the forest, on the cove's beach, on a beach, on the bridge.
     auto stands = [&](const char* marker, float tol) {
         const auto* mk = L.FindMarker(marker);
         if (!mk) return;
@@ -167,6 +183,8 @@ void IslandsLevel(Simulation&, Report& r) {
         r.Max((std::string("stays at ") + marker + " (drift)").c_str(), glm::length(glm::vec2(p.x - mk->pos.x, p.z - mk->pos.z)), 0.3f, "m");
     };
     stands("spawn", 0.15f);
+    stands("ilhas_mata", 0.2f);
+    stands("ilhas_enseada", 0.2f);
     stands("ilhas_praia", 0.2f);
     stands("ilhas_ponte", 0.2f);
     stands("ilhas_farol", 0.25f);

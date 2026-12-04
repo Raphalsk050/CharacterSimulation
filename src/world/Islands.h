@@ -2,16 +2,16 @@
 /**
  * Islands - The archipelago level (SimOptions::level = "islands"): a bay of shallow turquoise
  * water closed on the ocean side by a chain of low keys, the keys joined by a highway on long
- * causeway bridges, a larger island with a harbour town at the chain's south-west end, mangrove
+ * causeway bridges, a larger island of thick forest at the chain's south-west end, mangrove
  * islets and sandbars in the bay, a reef on the ocean side and deep water all round.
  *
  * All of it is made here from a seed: the layout (islands as overlapping ellipses with ragged
- * coasts, roads, bridges, the town's streets and lots), a height map of the whole map (sea floor
+ * coasts, the highway and its bridges), a height map of the whole map (sea floor
  * included), and the plants scattered over it. The height map and the plants are kept on disk
  * (cache/islands_<key>.bin): the first load makes them (cold), the next reads them (warm).
  *
  * Size and density: LOCO_ISLANDS_KM (the map's side, km; 8 by default), LOCO_ISLANDS_DENSITY
- * (plants and buildings, 1 by default), LOCO_ISLANDS_GRID (m between height samples, 2),
+ * (plants, 1 by default), LOCO_ISLANDS_GRID (m between height samples, 2),
  * LOCO_ISLANDS_SEED, LOCO_ISLANDS_CACHE=0 (always make it anew, keep nothing), =new (make it anew
  * and keep that).
  *
@@ -44,7 +44,7 @@ struct IslandParams {
     std::string         Key() const;  // what the kept file is named by
 };
 
-enum class IslandKind : uint8_t { Town, Key, Hammock, Mangrove, Sandbar };
+enum class IslandKind : uint8_t { Main, Key, Hammock, Mangrove, Sandbar };
 
 // A piece of land: an ellipse (centre, half axes, turned by `angle` about y), its top `top` m over
 // the water. An island is one or more of them.
@@ -123,9 +123,9 @@ class IslandMap {
     int                        cells    = 0;
     std::vector<uint32_t>      cellStart;
     std::vector<CameraKey>     flight;  // the fly-over (the tour and the perf run's moving part)
-    glm::vec2                  townCentre{0.0f};
-    float                      townAngle = 0.0f;
-    glm::vec2                  marina{0.0f}, marinaDir{0.0f, 1.0f};  // the harbour's quay, the way out from it
+    glm::vec2                  mainCentre{0.0f};  // the big island's middle (its forest)
+    float                      mainAngle = 0.0f;
+    glm::vec2                  cove{0.0f}, coveDir{0.0f, 1.0f};  // the big island's bay shore, the way out from it
     glm::vec2                  lighthouse{0.0f};
 
     struct Timing {
@@ -151,7 +151,7 @@ class IslandMap {
     std::unordered_map<int64_t, std::vector<int>> roadCells;  // 64 m cells -> segments near them
     std::unordered_map<int64_t, std::vector<int>> blobCells;  // 128 m cells -> blobs reaching them
     std::vector<glm::vec2> spine;     // the chain of keys' middle line
-    std::vector<glm::vec2> channel;   // the dredged channel from the harbour to the ocean
+    std::vector<glm::vec2> channel;   // the channel from the cove to the ocean
     // The coarse fields under the height map (32 m apart): which side of the chain, how far from
     // the channel.
     int                 coarseN = 0;
@@ -163,7 +163,7 @@ class IslandMap {
 };
 
 // The archipelago as a level: its zone (sky, fog to the horizon, clouds), the boxes of the
-// bridges, the town, the harbour and the lighthouse, its markers. Level::islands holds the map.
+// bridges and the lighthouse, its markers. Level::islands holds the map.
 Level BuildIslandsLevel();
 Level BuildIslandsLevel(const IslandParams& p);
 

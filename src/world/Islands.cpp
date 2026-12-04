@@ -17,7 +17,7 @@ namespace loco {
 
 namespace {
 
-constexpr uint32_t kCacheVersion = 4;  // bump when what the map is made of changes
+constexpr uint32_t kCacheVersion = 5;  // bump when what the map is made of changes
 
 inline float Hash01(int x, int z, uint32_t s) {
     uint32_t h = static_cast<uint32_t>(x) * 0x8da6b343U ^ static_cast<uint32_t>(z) * 0xd8163841U ^ (s + 0x9e3779b9U) * 0xcb1ab31fU;
@@ -319,16 +319,15 @@ CameraKey IslandMap::FlightAt(float t) const {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The layout: where the land is, the roads and bridges, the town, the harbour, the boats.
+// The layout: where the land is, the roads and bridges, the cove, the boats.
 // ---------------------------------------------------------------------------------------------
 namespace {
 
 struct Layout {
-    std::vector<glm::vec2> highway;   // town, then along the keys to the lighthouse
+    std::vector<glm::vec2> highway;   // the big island, then along the keys to the lighthouse
     std::vector<glm::vec2> oldRoad;   // the low causeway to the north island
-    glm::vec2              marina{0.0f}, marinaDir{0.0f, 1.0f};
+    glm::vec2              cove{0.0f}, coveDir{0.0f, 1.0f};
     glm::vec2              lighthouse{0.0f};
-    std::vector<std::pair<glm::vec2, glm::vec2>> lots;  // the town's building lots: corner, size (town frame)
 };
 
 void MakeLayout(IslandMap& m, Layout& lay) {
@@ -341,18 +340,18 @@ void MakeLayout(IslandMap& m, Layout& lay) {
     };
     const float k = H / 4000.0f;  // the features keep their real size; their places scale with the map
     (void)k;
-    // ---- The big island with the town (south-west) ----
+    // ---- The big island, all forest (south-west) ----
     {
         const int id = static_cast<int>(m.islands.size());
-        m.islands.push_back({"Ilha do Alisio", glm::vec2(-0.57f, -0.48f) * H, IslandKind::Town});
-        add(glm::vec2(-0.58f, -0.50f) * H, glm::vec2(0.20f, 0.12f) * H, 25.0f, 9.0f, IslandKind::Town, id);
-        add(glm::vec2(-0.45f, -0.40f) * H, glm::vec2(0.115f, 0.075f) * H, 38.0f, 5.5f, IslandKind::Town, id);
-        add(glm::vec2(-0.71f, -0.38f) * H, glm::vec2(0.10f, 0.085f) * H, 0.0f, 12.0f, IslandKind::Town, id);
-        add(glm::vec2(-0.50f, -0.64f) * H, glm::vec2(0.11f, 0.055f) * H, -12.0f, 5.0f, IslandKind::Town, id);
-        add(glm::vec2(-0.66f, -0.27f) * H, glm::vec2(0.06f, 0.04f) * H, 60.0f, 4.0f, IslandKind::Town, id);
+        m.islands.push_back({"Ilha do Alisio", glm::vec2(-0.57f, -0.48f) * H, IslandKind::Main});
+        add(glm::vec2(-0.58f, -0.50f) * H, glm::vec2(0.20f, 0.12f) * H, 25.0f, 9.0f, IslandKind::Main, id);
+        add(glm::vec2(-0.45f, -0.40f) * H, glm::vec2(0.115f, 0.075f) * H, 38.0f, 5.5f, IslandKind::Main, id);
+        add(glm::vec2(-0.71f, -0.38f) * H, glm::vec2(0.10f, 0.085f) * H, 0.0f, 12.0f, IslandKind::Main, id);
+        add(glm::vec2(-0.50f, -0.64f) * H, glm::vec2(0.11f, 0.055f) * H, -12.0f, 5.0f, IslandKind::Main, id);
+        add(glm::vec2(-0.66f, -0.27f) * H, glm::vec2(0.06f, 0.04f) * H, 60.0f, 4.0f, IslandKind::Main, id);
     }
-    m.townCentre = glm::vec2(-0.43f, -0.38f) * H;
-    m.townAngle  = Radians(38.0f);
+    m.mainCentre = glm::vec2(-0.43f, -0.38f) * H;
+    m.mainAngle  = Radians(38.0f);
     // ---- The chain of keys ----
     {
         const glm::vec2 P0 = glm::vec2(-0.37f, -0.27f) * H, P1 = glm::vec2(0.04f, -0.34f) * H, P2 = glm::vec2(0.56f, 0.04f) * H, P3 = glm::vec2(0.84f, 0.52f) * H;
@@ -406,7 +405,7 @@ void MakeLayout(IslandMap& m, Layout& lay) {
         add(north, glm::vec2(0.085f, 0.055f) * H, -20.0f, 3.2f, IslandKind::Hammock, id);
         add(north + glm::vec2(0.07f, 0.03f) * H, glm::vec2(0.05f, 0.035f) * H, 15.0f, 2.6f, IslandKind::Hammock, id);
     }
-    // ---- The channel: from the harbour out across the bay, through the long bridge, to the ocean ----
+    // ---- The channel: from the cove out across the bay, through the long bridge, to the ocean ----
     glm::vec2 longGapMid{0.0f}, longGapDir{1.0f, 0.0f};
     {
         float  longest = 0.0f;
@@ -419,10 +418,10 @@ void MakeLayout(IslandMap& m, Layout& lay) {
         longGapDir = glm::normalize(keyEnds[gi + 1].first - keyEnds[gi].second);
     }
     const glm::vec2 oceanN{longGapDir.y, -longGapDir.x};  // right of the chain's way: the ocean
-    // The harbour: on the town's bay shore, the first water met going north-west from the town.
+    // The cove: on the big island's bay shore, the first water met going north-west from its middle.
     {
         const glm::vec2 out = glm::normalize(glm::vec2(-0.25f, 1.0f));
-        glm::vec2       p   = m.townCentre;
+        glm::vec2       p   = m.mainCentre;
         // (LandMetres needs the blob cells: made just for this, the full set after.)
         auto&           fast = FastTable()[&m];
         fast.b.clear();
@@ -441,8 +440,8 @@ void MakeLayout(IslandMap& m, Layout& lay) {
                 for (int cz = static_cast<int>(std::floor((b.c.y - R) / 128.0f)); cz <= static_cast<int>(std::floor((b.c.y + R) / 128.0f)); ++cz) m.blobCells[CellKey(cx, cz)].push_back(static_cast<int>(bi));
         }
         for (int i = 0; i < 400 && m.LandMetres(p.x, p.y) > -4.0f; ++i) p += out * 5.0f;
-        lay.marina    = p;
-        lay.marinaDir = out;
+        lay.cove    = p;
+        lay.coveDir = out;
         m.channel     = {p + out * 60.0f, p + out * 420.0f + glm::vec2(260.0f, 0.0f), longGapMid - oceanN * 700.0f, longGapMid, longGapMid + oceanN * 1700.0f};
     }
     // ---- Islets and sandbars in the bay (and a few on the ocean side) ----
@@ -455,8 +454,8 @@ void MakeLayout(IslandMap& m, Layout& lay) {
                 if (glm::length(p - b.c) < r + std::max(b.r.x, b.r.y) + 160.0f) return false;
             }
             if (PolyDist(m.channel, p) < r + 90.0f) return false;
-            // Away from where the roads will run (town to the keys, the causeway north).
-            if (SegDist(p, m.townCentre, keyEnds.front().first) < r + 120.0f) return false;
+            // Away from where the roads will run (the big island to the keys, the causeway north).
+            if (SegDist(p, m.mainCentre, keyEnds.front().first) < r + 120.0f) return false;
             if (SegDist(p, glm::vec2(-0.57f, -0.33f) * H, north) < r + 120.0f) return false;
             return true;
         };
@@ -488,15 +487,15 @@ void MakeLayout(IslandMap& m, Layout& lay) {
         }
     }
     // ---- The roads' lines (heights come once the land is known) ----
-    lay.highway.push_back(m.townCentre + Rot({60.0f, 0.0f}, m.townAngle));
+    lay.highway.push_back(m.mainCentre + Rot({60.0f, 0.0f}, m.mainAngle));
     for (const auto& e : keyEnds) lay.highway.push_back(e.first), lay.highway.push_back(e.second);
-    lay.oldRoad = {m.townCentre + Rot({-140.0f, 190.0f}, m.townAngle), glm::vec2(-0.57f, -0.33f) * H, north + glm::vec2(0.0f, -0.03f) * H, north + glm::vec2(0.03f, 0.01f) * H};
-    // Boats: moored at the harbour, anchored in the bay, one in the channel.
+    lay.oldRoad = {m.mainCentre + Rot({-140.0f, 190.0f}, m.mainAngle), glm::vec2(-0.57f, -0.33f) * H, north + glm::vec2(0.0f, -0.03f) * H, north + glm::vec2(0.03f, 0.01f) * H};
+    // Boats: anchored off the cove and in the bay, one in the channel.
     {
-        const glm::vec2 side{lay.marinaDir.y, -lay.marinaDir.x};
-        for (int i = 0; i < 6; ++i) {
-            const glm::vec2 p = lay.marina + lay.marinaDir * (28.0f + 14.0f * static_cast<float>(i / 2)) + side * ((i % 2 ? 1.0f : -1.0f) * 7.5f);
-            m.boats.push_back({{p.x, 0.0f, p.y}, std::atan2(lay.marinaDir.x, lay.marinaDir.y), rng.Range(6.0f, 9.5f), i % 3});
+        const glm::vec2 side{lay.coveDir.y, -lay.coveDir.x};
+        for (int i = 0; i < 3; ++i) {
+            const glm::vec2 p = lay.cove + lay.coveDir * (70.0f + 45.0f * static_cast<float>(i)) + side * rng.Range(-90.0f, 90.0f);
+            m.boats.push_back({{p.x, 0.0f, p.y}, rng.Range(0.0f, 6.28f), rng.Range(5.5f, 8.0f), i % 3});
         }
         for (int i = 0; i < 5; ++i) {
             const glm::vec2 p = glm::mix(m.channel[1], m.channel[2], 0.15f + 0.17f * static_cast<float>(i)) + side * rng.Range(-260.0f, 260.0f);
@@ -562,46 +561,6 @@ void MakeRoads(IslandMap& m, const Layout& lay) {
     };
     build(lay.highway, 8.0f, true, false);
     build(lay.oldRoad, 6.5f, false, true);
-    // The town's streets: a grid turned to the coast, kept where it is on firm land.
-    {
-        const float street = 96.0f;
-        for (int axis = 0; axis < 2; ++axis) {
-            for (int i = -3; i <= 3; ++i) {
-                std::vector<glm::vec2> line;
-                for (float a = -3.4f * street; a <= 3.4f * street; a += 6.0f) {
-                    const glm::vec2 local = axis == 0 ? glm::vec2(a, static_cast<float>(i) * street) : glm::vec2(static_cast<float>(i) * street, a);
-                    line.push_back(m.townCentre + Rot(local, m.townAngle));
-                }
-                // Keep the runs on land as streets.
-                std::vector<glm::vec2> run;
-                auto flush = [&] {
-                    if (run.size() >= 10) {
-                        IslandRoad r;
-                        r.width = 7.0f;
-                        for (const glm::vec2& p : run) r.pts.push_back({p.x, std::max(m.RawHeight(p.x, p.y), 1.15f), p.y});
-                        // (smoothed: a street keeps an even grade)
-                        std::vector<float> ys;
-                        for (size_t k = 0; k < r.pts.size(); ++k) {
-                            float s = 0.0f, w = 0.0f;
-                            for (int d = -6; d <= 6; ++d) {
-                                const int j = std::clamp(static_cast<int>(k) + d, 0, static_cast<int>(r.pts.size()) - 1);
-                                s += r.pts[static_cast<size_t>(j)].y, w += 1.0f;
-                            }
-                            ys.push_back(s / w);
-                        }
-                        for (size_t k = 0; k < r.pts.size(); ++k) r.pts[k].y = ys[k];
-                        m.roads.push_back(r);
-                    }
-                    run.clear();
-                };
-                for (const glm::vec2& p : line) {
-                    if (m.LandMetres(p.x, p.y) > 22.0f && m.RawHeight(p.x, p.y) > 0.9f) run.push_back(p);
-                    else flush();
-                }
-                flush();
-            }
-        }
-    }
     // Segments and the cells that find them.
     m.roadSegments.clear();
     m.roadCells.clear();
@@ -645,7 +604,6 @@ void MakePlants(IslandMap& m) {
     const float dens = std::max(m.params.density, 0.0f);
     if (dens <= 0.0f) return;
     const KindRule rules[] = {{PlantKind::Mangrove, 5.5f}, {PlantKind::Broadleaf, 7.0f}, {PlantKind::Palm, 9.0f}, {PlantKind::Shrub, 5.0f}};
-    const glm::vec2 T = m.townCentre;
     std::vector<std::vector<PlantInstance>> rows;
     for (const KindRule& rule : rules) {
         const float sp = rule.spacing / std::sqrt(dens);
@@ -664,7 +622,6 @@ void MakePlants(IslandMap& m) {
                 const float roll = Hash01(ix, iz, seed + 2);
                 const float patch = Fbm(x * 0.009f, z * 0.009f, 3, seed + 3);
                 const float road  = m.RoadDistance(x, z);
-                const float town  = glm::length(glm::vec2(x, z) - T);
                 float       p     = 0.0f;
                 switch (rule.kind) {
                     case PlantKind::Mangrove: {
@@ -677,20 +634,18 @@ void MakePlants(IslandMap& m) {
                     }
                     case PlantKind::Broadleaf:
                         if (s < 14.0f || h < 1.0f || road < 4.5f || kind == IslandKind::Sandbar) break;
-                        p = 0.85f * Smooth(0.36f, 0.52f, patch);
-                        if (town < 480.0f) p *= 0.12f;
+                        // (the big island is forest from shore to shore)
+                        p = kind == IslandKind::Main ? 0.95f * Smooth(0.24f, 0.40f, patch) : 0.85f * Smooth(0.36f, 0.52f, patch);
                         break;
                     case PlantKind::Palm:
                         if (h < 0.35f || road < 3.0f) break;
                         if (kind == IslandKind::Sandbar) p = 0.05f;
                         else if (s > 2.0f && s < 40.0f) p = 0.34f * Smooth(0.3f, 0.5f, patch + 0.2f);
                         else if (s >= 40.0f) p = 0.06f;
-                        if (town < 480.0f) p = road < 9.0f ? 0.5f : p * 0.3f;  // along the town's streets
                         break;
                     case PlantKind::Shrub:
                         if (s < 4.0f || h < 0.6f || road < 3.5f || kind == IslandKind::Sandbar) break;
                         p = 0.32f * Smooth(0.3f, 0.6f, patch);
-                        if (town < 400.0f) p *= 0.3f;
                         break;
                     default: break;
                 }
@@ -796,14 +751,14 @@ void MakeFlight(IslandMap& m, const Layout& lay) {
     const glm::vec3 ocean{along.z, 0.0f, -along.x};
     const glm::vec3 mid  = 0.5f * (A + B) + glm::vec3(0.0f, 6.0f, 0.0f);
     const glm::vec3 up{0.0f, 1.0f, 0.0f};
-    const glm::vec3 marina{lay.marina.x, 0.0f, lay.marina.y}, town{m.townCentre.x, 0.0f, m.townCentre.y};
-    // A bay islet near the way from the bridge to the harbour.
-    glm::vec3 islet = 0.5f * (mid + marina);
+    const glm::vec3 cove{lay.cove.x, 0.0f, lay.cove.y}, forest{m.mainCentre.x, 0.0f, m.mainCentre.y};
+    // A bay islet near the way from the bridge to the cove.
+    glm::vec3 islet = 0.5f * (mid + cove);
     float     best  = 1e9f;
     for (const IslandInfo& i : m.islands) {
         if (i.kind != IslandKind::Mangrove && i.kind != IslandKind::Sandbar) continue;
         const glm::vec2 p = i.c;
-        const float     d = SegDist(p, {mid.x, mid.z}, {marina.x, marina.z});
+        const float     d = SegDist(p, {mid.x, mid.z}, {cove.x, cove.z});
         if (d < best) best = d, islet = {p.x, 0.0f, p.y};
     }
     const float L = glm::length(B - A);
@@ -812,10 +767,10 @@ void MakeFlight(IslandMap& m, const Layout& lay) {
         {9.0f, mid + ocean * 260.0f + up * 45.0f - along * (0.45f * L), mid + along * (0.1f * L)},
         {18.0f, A + along * (0.25f * L) + ocean * 24.0f + up * 16.0f, A + along * (0.25f * L + 200.0f) + up * 6.0f},
         {28.0f, A + along * (0.85f * L) - ocean * 30.0f + up * 12.0f, islet + up * 2.0f},
-        {40.0f, islet - glm::normalize(islet - marina) * -60.0f + up * 7.0f, marina + up * 4.0f},
-        {50.0f, marina + glm::normalize(marina - islet) * -120.0f + up * 35.0f, town + up * 6.0f},
-        {60.0f, town + up * 90.0f, town + glm::normalize(mid - town) * 600.0f},
-        {72.0f, town + up * 850.0f - glm::normalize(mid - town) * 900.0f, mid + glm::normalize(mid - town) * 1500.0f},
+        {40.0f, islet - glm::normalize(islet - cove) * -60.0f + up * 7.0f, cove + up * 4.0f},
+        {50.0f, cove + glm::normalize(cove - islet) * -120.0f + up * 35.0f, forest + up * 6.0f},
+        {60.0f, forest + up * 90.0f, forest + glm::normalize(mid - forest) * 600.0f},
+        {72.0f, forest + up * 850.0f - glm::normalize(mid - forest) * 900.0f, mid + glm::normalize(mid - forest) * 1500.0f},
     };
 }
 
@@ -843,13 +798,13 @@ std::shared_ptr<IslandMap> IslandMap::Make(const IslandParams& p) {
             float           sgn, past;
             const float     d = PolyDist(m->spine, q, &sgn, &past);
             const size_t    i = static_cast<size_t>(iz) * static_cast<size_t>(m->coarseN) + static_cast<size_t>(ix);
-            // Past the chain's ends the ocean gives way to the bay's flats (the town island, at its
+            // Past the chain's ends the ocean gives way to the bay's flats (the big island, at its
             // south-west end, stands in shallow water all round).
             m->sideField[i]    = d * sgn - 2.5f * past;
             m->channelField[i] = PolyDist(m->channel, q);
         }
     });
-    // (The blob table again, with every blob now: the islets came after the harbour was found.)
+    // (The blob table again, with every blob now: the islets came after the cove was found.)
     {
         auto& fast = FastTable()[m.get()];
         fast.b.clear();
@@ -859,7 +814,7 @@ std::shared_ptr<IslandMap> IslandMap::Make(const IslandParams& p) {
             f.rmin = std::min(b.r.x, b.r.y), f.rmax = std::max(b.r.x, b.r.y), f.top = b.top, f.kind = static_cast<int>(b.kind);
             f.warp  = std::min(32.0f, 0.22f * f.rmin);
             f.shelf = b.kind == IslandKind::Mangrove ? 45.0f : b.kind == IslandKind::Sandbar ? 60.0f : 75.0f;
-            f.beach = b.kind == IslandKind::Mangrove ? 5.0f : b.kind == IslandKind::Town ? 22.0f : 16.0f;
+            f.beach = b.kind == IslandKind::Mangrove ? 5.0f : b.kind == IslandKind::Main ? 22.0f : 16.0f;
             fast.b.push_back(f);
         }
         m->blobCells.clear();
@@ -870,8 +825,8 @@ std::shared_ptr<IslandMap> IslandMap::Make(const IslandParams& p) {
                 for (int cz = static_cast<int>(std::floor((b.c.y - R) / 128.0f)); cz <= static_cast<int>(std::floor((b.c.y + R) / 128.0f)); ++cz) m->blobCells[CellKey(cx, cz)].push_back(static_cast<int>(bi));
         }
     }
-    m->marina     = lay.marina;
-    m->marinaDir  = lay.marinaDir;
+    m->cove     = lay.cove;
+    m->coveDir  = lay.coveDir;
     m->lighthouse = lay.lighthouse;
     MakeRoads(*m, lay);
     MakeFlight(*m, lay);

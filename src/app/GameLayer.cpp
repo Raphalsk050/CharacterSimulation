@@ -660,8 +660,8 @@ PlayerControls GameLayer::TourControls(float t) {
         {33.0f, "side", "Corpo: queda parado de 2, 3 e 3,5 m: as pernas freiam agachando, tronco sobre os joelhos, levanta. 5 m: as pernas freiam, cedem, maos no chao"},
         // The archipelago from the air (segment 76): LOCO_LEVEL=islands. The camera flies the map's
         // own path (IslandMap::flight): over the reef, along the long bridge, low over a mangrove
-        // islet, into the harbour, over the town, up to the whole of it.
-        {72.0f, "look:0,300,0,0,0,1", "Ilhas: voo sobre o arquipelago (recife, ponte longa, mangue, marina, cidade, vista do alto)"},
+        // islet, into the cove, over the forest, up to the whole of it.
+        {72.0f, "look:0,300,0,0,0,1", "Ilhas: voo sobre o arquipelago (recife, ponte longa, mangue, enseada, mata, vista do alto)"},
         // The water lab (segments 77 and 78): LOCO_LEVEL=water. On foot: into the sea from the beach,
         // treading water, off the tower, things thrown in from the pier; then a car off the quay.
         {47.0f, "side", "Agua: entrar no mar (mais fundo, mais lento), boiar onde nao da pe, pular da torre de 6,6 m, coisas jogadas do pier"},
@@ -4086,7 +4086,7 @@ void GameLayer::IslandsPerf(float ts) {
         case 1: at("ilhas_ponte", 1.6f, 60.0f); break;
         case 2: {
             const glm::vec2 mid = map->spine[map->spine.size() / 2];
-            eye                 = {map->townCentre.x, 650.0f, map->townCentre.y};
+            eye                 = {map->mainCentre.x, 650.0f, map->mainCentre.y};
             target              = {mid.x, 0.0f, mid.y};
             break;
         }
