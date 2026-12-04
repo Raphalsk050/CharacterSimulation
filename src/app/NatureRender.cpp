@@ -131,6 +131,8 @@ struct NatureRender::Impl {
     se::GroundCover    cover;  // Level::cover
     Counts             last;
     uint64_t           frames = 0;
+    float              time   = -1.0f;  // the scene's time at the last frame (the hand-overs' clock)
+    uint64_t           handed = 0;      // Counts::handing summed over every frame so far
 
     std::shared_ptr<se::Texture> Tex(const std::string& path) {
         if (path.empty() || !fs::exists(path)) return nullptr;
@@ -293,11 +295,15 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
         int         made = 0;
         se::ImpostorOptions io;
         io.cellWidth = 384;  // (sharp enough to stand in from some 20 m, under the mist)
+        // And not nearer than so many times the crown's half width (LOCO_IMPOSTOR_DEPTH: other):
+        // nearer, the flat card shows (near boughs drawn as far as the trunk, the light flat).
+        float depth = 4.0f;
+        if (const char* v = std::getenv("LOCO_IMPOSTOR_DEPTH"); v && v[0]) depth = static_cast<float>(std::atof(v));
         if (!(off && std::string(off) == "0"))
             for (auto& [key, m] : s.models)
                 if (m && key.rfind("model.tree.", 0) == 0)
                     if (auto imp = se::Impostor::Bake(*m, io)) {
-                        m->SetImpostor(imp, 2.5f), ++made;
+                        m->SetImpostor(imp, 2.5f, depth), ++made;
                         std::printf("nature: %s impostor from %.1f m (at its own size, 1080 lines)\n", key.c_str(), m->ImpostorFrom(1.047f, 1080.0f));
                     }
         std::printf("nature: %d impostors\n", made);
@@ -391,8 +397,9 @@ void NatureRender::Frame(se::SceneRenderer& r) {
     Impl&      s     = *impl_;
     const bool stats = ++s.frames % 240 == 0 && std::getenv("LOCO_STATS");
     if (stats && s.last.drawn > 0)
-        std::printf("## nature: drawn %d of %d, %.2f M triangles (%.2f M casting), %zu batches, %zu impostors\n", s.last.drawn, s.last.plants,
-                    static_cast<double>(s.last.triangles) * 1e-6, static_cast<double>(s.last.casting) * 1e-6, s.last.batches, s.last.impostors);
+        std::printf("## nature: drawn %d of %d, %.2f M triangles (%.2f M casting), %zu batches, %zu impostors, %zu handing over (%llu so far)\n",
+                    s.last.drawn, s.last.plants, static_cast<double>(s.last.triangles) * 1e-6, static_cast<double>(s.last.casting) * 1e-6,
+                    s.last.batches, s.last.impostors, s.last.handing, static_cast<unsigned long long>(s.handed));
     if (stats && s.last.cover > 0)
         std::printf("## nature: cover drawn %zu of %zu (%zu as impostors), %.2f M triangles, %zu batches, %zu cells seen\n", s.last.coverDrawn,
                     s.last.cover, s.last.coverImpostors, static_cast<double>(s.last.coverTriangles) * 1e-6, s.last.coverBatches, s.last.coverCells);
@@ -407,14 +414,25 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         return v && std::string(v) == "0";
     }();
     std::map<std::string, uint64_t> byModel;  // (LOCO_STATS: the triangles each model costs)
-    s.batch.Begin(r);
+    // Each plant changes level, or to its impostor, in time (LodBatch::Add with an id), on the
+    // scene's clock (a recording's steps, a pause), not the wall's. LOCO_LOD_TIMED=0: over a band
+    // of distance, as before (to compare).
+    static const bool timed = [] {
+        const char* v = std::getenv("LOCO_LOD_TIMED");
+        return !(v && v[0] == '0');
+    }();
+    const float now = r.GetShadingTime();
+    const float dt  = s.time >= 0.0f ? std::clamp(now - s.time, 0.0f, 0.1f) : 0.0f;
+    s.time          = now;
+    s.batch.Begin(r, dt);
     // LOCO_SHADOW_LOD: how much coarser the level casting the shadow is (1: the level drawn).
     static const float shadowLod = [] {
         const char* v = std::getenv("LOCO_SHADOW_LOD");
         return v ? static_cast<float>(std::atof(v)) : -1.0f;
     }();
     if (shadowLod > 0.0f) s.batch.SetShadowLod(shadowLod);
-    for (const Impl::Plant& p : s.plants) {
+    for (size_t index = 0; index < s.plants.size(); ++index) {
+        const Impl::Plant& p = s.plants[index];
         // What casts no shadow is not needed out of sight; what does may shade what is in it (the
         // renderer leaves each copy out of each view it is not in).
         if (!p.shadows && !view.IsSphereInside(p.centre, p.radius)) continue;
@@ -423,6 +441,7 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         const bool  cast     = p.shadows && distance < 40.0f;
         const uint64_t before = s.batch.Triangles();
         if (single) p.model->Submit(r, s.material, p.transform, cast);
+        else if (timed) s.batch.Add(*p.model, p.transform, cast, static_cast<uint32_t>(index));
         else s.batch.Add(*p.model, p.transform, cast);
         if (stats && !single) byModel[*p.key] += s.batch.Triangles() - before;
         ++s.last.drawn;
@@ -440,6 +459,8 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         s.last.casting   = s.batch.ShadowTriangles();
         s.last.batches   = s.batch.Batches();
         s.last.impostors = s.batch.Impostors();
+        s.last.handing   = s.batch.HandingOver();
+        s.handed += s.last.handing;
     }
     if (stats && !byModel.empty()) {
         std::vector<std::pair<uint64_t, std::string>> heavy;

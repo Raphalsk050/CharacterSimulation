@@ -37,6 +37,7 @@
 #include "engine/renderer/IBLProcessor.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/TonemappingPass.h"
+#include "engine/renderer/VolumetricPass.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Material.h"
 #include "engine/renderer/VertexArray.h"
@@ -1577,6 +1578,15 @@ void RenderWorld::SyncLights(Simulation& sim) {
     const glm::vec3 airLight = night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : zoneAirLight_.x >= 0.0f ? zoneAirLight_ : glm::vec3(0.30f, 0.38f, 0.50f);
     renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, airLight);
     renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] : 0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
+    // LOCO_AIR_KEEP: the share of the air kept from the frames before (se::VolumetricPass::Keep;
+    // 0: each frame's alone, grainy, to compare).
+    static const float airKeep = [] {
+        const char* v = std::getenv("LOCO_AIR_KEEP");
+        return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f;
+    }();
+    if (airKeep >= 0.0f)
+        if (auto* post = renderer.GetPostProcessPipeline())
+            if (auto* air = post->GetPass<se::VolumetricPass>()) air->Keep() = airKeep;
     // The camera under water: the water's own light and colour take the place of the air's.
     {
         se::UnderwaterSettings under;

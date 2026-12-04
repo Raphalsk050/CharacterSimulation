@@ -74,42 +74,114 @@ public static class Img {
         }
         return new double[] { ne > 0 ? se / ne : 0, ni > 0 ? si / ni : 0, ne };
     }
+    // The mean step in brightness from one picture to the next, pixel by pixel (0..255).
+    public static double Flicker(byte[] a, byte[] b, int w, int h, int stride, double x0, double y0, double x1, double y1) {
+        double s = 0; long n = 0;
+        for (int y = (int)(y0 * h); y < (int)(y1 * h); ++y) for (int x = (int)(x0 * w); x < (int)(x1 * w); ++x) {
+            int i = y * stride + x * 4; s += System.Math.Abs(Luma(a, i) - Luma(b, i)); ++n;
+        }
+        return n > 0 ? s / n : 0;
+    }
+    // Round the blue mannequin (blue over red by 40, over 110; specks of sky taken out by an opening):
+    // { mean brightness 2..5 px out from it, 9..20 px out, its pixels }. A dark trail round it: the
+    // first under the second by more than in the same view drawn without what trails.
+    public static double[] Rim(byte[] a, int w, int h, int stride, double x0, double y0, double x1, double y1) {
+        int ax = (int)(x0 * w), ay = (int)(y0 * h), bw = (int)(x1 * w) - ax, bh = (int)(y1 * h) - ay;
+        bool[] m = new bool[bw * bh], e = new bool[bw * bh];
+        for (int y = 0; y < bh; ++y) for (int x = 0; x < bw; ++x) {
+            int i = (ay + y) * stride + (ax + x) * 4; m[y * bw + x] = a[i] > a[i + 2] + 40 && a[i] > 110;
+        }
+        for (int y = 1; y < bh - 1; ++y) for (int x = 1; x < bw - 1; ++x) {
+            bool all = true;
+            for (int dy = -1; dy <= 1 && all; ++dy) for (int dx = -1; dx <= 1; ++dx) if (!m[(y + dy) * bw + x + dx]) { all = false; break; }
+            e[y * bw + x] = all;
+        }
+        // Distance from the opened shape, counted in steps to any of the 8 neighbours (two passes).
+        int[] d = new int[bw * bh]; long count = 0;
+        for (int k = 0; k < d.Length; ++k) d[k] = 1000000;
+        for (int y = 1; y < bh - 1; ++y) for (int x = 1; x < bw - 1; ++x) {
+            bool on = false;
+            for (int dy = -1; dy <= 1 && !on; ++dy) for (int dx = -1; dx <= 1; ++dx) if (e[(y + dy) * bw + x + dx]) { on = true; break; }
+            if (on) { d[y * bw + x] = 0; ++count; }
+        }
+        for (int y = 0; y < bh; ++y) for (int x = 0; x < bw; ++x) {
+            int k = y * bw + x, v = d[k];
+            if (x > 0) v = System.Math.Min(v, d[k - 1] + 1);
+            if (y > 0) { v = System.Math.Min(v, d[k - bw] + 1); if (x > 0) v = System.Math.Min(v, d[k - bw - 1] + 1); if (x < bw - 1) v = System.Math.Min(v, d[k - bw + 1] + 1); }
+            d[k] = v;
+        }
+        for (int y = bh - 1; y >= 0; --y) for (int x = bw - 1; x >= 0; --x) {
+            int k = y * bw + x, v = d[k];
+            if (x < bw - 1) v = System.Math.Min(v, d[k + 1] + 1);
+            if (y < bh - 1) { v = System.Math.Min(v, d[k + bw] + 1); if (x < bw - 1) v = System.Math.Min(v, d[k + bw + 1] + 1); if (x > 0) v = System.Math.Min(v, d[k + bw - 1] + 1); }
+            d[k] = v;
+        }
+        double near = 0, far = 0; long nn = 0, nf = 0;
+        for (int y = 0; y < bh; ++y) for (int x = 0; x < bw; ++x) {
+            int v = d[y * bw + x], i = (ay + y) * stride + (ax + x) * 4;
+            if (v >= 2 && v <= 5) { near += Luma(a, i); ++nn; } else if (v >= 9 && v <= 20) { far += Luma(a, i); ++nf; }
+        }
+        return new double[] { nn > 0 ? near / nn : 0, nf > 0 ? far / nf : 0, count };
+    }
 }
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_RECORD"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
 # an empty LOCO_PREPASS as 0, the pre-pass off in every picture.)
-function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
-    $key = $view + "|" + (($with.Keys | Sort-Object | ForEach-Object { "$_=$($with[$_])" }) -join ",") + "|" + $seconds
+# With $next (seconds): a second picture that much later in the same run, as .NextPx.
+function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [string]$next = "") {
+    $key = $view + "|" + (($with.Keys | Sort-Object | ForEach-Object { "$_=$($with[$_])" }) -join ",") + "|" + $seconds + "|" + $next
     if ($script:shots.ContainsKey($key)) { return $script:shots[$key] }
     foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $env:LOCO_DUST = "0"; $env:LOCO_AUTOEXPOSURE = "0"; $env:LOCO_NIGHT_VISION = "0"  # (the goggles' grain is random too)
     foreach ($k in $with.Keys) { Set-Item "env:$k" $with[$k] }
     $dir  = Join-Path $Out ("s{0:D2}" -f $script:shots.Count)
-    $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision | ForEach-Object { "$_" }
+    $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision -Next $next | ForEach-Object { "$_" }
     foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $bad = $line | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' }
     $png = Join-Path $dir "$view.png"
     if (-not (Test-Path $png)) { throw "no picture of $view ($($line -join ' / '))" }
+    $first = Pixels $png
+    $then = $null
+    if ($next) {
+        $png2 = Join-Path $dir "$view`_next.png"
+        if (-not (Test-Path $png2)) { throw "no second picture of $view ($($line -join ' / '))" }
+        $then = (Pixels $png2).Px
+    }
+    $all1 = $line -join " "
+    $shot = [pscustomobject]@{ Px = $first.Px; NextPx = $then; W = $first.W; H = $first.H; Stride = $first.Stride
+        Ms      = if ($all1 -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }
+        SceneMs = if ($all1 -match 'scene ([\d\.]+) \(prepass') { [double]$Matches[1] } else { 0.0 }
+        SunMs   = if ($all1 -match 'sun shadows gpu ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }
+        SunLine = if ($all1 -match '(casters \d+, left out \d+, wide map \d)') { $Matches[1] } else { "" }
+        # (Plants changing level or to their picture at the last count, and summed over every frame.)
+        Handing = if ($all1 -match '(\d+) handing over \((\d+) so far\)') { [int]$Matches[1] } else { -1 }
+        Handed  = if ($all1 -match '(\d+) handing over \((\d+) so far\)') { [long]$Matches[2] } else { -1 }
+        Errors  = @($bad) }
+    $script:shots[$key] = $shot
+    $shot
+}
+function Pixels([string]$png) {
     $bmp  = New-Object System.Drawing.Bitmap $png
     $rect = New-Object System.Drawing.Rectangle 0, 0, $bmp.Width, $bmp.Height
     $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $bytes = New-Object byte[] ($data.Stride * $bmp.Height)
     [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
     $bmp.UnlockBits($data)
-    $shot = [pscustomobject]@{ Px = $bytes; W = $bmp.Width; H = $bmp.Height; Stride = $data.Stride; Ms = if (($line -join " ") -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SceneMs = if (($line -join " ") -match 'scene ([\d\.]+) \(prepass') { [double]$Matches[1] } else { 0.0 }; SunMs = if (($line -join " ") -match 'sun shadows gpu ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }; SunLine = if (($line -join " ") -match '(casters \d+, left out \d+, wide map \d)') { $Matches[1] } else { "" }; Errors = @($bad) }
+    $p = [pscustomobject]@{ Px = $bytes; W = $bmp.Width; H = $bmp.Height; Stride = $data.Stride }
     $bmp.Dispose()
-    $script:shots[$key] = $shot
-    $shot
+    $p
 }
 function Changed($a, $b, $region, $thr) { [Img]::Diff($a.Px, $b.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $thr) }
 function Sharp($a, $region, $acrossOnly = $false) { [Img]::Sharp($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $acrossOnly) }
 function Share($a, $region, $kind) { [Img]::Share($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $kind) }
 function Mean($a, $region) { [Img]::Mean($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
+function Flicker($a, $region) { [Img]::Flicker($a.Px, $a.NextPx, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
+function Rim($a, $region) { [Img]::Rim($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
 $whole = @(0.0, 0.0, 1.0, 1.0)
 
 function Check([string]$what, [double]$value, [string]$op, [double]$limit, [string]$unit = "") {
@@ -265,6 +337,60 @@ if (Wanted "forest_render") {
     $far = @(0.55, 0.47, 0.98, 0.6)
     $card = Mean $cards $far; $tuft = Mean $grass $far
     "##        the grass 8 to 20 m off, as cards / as tufts: luma {0:N1} / {1:N1}, green over red {2:N2} / {3:N2}; cards cost {4:N2} ms GPU" -f $card[3], $tuft[3], ($card[1] / [Math]::Max($card[0], 1)), ($tuft[1] / [Math]::Max($tuft[0], 1)), ($cards.SceneMs - $bare.SceneMs)
+}
+if (Wanted "forest_ghosts") {
+    "## --- the wood without ghosts: levels handed over in time, impostors from far enough, the air kept from frame to frame"
+    # A plant between two levels was drawn as both, each in half of the pixels (a screen pattern),
+    # for as long as it stood in the band between them: a lattice over the crowns, still or not.
+    # Now it hands over in 0.3 s of the scene's time, then is whole (LodBatch::Add with an id).
+    # (12 s: the counts are printed every 240 frames, some 8.5 s here.)
+    $still = Shot "forest_spawn" @{} "9"
+    $stand = Shot "forest_spawn" @{} "12"
+    $walk  = Shot "forest_spawn" @{ LOCO_WALK_AT = "2" } "12"
+    NoErrors $walk "forest_ghosts, walking"
+    "##        plants handing over, summed over the frames: {0} standing, {1} walking" -f $stand.Handed, $walk.Handed
+    Check "the counts read from the log (standing, walking; -1: not printed)" ([Math]::Min($stand.Handed, $walk.Handed)) ">=" 0
+    Check "standing still: plants half one level, half the next (summed over the frames)" $stand.Handed "<=" 0
+    Check "... walking: plants did change level on the way (summed over the frames)" $walk.Handed ">=" 1
+    Check "... walking: none caught half way at the last count (some 0.3 s apart)" $walk.Handing "<=" 40
+    # The impostors: two pictures each, the nearest views, were drawn in a lattice; now blended
+    # (seImpostorNext). And they began at 4 to 7 m, where a card's flat grey crown shows: now from
+    # four times a tree's half width at least (LodModel::SetImpostor, 8 to 14 m).
+    $models = Shot "forest_spawn" @{ LOCO_IMPOSTORS = "0" } "9"
+    NoErrors $models "forest_ghosts, models only"
+    $crowns = @(0.0, 0.0, 1.0, 0.5)
+    $n = Sharp $still $crowns; $m = Sharp $models $crowns
+    Check "the crowns' fine noise, over the models' alone (1.33 with the lattice)" ($n / [Math]::Max($m, 1e-6)) "<=" 1.08
+    # (At the fixed exposure the wood is dark, its crowns' brightness some 16: a step of 6 shows.)
+    $d = Changed $still $models $crowns 6
+    $near = Shot "forest_spawn" @{ LOCO_IMPOSTOR_DEPTH = "2" } "9"
+    $dn = Changed $near $models $crowns 6
+    "##        the crowns changed from models only (pixels): {0:N2} % from 4 half widths, {1:N2} % from 2" -f (($d[0] + $d[1]) * $pct), (($dn[0] + $dn[1]) * $pct)
+    Check "... the crowns as drawn with models only (changed pixels, measured 1.05)" (($d[0] + $d[1]) * $pct) "<=" 2.0 "%"
+    Check "... and impostors from 2 half widths do change them (the flat crowns: seen; 5.03)" (($dn[0] + $dn[1]) * $pct) ">=" 3.5 "%"
+    "##        scene pass GPU: {0:N2} ms with impostors, {1:N2} from 2 half widths, {2:N2} with models only" -f $still.SceneMs, $near.SceneMs, $models.SceneMs
+    Check "... impostors save GPU time in the scene pass, ms (measured 8 to 10)" ($still.SceneMs - $models.SceneMs) "<=" -4.0
+    # The air's light (god rays) was worked out again each frame with a fresh jitter: grain that
+    # crawled. Now the jitter steps by the golden ratio and each frame keeps 0.9 of the frames before,
+    # re-projected (VolumetricPass::Keep, volumetric_resolve.frag).
+    $air = Shot "forest_clearing" @{} "9" "0.05"
+    $raw = Shot "forest_clearing" @{ LOCO_AIR_KEEP = "0" } "9" "0.05"
+    NoErrors $air "forest_ghosts, the air kept"
+    $f = Flicker $air $whole; $f0 = Flicker $raw $whole
+    "##        the clearing from one frame to the next 0.05 s on (mean step, 0..255): {0:N2} kept, {1:N2} not" -f $f, $f0
+    Check "the air from frame to frame, over not keeping it (the wind's leaves move in both)" ($f / [Math]::Max($f0, 1e-6)) "<=" 0.5
+    $ma = (Mean $air $whole)[3]; $mr = (Mean $raw $whole)[3]
+    Check "... the air as bright kept as not (brightness, share apart)" ([Math]::Abs($ma - $mr) / [Math]::Max($mr, 1)) "<=" 0.03
+    # Kept from frames before, the air trailed round the player while the camera swung: a dark
+    # ring. The frames before are taken only within a tenth of the depth of the pixel's own.
+    # (Stepped frames, LOCO_RECORD: the same swing in both, the eye's exposure too. It is on here:
+    # at the fixed one the wood is too dark to find the mannequin's blue.)
+    $swing  = Shot "forest_spawn" @{ LOCO_SPIN = "90"; LOCO_AUTOEXPOSURE = "1"; LOCO_RECORD = (Join-Path $Out "swing_kept.mp4") } "3.8"
+    $swing0 = Shot "forest_spawn" @{ LOCO_SPIN = "90"; LOCO_AUTOEXPOSURE = "1"; LOCO_RECORD = (Join-Path $Out "swing_raw.mp4"); LOCO_AIR_KEEP = "0" } "3.8"
+    $r = Rim $swing $whole; $r0 = Rim $swing0 $whole
+    "##        round the player swinging (2..5 px out, 9..20 px out): {0:N1} / {1:N1} kept, {2:N1} / {3:N1} not ({4} px of it)" -f $r[0], $r[1], $r0[0], $r0[1], $r[2]
+    Check "... the player found in the picture (pixels)" $r[2] ">=" 200
+    Check "swinging: the ring round the player darker than without kept air by (0..255)" (($r0[0] - $r0[1]) - ($r[0] - $r[1])) "<=" 1.0
 }
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"

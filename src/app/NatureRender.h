@@ -40,6 +40,7 @@ class NatureRender {
         uint64_t triangles = 0, casting = 0;  // (casting: the triangles sent to the shadow maps, each map's)
         size_t   batches   = 0;  // draws a pass (se::LodBatch), each one many plants
         size_t   impostors = 0;  // plants drawn as a picture on a card (se::Impostor)
+        size_t   handing   = 0;  // plants changing level, or to their picture, this frame (in time)
         // The ground cover (se::GroundCover): its copies, those drawn, their triangles, its draws.
         size_t   cover = 0, coverDrawn = 0, coverBatches = 0, coverCells = 0, coverImpostors = 0;
         uint64_t coverTriangles = 0;

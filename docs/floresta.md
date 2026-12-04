@@ -37,6 +37,37 @@ Medido no spawn com `scripts\scene.ps1` (GPU por passe, janela 1600 x 900):
 O pre-pass custa 1.6 ms e evita sombrear cada camada de folha de uma copa. O resto do
 passe de cena (~12 ms) é sombreamento por pixel: o chão em camadas custa 3.3 ms dele.
 
+## Sem fantasmas (troca de nível, impostores, névoa)
+
+Três defeitos davam a mata um ar de fantasma: troncos e copas meio transparentes, grão nos
+raios de sol, e um anel escuro em volta do personagem quando a câmera gira.
+
+- Troca de nível no tempo: antes, uma planta entre dois níveis era desenhada nos dois,
+  cada um em metade dos pixels (padrão de tela), enquanto estivesse na faixa de distância
+  entre eles: parada ali, ficava treliçada para sempre. Agora cada planta tem um id
+  (`LodBatch::Add` com id) e troca em 0.3 s do relógio da cena (`LodBatch::HandOver`),
+  depois fica inteira. Histerese: só volta ao nível de antes depois de sair da faixa. A
+  sombra usa o nível mais grosso, inteiro, sem dither. Parado no spawn: 0 plantas trocando.
+- Impostor sem treliça: as duas vistas mais próximas da câmera eram desenhadas em
+  treliça; agora o shader mistura as duas (`seImpostorNext`, `model[2][3]` = parcela da
+  segunda vista). Os três slots da matriz por instância: `[0][3]` dither, `[1][3]` vista do
+  impostor, `[2][3]` parcela da próxima vista; todo vertex shader instanciado zera os três.
+- Impostor de longe o bastante: o cartão começava a 4–7 m, onde a copa chapada e cinza
+  aparece. Agora começa em `max(distância pelo tamanho na tela, 4 x meia largura da
+  árvore)`: 8.3 a 13.5 m (`LodModel::SetImpostor(imp, 2.5, 4)`). Medido contra só modelos
+  (metade de cima da imagem, blocos de 64 px): com 4 nenhum bloco passa de 8 de diferença
+  (pior 6.4); com 3 o pior chega a 21.7, com 2 a 36. Custa ~2 ms de passe de cena contra 3,
+  e ainda poupa ~8 ms contra sem impostores (spawn: 17.7–19.7 contra 27.4 ms).
+- Névoa guardada de um frame para o outro: os raios de sol eram calculados de novo a
+  cada frame com jitter aleatório: grão que andava. Agora o jitter anda pela razão áurea e
+  cada frame guarda 0.9 dos anteriores, reprojetados (`VolumetricPass::Keep`,
+  `volumetric_resolve.frag`), presos à caixa de cor dos vizinhos 3x3. Na clareira, a
+  diferença de um frame para o próximo cai de 4.05 para 1.09 (o resto é o vento nas folhas).
+  Custa ~0.15 ms.
+- Sem anel em volta do personagem: a história da névoa vazava pela borda do personagem
+  enquanto a câmera girava. A caixa de cor agora só usa vizinhos com profundidade até 10% da
+  do pixel; girando, a borda fica igual à de sem história.
+
 ## Luz
 
 - Bake de probes 2 m sobre a mata. Cada copa é uma caixa porosa no bake (deixa passar 60%
@@ -119,6 +150,9 @@ Testado e deixado como opção: a grama de longe como cartão (`LOCO_COVER_IMPOS
 | `LOCO_PREPASS=0` | sem o pre-pass de profundidade (para medir) |
 | `LOCO_SHADOW_LOD=1` | sombra pelo mesmo nível desenhado |
 | `LOCO_IMPOSTORS=0` | sem impostores |
+| `LOCO_IMPOSTOR_DEPTH` | impostor a partir de tantas meias larguras da árvore (4) |
+| `LOCO_LOD_TIMED=0` | troca de nível pela faixa de distância, como antes (para comparar) |
+| `LOCO_AIR_KEEP` | quanto a névoa guarda dos frames anteriores (0.9; 0 = nada) |
 | `LOCO_NATURE_BATCH=0` | plantas uma a uma, sem instancing |
 | `LOCO_GROUND_DEBUG=1` | cada camada do chão numa cor |
 | `LOCO_GROUND_DEBUG=2+k` | branco onde a camada k aparece, preto no resto (2 = o solo) |
@@ -139,6 +173,10 @@ Testado e deixado como opção: a grama de longe como cartão (`LOCO_COVER_IMPOS
 - `scripts\render_checks.ps1 -Only forest_render`: pre-pass e sombra grossa não mudam a
   imagem e economizam tempo; névoa não azul; poça debaixo das copas escura; solo quase
   escondido na borda da trilha; a grama muda o chão e custa até 2.8 ms de GPU.
+- `scripts\render_checks.ps1 -Only forest_ghosts`: parado, nenhuma planta trocando de
+  nível; andando, alguma troca; ruído fino das copas perto do de só modelos; névoa guardada
+  treme menos de frame a frame e tem o mesmo brilho; girando a câmera, a borda do personagem
+  não escurece.
 - `scripts\scene.ps1 -Only "^forest_"`: as vistas do nível, com frame e GPU por passe.
 - Tour, segmento 82 (`$env:LOCO_LEVEL="forest"; scripts\run.ps1 -Tour -Segments 82-82`):
   anda a trilha do muro até a crista, passa pela poça da curva, dá uma volta inteira na

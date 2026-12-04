@@ -10,6 +10,7 @@ param(
     [string]$Scale = "2",
     [string]$Seconds = "4",
     [switch]$NoNightVision,   # the night as it is lit, without the goggles
+    [string]$Next = "",       # a second picture this many seconds after the first, <view>_next.png (what flickers)
     [string]$Config = "RelWithDebInfo",
     [string]$BuildDir = "C:\dev\_build\gta-loco"
 )
@@ -105,6 +106,7 @@ foreach ($name in $views.Keys) {
     Get-ChildItem $dir -Filter *.png | Remove-Item -Force
     $env:LOCO_CAPTURE = "$dir\"
     $env:LOCO_CAPTURE_TIMES = [string]::Format($inv, "{0}", ([double]$Seconds - 0.5))
+    if ($Next) { $env:LOCO_CAPTURE_TIMES += [string]::Format($inv, ",{0}", ([double]$Seconds - 0.5 + [double]$Next)) }
     $env:LOCO_CAPTURE_SCALE = $Scale
     $env:LOCO_QUIT_AT = $Seconds
     Push-Location "$BuildDir\run"
@@ -113,8 +115,9 @@ foreach ($name in $views.Keys) {
     $image  = ($log | Where-Object { $_ -match '^## image ' } | Select-Object -Last 1)
     $sun    = ($log | Where-Object { $_ -match '^## sun shadows gpu ' } | Select-Object -Last 1)
     $nature = ($log | Where-Object { $_ -match '^## nature: drawn' } | Select-Object -Last 1)
-    $png = Get-ChildItem $dir -Filter *.png | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($png) { Copy-Item $png.FullName (Join-Path $Out "$name.png") -Force }
+    $pngs = @(Get-ChildItem $dir -Filter *.png | Sort-Object Name)
+    if ($pngs.Count -ge 1) { Copy-Item $pngs[0].FullName (Join-Path $Out "$name.png") -Force }
+    if ($Next -and $pngs.Count -ge 2) { Copy-Item $pngs[1].FullName (Join-Path $Out "$name`_next.png") -Force }
     $ms = if ($frames -match 'avg_ms=([\d\.]+).*p99_ms=([\d\.]+)') { "avg {0} ms, p99 {1} ms" -f $Matches[1], $Matches[2] } else { "no frame line" }
     $im = if ($image -match 'luma_mean=([\d\.]+).*luma_std=([\d\.]+).*dark=([\d\.]+).*bright=([\d\.]+)') { "luma {0} +-{1}, dark {2}, burnt {3}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4] } else { "no image line" }
     # (The GPU's own time for the sun's shadow maps: the frame's time is a poor measure of one pass.)
