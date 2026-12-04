@@ -63,9 +63,14 @@ struct RenderSettings {
     bool      lampShadows = true;   // the nearest spots cast shadows
 };
 
+class IslandsRender;
+class WaterRender;
+
 class RenderWorld {
    public:
     RenderSettings settings;
+    // The archipelago's ground, sea, plants and boats (null on any other level).
+    IslandsRender* Islands() const { return islands_.get(); }
 
     bool Init(se::Scene& scene, Simulation& sim);
     // Init, a step at a time (0 .. kInitSteps - 1, in order), and what each step makes.
@@ -75,6 +80,8 @@ class RenderWorld {
     void Shutdown();
     // Call after Scene::OnUpdate: writes world matrices and bone poses for this frame.
     void Sync(Simulation& sim);
+    // The camera was under water at the last frame (its sounds go dull).
+    bool Underwater() const { return underwater_; }
     // The light baked again while the game runs, this finely (0 draft .. 3 ultra): on a thread of
     // its own; when it is done the level is drawn from the new bake. The bake window asks these.
     void        StartBake(Simulation& sim, int quality);
@@ -208,10 +215,12 @@ class RenderWorld {
     bool      eyeSet_ = false;
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it
     bool                         night_ = false, nightVision_ = false, nightKnown_ = false;
+    bool                         underwater_ = false;  // the camera under water (SyncLights)
     int                          lampsLit_ = 0, appliedLook_ = -1;  // the zone, night and night vision as last applied
     bool                         zoneOpenSky_ = false;
     float                        zoneAmbient_ = 1.0f, zoneExposure_ = 0.0f, zoneHaze_ = 0.0f;
     float                        zoneFog_[3] = {0.0f, 0.2f, 0.0f}, zoneDust_ = 0.0f;  // fog: density, falloff, base
+    float                        zoneFogFar_ = 600.0f;
     // Baked light probes, one volume for each zone that asks for one (empty for the others); the
     // renderer holds the volume of the zone the player is in.
     void                         BakeLight(Simulation& sim);
@@ -237,6 +246,8 @@ class RenderWorld {
 
     se::Scene*                                               scene_ = nullptr;
     std::shared_ptr<se::Material>                            material_;
+    std::shared_ptr<IslandsRender>                           islands_;
+    std::shared_ptr<WaterRender>                             waterDraw_;
     std::unordered_map<uint64_t, std::shared_ptr<se::Texture>> textures_;
     std::vector<se::Entity>                                  levelEntities_, walkwayEntities_;
     std::vector<CharacterVisual>                             characters_;

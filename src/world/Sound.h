@@ -59,6 +59,9 @@ enum class Cue : uint8_t {
     Boom, BlastNoise, BlastBody, BlastFar, Shrapnel, GrenadeBounce,
     // Made, not recorded (app/Audio.cpp): a car's body taking a knock.
     CarCrash,
+    // Made too: water. Something going in (big: a body, a car; small: a brick, a crate), a round
+    // going into it, legs wading through it, bubbles from what went under.
+    SplashBig, SplashSmall, BulletPlip, Wade, Bubbles,
     Count
 };
 
@@ -127,6 +130,7 @@ class SoundDirector {
 
     // Counted since the last Reset (the tests).
     int steps = 0, shots = 0, impacts = 0, whizzes = 0, blasts = 0, landings = 0, falls = 0, handling = 0;
+    int splashes = 0, wades = 0, bubbles = 0;  // the water's
 
    private:
     struct Body {
@@ -137,6 +141,8 @@ class SoundDirector {
         bool  reloading = false, out = false, in = false, locked = false, dry = false, drawing = false, climbing = false;
         bool  landed = true;
         int   shotTick = -1;
+        float stir = 0.0f, bubbleIn = 0.0f;  // s to the next stir of the water, the next bubbles
+        bool  under = false;                 // the head under water
     };
     std::vector<Body> bodies_;
     std::vector<int>  crashSeen_;

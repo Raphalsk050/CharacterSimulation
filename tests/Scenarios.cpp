@@ -542,6 +542,8 @@ std::vector<kit::Scenario> ItemScenarios();
 std::vector<kit::Scenario> LightScenarios();
 std::vector<kit::Scenario> RenderScenarios();
 std::vector<kit::Scenario> CityScenarios();
+std::vector<kit::Scenario> IslandScenarios();
+std::vector<kit::Scenario> WaterScenarios();
 std::vector<kit::Scenario> PoliceScenarios();
 std::vector<kit::Scenario> SoundScenarios();
 std::vector<kit::Scenario> SoundDeviceScenarios();
@@ -569,6 +571,8 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : ItemScenarios()) all.push_back(sc);
     for (auto& sc : LightScenarios()) all.push_back(sc);
     for (auto& sc : RenderScenarios()) all.push_back(sc);
+    for (auto& sc : IslandScenarios()) all.push_back(sc);
+    for (auto& sc : WaterScenarios()) all.push_back(sc);
     for (auto& sc : CityScenarios()) all.push_back(sc);
     for (auto& sc : PoliceScenarios()) all.push_back(sc);
     for (auto& sc : SoundScenarios()) all.push_back(sc);
@@ -613,6 +617,11 @@ int RunScenarios(const std::string& filter) {
         r.scenario = sc.name;
         std::printf("## --- %s\n", sc.name);
         sc.run(sim, r);
+        // A scenario that loaded another level leaves the test level back for the next.
+        const SimOptions& now = sim.Options();
+        if (now.level != opt.level || now.flatLevel != opt.flatLevel || now.vehicleLevel != opt.vehicleLevel) {
+            if (!sim.Init(opt, &err)) std::printf("## FAIL simulation init again after %s: %s\n", sc.name, err.c_str());
+        }
         passed += r.passed;
         failed += r.failed;
         ++ran;

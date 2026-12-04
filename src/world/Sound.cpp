@@ -58,6 +58,11 @@ const CueInfo kInfo[static_cast<int>(Cue::Count)] = {
     {"shrapnel", 5.0f, 0.45f, 0.12f},       // Shrapnel
     {"grenade_bounce", 4.0f, 0.60f, 0.06f}, // GrenadeBounce
     {"", 18.0f, 1.00f, 0.08f},              // CarCrash (made)
+    {"", 16.0f, 1.00f, 0.08f},              // SplashBig (made)
+    {"", 6.0f, 0.75f, 0.12f},               // SplashSmall (made)
+    {"", 3.0f, 0.55f, 0.15f},               // BulletPlip (made)
+    {"", 2.0f, 0.50f, 0.10f},               // Wade (made)
+    {"", 2.0f, 0.45f, 0.15f},               // Bubbles (made)
 };
 
 // The 26 ways out of a point: towards the faces, edges and corners of a cube round it.
@@ -202,6 +207,7 @@ void SoundDirector::Reset() {
     roomKnown_ = false;
     tick_ = 0;
     steps = shots = impacts = whizzes = blasts = landings = falls = handling = 0;
+    splashes = wades = bubbles = 0;
 }
 
 void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::vector<Sound>& out, std::vector<EngineSound>* engines) {
@@ -251,7 +257,15 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                     if (along < -0.35f) cue = fast ? Cue::StepRunBack : Cue::StepBack;
                     else if (std::abs(along) < 0.6f) cue = Cue::StepStrafe;
                     const float level = std::clamp(0.42f + 0.11f * speed, 0.3f, 1.0f) * (c.Crouched() ? 0.55f : 1.0f);
-                    say(cue, feet, level, who);
+                    // In water: the legs pushing through it, and the shoe on the bottom less (not at
+                    // all once the water is up to the knees, or the foot is on nothing but water).
+                    const float wet = std::max(sim.WaterDepth(feet), 0.0f);
+                    if (wet < 0.45f) say(cue, feet, level * (1.0f - wet / 0.45f), who);
+                    if (wet > 0.06f) {
+                        const float in = std::min(wet, 1.0f);
+                        say(Cue::Wade, feet + kUp * std::min(wet, 0.6f), std::clamp(0.35f + 0.5f * in + 0.12f * speed, 0.3f, 1.2f), who, 1.15f - 0.4f * in);
+                        ++wades;
+                    }
                     if (speed > 1.2f) say(Cue::Cloth, feet + kUp * 1.0f, 0.5f + 0.1f * speed, who);
                     b.since[s] = 0.0f;
                     ++steps;
@@ -275,6 +289,23 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
             ++landings;
         }
         if (state != BodyState::Air) b.fallSpeed = 0.0f;
+        // Out of one's depth: the arms and legs keeping the head up stir the water now and then. A
+        // head going under lets out a breath of bubbles, and a few more while it stays down.
+        if (state != BodyState::Dead) {
+            const float deep = sim.WaterDepth(feet);
+            if (deep > 1.1f) {
+                b.stir -= dt * (0.6f + 0.5f * std::min(speed, 2.0f));
+                if (b.stir <= 0.0f) {
+                    say(Cue::Wade, feet + kUp * deep, 0.45f + 0.2f * std::min(speed, 2.0f), who, 0.85f + 0.1f * Rand());
+                    b.stir = 1.0f + 0.4f * Rand();
+                    ++wades;
+                }
+            }
+            const bool under = sim.WaterDepth(c.HeadWorld()) > 0.1f;
+            if (under && !b.under) say(Cue::Bubbles, c.HeadWorld(), 1.0f, who), b.bubbleIn = 2.5f, ++bubbles;
+            if (under && (b.bubbleIn -= dt) <= 0.0f) say(Cue::Bubbles, c.HeadWorld(), 0.5f, who, 1.1f), b.bubbleIn = 2.0f + 2.0f * Rand(), ++bubbles;
+            b.under = under;
+        }
         // Hands on a ledge.
         const bool climbing = c.Traversal().active;
         if (climbing && !b.climbing) say(Cue::HandPlant, feet + kUp * 1.2f + c.Forward() * 0.4f, 0.9f, who);
@@ -389,6 +420,24 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                 const bool       head   = victim && glm::distance(e.a, victim->HeadWorld()) < 0.2f;
                 say(head ? Cue::ImpactHead : Cue::ImpactBody, e.a, 1.0f, e.character);
                 ++impacts;
+                break;
+            }
+            case SimEvent::Splash: {
+                if (e.b.z > 0.5f) {  // a round
+                    say(Cue::BulletPlip, e.a, 1.0f, e.character);
+                    ++splashes;
+                    break;
+                }
+                // What it threw up: its weight and how fast it went in. A body or a car is a deep
+                // thump and a wall of spray; a brick, a slap and a plop. The heavier, the lower.
+                const float energy = 0.5f * e.b.y * e.value * e.value;  // J
+                const bool  big    = e.b.y >= 30.0f && energy >= 250.0f;
+                const float gain   = std::clamp(0.3f + 0.2f * std::log10(1.0f + energy), 0.3f, 1.4f);
+                const float pitch  = std::clamp(1.25f - 0.12f * std::log10(1.0f + e.b.y), 0.7f, 1.3f);
+                say(big ? Cue::SplashBig : Cue::SplashSmall, e.a, gain, e.character, pitch);
+                // (and what it took down with it coming back up)
+                if (big || e.b.y > 5.0f) say(Cue::Bubbles, e.a - kUp * 0.4f, 0.4f * gain, e.character, pitch, 0.3f);
+                ++splashes;
                 break;
             }
             case SimEvent::Thump: say(Cue::ImpactThud, e.a, std::clamp(e.value / 25.0f, 0.3f, 1.2f), e.character); break;

@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "app/Audio.h"
+#include "app/ProcessMemory.h"
 #include "app/RenderWorld.h"
 #include "engine/Camera.h"
 #include "engine/Layer.h"
@@ -102,6 +103,12 @@ class GameLayer : public se::Layer {
     PlayerControls GalleryControls(float dt);
     PlayerControls WeaponGalleryControls(float dt);
     PlayerControls TourControls(float t);
+    // LOCO_ISLANDS_PERF=1 on the archipelago: the camera held at a few views, then flown fast over
+    // the map; frame times, what was drawn, memory, load times printed as "## islands_perf" lines;
+    // then the program ends (loco_tests islands_perf runs it).
+    void IslandsPerf(float ts);
+    float readyIn_ = 0.0f;  // s from the start of loading to the first frame of the game
+    MemoryNow memoryAtStart_;  // before anything was loaded
     bool           Pressed(int key) const { return keyDown_[key] && !keyPrev_[key]; }
     bool           MousePressed(int b) const { return mouseDown_[b] && !mousePrev_[b]; }
     void           DrawDebug();

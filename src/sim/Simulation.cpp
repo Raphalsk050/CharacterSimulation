@@ -45,7 +45,7 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     if (!anims_.Load(json, skeleton_, error)) return false;
     lap("animations");
 
-    level_ = options.level == "city" ? BuildCityLevel() : options.level == "police" ? BuildPoliceLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     lap("level laid out");
     Reset();
     lap("physics, people, cars");
@@ -69,6 +69,7 @@ void Simulation::Shutdown() {
     grenades_.clear(), blasts_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
+    water_.reset();
     physics_.reset();
     model_.reset();
 }
@@ -98,8 +99,10 @@ void Simulation::Reset() {
 
     // A new physics world: the old one keeps its contact caches and solving order, and the same
     // test gave another result after other tests than on its own.
+    water_.reset();
     physics_.reset();
     physics_ = std::make_unique<PhysicsWorld>();
+    floatPads_.clear(), feetWas_.clear(), floatTop_.clear(), diveTop_.clear(), dryFall_.clear(), carDrowned_.clear();
     physics_->SetPreTick([this](float dt) {
         for (auto& c : cars_) c->PreTick(dt);
     });
@@ -110,6 +113,27 @@ void Simulation::Reset() {
         s.half   = box.half;
         box.body = physics_->AddBody(s, {box.center, box.rot}, 0.0f, box.walkway ? Layer::Walkway : Layer::Static, Layer::All, {BodyKind::World, -1, -1, !box.climbable},
                                      box.friction, 0.05f);
+    }
+    // Ground from height maps (the water lab's basin): all of it, it is small.
+    for (const LevelHeightfield& f : level_.fields) {
+        ShapeDesc s;
+        s.type    = ShapeDesc::Heightfield;
+        s.heights = f.heights;
+        s.columns = f.columns, s.rows = f.rows, s.spacing = f.spacing;
+        physics_->AddBody(s, {glm::vec3(f.corner.x, 0.0f, f.corner.y), kQuatIdentity}, 0.0f, Layer::Static, Layer::All, {BodyKind::World, -1, -1, true}, 0.85f, 0.05f);
+    }
+    // Water: whatever is in it is held up and slowed at every substep.
+    if (!level_.water.empty()) {
+        water_ = std::make_unique<Water>(*physics_);
+        for (const WaterVolume& w : level_.water) water_->Add(w);
+        physics_->SetWater(water_.get());
+    }
+    // The ground of a height map: under where one starts and where the cars stand.
+    ground_.Clear();
+    if (level_.islands) {
+        std::vector<glm::vec3> at{level_.playerSpawn};
+        for (const auto& cs : level_.cars) at.push_back(cs.pos);
+        ground_.Keep(*physics_, *level_.islands, at);
     }
 
     BuildFixtures();
@@ -155,12 +179,33 @@ int Simulation::AddCar(const CarDef& def, const Xform& origin) {
     auto car   = std::make_unique<Car>();
     int  index = static_cast<int>(cars_.size());
     if (!car->Init(*physics_, def, model, {origin.pos + kUp * 0.02f, origin.rot}, index)) return -1;
+    if (water_) {
+        // A car in water floats on the air in its cabin and boot and goes down as water comes in
+        // through the gaps of its doors and floor; its engine bay and wheel arches are open, full
+        // as soon as they are under, so it floats nose down and sinks nose first. Of its shape,
+        // 0.92 is room for water (metal, glass and the engine are the rest).
+        const VehicleSpec& s = car->vehicle.Spec();
+        WaterBodyParams    w;
+        w.hollow  = 0.92f;  // the cabin
+        w.gapArea = 0.04f;
+        WaterRoom bay;      // the engine bay: open below, the engine and its parts fill most of it
+        bay.min   = glm::vec3(-0.5f * s.size.x - 0.1f, -1.0f, 0.5f * s.size.z * 0.42f) - s.com;
+        bay.max   = glm::vec3(0.5f * s.size.x + 0.1f, s.size.y * 0.58f, 0.5f * s.size.z + 0.2f) - s.com;
+        bay.share = 0.3f, bay.open = true;
+        WaterRoom boot;     // the boot: closed better than the doors, it keeps its air long after the cabin
+        boot.min   = glm::vec3(-0.5f * s.size.x - 0.1f, -1.0f, -0.5f * s.size.z - 0.2f) - s.com;
+        boot.max   = glm::vec3(0.5f * s.size.x + 0.1f, s.size.y + 0.5f, -0.5f * s.size.z * 0.56f) - s.com;
+        boot.share = 0.85f, boot.gapArea = 0.004f;
+        w.rooms    = {bay, boot};
+        water_->SetBody(car->vehicle.Body(), w);
+    }
     cars_.push_back(std::move(car));
     carCrashSeen_.push_back(0);
     return index;
 }
 
 Car* Simulation::PutPlayerInCar(const std::string& name, const glm::vec3& pos, float yaw) {
+    KeepGround({pos});
     Car* car = nullptr;
     for (auto& c : cars_) {
         if (c->def.model == name && c->occupant[0] < 0) {
@@ -193,6 +238,12 @@ int Simulation::AddProp(const PropDef& def, const Xform& pose) {
     p.sips    = def.sips;
     int index = static_cast<int>(props_.size());
     p.body    = physics_->AddBody(def.shape, pose, def.mass, Layer::Prop, kPropMask, {BodyKind::Prop, index, -1}, def.friction, def.restitution);
+    // In water: a gun is steel and polymer, 2.6 t/m^3 on the whole, though its box is mostly air.
+    if (water_ && def.weapon.kind != WeaponKind::None) {
+        WaterBodyParams w;
+        w.displaced = def.mass / 2600.0f;
+        water_->SetBody(p.body, w);
+    }
     props_.push_back(p);
     propPrevVel_.push_back(glm::vec3(0.0f));
     propHitCooldown_.push_back(0.0f);
@@ -372,7 +423,16 @@ void Simulation::UsePortals() {
     }
 }
 
+void Simulation::KeepGround(const std::vector<glm::vec3>& extra) {
+    if (!level_.islands || !physics_) return;
+    std::vector<glm::vec3> at = extra;
+    for (const auto& c : characters_) at.push_back(c->Position());
+    for (const auto& c : cars_) at.push_back(c->vehicle.Origin().pos);
+    ground_.Keep(*physics_, *level_.islands, at);
+}
+
 void Simulation::TeleportPlayer(const glm::vec3& feet, float yaw) {
+    KeepGround({feet});
     Player().Teleport(feet, yaw);
     camera_.Reset(feet, yaw);
 }
@@ -548,6 +608,24 @@ void Simulation::Fire(const BulletShot& shot) {
         break;
     }
     glm::vec3 end = found ? hit.point : shot.from + shot.dir * shot.weapon.range;
+    // Into water: a splash where it goes in, and it is spent within a metre and a half (a round
+    // breaks up or tumbles and stops: water is 800 times as dense as air).
+    if (water_) {
+        constexpr float kReach = 1.5f;
+        const float     d0 = water_->Depth(start), d1 = water_->Depth(end);
+        if (d0 < 0.0f && d1 > 0.0f) {
+            float lo = 0.0f, hi = 1.0f;
+            for (int k = 0; k < 18; ++k) {
+                const float mid = 0.5f * (lo + hi);
+                (water_->Depth(glm::mix(start, end, mid)) > 0.0f ? hi : lo) = mid;
+            }
+            const glm::vec3 in = glm::mix(start, end, hi);
+            events_.push_back({SimEvent::Splash, in, glm::vec3(0.002f, 0.01f, 1.0f), shot.dir, shot.shooter, 300.0f});
+            if (glm::distance(in, end) > kReach) end = in + shot.dir * kReach, found = false;
+        } else if (d0 > 0.0f && glm::distance(start, end) > kReach) {
+            end = start + shot.dir * kReach, found = false;
+        }
+    }
     // Tyres are not physics bodies (wheels are rays): test them by hand, in front of whatever
     // else the bullet would reach.
     for (auto& c : cars_) {
@@ -974,6 +1052,135 @@ CharacterInput Simulation::NpcInput(int index, float dt) {
 }
 
 // ------------------------------------------------------------------------------------------
+// ---- Water ----------------------------------------------------------------------------------------
+
+void Simulation::WaterInput(const Character& c, CharacterInput& in) const {
+    if (!water_ || c.InVehicle()) return;
+    const float d = water_->Depth(c.Position());
+    if (d <= 0.15f) return;
+    // Wading: the water's weight on the legs slows a step more the deeper it is; chest deep and
+    // more, treading water, one gets on at a slow swimmer's pace. No running, no jumping out of it,
+    // no crouching with the head under.
+    const float t = std::clamp((d - 0.15f) / 1.0f, 0.0f, 1.0f);
+    in.move *= 1.0f - 0.62f * t * t * (3.0f - 2.0f * t);
+    if (d > 0.55f) in.sprint = false;
+    if (d > 0.9f) in.jump = false, in.crouch = false;
+}
+
+void Simulation::UpdateWater(float dt) {
+    if (!water_) return;
+    // What went in fast enough to throw water up. A person's bones are one body: one splash.
+    for (const WaterSplash& s : water_->TakeSplashes()) {
+        const BodyTag tag = physics_->Tag(s.body);
+        const int     who = tag.kind == BodyKind::RagdollBone ? tag.owner : -1;
+        SimEvent*     same = nullptr;
+        for (SimEvent& e : events_) {
+            if (e.type == SimEvent::Splash && who >= 0 && e.character == who) same = &e;
+        }
+        if (same) {
+            same->value = std::max(same->value, s.speed), same->b.x += s.area, same->b.y += s.mass;
+            continue;
+        }
+        events_.push_back({SimEvent::Splash, s.point, glm::vec3(s.area, s.mass, 0.0f), kUp, who, s.speed});
+    }
+    // People. Under each one in water deeper than the waist, a pad their capsule stands on (nothing
+    // else does), as deep under the surface as the feet hang treading water: the shoulders and the
+    // head are out, and it rises and falls with the swell. One who is deeper (walked off the shelf
+    // on the bottom) is lifted up to it slowly, as the body's buoyancy brings one up.
+    constexpr float kTread = 1.35f;
+    constexpr float kBrake = 5.0f;  // 1/s: how fast the water takes the speed out of a fall into it (a dive from 8 m goes 2.5 m down)
+    floatPads_.resize(characters_.size(), -1);
+    feetWas_.resize(characters_.size(), -1e9f);
+    floatTop_.resize(characters_.size(), -1e9f);
+    diveTop_.resize(characters_.size(), 1e9f);
+    dryFall_.resize(characters_.size());
+    for (size_t i = 0; i < characters_.size(); ++i) {
+        Character&      c    = *characters_[i];
+        const BodyState st   = c.State();
+        const bool      limp = st == BodyState::Ragdoll || st == BodyState::Dead;
+        glm::vec3       feet = c.Position();
+        if (limp) feet = c.GetRagdoll().BoneWorld(Ragdoll::Pelvis).pos - kUp * 0.95f;
+        float      surface = 0.0f;
+        const bool over    = !c.InVehicle() && water_->Surface(feet.x, feet.z, surface);
+        const float depth  = over ? surface - feet.y : -1e9f;
+        // The bottom under the feet, and whether one could stand on it with the head out.
+        float floor = -1e9f;
+        if (over) {
+            RayHit g;
+            if (physics_->Raycast(feet + kUp * 0.1f, feet - kUp * 60.0f, g, Layer::Static | Layer::Prop | Layer::Vehicle)) floor = g.point.y;
+        }
+        const bool deep = over && !limp && surface - floor > 1.6f;
+        // Over deep water a fall ends in the water: no taking over by the body in the air, and only a
+        // high one hurts (from about 10 m; 50 m kills). Back over ground, one's own settings again.
+        DryFall& dry = dryFall_[i];
+        if (deep && !dry.saved) {
+            dry = {true, c.tuning.bodyFallHeight, c.tuning.fallHurtSpeed, c.tuning.fallDeathSpeed};
+            c.tuning.bodyFallHeight = 1e3f;
+            c.tuning.fallHurtSpeed  = std::max(dry.hurt, 14.0f);
+            c.tuning.fallDeathSpeed = std::max(dry.death, 31.0f);
+        } else if (!deep && dry.saved && (c.Mover().Grounded() || !over)) {
+            c.tuning.bodyFallHeight = dry.height, c.tuning.fallHurtSpeed = dry.hurt, c.tuning.fallDeathSpeed = dry.death;
+            dry.saved = false;
+        }
+        // Going in feet first: a splash as big as the fall was fast (a body falls in as a ragdoll
+        // and splashes through its bones, above). Deep enough, the dive goes on under: the pad waits
+        // as far down as the water's braking takes the fall.
+        if (over && !limp && feetWas_[i] < 0.0f && depth >= 0.0f) {
+            // (The capsule falls by the game's gravity: the speed real gravity gives for the same drop.)
+            const float fall = -c.Velocity().y * std::sqrt(std::abs(physics_->Gravity() / std::min(c.Mover().Config().gravity, -1.0f)));
+            if (fall > 1.5f) events_.push_back({SimEvent::Splash, glm::vec3(feet.x, surface, feet.z), glm::vec3(0.12f, 75.0f, 0.0f), kUp, static_cast<int>(i), fall});
+            if (deep && fall > 3.0f) diveTop_[i] = surface - std::max(kTread, std::min(fall / kBrake, surface - floor - 0.3f));
+        }
+        // In the water, falling: braked as the water brakes a body (and no longer pulled down: a
+        // person in water weighs about nothing).
+        if (over && !limp && depth > 0.0f && !c.Mover().Grounded() && c.Mover().VerticalSpeed() < 0.0f)
+            // (the capsule's game speed braked over the same depth as the real speed would be)
+            c.Mover().SetVerticalSpeed(std::min(0.0f, c.Mover().VerticalSpeed() * std::exp(-kBrake * std::sqrt(std::abs(c.Mover().Config().gravity / physics_->Gravity())) * dt) -
+                                                          c.Mover().Config().gravity * dt));
+        feetWas_[i]     = depth;
+        const bool need = over && !limp && depth > 0.5f;
+        int&       pad  = floatPads_[i];
+        if (need && pad < 0) {
+            ShapeDesc s;
+            s.type = ShapeDesc::Box;
+            s.half = {0.9f, 0.25f, 0.9f};
+            pad    = physics_->AddBody(s, {glm::vec3(feet.x, -2000.0f, feet.z), kQuatIdentity}, 0.0f, Layer::Walkway, Layer::All, {BodyKind::World, -1, -1, true}, 0.9f, 0.0f);
+            physics_->SetKinematic(pad, true);
+        }
+        if (pad < 0) continue;
+        float& top    = floatTop_[i];
+        const float want = surface - kTread;
+        if (!need) {
+            top = -1e9f;
+            if (depth < 0.0f || limp) diveTop_[i] = 1e9f;  // (out of the water; not on the way in)
+        }
+        else if (top < -1e8f) top = std::min(want, feet.y - 0.02f);  // just under the feet as they come in
+        else top = std::min(want, std::max(top, std::min(feet.y - 0.02f, want)) + 0.6f * dt);
+        if (need && diveTop_[i] < want) {
+            // A dive: the pad waits deep down until the feet come to it, then comes up at a swimmer's
+            // pace to where one treads water.
+            top = std::min(top, diveTop_[i]);
+            if (feet.y < diveTop_[i] + 0.1f) diveTop_[i] += 0.7f * dt;
+        }
+        const glm::vec3 at = need ? glm::vec3(feet.x, top - 0.25f, feet.z) : glm::vec3(feet.x, -2000.0f, feet.z);
+        if (need) physics_->MoveKinematic(pad, {at, kQuatIdentity});
+        else physics_->SetPose(pad, {at, kQuatIdentity});
+    }
+    // Cars: the engine breathes through an intake high in its bay; water there, and it is drowned
+    // for good (water in the cylinders: it does not start again).
+    carDrowned_.resize(cars_.size(), 0);
+    for (size_t i = 0; i < cars_.size(); ++i) {
+        Car&               car = *cars_[i];
+        const VehicleSpec& s   = car.vehicle.Spec();
+        if (!carDrowned_[i] && water_->Depth(car.vehicle.ToWorld({0.0f, s.size.y * 0.55f, 0.35f * s.size.z})) > 0.0f) {
+            carDrowned_[i] = 1;
+            Log("car", "drowned", static_cast<int>(i));
+        }
+        if (carDrowned_[i]) car.vehicle.SetEngine(false);
+    }
+    (void)dt;
+}
+
 void Simulation::Step(const PlayerControls& controls, float dt) {
     using Clock = std::chrono::steady_clock;
     const auto t0 = Clock::now();
@@ -1118,6 +1325,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
         }
     }
     if (controls.ragdoll) player.ForceRagdoll(-player.Forward() * 150.0f + kUp * 40.0f);
+    WaterInput(player, in);
     const auto t1 = Clock::now();
     player.Update(in, dt);
     const auto t2 = Clock::now();
@@ -1126,7 +1334,9 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     if (police_) police_->Update(dt);
     for (size_t i = 0; i + 1 < characters_.size(); ++i) {
         const auto a = Clock::now();
-        characters_[i + 1]->Update(NpcInput(static_cast<int>(i), dt), dt);
+        CharacterInput npc = NpcInput(static_cast<int>(i), dt);
+        WaterInput(*characters_[i + 1], npc);
+        characters_[i + 1]->Update(npc, dt);
         const float t = ms(a, Clock::now());
         if (t > times_.npcMax) times_.npcMax = t, times_.npcSlowest = static_cast<int>(i + 1);
     }
@@ -1148,8 +1358,10 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
         propPrevVel_[i]     = physics_->LinearVelocity(props_[i].body);
         propHitCooldown_[i] = std::max(0.0f, propHitCooldown_[i] - dt);
     }
+    KeepGround();
     const auto t4 = Clock::now();
     physics_->Step(dt);
+    UpdateWater(dt);
     UpdateDebris(dt);
     UpdateGrenades(dt);
     const auto t5 = Clock::now();

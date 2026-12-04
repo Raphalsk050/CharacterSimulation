@@ -121,6 +121,151 @@ se::PcmData MakeCrash(Dice& dice) {
     return Store(x);
 }
 
+// ---- Water ----------------------------------------------------------------------------------------
+// A bubble rings at its own note as it is born (Minnaert: 3.26 m/s over its radius, 650 Hz for one
+// 5 mm across), dies away in a few dozen of its own cycles and rises in pitch as it goes up. A drop
+// falling on water makes one. `rise`: how much its note goes up, a second.
+void AddBubble(std::vector<float>& x, int at, float hz, float amp, float rise) {
+    const float tau = 4.5f / hz;  // s (a Q of about 14)
+    const int   n   = std::min(static_cast<int>(tau * 6.0f * kRate), static_cast<int>(x.size()) - at);
+    float       phase = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float t = static_cast<float>(i) / kRate;
+        phase += kTwoPi * hz * (1.0f + rise * t) / kRate;
+        x[static_cast<size_t>(at + i)] += amp * std::exp(-t / tau) * std::sin(phase);
+    }
+}
+
+// A short tick of noise (a drop striking, the surface slapped), its top taken off above `top` Hz.
+void AddTick(std::vector<float>& x, int at, float amp, float length, float top, Dice& dice) {
+    const float k  = 1.0f - std::exp(-kTwoPi * top / kRate);
+    const int   n  = std::min(static_cast<int>(length * 5.0f * kRate), static_cast<int>(x.size()) - at);
+    float       lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float t = static_cast<float>(i) / kRate;
+        lp += ((dice.Next() * 2.0f - 1.0f) - lp) * k;
+        x[static_cast<size_t>(at + i)] += amp * lp * std::exp(-t / length);
+    }
+}
+
+// Something going into the water. The slap of the surface struck; the hole it opened closing on
+// itself (for a body a deep thump falling in pitch, for a small thing a "plunk" going up); for a
+// body the rush of the water thrown aside; then the spray coming back down, hundreds of drops,
+// each a tick and often a little bubble's chirp, most of them a moment after.
+se::PcmData MakeSplash(bool big, Dice& dice) {
+    const int          n = static_cast<int>(kRate * (big ? 2.2f : 0.9f));
+    std::vector<float> x(static_cast<size_t>(n), 0.0f);
+    AddTick(x, 0, big ? 1.6f : 1.1f, big ? 0.012f : 0.006f, big ? 2500.0f : 4500.0f, dice);
+    {
+        const float hz  = big ? 70.0f : 380.0f + 300.0f * dice.Next();
+        const float tau = big ? 0.12f : 0.025f;
+        const int   at  = static_cast<int>((big ? 0.09f : 0.04f) * kRate);
+        float       phase = 0.0f;
+        for (int i = 0; at + i < n && i < static_cast<int>(tau * 7.0f * kRate); ++i) {
+            const float t = static_cast<float>(i) / kRate;
+            phase += kTwoPi * hz * (big ? 1.0f - 0.3f * std::min(t / 0.3f, 1.0f) : 1.0f + 2.0f * t) / kRate;
+            x[static_cast<size_t>(at + i)] += (big ? 1.2f : 0.9f) * std::exp(-t / tau) * std::sin(phase) * std::min(t / 0.004f, 1.0f);
+        }
+    }
+    if (big) {
+        const float k = 1.0f - std::exp(-kTwoPi * 600.0f / kRate);
+        float       lo = 0.0f, lo2 = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float t = static_cast<float>(i) / kRate;
+            lo += ((dice.Next() * 2.0f - 1.0f) - lo) * k;
+            lo2 += (lo - lo2) * k;
+            x[static_cast<size_t>(i)] += 3.0f * lo2 * std::exp(-t / 0.35f) * std::min(t / 0.03f, 1.0f);
+        }
+    }
+    const int   drops  = big ? 900 : 160;
+    const float spread = big ? 1.6f : 0.5f;  // s: thrown up and back down (most about half way)
+    for (int k = 0; k < drops; ++k) {
+        const float when = (big ? 0.08f : 0.03f) + spread * 0.5f * (dice.Next() + dice.Next());
+        const int   at   = static_cast<int>(when * kRate);
+        if (at >= n) continue;
+        const float amp = (0.03f + 0.09f * dice.Next()) * (big ? 0.8f : 1.0f);
+        AddTick(x, at, amp, 0.0008f, 7000.0f, dice);
+        if (dice.Next() < 0.5f) AddBubble(x, at + 40, 1100.0f + 3400.0f * dice.Next(), amp * 1.3f, 6.0f + 10.0f * dice.Next());
+    }
+    return Store(x, 0.9f);
+}
+
+// A round going into the water: a crack of a slap, a bright bubble shooting up in pitch, and a few
+// drops.
+se::PcmData MakePlip(Dice& dice) {
+    const int          n = static_cast<int>(kRate * 0.35f);
+    std::vector<float> x(static_cast<size_t>(n), 0.0f);
+    AddTick(x, 0, 1.0f, 0.0012f, 9000.0f, dice);
+    AddBubble(x, 60, 1300.0f + 700.0f * dice.Next(), 1.1f, 9.0f);
+    for (int k = 0; k < 10; ++k) {
+        const int at = static_cast<int>((0.04f + 0.22f * dice.Next()) * kRate);
+        AddTick(x, at, 0.06f, 0.0006f, 8000.0f, dice);
+        if (dice.Next() < 0.6f) AddBubble(x, at + 30, 1800.0f + 3000.0f * dice.Next(), 0.12f, 12.0f);
+    }
+    return Store(x, 0.85f);
+}
+
+// Legs pushed through water: a swish that swells and falls, and the water running off in drops.
+se::PcmData MakeWade(Dice& dice) {
+    const int          n = static_cast<int>(kRate * 0.7f);
+    std::vector<float> x(static_cast<size_t>(n), 0.0f);
+    const float        kLo = 1.0f - std::exp(-kTwoPi * 2200.0f / kRate), kHi = 1.0f - std::exp(-kTwoPi * 280.0f / kRate);
+    float              lo = 0.0f, hi = 0.0f;
+    const float        peak = 0.12f + 0.06f * dice.Next();
+    for (int i = 0; i < n; ++i) {
+        const float t = static_cast<float>(i) / kRate;
+        lo += ((dice.Next() * 2.0f - 1.0f) - lo) * kLo;
+        hi += (lo - hi) * kHi;  // (what is left of it between 280 and 2200 Hz)
+        const float swell = t < peak ? t / peak : std::exp(-(t - peak) / 0.13f);
+        x[static_cast<size_t>(i)] += 1.4f * (lo - hi) * swell * swell;
+    }
+    for (int k = 0; k < 26; ++k) {
+        const int   at  = static_cast<int>((0.08f + 0.5f * dice.Next()) * kRate);
+        const float amp = 0.04f + 0.08f * dice.Next();
+        AddTick(x, at, amp, 0.0007f, 6000.0f, dice);
+        if (dice.Next() < 0.5f) AddBubble(x, at + 30, 900.0f + 2600.0f * dice.Next(), amp, 8.0f);
+    }
+    return Store(x, 0.8f);
+}
+
+// A breath let out under water: a dozen bubbles, big ones (low notes), in a short burst.
+se::PcmData MakeBubbles(Dice& dice) {
+    const int          n = static_cast<int>(kRate * 0.9f);
+    std::vector<float> x(static_cast<size_t>(n), 0.0f);
+    for (int k = 0; k < 14; ++k) {
+        const int at = static_cast<int>(0.55f * dice.Next() * dice.Next() * kRate);
+        AddBubble(x, at, 260.0f + 600.0f * dice.Next(), 0.4f + 0.6f * dice.Next(), 0.5f + 1.5f * dice.Next());
+    }
+    return Store(x, 0.8f);
+}
+
+// Two seconds of what one hears with one's head under: a low rumble that swells and settles (the
+// sea moving, far sounds carried a long way), joined on to itself (its last half second faded into
+// its first).
+se::PcmData MakeDeep(Dice& dice) {
+    const int          n = kRate * 2, fade = kRate / 2;
+    std::vector<float> y(static_cast<size_t>(n + fade), 0.0f);
+    const float        k = 1.0f - std::exp(-kTwoPi * 220.0f / kRate);
+    float              a = 0.0f, b = 0.0f;
+    for (size_t i = 0; i < y.size(); ++i) {
+        a += ((dice.Next() * 2.0f - 1.0f) - a) * k;
+        b += (a - b) * k;
+        y[i] = b;
+    }
+    std::vector<float> x(static_cast<size_t>(n), 0.0f);
+    for (int i = 0; i < n; ++i) {
+        // (a swell that comes round once in the two seconds)
+        const float swell = 0.75f + 0.25f * std::sin(kTwoPi * static_cast<float>(i) / static_cast<float>(n));
+        float       v     = y[static_cast<size_t>(i)];
+        if (i < fade) {
+            const float w = static_cast<float>(i) / static_cast<float>(fade);
+            v             = v * w + y[static_cast<size_t>(n + i)] * (1.0f - w);
+        }
+        x[static_cast<size_t>(i)] = v * swell;
+    }
+    return Store(x, 0.7f);
+}
+
 }  // namespace
 
 float AirLowpass(float cutoff) {
@@ -137,6 +282,9 @@ struct Audio::Impl {
     int                                 last[static_cast<int>(Cue::Count)];
     std::vector<std::string>            names;  // clips made here, unloaded at Shutdown
     const se::AudioClip *engineLow = nullptr, *engineHigh = nullptr, *skid = nullptr;
+    const se::AudioClip* deep   = nullptr;  // the sound of being under water (a loop)
+    se::SoundId          deepId = 0;
+    float                under  = 0.0f;  // m the listener is under water (0: in the air)
     struct Car {
         se::SoundId low = 0, high = 0, skid = 0;
         int         car = -1;
@@ -148,6 +296,7 @@ struct Audio::Impl {
     Dice      dice;
 
     static se::AudioSystem* Sys() { return se::AudioSystem::GetAudioSystem(); }
+    static bool InWater(Cue c) { return c == Cue::SplashBig || c == Cue::SplashSmall || c == Cue::BulletPlip || c == Cue::Wade || c == Cue::Bubbles; }
 
     const se::AudioClip* Made(const std::string& name, const se::PcmData& pcm) {
         const se::AudioClip* clip = se::AudioManager::FromPcm(name, pcm);
@@ -179,6 +328,12 @@ struct Audio::Impl {
         d.attenuate = false;              // Hear() has said how loud it arrives
         // A sound in the listener's space rings in it; one beyond a wall, less.
         d.reverbSend = 1.0f - 0.7f * Saturate(s.occluded);
+        // The ear under water: what is in the air comes through the surface faint and dull; what
+        // is in the water itself (its splashes and bubbles) is heard well.
+        if (under > 0.0f && !InWater(s.cue)) {
+            d.volume *= 0.3f;
+            d.lowpass = std::min(d.lowpass, AirLowpass(500.0f));
+        }
         Sys()->Play(d);
     }
 
@@ -239,6 +394,24 @@ bool Audio::Init(const std::string& soundsDir) {
     a.engineLow  = a.Made("loco/engine_low", MakeEngine(30.0f, 0.95f, 0.10f, a.dice));    // 900 revs a minute, four cylinders
     a.engineHigh = a.Made("loco/engine_high", MakeEngine(120.0f, 0.70f, 0.22f, a.dice));  // 3600
     a.skid       = a.Made("loco/skid", MakeSkid(a.dice));
+    // The water's.
+    const struct {
+        Cue         cue;
+        const char* name;
+        int         count;
+    } kWater[] = {{Cue::SplashBig, "splash_big", 3}, {Cue::SplashSmall, "splash_small", 4}, {Cue::BulletPlip, "plip", 4}, {Cue::Wade, "wade", 5}, {Cue::Bubbles, "bubbles", 3}};
+    for (const auto& w : kWater) {
+        for (int k = 0; k < w.count; ++k) {
+            const std::string name = std::string("loco/") + w.name + std::to_string(k);
+            const se::PcmData pcm  = w.cue == Cue::SplashBig     ? MakeSplash(true, a.dice)
+                                     : w.cue == Cue::SplashSmall ? MakeSplash(false, a.dice)
+                                     : w.cue == Cue::BulletPlip  ? MakePlip(a.dice)
+                                     : w.cue == Cue::Wade        ? MakeWade(a.dice)
+                                                                 : MakeBubbles(a.dice);
+            if (const auto* clip = a.Made(name, pcm)) a.bank[static_cast<int>(w.cue)].push_back(clip);
+        }
+    }
+    a.deep = a.Made("loco/deep", MakeDeep(a.dice));
     SetVolume(a.volume);
     auto* sys = Impl::Sys();
     std::printf("## audio: %d recordings from %s; '%s' %d Hz, %d voices, HRTF %s\n", a.recordings, soundsDir.c_str(), sys->DeviceName().c_str(), sys->SampleRate(), sys->Stats().voices,
@@ -251,12 +424,14 @@ void Audio::Shutdown() {
     Impl& a = *impl_;
     if (Impl::Sys()) {
         for (auto& car : a.cars) a.StopCar(car);
+        if (a.deepId) Impl::Sys()->Stop(a.deepId);
         for (const auto& name : a.names) se::AudioManager::Unload(name);  // (stops what still plays them)
         if (a.owns) se::AudioSystem::Destroy();
     }
     a.names.clear();
     for (auto& set : a.bank) set.clear();
     a.engineLow = a.engineHigh = a.skid = nullptr;
+    a.deep = nullptr, a.deepId = 0, a.under = 0.0f;
     a.recordings                        = 0;
     a.owns                              = false;
 }
@@ -313,8 +488,9 @@ void Audio::Engines(const std::vector<EngineSound>& engines) {
         const float rpm = std::clamp(e->rpm, 650.0f, 7500.0f);
         // Low in the revs it is the low loop, high it is the high one; between, both.
         const float mix   = Saturate((rpm - 1400.0f) / 2600.0f);
-        const float level = e->on ? (0.30f + 0.55f * Saturate(e->throttle)) * h.gain * 0.55f : 0.0f;
-        const float dull  = AirLowpass(h.cutoff);
+        const float level = (e->on ? (0.30f + 0.55f * Saturate(e->throttle)) * h.gain * 0.55f : 0.0f) * (a.under > 0.0f ? 0.3f : 1.0f);
+        // (heard from under water: faint and dull)
+        const float dull  = a.under > 0.0f ? std::min(AirLowpass(h.cutoff), AirLowpass(500.0f)) : AirLowpass(h.cutoff);
         sys->SetPosition(car.low, e->pos), sys->SetPosition(car.high, e->pos), sys->SetPosition(car.skid, e->pos);
         sys->SetPitch(car.low, std::clamp(rpm / 900.0f, 0.5f, 11.0f));
         sys->SetPitch(car.high, std::clamp(rpm / 3600.0f, 0.2f, 4.0f));
@@ -328,6 +504,25 @@ void Audio::Engines(const std::vector<EngineSound>& engines) {
         if (!used[k] && a.cars[k].car >= 0) a.StopCar(a.cars[k]);
     }
 }
+
+void Audio::SetUnderwater(float depth) {
+    if (!Ready()) return;
+    Impl& a   = *impl_;
+    auto* sys = Impl::Sys();
+    a.under   = std::max(depth, 0.0f);
+    if (a.under > 0.0f && a.deep) {
+        if (!a.deepId || !sys->IsPlaying(a.deepId)) a.deepId = a.Loop(a.deep, a.ear);
+        sys->SetPosition(a.deepId, a.ear);
+        // (deeper, a little louder and duller)
+        sys->SetVolume(a.deepId, std::min(0.25f + 0.02f * a.under, 0.45f));
+        sys->SetLowpass(a.deepId, AirLowpass(std::max(1200.0f - 60.0f * a.under, 500.0f)));
+    } else if (a.deepId) {
+        sys->Stop(a.deepId);
+        a.deepId = 0;
+    }
+}
+
+bool Audio::Underwater() const { return impl_->under > 0.0f; }
 
 void Audio::SetRoom(const Acoustics& room) {
     if (!Ready()) return;

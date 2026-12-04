@@ -17,6 +17,8 @@
 #include "sim/Mission.h"
 #include "vehicle/Car.h"
 #include "sim/Mind.h"
+#include "physics/Water.h"
+#include "world/Islands.h"
 #include "world/Level.h"
 
 #include "sim/Police.h"
@@ -66,7 +68,9 @@ struct GaitLatch {
 };
 
 struct SimEvent {
-    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
+    // Splash: a = where it went into the water (on the surface), value = m/s it went in at,
+    // b = (m^2 of it that hit the surface, its kg, 1 for a bullet), character = who (-1: a thing).
+    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce, Splash } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
     // Hit: a = where the bullet went in; b = where it came out of the body (a itself: it stayed in);
     // normal = the way it was going; value = the damage.
     glm::vec3 a{0.0f}, b{0.0f}, normal{0.0f, 1.0f, 0.0f};
@@ -153,6 +157,7 @@ class Simulation : public ICharacterHost {
    public:
     ~Simulation() override;
     bool Init(const SimOptions& options, std::string* error = nullptr);
+    const SimOptions& Options() const { return options_; }  // as last given to Init
     void Shutdown();
     void Reset();  // back to the spawn state without reloading assets
 
@@ -219,6 +224,17 @@ class Simulation : public ICharacterHost {
     int                                            Launch(const PropDef& def, const glm::vec3& from, const glm::vec3& target, float speed);
     int                                            SpawnNpc(const NpcSpawn& spawn);
     void                                           TeleportPlayer(const glm::vec3& feet, float yaw);
+    // The archipelago's ground (world/Islands.h): tiles of its height map in the physics near the
+    // player, the cars and `extra`. Nothing on a level without a height map.
+    void                                           KeepGround(const std::vector<glm::vec3>& extra = {});
+    const IslandGround&                            Ground() const { return ground_; }
+    // The level's water (null where it has none): what a body feels in it (physics/Water.h).
+    const Water*                                   GetWater() const { return water_.get(); }
+    Water*                                         GetWater() { return water_.get(); }
+    // m of water over a point (below 0: above the surface; -1e9 where there is none).
+    float                                          WaterDepth(const glm::vec3& p) const { return water_ ? water_->Depth(p) : -1e9f; }
+    // A car's engine drowned: water came in through its air intake (it will not start again).
+    bool                                           CarDrowned(int car) const { return car >= 0 && car < static_cast<int>(carDrowned_.size()) && carDrowned_[static_cast<size_t>(car)]; }
     bool                                           TeleportPlayerTo(const std::string& marker);
     int                                            PickedProp() const { return pickCandidate_; }  // what "interact" would take
     // Trips through the pads since the last Reset, and the name of the last pad used.
@@ -288,7 +304,23 @@ class Simulation : public ICharacterHost {
 
     SimOptions                              options_;
     std::unique_ptr<PhysicsWorld>           physics_;
+    std::unique_ptr<Water>                  water_;  // (after physics_: it goes first)
     Level                                   level_;
+    IslandGround                            ground_;
+    // People in water: under each, a pad only their capsule stands on, as deep under the surface
+    // as one treads water at (Layer::Walkway); how deep each one's feet were; drowned engines.
+    std::vector<int>                        floatPads_;
+    std::vector<float>                      feetWas_, floatTop_, diveTop_;
+    // Over water too deep to stand in, a fall is the water's to brake, not the body's to land: each
+    // one's own fall settings, kept while they are swapped for the water's.
+    struct DryFall {
+        bool  saved = false;
+        float height = 0.0f, hurt = 0.0f, death = 0.0f;
+    };
+    std::vector<DryFall>                    dryFall_;
+    std::vector<char>                       carDrowned_;
+    void                                    UpdateWater(float dt);
+    void                                    WaterInput(const Character& c, CharacterInput& in) const;
     std::vector<std::unique_ptr<Car>>       cars_;
     std::vector<size_t>                     carCrashSeen_;
     std::vector<Prop>                       props_;

@@ -487,9 +487,133 @@ void SoundRooms(Simulation& sim, Report& r) {
     r.Near("nothing in the way: no cut-off", OccludedCutoff(0.0f), 0.0f, 0.0f);
 }
 
+// The water's sounds, in the water lab (the sea made still): steps going into the sea turn into
+// wading and the shoe on the bottom goes quiet; treading water stirs it now and then; a head going
+// under lets out bubbles; things going in splash by their weight, a round with a plip. On the
+// test level, with no water, none of it.
+void SoundWater(Simulation&, Report& r) {
+    auto        sim = std::make_unique<Simulation>();
+    SimOptions  opt;
+    std::string err;
+    opt.level = "water";
+    if (!sim->Init(opt, &err) || !sim->GetWater() || sim->GetWater()->Volumes().empty() || sim->GetLevel().fields.empty()) {
+        r.True(("the water lab loads, with its water: " + err).c_str(), false);
+        return;
+    }
+    {
+        Water*      w = sim->GetWater();
+        WaterVolume v = w->Volumes()[0];
+        v.waves.clear(), v.current = glm::vec2(0.0f);
+        w->Clear(), w->Add(v);
+    }
+    const auto&   f = sim->GetLevel().fields[0];
+    SoundDirector director;
+    auto walk = [&](float z, float seconds) {
+        sim->TeleportPlayer({-4.0f, f.Height(-4.0f, z) + 0.05f, z}, 0.0f);
+        Listen(*sim, director, 1.0f, nullptr);
+        return Listen(*sim, director, seconds, [](float) { PlayerControls c = Move(1.0f); c.walk = true; return c; });
+    };
+    auto shoe = [](Cue c) { return c == Cue::StepWalk || c == Cue::StepRun || c == Cue::StepStrafe || c == Cue::StepBack || c == Cue::StepRunBack; };
+    // ---- Dry sand ----
+    Said  heard = walk(-44.0f, 4.0f);
+    float dryLevel = 0.0f;
+    int   dry = 0;
+    for (const Sound& s : heard.all) {
+        if (shoe(s.cue)) dryLevel += s.gain, ++dry;
+    }
+    dryLevel /= std::max(dry, 1);
+    r.Min("dry sand: steps", static_cast<float>(dry), 4.0f);
+    r.Near("... no wading", static_cast<float>(heard.Count(Cue::Wade)), 0.0f, 0.0f);
+    // ---- Into the sea, deeper and deeper ----
+    heard = walk(-25.0f, 9.0f);
+    int   shallowSteps = 0, deepSteps = 0, shallowWades = 0, deepWades = 0;
+    float shallowStep = 0.0f, shallowWade = 0.0f, deepWade = 0.0f;
+    for (size_t i = 0; i < heard.all.size(); ++i) {
+        const Sound& s   = heard.all[i];
+        const float  wet = sim->WaterDepth(heard.feet[i]);
+        if (shoe(s.cue)) {
+            if (wet > 0.1f && wet < 0.35f) shallowStep += s.gain, ++shallowSteps;
+            if (wet > 0.5f) ++deepSteps;
+        }
+        if (s.cue == Cue::Wade) {
+            if (wet < 0.35f) shallowWade += s.gain, ++shallowWades;
+            if (wet > 0.5f) deepWade += s.gain, ++deepWades;
+        }
+    }
+    r.Info("into the sea: water at the feet at the end", sim->WaterDepth(sim->Player().Position()), "m");
+    r.Min("into the sea: wading", static_cast<float>(heard.Count(Cue::Wade)), 6.0f);
+    r.Min("... in shallow water and in deep", static_cast<float>(std::min(shallowWades, deepWades)), 1.0f);
+    r.Min("... louder deeper", deepWades && shallowWades ? deepWade / deepWades - shallowWade / shallowWades : -1.0f, 0.05f);
+    r.Max("... the shoe on the bottom quieter in shallow water", shallowSteps ? shallowStep / shallowSteps : 9.0f, 0.85f * dryLevel);
+    r.Near("... and not heard at all over the knees", static_cast<float>(deepSteps), 0.0f, 0.0f);
+    // ---- Out of one's depth: treading water ----
+    sim->TeleportPlayer({0.0f, 0.3f, 12.0f}, 0.0f);
+    Listen(*sim, director, 2.0f, nullptr);
+    heard = Listen(*sim, director, 8.0f, nullptr);
+    r.Min("treading water for 8 s: stirs the water", static_cast<float>(heard.Count(Cue::Wade)), 3.0f);
+    r.Max("... now and then, not on and on", static_cast<float>(heard.Count(Cue::Wade)), 6.0f);
+    r.Near("... no steps", static_cast<float>(heard.Count(Cue::StepWalk) + heard.Count(Cue::StepRun)), 0.0f, 0.0f);
+    // ---- Off the tower into the pit: a big splash, bubbles under ----
+    if (sim->TeleportPlayerTo("agua_torre")) {
+        Listen(*sim, director, 1.0f, nullptr);
+        heard = Listen(*sim, director, 7.0f, [](float t) { return t < 1.0f ? Move(1.0f) : PlayerControls{}; });
+        r.Near("off the tower: a big splash", static_cast<float>(heard.Count(Cue::SplashBig)), 1.0f, 0.0f);
+        r.Near("... not a small one too", static_cast<float>(heard.Count(Cue::SplashSmall)), 0.0f, 0.0f);
+        r.Min("... bubbles once under", static_cast<float>(heard.Count(Cue::Bubbles)), 1.0f);
+        r.Max("... not a stream of them", static_cast<float>(heard.Count(Cue::Bubbles)), 5.0f);
+    } else {
+        r.True("the tower's marker", false);
+    }
+    // ---- Things dropped in: by weight ----
+    auto drop = [&](const PropDef& d, const glm::vec3& at) {
+        sim->AddProp(d, {at, kQuatIdentity});
+        return Listen(*sim, director, 3.0f, nullptr);
+    };
+    heard = drop(PropLibrary::Brick(), {6.0f, 3.0f, 0.0f});
+    r.Near("a brick from 3 m: a small splash", static_cast<float>(heard.Count(Cue::SplashSmall)), 1.0f, 0.0f);
+    r.Near("... not a big one", static_cast<float>(heard.Count(Cue::SplashBig)), 0.0f, 0.0f);
+    PropDef steel;
+    steel.name = "steel_block", steel.shape.type = ShapeDesc::Box, steel.shape.half = glm::vec3(0.12f), steel.mass = 108.0f;
+    heard = drop(steel, {-6.0f, 3.0f, 0.0f});
+    r.Near("108 kg of steel from 3 m: a big splash", static_cast<float>(heard.Count(Cue::SplashBig)), 1.0f, 0.0f);
+    float steelPitch = 0.0f;
+    for (const Sound& s : heard.all) {
+        if (s.cue == Cue::SplashBig) steelPitch = s.pitch;
+    }
+    r.Max("... lower than the player's (75 kg)", steelPitch, 1.25f - 0.12f * std::log10(76.0f));
+    // ---- A round into the water ----
+    {
+        // (from 2 m over open water, down into it)
+        sim->TeleportPlayerTo("agua_pier");
+        Listen(*sim, director, 1.0f, nullptr);
+        BulletShot shot;
+        shot.weapon  = PropLibrary::Weapon(WeaponModel::Pistol).weapon;
+        shot.shooter = 0;
+        shot.from    = {6.0f, 2.0f, -2.0f};
+        shot.dir     = glm::normalize(glm::vec3(0.0f, -1.0f, 1.0f));
+        sim->Fire(shot);
+        // (what the shot did, read before the next step clears it)
+        heard = Said{};
+        director.Step(*sim, sim->Player().HeadWorld(), kDt, heard.all);
+        r.Near("a round into the water: a plip", static_cast<float>(heard.Count(Cue::BulletPlip)), 1.0f, 0.0f);
+        r.Near("... not a splash", static_cast<float>(heard.Count(Cue::SplashBig) + heard.Count(Cue::SplashSmall)), 0.0f, 0.0f);
+    }
+    // ---- The test level: no water, none of its sounds ----
+    {
+        auto flat = Flat(r);
+        if (!flat) return;
+        SoundDirector dry2;
+        Listen(*flat, dry2, 1.0f, nullptr);
+        Listen(*flat, dry2, 5.0f, [](float) { return Move(1.0f); });
+        r.True("test level, walking: steps", dry2.steps > 4);
+        r.Near("... no wading, splashes or bubbles", static_cast<float>(dry2.wades + dry2.splashes + dry2.bubbles), 0.0f, 0.0f);
+    }
+}
+
 std::vector<kit::Scenario> SoundScenarios() {
     return {
         {"sound_hear", SoundHear}, {"sound_steps", SoundSteps}, {"sound_weapons", SoundWeapons}, {"sound_impacts", SoundImpacts},
         {"sound_engines", SoundEngines}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost}, {"sound_rooms", SoundRooms},
+        {"sound_water", SoundWater},
     };
 }

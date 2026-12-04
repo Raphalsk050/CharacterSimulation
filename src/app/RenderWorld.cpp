@@ -8,6 +8,7 @@
 #include <chrono>
 #include <future>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <map>
 
@@ -15,8 +16,11 @@
 
 #include <cstdlib>
 
+#include "app/IslandsRender.h"
+#include "app/WaterRender.h"
 #include "app/MeshBuilder.h"
 #include "app/Surfaces.h"
+#include "world/Islands.h"
 #include "world/WeaponBake.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
@@ -410,7 +414,8 @@ std::shared_ptr<se::VertexArray> RenderWorld::PropMesh(const PropDef& def) {
 
 void RenderWorld::BuildLevel(Simulation& sim) {
     // (A street is seen further along than a room: the city's shadows reach twice as far.)
-    se::Application::Get().GetRenderer().GetSceneRenderer().SetShadowDistance(sim.GetLevel().finished ? 140.0f : 70.0f);
+    // (The archipelago's palms throw their shadows across a beach seen from a bridge: further still.)
+    se::Application::Get().GetRenderer().GetSceneRenderer().SetShadowDistance(sim.GetLevel().islands ? 220.0f : sim.GetLevel().finished ? 140.0f : 70.0f);
     // Boxes of one look (colour, surface, glow, shadow) are drawn as one mesh: the interiors are
     // made of many small parts (slats, ribs, shelves), and one draw call each made the frame slow.
     struct Group {
@@ -427,6 +432,12 @@ void RenderWorld::BuildLevel(Simulation& sim) {
         std::snprintf(key, sizeof key, "%d|%d|%d|%.3f,%.3f,%.3f|%.3f,%.3f,%.3f|%.3f,%.3f,%.2f,%.2f,%.2f|%.2f,%.2f,%.2f", static_cast<int>(box.surface), box.walkway ? 1 : 0,
                       shadows ? 1 : 0, box.color.r, box.color.g, box.color.b, box.glow.r, box.glow.g, box.glow.b, box.metallic, box.roughness, box.clearCoat, box.clearCoatRoughness,
                       box.anisotropy, box.sheen.r, box.sheen.g, box.sheen.b);
+        // On a map kilometres across, one mesh of a look for each square of 512 m: what is out of
+        // view is then not drawn.
+        if (sim.GetLevel().islands) {
+            const size_t len = std::strlen(key);
+            std::snprintf(key + len, sizeof key - len, "|%d,%d", static_cast<int>(std::floor(box.center.x / 512.0f)), static_cast<int>(std::floor(box.center.z / 512.0f)));
+        }
         Group& g = groups[key];
         g.look    = box;
         g.shadows = shadows;
@@ -539,7 +550,7 @@ void RenderWorld::BuildLevel(Simulation& sim) {
     // edges). LOCO_TRACED_SHADOWS=0: the maps alone, as before.
     std::vector<se::SceneRenderer::Occluder> shapes;
     const char* traced = std::getenv("LOCO_TRACED_SHADOWS");
-    if (!traced || std::string(traced) != "0") {
+    if ((!traced || std::string(traced) != "0") && !sim.GetLevel().islands) {  // (the archipelago has no lamps by day)
         for (const LevelBox& box : sim.GetLevel().boxes) {
             const bool shadows = box.visible && (box.collide || box.shade) && !box.walkway && glm::length(box.glow) <= 0.0f;
             if (!shadows) continue;
@@ -553,6 +564,33 @@ void RenderWorld::BuildLevel(Simulation& sim) {
         }
     }
     se::Application::Get().GetRenderer().GetSceneRenderer().SetStaticOccluders(shapes);
+
+    // The archipelago: its ground, sea, plants and boats, drawn each frame from where the eye is.
+    auto& scene = se::Application::Get().GetRenderer().GetSceneRenderer();
+    if (sim.GetLevel().islands && !islands_) {
+        islands_ = std::make_shared<IslandsRender>();
+        islands_->Init(sim.GetLevel().islands, material_, sim.GetLevel().playerSpawn + glm::vec3(0.0f, 1.7f, 0.0f));
+    } else if (!sim.GetLevel().islands && islands_) {
+        islands_->Shutdown();
+        islands_.reset();
+    }
+    // Water and height-map ground (the water lab): any level that has them.
+    if (waterDraw_) waterDraw_->Shutdown(), waterDraw_.reset();
+    if (!sim.GetLevel().fields.empty() || !sim.GetLevel().water.empty()) {
+        waterDraw_ = std::make_shared<WaterRender>();
+        waterDraw_->Init(sim.GetLevel());
+        if (waterDraw_->Empty()) waterDraw_.reset();
+    }
+    IslandsRender* isl = islands_.get();
+    WaterRender*   wat = waterDraw_.get();
+    if (isl || wat) {
+        scene.SetSubmitHook([isl, wat](se::SceneRenderer& r) {
+            if (isl) isl->Frame(r);
+            if (wat) wat->Frame(r);
+        });
+    } else {
+        scene.SetSubmitHook(nullptr);
+    }
 }
 
 void RenderWorld::SetupLighting() {
@@ -1118,6 +1156,12 @@ void RenderWorld::SyncBlasts(Simulation& sim) {
 }
 
 void RenderWorld::Shutdown() {
+    if (islands_ || waterDraw_) se::Application::Get().GetRenderer().GetSceneRenderer().SetSubmitHook(nullptr);
+    if (islands_) {
+        islands_->Shutdown();
+        islands_.reset();
+    }
+    if (waterDraw_) waterDraw_->Shutdown(), waterDraw_.reset();
     arrow_ = se::Entity{};
     grenadeBalls_.clear(), fireBalls_.clear(), smokeBalls_.clear();
     characters_.clear();
@@ -1384,6 +1428,7 @@ void RenderWorld::SyncLights(Simulation& sim) {
     zoneFog_[0]   = zone ? zone->fogDensity : settings.outdoorFog;
     zoneFog_[1]   = zone ? zone->fogFalloff : settings.outdoorFogFalloff;
     zoneFog_[2]   = zone ? zone->fogBase : 0.0f;
+    zoneFogFar_   = zone ? zone->fogFar : 600.0f;
     zoneDust_     = zone ? zone->dust : 0.0f;
     if (zoneIndex != probeZone_) {
         probeZone_ = zoneIndex;
@@ -1499,7 +1544,34 @@ void RenderWorld::SyncLights(Simulation& sim) {
     }
     // The air of the place: what it scatters of the sun and the lamps (mist round a street lamp).
     renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : glm::vec3(0.30f, 0.38f, 0.50f));
-    renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] : 0.0f, zoneFog_[1], zoneFog_[2], 600.0f);
+    renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] : 0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
+    // The camera under water: the water's own light and colour take the place of the air's.
+    {
+        se::UnderwaterSettings under;
+        const Water*           water = sim.GetWater();
+        const glm::vec3        cam   = eyeSet_ ? eye_ : sim.Camera().Position();  // (the camera drawn from)
+        float                  top   = 0.0f;
+        const int              vol   = water ? water->VolumeAt(cam.x, cam.z) : -1;
+        if (vol >= 0 && water->Surface(cam.x, cam.z, top) && cam.y < top - 0.03f) {
+            const WaterVolume& v = water->Volumes()[vol];
+            // Red goes first, then green, blue last: each colour lost as the tint says, scaled so
+            // that the colour that carries furthest is down to 1/e at the water's clarity.
+            const glm::vec3 lost = -glm::log(glm::max(v.tint, glm::vec3(0.02f)));
+            const float     least = std::max(std::min(lost.x, std::min(lost.y, lost.z)), 1e-3f);
+            const glm::vec3 ratio = lost / least;
+            under.Enabled    = true;
+            under.Surface    = top;
+            under.Extinction = glm::pow(ratio, glm::vec3(1.5f)) / std::max(v.clarity, 1.0f);
+            under.Down       = under.Extinction * 0.8f;
+            under.Glow       = v.tint * (0.32f * zoneSun_ * (night_ ? 0.03f : 1.0f));
+            under.Shafts     = night_ ? 0.0f : 1.0f;
+            // (no air haze down there)
+            renderer.SetVolumetric(0.0f, glm::vec3(0.0f));
+            renderer.SetHeightFog(0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
+        }
+        underwater_ = under.Enabled;
+        renderer.SetUnderwater(under);
+    }
     // And the dust hanging in it, seen where a sunbeam or a lamp's cone crosses it (LOCO_DUST=0: none).
     static const bool dustOff = [] {
         const char* v = std::getenv("LOCO_DUST");
@@ -1733,6 +1805,7 @@ void RenderWorld::SyncStrap(CharacterVisual& v, const Character& c) {
 
 void RenderWorld::Sync(Simulation& sim) {
     PollBake(sim);
+    se::Application::Get().GetRenderer().GetSceneRenderer().SetShadingTime(static_cast<float>(sim.Time()));
     fxData_.clear();
     fx_.Fill(fxData_);
     se::Application::Get().GetRenderer().GetSceneRenderer().SetParticles(fxData_);

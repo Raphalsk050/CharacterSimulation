@@ -10,6 +10,43 @@
 #include "anim/Skeleton.h"
 #include "engine/animation/SkinnedModelLoader.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+#undef near
+#undef far
+// A crash prints where it happened (function, file and line of each frame), as text: a check that
+// brings the program down says so in the log, not only with an exit code.
+static LONG WINAPI PrintCrash(EXCEPTION_POINTERS* ep) {
+    HANDLE proc = GetCurrentProcess(), thread = GetCurrentThread();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(proc, nullptr, TRUE);
+    std::printf("## CRASH 0x%08lx at %p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+    CONTEXT      ctx = *ep->ContextRecord;
+    STACKFRAME64 f{};
+    f.AddrPC.Offset = ctx.Rip, f.AddrPC.Mode = AddrModeFlat;
+    f.AddrFrame.Offset = ctx.Rbp, f.AddrFrame.Mode = AddrModeFlat;
+    f.AddrStack.Offset = ctx.Rsp, f.AddrStack.Mode = AddrModeFlat;
+    for (int i = 0; i < 24 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, thread, &f, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
+        char         buf[sizeof(SYMBOL_INFO) + 256] = {};
+        SYMBOL_INFO* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO), sym->MaxNameLen = 255;
+        DWORD64         off  = 0;
+        DWORD           loff = 0;
+        IMAGEHLP_LINE64 line{};
+        line.SizeOfStruct = sizeof line;
+        const bool named  = SymFromAddr(proc, f.AddrPC.Offset, &off, sym);
+        const bool lined  = SymGetLineFromAddr64(proc, f.AddrPC.Offset, &loff, &line);
+        std::printf("##   %2d %s  %s:%lu\n", i, named ? sym->Name : "?", lined ? line.FileName : "?", lined ? line.LineNumber : 0UL);
+    }
+    std::fflush(stdout);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 using namespace loco;
 
 static void PrintClip(const Clip& c, const ClipImportReport& rep, const Skeleton& sk) {
@@ -128,10 +165,15 @@ int RunLightTool(int argc, char** argv);
 int RunExitTrace(int argc, char** argv);
 int RunPerfSweep(int argc, char** argv);
 int RunWeaponTools(int argc, char** argv);
+int RunIslandsPerf(int argc, char** argv);
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(PrintCrash);
+#endif
     if (argc > 1 && std::strcmp(argv[1], "weapons") == 0) return RunWeaponTools(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) return RunPerfSweep(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "islands_perf") == 0) return RunIslandsPerf(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "mannequin") == 0) return RunMannequin(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "balance") == 0) return RunBalanceAudit(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "loops") == 0) return RunLoopCheck(argc, argv);
@@ -149,6 +191,6 @@ int main(int argc, char** argv) {
         bool loop = !(argc > 4 && std::strcmp(argv[4], "noloop") == 0);
         return Inspect(argv[2], argc > 3 ? argv[3] : "", loop);
     }
-    std::puts("usage: loco_tests run [filter] | perf [marker filter] | audit [filter] [-top N] [-ascii N] [-at s] [-npc] | clips [filter] [-v] [-pose slot s] | seat [model] [-seat N] | body [-joint name] [-stand s] | inspect <model> [animation file or folder] [noloop]");
+    std::puts("usage: loco_tests run [filter] | perf [marker filter] | islands_perf [km] | audit [filter] [-top N] [-ascii N] [-at s] [-npc] | clips [filter] [-v] [-pose slot s] | seat [model] [-seat N] | body [-joint name] [-stand s] | inspect <model> [animation file or folder] [noloop]");
     return 0;
 }

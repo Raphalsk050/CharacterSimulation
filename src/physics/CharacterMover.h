@@ -41,6 +41,9 @@ class CharacterMover {
     // Moves by a horizontal velocity; vertical motion is handled internally.
     void Move(const glm::vec3& horizontalVelocity, float dt);
     void Jump(float height);
+    // Off the ground: the speed up (+) or down it goes on at from now (what the mover itself does not
+    // know of slows or lifts it: water braking a fall). On the ground it does nothing.
+    void SetVerticalSpeed(float vy);
     void Teleport(const glm::vec3& feet);
     void SetCrouched(bool crouched);
     // Every tick: the knees' capsule follows the facing (crouched), or comes back in (standing).

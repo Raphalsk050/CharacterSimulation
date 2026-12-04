@@ -1,9 +1,12 @@
 #include "physics/PhysicsWorld.h"
 
 #include <btBulletDynamicsCommon.h>
+#include <BulletCollision/CollisionShapes/btHeightfieldTerrainShape.h>
+#include <algorithm>
 #include <cstdlib>
 
 #include "physics/MuscleJoint.h"
+#include "physics/Water.h"
 
 namespace loco {
 
@@ -25,7 +28,10 @@ struct BodyRec {
     int                   layer = 0, mask = 0;
     float                 mass = 0.0f;
     bool                  kinematic = false;
+    uint32_t              serial = 0;  // new for each body and each new shape of it
 };
+
+uint32_t gSerial = 0;
 
 struct RayCb : btCollisionWorld::ClosestRayResultCallback {
     const btCollisionObject* ignore = nullptr;
@@ -100,6 +106,39 @@ PhysicsWorld::PhysicsWorld() : impl_(std::make_unique<Impl>()) {
 }
 
 void PhysicsWorld::SetPreTick(std::function<void(float)> fn) { preTick_ = std::move(fn); }
+
+void PhysicsWorld::RunPreTick(float dt) {
+    if (water_) water_->Tick(dt);
+    if (preTick_) preTick_(dt);
+}
+
+void PhysicsWorld::Mover(int id, bool on) {
+    auto it = std::find(movers_.begin(), movers_.end(), id);
+    if (on && it == movers_.end()) movers_.push_back(id);
+    if (!on && it != movers_.end()) *it = movers_.back(), movers_.pop_back();
+}
+
+uint32_t PhysicsWorld::Serial(int id) const {
+    const BodyRec* r = impl_->Rec(id);
+    return r ? r->serial : 0u;
+}
+
+bool PhysicsWorld::Aabb(int id, glm::vec3& lo, glm::vec3& hi) const {
+    const BodyRec* r = impl_->Rec(id);
+    if (!r) return false;
+    btVector3 a, b;
+    r->body->getAabb(a, b);
+    lo = G(a), hi = G(b);
+    return true;
+}
+
+void PhysicsWorld::ApplyImpulses(int id, const glm::vec3& linear, const glm::vec3& angular, bool wake) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || r->kinematic || r->mass <= 0.0f) return;
+    if (wake) r->body->activate(true);
+    r->body->applyCentralImpulse(B(linear));
+    r->body->applyTorqueImpulse(B(angular));
+}
 
 void PhysicsWorld::CollectImpacts() {
     int n = impl_->dispatcher.getNumManifolds();
@@ -220,10 +259,24 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
             r.shape = hull;
             break;
         }
+        case ShapeDesc::Heightfield: break;
+    }
+    Xform placed = pose;
+    if (shape.type == ShapeDesc::Heightfield) {
+        // Bullet puts a heightfield's middle (in x and z, and half way between its lowest and
+        // highest points) at the body's origin: the pose given is its first sample's corner.
+        float lo = 1e9f, hi = -1e9f;
+        for (float h : *shape.heights) lo = std::min(lo, h), hi = std::max(hi, h);
+        if (hi - lo < 0.01f) hi = lo + 0.01f;
+        auto* field = new btHeightfieldTerrainShape(shape.columns, shape.rows, shape.heights->data(), lo, hi, 1, false);
+        field->setLocalScaling(btVector3(shape.spacing, 1.0f, shape.spacing));
+        r.shape    = field;
+        placed.pos = pose.pos + glm::vec3(0.5f * shape.spacing * static_cast<float>(shape.columns - 1), 0.5f * (lo + hi),
+                                          0.5f * shape.spacing * static_cast<float>(shape.rows - 1));
     }
     btVector3 inertia(0, 0, 0);
     if (mass > 0.0f) r.shape->calculateLocalInertia(mass, inertia);
-    r.motion = new btDefaultMotionState(B(pose));
+    r.motion = new btDefaultMotionState(B(placed));
     btRigidBody::btRigidBodyConstructionInfo info(mass, r.motion, r.shape, inertia);
     info.m_friction    = friction;
     info.m_restitution = restitution;
@@ -232,6 +285,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
     r.layer            = layer;
     r.mask             = mask;
     r.mass             = mass;
+    r.serial           = ++gSerial;
     if (mass > 0.0f) {
         r.body->setCcdMotionThreshold(0.05f);
         r.body->setCcdSweptSphereRadius(0.04f);
@@ -249,6 +303,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
     r.body->setUserIndex(id);
     r.body->setUserIndex2(tag.kind == BodyKind::RagdollBone ? 1 : 0);  // (BodyRestitution)
     impl_->world.addRigidBody(r.body, layer, mask);
+    if (mass > 0.0f) Mover(id, true);
     return id;
 }
 
@@ -269,6 +324,7 @@ void PhysicsWorld::RemoveBody(int id) {
     delete r->shape;
     *r = BodyRec{};
     impl_->freeIds.push_back(id);
+    Mover(id, false);
 }
 
 bool PhysicsWorld::Valid(int id) const { return impl_->Rec(id) != nullptr; }
@@ -360,6 +416,7 @@ void PhysicsWorld::SetKinematic(int id, bool kinematic, float massWhenDynamic) {
     }
     r->kinematic = kinematic;
     impl_->world.addRigidBody(r->body, r->layer, r->mask);
+    if (!kinematic) Mover(id, true);
 }
 
 void PhysicsWorld::SetLayer(int id, int layer, int mask) {
@@ -418,6 +475,7 @@ void PhysicsWorld::SetHullPoints(int id, const std::vector<glm::vec3>& points) {
     r->body->setCollisionShape(hull);
     r->shape       = hull;
     r->desc.points = points;
+    r->serial      = ++gSerial;
     // Cached contacts and the broadphase box belong to the old shape.
     impl_->world.getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(r->body->getBroadphaseHandle(), impl_->world.getDispatcher());
     impl_->world.updateSingleAabb(r->body);

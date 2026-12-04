@@ -2,7 +2,9 @@
 
 #include "app/Relaunch.h"
 
+#include <algorithm>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +17,9 @@
 #include <imgui.h>
 
 #include "app/DebugUI.h"
+#include "app/IslandsRender.h"
+#include "app/ProcessMemory.h"
+#include "world/Islands.h"
 #include "engine/Application.h"
 #include "engine/ImGuiLayer.h"
 #include "engine/Log.h"
@@ -264,6 +269,7 @@ void GameLayer::OnAttach() {
     // (the animations, the level, its people and cars: no drawing in it) on a thread of its own,
     // then what is drawn, a step a frame. Nothing waits for it with the window frozen.
     loadStarted_ = std::chrono::steady_clock::now();
+    memoryAtStart_ = ProcessMemory();
     loadStage_   = 0;
     loading_     = std::async(std::launch::async, [this] {
         SimOptions options;
@@ -315,7 +321,8 @@ bool GameLayer::ContinueLoading() {
             if (const std::string volume = Env("LOCO_VOLUME"); !volume.empty()) audio_.SetVolume(ParseFloat(volume, 0.8f));
         }
     }
-    std::printf("## start: ready in %.2f s%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count(), 10);
+    readyIn_ = std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count();
+    std::printf("## start: ready in %.2f s%c", readyIn_, 10);
     std::fflush(stdout);
     ready_ = true;
     return true;
@@ -651,6 +658,16 @@ PlayerControls GameLayer::TourControls(float t) {
         {26.0f, "front34", "Corpo: golpe no tronco, o cotovelo daquele lado dobra na frente do peito; golpe no braco, o outro braco sobe ate o rosto. Depois o mesmo sem cobrir, e um empurrao forte por tras (bracos abrem)"},
         // Landing a drop standing still (segment 75; body_drop_landing)
         {33.0f, "side", "Corpo: queda parado de 2, 3 e 3,5 m: as pernas freiam agachando, tronco sobre os joelhos, levanta. 5 m: as pernas freiam, cedem, maos no chao"},
+        // The archipelago from the air (segment 76): LOCO_LEVEL=islands. The camera flies the map's
+        // own path (IslandMap::flight): over the reef, along the long bridge, low over a mangrove
+        // islet, into the harbour, over the town, up to the whole of it.
+        {72.0f, "look:0,300,0,0,0,1", "Ilhas: voo sobre o arquipelago (recife, ponte longa, mangue, marina, cidade, vista do alto)"},
+        // The water lab (segments 77 and 78): LOCO_LEVEL=water. On foot: into the sea from the beach,
+        // treading water, off the tower, things thrown in from the pier; then a car off the quay.
+        {47.0f, "side", "Agua: entrar no mar (mais fundo, mais lento), boiar onde nao da pe, pular da torre de 6,6 m, coisas jogadas do pier"},
+        {75.0f, "look:12,5,47,25,0,40", "Agua: carro cai do cais. Boia no ar da cabine, cofre aberto puxa o bico, cabine enche pelas frestas, afunda de bico"},
+        // Under the water (segment 79, LOCO_LEVEL=water): the camera goes down into it.
+        {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Agua: debaixo d'agua (o vermelho some primeiro, a superficie vista de baixo, raios de sol, coisas jogadas do pier, o poco de 11 m)"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -704,6 +721,19 @@ PlayerControls GameLayer::TourControls(float t) {
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
+        if (index >= 77 && index <= 79 && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
+            std::printf("## tour: segments 77 to 79 are the water lab's: run with LOCO_LEVEL=water\n");
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 77) sim_.TeleportPlayerTo("agua_praia");
+        if (index == 78) seat("hatchback", "agua_cais_carro");
+        if (index == 79) sim_.TeleportPlayerTo("agua_fundo");
+        if (index == 76 && !sim_.GetLevel().islands) {
+            std::printf("## tour: segment 76 is the archipelago's: run with LOCO_LEVEL=islands\n");
+            se::Application::Get().Close();
+            return c;
+        }
         if (index >= 36 && index <= 38 && !sim_.GetLevel().finished) {
             std::printf("## tour: segments 36 to 38 are the city's: run with LOCO_LEVEL=city\n");
             se::Application::Get().Close();
@@ -748,6 +778,29 @@ PlayerControls GameLayer::TourControls(float t) {
     // an arrow shows its line for as long.
     render_.ShowArrow(shoveFrom_, shoveTo_, t < arrowUntil_);
     caption_ = std::string(kSegments[index].caption) + (t < shoveUntil_ ? "   |   " + shoveText_ : std::string());
+    if (index == 76 && sim_.GetLevel().islands) {
+        // The fly-over: the camera on the map's path; under the caption, where it is and what the
+        // ground and plants cost this frame.
+        const IslandMap& map = *sim_.GetLevel().islands;
+        const CameraKey  k   = map.FlightAt(lt);
+        char             cam[200];
+        std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", k.eye.x, k.eye.y, k.eye.z, k.target.x, k.target.y, k.target.z);
+        dev_.camera = cam;
+        const IslandInfo* where = nullptr;
+        float             best  = 900.0f;
+        for (const IslandInfo& i : map.islands) {
+            const float d = glm::length(i.c - glm::vec2(k.target.x, k.target.z));
+            if (d < best && i.name.rfind("Ilhota", 0) != 0 && i.name.rfind("Coroa", 0) != 0) best = d, where = &i;
+        }
+        if (const IslandsRender* ir = render_.Islands()) {
+            const auto& st = ir->GetStats();
+            char        line[220];
+            std::snprintf(line, sizeof line, "   |   %s%salt %.0f m, chao %d + plantas %d malhas, %.1f M tri, %d na GPU (%.0f MB)", where ? where->name.c_str() : "", where ? ", " : "", k.eye.y,
+                          st.terrainDraws, st.plantDraws, static_cast<double>(st.trianglesSubmitted) / 1e6, st.resident, static_cast<double>(st.gpuBytes) / 1048576.0);
+            caption_ += line;
+        }
+        return c;
+    }
     auto whence = [](float deg) { return (deg < 45.0f || deg > 315.0f) ? "de trás" : deg < 135.0f ? "da direita" : deg < 225.0f ? "da frente" : "da esquerda"; };
     // Things thrown at the player: real bodies that fly in from 1.8 m away and land on the part
     // aimed at (deg: 0 = from behind, 90 = from the right). The collision is what moves him.
@@ -2065,6 +2118,170 @@ PlayerControls GameLayer::TourControls(float t) {
             if (lt > 25.0f) T.hitFlexOn = true;
             break;
         }
+        case 77: {  // the water lab on foot
+            // A splash as it happens: how fast it went in and how heavy.
+            for (const SimEvent& e : sim_.Events()) {
+                if (e.type != SimEvent::Splash || e.b.z > 0.5f) continue;
+                char buf[120];
+                std::snprintf(buf, sizeof buf, "splash: entrou a %.1f m/s, %.0f kg", e.value, e.b.y);
+                shoveText_  = buf;
+                shoveUntil_ = t + 1.6f;
+            }
+            // Into the sea from the beach, on and on: the deeper, the slower, until there is no bottom
+            // to stand on; then treading water, the head out.
+            if (lt < 16.0f) c.move = {0.0f, 1.0f};
+            // Off the end of the tower's board: 6.6 m over the pit's 11 m of water.
+            if (at(21.0f)) {
+                sim_.TeleportPlayerTo("agua_torre");
+                p           = &sim_.Player();
+                dev_.camera = "look:-7,4.5,31,-20,2.5,37";
+            }
+            if (lt > 22.5f && lt < 23.5f) c.move = {0.0f, 1.0f};
+            // From the end of the pier, things thrown in one by one: what floats, how deep, what sinks.
+            if (at(32.0f)) {
+                sim_.TeleportPlayerTo("agua_pier");
+                p           = &sim_.Player();
+                dev_.camera = "look:9,3,25,15.5,0,31";
+            }
+            auto block = [](const char* name, const glm::vec3& half, float mass, const glm::vec3& color) {
+                PropDef d;
+                d.name = name, d.shape.type = ShapeDesc::Box, d.shape.half = half, d.mass = mass, d.color = color;
+                return d;
+            };
+            struct Throw {
+                float       at, dx;
+                PropDef     def;
+                const char* what;
+            };
+            const Throw kThrows[] = {
+                {33.5f, -2.0f, PropLibrary::Crate(), "caixote de 9 kg: boia alto, 15% embaixo"},
+                {35.5f, 0.0f, block("plank", {1.5f, 0.025f, 0.12f}, 9.0f, {0.66f, 0.52f, 0.34f}), "tabua de pinho: deita na agua"},
+                {37.5f, 2.0f, PropLibrary::Brick(), "tijolo: afunda"},
+                {39.5f, -1.0f, block("steel_block", {0.12f, 0.12f, 0.12f}, 108.0f, {0.45f, 0.46f, 0.48f}), "bloco de aco de 108 kg: afunda a 5 m/s"},
+                {41.5f, 1.0f, PropLibrary::Barrel(), "barril vazio: boia deitado"},
+                {43.5f, 3.0f, PropLibrary::Ball(), "bola: quase toda fora d'agua"},
+            };
+            for (const Throw& th : kThrows) {
+                if (!at(th.at)) continue;
+                sim_.Launch(th.def, {15.5f + 0.3f * th.dx, 2.4f, 24.0f}, {15.5f + th.dx, 0.0f, 29.0f}, 6.0f);
+                shoveText_  = th.what;
+                shoveUntil_ = t + 1.9f;
+            }
+            // Under the caption, the rest of the time: how deep the water is at the feet, and the pace.
+            if (t >= shoveUntil_) {
+                const float d = std::max(sim_.WaterDepth(p->Position()), 0.0f);
+                char        buf[120];
+                std::snprintf(buf, sizeof buf, "agua: %.2f m nos pes | %.1f m/s%s", d, glm::length(glm::vec2(p->Velocity().x, p->Velocity().z)), d > 1.2f ? " | boiando" : "");
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.02f;
+            }
+            break;
+        }
+        case 78: {  // a car driven off the quay: it floats, goes nose down and sinks; the driver gets out
+            static int watched = -1;
+            if (lt < 0.05f || watched >= static_cast<int>(sim_.Cars().size())) watched = -1;
+            for (size_t i = 0; watched < 0 && i < sim_.Cars().size(); ++i)
+                if (sim_.Cars()[i].get() == car) watched = static_cast<int>(i);
+            if (p->Driving() && lt > 1.0f && lt < 3.2f) pedals(0.6f);
+            if (at(16.0f)) c.vehicle = true;  // out of it while it floats
+            for (const SimEvent& e : sim_.Events()) {
+                if (e.type != SimEvent::Splash || e.b.y < 300.0f) continue;
+                char buf[120];
+                std::snprintf(buf, sizeof buf, "splash: entrou a %.1f m/s", e.value);
+                shoveText_  = buf;
+                shoveUntil_ = t + 1.6f;
+            }
+            if (watched >= 0 && sim_.GetWater()) {
+                const Car&  w = *sim_.Cars()[static_cast<size_t>(watched)];
+                const Xform o = w.vehicle.Origin();
+                // The camera off its side, a little behind and above the water, on it all the way down.
+                char cam[200];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", o.pos.x - 9.5f, 3.0f, o.pos.z + 4.5f, o.pos.x, std::max(o.pos.y, -3.0f), o.pos.z);
+                dev_.camera = cam;
+                if (t >= shoveUntil_) {
+                    const WaterState* s     = sim_.GetWater()->State(w.vehicle.Body());
+                    const float       pitch = Degrees(std::asin(std::clamp((o.rot * glm::vec3(0.0f, 0.0f, 1.0f)).y, -1.0f, 1.0f)));
+                    char              buf[200];
+                    std::snprintf(buf, sizeof buf, "%.0f s | agua dentro %.2f m3 | bico %.0f graus | %.0f%% embaixo%s", lt, s ? s->flooded : 0.0f, pitch, s ? 100.0f * s->submerged : 0.0f,
+                                  sim_.CarDrowned(watched) ? " | motor afogado" : "");
+                    shoveText_  = buf;
+                    shoveUntil_ = t + 0.02f;
+                }
+            }
+            break;
+        }
+        case 79: {  // under the water: the camera goes down into it
+            auto look = [&](const glm::vec3& eye, const glm::vec3& target) {
+                char cam[200];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+                dev_.camera = cam;
+            };
+            auto say = [&](const char* text, float hold) {
+                shoveText_  = text;
+                shoveUntil_ = t + hold;
+            };
+            if (lt < 11.0f) {
+                // From under the one treading water, looking up: the surface from below, the sky only
+                // straight up (Snell's window), the rest a dark mirror of the water.
+                look({-3.5f + 0.12f * lt, -2.6f, 6.0f}, {0.0f, -0.3f, 10.0f});
+                if (lt > 2.0f && lt < 5.0f) c.move = {0.0f, 1.0f};
+                if (at(0.3f)) say("a superficie vista de baixo: o ceu so numa janela em cima (Snell, 48,6 graus); fora dela, espelho escuro", 5.0f);
+            } else if (lt < 21.0f) {
+                // Along the bottom toward the beach: what is far fades into the water's own colour.
+                look({0.0f, -2.2f, 14.0f - 0.4f * (lt - 11.0f)}, {0.0f, -2.5f, -12.0f});
+                if (at(11.2f)) say("olhando pro raso: o longe some na cor da agua, o vermelho vai antes", 4.0f);
+            } else if (lt < 34.0f) {
+                // Under the pier: things thrown in, seen from below.
+                if (at(21.0f)) {
+                    sim_.TeleportPlayerTo("agua_pier");
+                    p = &sim_.Player();
+                }
+                look({11.0f, -2.6f, 26.5f}, {15.5f, -1.4f, 29.0f});
+                auto block = [](const char* name, const glm::vec3& half, float mass, const glm::vec3& color) {
+                    PropDef d;
+                    d.name = name, d.shape.type = ShapeDesc::Box, d.shape.half = half, d.mass = mass, d.color = color;
+                    return d;
+                };
+                struct Throw {
+                    float       at, dx;
+                    PropDef     def;
+                    const char* what;
+                };
+                const Throw kThrows[] = {
+                    {22.0f, -1.5f, PropLibrary::Crate(), "caixote boiando, visto de baixo"},
+                    {24.5f, 0.5f, block("plank", {1.5f, 0.025f, 0.12f}, 9.0f, {0.66f, 0.52f, 0.34f}), "tabua deitada na superficie"},
+                    {27.0f, -0.5f, block("steel_block", {0.12f, 0.12f, 0.12f}, 108.0f, {0.45f, 0.46f, 0.48f}), "bloco de aco descendo ate o fundo"},
+                    {29.5f, 1.5f, PropLibrary::Barrel(), "barril vazio boiando"},
+                };
+                for (const Throw& th : kThrows) {
+                    if (!at(th.at)) continue;
+                    sim_.Launch(th.def, {15.5f + 0.3f * th.dx, 2.4f, 24.0f}, {15.5f + th.dx, 0.0f, 29.0f}, 6.0f);
+                    say(th.what, 2.2f);
+                }
+            } else {
+                // Down in the pit, 8.5 m under: the light has lost its red, the surface far above.
+                if (at(34.0f)) {
+                    sim_.TeleportPlayerTo("agua_poco");
+                    p = &sim_.Player();
+                }
+                const float a = Radians(20.0f * (lt - 34.0f));
+                look({-20.0f + 3.0f * std::cos(a), -8.5f, 32.0f + 3.0f * std::sin(a)}, {-20.0f, -0.5f, 32.0f});
+                if (at(34.2f)) say("no poco, 8,5 m embaixo: so azul e verde, a superficie la em cima", 4.0f);
+            }
+            // The rest of the time: how deep the camera is.
+            if (t >= shoveUntil_) {
+                float top = 0.0f;
+                float v[6];
+                if (std::sscanf(dev_.camera.c_str(), "look:%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6 && sim_.GetWater() &&
+                    sim_.GetWater()->Surface(v[0], v[2], top)) {
+                    char buf[120];
+                    std::snprintf(buf, sizeof buf, "camera %.1f m embaixo d'agua", std::max(top - v[1], 0.0f));
+                    shoveText_  = buf;
+                    shoveUntil_ = t + 0.02f;
+                }
+            }
+            break;
+        }
         case 75: {  // dropped standing still from 2, 3, 3.5 and 5 m onto the pad
             struct Beat {
                 float at, height;
@@ -2942,6 +3159,7 @@ void GameLayer::OnUpdate(float ts) {
         if (audio_.Ready()) {
             audio_.SetListener(camera_.GetPosition(), sim_.Camera().Forward());
             audio_.SetRoom(soundDirector_.Room());
+            audio_.SetUnderwater(std::max(sim_.WaterDepth(camera_.GetPosition()), 0.0f));
             audio_.Play(heard_);
             audio_.Engines(engines_);
             audio_.Update(dt);
@@ -2951,6 +3169,8 @@ void GameLayer::OnUpdate(float ts) {
     state_.frameMs = ts * 1000.0f;
     if (frames_ > 30) simTimes_.push_back(state_.simMs);
     hitMarker_     = std::max(0.0f, hitMarker_ - realDt);
+
+    IslandsPerf(ts);
 
     // --- Camera -----------------------------------------------------------------------------
     const auto& cam = sim_.Camera();
@@ -3765,7 +3985,8 @@ void GameLayer::RunDevHooks(float ts) {
         SavePng(dev_.captureDir + name, std::max(1, static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_SCALE"), 1.0f))));
         ++nextCapture_;
     }
-    if (dev_.stats && realTime_ >= nextImageSample_) {
+    // (Not while the islands' frame times are measured: reading the picture back stalls a frame.)
+    if (static const bool islandsPerf = Env("LOCO_ISLANDS_PERF") == "1"; dev_.stats && !islandsPerf && realTime_ >= nextImageSample_) {
         SampleImage();
         nextImageSample_ += 2.0f;
     }
@@ -3821,6 +4042,126 @@ void GameLayer::PrintStats() {
         (void)m;
     }
     std::fflush(stdout);
+}
+
+
+// ---- The archipelago's measure (LOCO_ISLANDS_PERF=1) ----------------------------------------
+namespace {
+float Percentile(std::vector<float> v, float p) {
+    if (v.empty()) return 0.0f;
+    std::sort(v.begin(), v.end());
+    return v[std::min(v.size() - 1, static_cast<size_t>(p * static_cast<float>(v.size() - 1) + 0.5f))];
+}
+}  // namespace
+
+void GameLayer::IslandsPerf(float ts) {
+    static const bool on = Env("LOCO_ISLANDS_PERF") == "1";
+    const IslandMap*  map = sim_.GetLevel().islands.get();
+    IslandsRender*    ir  = render_.Islands();
+    if (!on || !map || !ir) return;
+    struct Phase {
+        const char* name;
+        float       hold;  // s; 0: the fly-over's length
+    };
+    static const Phase kPhases[] = {{"chao", 8.0f}, {"ponte", 8.0f}, {"alto", 8.0f}, {"voo", 0.0f}};
+    static int                phase = 0;
+    static float              t = 0.0f, settled = -1.0f;
+    static std::vector<float> ms;
+    static int                drawsMax = 0;
+    static size_t             trisMax  = 0;
+    static float              worstSettle = 0.0f;
+    struct Slow {
+        float ms, at, sim, islands;
+        int   uploads;
+    };
+    static std::vector<Slow> slow;  // the measured frames over 33 ms: when, and what the simulation and the islands' Frame() took in them
+    const float               kSettle = 2.0f, kSpeed = 2.0f;  // the fly-over at twice its speed
+    // Where the camera is.
+    glm::vec3 eye{0.0f}, target{0.0f, 0.0f, 1.0f};
+    auto      at = [&](const char* marker, float up, float ahead) {
+        if (const auto* m = sim_.GetLevel().FindMarker(marker)) eye = m->pos + kUp * up, target = eye + DirFromYaw(m->yaw) * ahead - kUp * 1.0f;
+    };
+    switch (phase) {
+        case 0: at("spawn", 1.7f, 30.0f); break;
+        case 1: at("ilhas_ponte", 1.6f, 60.0f); break;
+        case 2: {
+            const glm::vec2 mid = map->spine[map->spine.size() / 2];
+            eye                 = {map->townCentre.x, 650.0f, map->townCentre.y};
+            target              = {mid.x, 0.0f, mid.y};
+            break;
+        }
+        default: {
+            const CameraKey k = map->FlightAt(t * kSpeed);
+            eye = k.eye, target = k.target;
+            break;
+        }
+    }
+    char cam[200];
+    std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+    dev_.camera = cam;
+    // What this frame took (the time since the last), once the view has had time to stream in.
+    const auto& st   = ir->GetStats();
+    const bool  held = kPhases[phase].hold > 0.0f;
+    if (t > 0.0f && (!held || t >= kSettle)) {
+        ms.push_back(ts * 1000.0f);
+        if (ts * 1000.0f > 33.4f) slow.push_back({ts * 1000.0f, t, state_.simMs, st.frameMs, st.uploadsFrame});
+        drawsMax = std::max(drawsMax, st.terrainDraws + st.plantDraws);
+        trisMax  = std::max(trisMax, st.trianglesSubmitted);
+    } else if (t > 0.0f) {
+        worstSettle = std::max(worstSettle, ts * 1000.0f);
+    }
+    if (held && settled < 0.0f && st.queued == 0 && t > 0.0f) settled = t;
+    if (held && t >= kSettle - ts && t < kSettle) ir->ResetWorst();  // the worst upload and Frame() of the measured part only
+    t += ts;
+    const float length = held ? kPhases[phase].hold : map->FlightLength() / kSpeed;
+    if (t < length) return;
+    // This view's numbers.
+    {
+        float sum = 0.0f;
+        for (float f : ms) sum += f;
+        const float avg = ms.empty() ? 0.0f : sum / static_cast<float>(ms.size());
+        // 1% low: the frame rate of the worst 1% of frames, as an average of them.
+        std::vector<float> sorted = ms;
+        std::sort(sorted.begin(), sorted.end(), std::greater<float>());
+        const size_t n1 = std::max<size_t>(1, sorted.size() / 100);
+        float        w1 = 0.0f;
+        for (size_t i = 0; i < n1 && i < sorted.size(); ++i) w1 += sorted[i];
+        w1 /= static_cast<float>(std::max<size_t>(1, std::min(n1, sorted.size())));
+        int over33 = 0, over50 = 0;
+        for (float f : ms) over33 += f > 33.4f, over50 += f > 50.0f;
+        std::printf("## islands_perf %-5s: %4zu frames, avg %5.2f ms (%3.0f fps), p50 %5.2f, p99 %5.2f, 1%% low %3.0f fps, max %6.2f ms, >33ms %d, >50ms %d | draws max %d, tris max %.2f M | "
+                    "meshes %d, %.0f MB GPU, queue %d | worst upload %.2f ms, worst Frame() %.2f ms",
+                    kPhases[phase].name, ms.size(), avg, avg > 0.0f ? 1000.0f / avg : 0.0f, Percentile(ms, 0.5f), Percentile(ms, 0.99f), w1 > 0.0f ? 1000.0f / w1 : 0.0f,
+                    sorted.empty() ? 0.0f : sorted.front(), over33, over50, drawsMax, static_cast<double>(trisMax) / 1e6, st.resident, static_cast<double>(st.gpuBytes) / 1048576.0, st.queued,
+                    st.worstUploadMs, st.worstFrameMs);
+        if (held) std::printf(" | streamed in %.2f s, worst frame meanwhile %.1f ms", settled, worstSettle);
+        std::printf("\n");
+        std::sort(slow.begin(), slow.end(), [](const Slow& a, const Slow& b) { return a.ms > b.ms; });
+        for (size_t i = 0; i < slow.size() && i < 4; ++i)
+            std::printf("##   slow frame %.1f ms at %.2f s: simulation %.1f ms, islands Frame() %.2f ms, %d uploads\n", slow[i].ms, slow[i].at, slow[i].sim, slow[i].islands, slow[i].uploads);
+        std::fflush(stdout);
+    }
+    ms.clear();
+    slow.clear();
+    t = 0.0f, settled = -1.0f, worstSettle = 0.0f, drawsMax = 0, trisMax = 0;
+    ir->ResetWorst();
+    if (++phase < static_cast<int>(sizeof(kPhases) / sizeof(kPhases[0]))) return;
+    // Loading and memory.
+    const auto&     tm  = map->timing;
+    const MemoryNow mem = ProcessMemory();
+    std::printf("## islands_perf load : %s; map %.1f km, %d x %d samples, %zu plants, %zu boxes; layout %.2f s, heights %.2f s, plants %.2f s, cache read %.2f s, cache write %.2f s (%.0f MB), %d threads; "
+                "ground and plants made %.2f s; ready %.2f s\n",
+                tm.fromCache ? "warm (from the cache)" : "cold (made anew)", map->params.sizeKm, map->samples, map->samples, map->plants.size(), sim_.GetLevel().boxes.size(), tm.layout,
+                tm.heights, tm.plants, tm.cacheRead, tm.cacheWrite, static_cast<double>(tm.cacheBytes) / 1048576.0, tm.threads, ir->GetStats().initSeconds, readyIn_);
+    const double gpuUsed = mem.gpuTotal ? static_cast<double>(static_cast<long long>(memoryAtStart_.gpuFree) - static_cast<long long>(mem.gpuFree)) / 1048576.0 : -1.0;
+    std::printf("## islands_perf memory: RAM %.0f MB working set, %.0f MB private (%.0f MB more than before loading); GPU: this process %.0f MB (%+.0f MB since before loading), "
+                "free memory of the card %+.0f MB since then, every program together (of %.0f MB); the map %.0f MB, ground tiles in physics %d\n",
+                static_cast<double>(mem.workingSet) / 1048576.0, static_cast<double>(mem.privateBytes) / 1048576.0,
+                static_cast<double>(static_cast<long long>(mem.privateBytes) - static_cast<long long>(memoryAtStart_.privateBytes)) / 1048576.0,
+                static_cast<double>(mem.gpuOwn) / 1048576.0, static_cast<double>(static_cast<long long>(mem.gpuOwn) - static_cast<long long>(memoryAtStart_.gpuOwn)) / 1048576.0,
+                -gpuUsed, static_cast<double>(mem.gpuTotal) / 1048576.0, static_cast<double>(map->Bytes()) / 1048576.0, sim_.Ground().Tiles());
+    std::fflush(stdout);
+    se::Application::Get().Close();
 }
 
 }  // namespace loco

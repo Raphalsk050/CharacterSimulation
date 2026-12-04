@@ -22,6 +22,8 @@ class btTypedConstraint;
 
 namespace loco {
 
+class Water;  // physics/Water.h
+
 namespace Layer {
 enum : int {
     Static    = 1 << 0,  // level geometry
@@ -54,11 +56,17 @@ struct RayHit {
 };
 
 struct ShapeDesc {
-    enum Type { Box, Sphere, Capsule, Cylinder, Hull } type = Box;
+    enum Type { Box, Sphere, Capsule, Cylinder, Hull, Heightfield } type = Box;
     glm::vec3 half{0.5f};   // box half extents; cylinder: (radius, halfHeight, radius)
     float     radius = 0.5f;
     float     height = 1.0f;  // capsule: distance between the two sphere centres (along Y)
     std::vector<glm::vec3> points;  // hull: the convex hull of these body-local points
+    // Heightfield (static ground): columns x rows heights, x fastest, `spacing` m apart, the first
+    // at the body's pose. Each square is split from (x, z+1) to (x+1, z), as Bullet splits it.
+    // Shared, not copied: Bullet reads the heights where they are for as long as the body lives.
+    std::shared_ptr<const std::vector<float>> heights;
+    int       columns = 0, rows = 0;
+    float     spacing = 1.0f;
 };
 
 struct ContactEvent {
@@ -204,9 +212,18 @@ class PhysicsWorld {
     void SetPreTick(std::function<void(float dt)> fn);
     const std::vector<ImpactEvent>& Impacts() const { return impacts_; }
     void                            CollectImpacts();  // internal: runs after each substep
-    void                            RunPreTick(float dt) {
-        if (preTick_) preTick_(dt);
-    }
+    void                            RunPreTick(float dt);  // internal: the water, then the pre-tick
+    // Water (physics/Water.h): what is in it is held up and slowed at every substep. Not owned.
+    void   SetWater(Water* water) { water_ = water; }
+    Water* GetWater() const { return water_; }
+    // For the water: the bodies that move under forces (made with a mass, or made dynamic since),
+    // a number that is new for each body made and each time its shape changes (an id is used
+    // again once its body is gone), its box in the world, and a push and a turn given as impulses
+    // about its centre of mass (waking it only if `wake`).
+    const std::vector<int>& Movers() const { return movers_; }
+    uint32_t                Serial(int id) const;
+    bool                    Aabb(int id, glm::vec3& lo, glm::vec3& hi) const;
+    void                    ApplyImpulses(int id, const glm::vec3& linear, const glm::vec3& angular, bool wake);
 
     // Constraints for ragdolls. Frames are given in each body's local space.
     int  AddConeTwist(int a, int b, const Xform& frameA, const Xform& frameB, float swing1, float swing2, float twist);
@@ -245,6 +262,9 @@ class PhysicsWorld {
     std::vector<ContactEvent> contacts_;
     std::vector<ImpactEvent>  impacts_;
     std::function<void(float)> preTick_;
+    Water*                    water_ = nullptr;
+    std::vector<int>          movers_;
+    void                      Mover(int id, bool on);
     float                     gravity_ = -9.81f;
     float                     accumulator_ = 0.0f;
 };

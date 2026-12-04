@@ -8,9 +8,12 @@
  * range with people in it, and a pile of physics props).
  */
 
+#include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "physics/Water.h"
 #include "world/Props.h"
 
 namespace loco {
@@ -103,6 +106,7 @@ struct LevelZone {
     // 1 / fogFalloff metres above it. A mist lying on the ground: 0.05, 0.6. Haze over the sea
     // seen from a tower: 0.0025, 0.03.
     float       fogDensity = 0.0f, fogFalloff = 0.2f, fogBase = 0.0f;
+    float       fogFar = 600.0f;  // m the fog is summed to for the sky and what is farther (an open sea seen to its horizon: 20 km)
     float       dust     = 0.0f;  // specks in the air that catch the light (0: none; a lived-in room 1)
     // An open sky's colours (linear, HDR): straight up, at the horizon, below it; and how much of
     // the sun the place has (0: none, a test under an even light).
@@ -200,8 +204,37 @@ struct LevelClouds {
     float     seed = -1.0f;             // a bank: its cut of the noise (two banks of a size with the same seed are the same cloud); below 0: its own
 };
 
+class IslandMap;  // world/Islands.h
+
+// Ground made from a height map (a beach, a basin under water): `columns` x `rows` heights, x
+// fastest, `spacing` m apart, the first at `corner` (x, z). It collides as Bullet's heightfield
+// (each square split from (x, z+1) to (x+1, z)) and is drawn as open ground: dry and wet sand,
+// the sea floor under the water with the light the waves throw on it.
+struct LevelHeightfield {
+    glm::vec2 corner{0.0f};
+    int       columns = 0, rows = 0;
+    float     spacing = 1.0f;
+    std::shared_ptr<std::vector<float>> heights;
+    bool Covers(float x, float z) const {
+        const float fx = (x - corner.x) / spacing, fz = (z - corner.y) / spacing;
+        return heights && fx >= 0.0f && fz >= 0.0f && fx <= static_cast<float>(columns - 1) && fz <= static_cast<float>(rows - 1);
+    }
+    float At(int i, int j) const { return (*heights)[static_cast<size_t>(std::clamp(j, 0, rows - 1) * columns + std::clamp(i, 0, columns - 1))]; }
+    float Height(float x, float z) const {
+        const float fx = std::clamp((x - corner.x) / spacing, 0.0f, static_cast<float>(columns - 1)), fz = std::clamp((z - corner.y) / spacing, 0.0f, static_cast<float>(rows - 1));
+        const int   i = std::min(static_cast<int>(fx), columns - 2), j = std::min(static_cast<int>(fz), rows - 2);
+        const float u = fx - static_cast<float>(i), v = fz - static_cast<float>(j);
+        const float h00 = At(i, j), h10 = At(i + 1, j), h01 = At(i, j + 1), h11 = At(i + 1, j + 1);
+        return u + v <= 1.0f ? h00 + (h10 - h00) * u + (h01 - h00) * v : h11 + (h01 - h11) * (1.0f - u) + (h10 - h11) * (1.0f - v);
+    }
+};
+
 struct Level {
     std::vector<LevelClouds> clouds;
+    // Open ground and sea made from a height map (world/Islands.h): the archipelago level. Null elsewhere.
+    std::shared_ptr<const IslandMap> islands;
+    std::vector<LevelHeightfield>    fields;  // ground from height maps (the water lab's basin)
+    std::vector<WaterVolume>         water;   // seas, lakes and pools (physics/Water.h)
     // A place made to look like one: every finish is drawn with its maps (Surfaces.h). false: the
     // test level, whose floors and walls stay the plain checker that speed and stride are read by.
     bool                    finished = false;
@@ -249,6 +282,10 @@ Level BuildFlatLevel();
 Level BuildCityLevel();
 // The police yard (SimOptions::level = "police"): cover of every height, and a squad to use it.
 Level BuildPoliceLevel();
+// The water lab (SimOptions::level = "water"): a small bay to test water in (world/WaterLab.cpp):
+// a beach to wade in from, a basin deep enough to sink in, a pier, a tower to jump from, a ramp a
+// car can roll into the sea from, things that float and things that sink.
+Level BuildWaterLevel();
 // The two places reached through the pads by the spawn (each is its own zone of the level):
 // a flat by the sea on a 10th floor, by day, and a container yard by night, entered through a
 // drain pipe, seen through night vision.

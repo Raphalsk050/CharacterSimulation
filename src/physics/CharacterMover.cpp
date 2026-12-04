@@ -73,6 +73,10 @@ void CharacterMover::Jump(float height) {
     jumpGrace_ = 0.15f;
 }
 
+void CharacterMover::SetVerticalSpeed(float vy) {
+    if (!grounded_) vy_ = vy;
+}
+
 void CharacterMover::SetCrouched(bool crouched) {
     if (crouched == crouched_) return;
     if (!crouched && !CanStand()) return;
