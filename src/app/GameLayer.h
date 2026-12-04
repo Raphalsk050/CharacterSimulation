@@ -202,6 +202,7 @@ class GameLayer : public se::Layer {
     int                      tourLap_  = 0;  // the city lap: the next point to drive to
     int                      tourStarts_ = 0;      // climbs started before the current shot of the course
     bool                     tourPressed_ = false; // its jump has been pressed
+    bool                     playerMM_ = true;     // motion matching for the player (F7; LOCO_MM=0: off)
     std::string              caption_;
     // Tour: the shove being shown (an arrow in the world and a line under the caption).
     glm::vec3                shoveFrom_{0.0f}, shoveTo_{0.0f};

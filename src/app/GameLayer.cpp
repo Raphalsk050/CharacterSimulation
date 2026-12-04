@@ -236,7 +236,8 @@ GameLayer::~GameLayer() = default;
 
 void GameLayer::OnAttach() {
     se::Layer::OnAttach();
-    dev_ = DevOptions::FromEnvironment();
+    dev_      = DevOptions::FromEnvironment();
+    playerMM_ = Env("LOCO_MM") != "0";
     if (const std::string path = Env("LOCO_TRACE"); !path.empty()) {
         if (fopen_s(&trace_, path.c_str(), "w") != 0) trace_ = nullptr;
         if (trace_)
@@ -3105,14 +3106,15 @@ void GameLayer::OnUpdate(float ts) {
     }
     if (Pressed(se::Key::F1)) state_.showUI = !state_.showUI;
     if (Pressed(se::Key::F2)) state_.draw.skeleton = !state_.draw.skeleton;
-    // Motion matching: F7 plays it (or the blend again), F6 shows it; LOCO_MM=1 and LOCO_MM_DEBUG=1
-    // from the start.
+    // Motion matching is how the player moves when played (LOCO_MM=0: the blend instead); F7
+    // switches between them, and the choice outlives a reset (F5). F6 shows it, LOCO_MM_DEBUG=1 from
+    // the start. (Scripted runs set it themselves: the tour, segment by segment.)
     {
-        static bool mmFromEnv = Env("LOCO_MM") == "1", mmDrawFromEnv = Env("LOCO_MM_DEBUG") == "1";
-        if (mmFromEnv) sim_.Player().tuning.motionMatching = true, mmFromEnv = false;
+        static bool mmDrawFromEnv = Env("LOCO_MM_DEBUG") == "1";
         if (mmDrawFromEnv) state_.draw.motionMatch = true, mmDrawFromEnv = false;
         if (Pressed(se::Key::F6)) state_.draw.motionMatch = !state_.draw.motionMatch;
-        if (Pressed(se::Key::F7)) sim_.Player().tuning.motionMatching = !sim_.Player().tuning.motionMatching;
+        if (Pressed(se::Key::F7)) playerMM_ = !playerMM_;
+        if (!dev_.demo) sim_.Player().tuning.motionMatching = playerMM_;
     }
     if (Pressed(se::Key::H)) state_.showHelp = !state_.showHelp;
     const bool onPad = !dev_.demo && se::GamepadManager::Get().GetFirstConnectedId() >= 0;
