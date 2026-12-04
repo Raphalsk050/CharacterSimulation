@@ -677,6 +677,9 @@ PlayerControls GameLayer::TourControls(float t) {
         // The forest (segment 82, LOCO_LEVEL=forest): the trail walked from the south wall to the
         // crest, through the puddle at the bend, a turn all the way round in the clearing, the valley.
         {60.0f, "", "Floresta: a trilha do muro ate a crista"},
+        // The forest's ground cover (segment 83, LOCO_LEVEL=forest): through the clearing's grass
+        // off the trail, a slow turn round near the ground, across the trail into the grass again.
+        {30.0f, "", "Floresta: a grama da clareira (touceiras finas de longe, cheias de perto)"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -740,11 +743,13 @@ PlayerControls GameLayer::TourControls(float t) {
         if (index == 79) sim_.TeleportPlayerTo("agua_fundo");
         if (index == 80) sim_.TeleportPlayerTo("agua_pier");
         if (index == 81) sim_.TeleportPlayerTo("agua_praia");
-        if (index == 82 && !sim_.GetLevel().FindMarker("floresta_saida")) {
-            std::printf("## tour: segment 82 is the forest's: run with LOCO_LEVEL=forest%c", 10);
+        if ((index == 82 || index == 83) && !sim_.GetLevel().FindMarker("floresta_saida")) {
+            std::printf("## tour: segments 82 and 83 are the forest's: run with LOCO_LEVEL=forest%c", 10);
             se::Application::Get().Close();
             return c;
         }
+        if (index == 83 && !sim_.GetLevel().fields.empty())
+            sim_.TeleportPlayer({-5.0f, sim_.GetLevel().fields[0].Height(-5.0f, 6.0f) + 0.05f, 6.0f}, 0.6f);
         if (index == 76 && !sim_.GetLevel().islands) {
             std::printf("## tour: segment 76 is the archipelago's: run with LOCO_LEVEL=islands\n");
             se::Application::Get().Close();
@@ -2421,6 +2426,53 @@ PlayerControls GameLayer::TourControls(float t) {
                 const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
                 std::snprintf(line, sizeof line, " | plantas %d de %d, %.1f M tri, %zu lotes, %zu cartoes | GPU sombra %.1f + cena %.1f ms", n.drawn, n.plants,
                               static_cast<double>(n.triangles) / 1e6, n.batches, n.impostors, rs.ShadowGpuMs, rs.SceneGpuMs);
+            }
+            shoveText_  = std::string(what) + line;
+            shoveUntil_ = t + 0.02f;
+            break;
+        }
+        case 83: {  // the forest's ground cover: through the clearing's grass, a turn round, across the trail
+            // Off the trail through the grass, a turn round on the spot, across the trail.
+            static const glm::vec2 kWay[] = {{-1.0f, 10.0f}, {1.0f, 11.0f}, {7.0f, 4.0f}, {10.0f, 9.0f}};
+            constexpr int          kWays = static_cast<int>(sizeof(kWay) / sizeof(kWay[0])), kRoundAt = 2;
+            constexpr float        kRound = 14.0f;  // s for the turn round
+            static float           roundFrom = -1.0f;
+            if (tourPick_ < 0) tourPick_ = 0, roundFrom = -1.0f;
+            ThirdPersonCamera& cam  = sim_.Camera();
+            const glm::vec3    feet = p->Position();
+            const glm::vec2    at2{feet.x, feet.z};
+            if (tourPick_ < kWays && glm::length(kWay[tourPick_] - at2) < 1.0f) {
+                std::printf("## forest grass: point %d reached at %.1f s%c", tourPick_, lt, 10);
+                ++tourPick_;
+                if (tourPick_ == kRoundAt) roundFrom = lt;
+            }
+            const bool  turning = roundFrom >= 0.0f && lt < roundFrom + kRound;
+            const char* what    = "pela grama, fora da trilha";
+            if (turning) {
+                // Round once, looking low over the grass: whole tufts near, thinner and fewer (each
+                // grown) further off, none past 25 m in the mist.
+                what = "uma volta: touceiras cheias perto, mais finas e mais raras longe (sem pular)";
+                cam.SetAngles(cam.Yaw() + 2.0f * kPi / (kRound * 60.0f), 0.02f);
+            } else if (tourPick_ < kWays) {
+                const glm::vec2 to2  = kWay[tourPick_] - at2;
+                const glm::vec3 to   = glm::normalize(glm::vec3(to2.x, 0.0f, to2.y));
+                const float     turn = AngleDiff(YawOf(to), cam.Yaw());
+                cam.SetAngles(cam.Yaw() + glm::clamp(turn, -1.6f / 60.0f, 1.6f / 60.0f), -0.10f);
+                c.move = {glm::dot(to, cam.FlatRight()), glm::dot(to, cam.FlatForward())};
+                c.walk = true;
+                if (tourPick_ == kRoundAt) what = "atravessando a trilha: pisada, sem grama no meio";
+            } else {
+                what = "a grama da clareira";
+            }
+            if (std::floor(lt / 4.0f) != std::floor(tourPrev_ / 4.0f))
+                std::printf("## forest grass: %.0f s at (%.1f, %.2f, %.1f), heading for point %d%c", lt, feet.x, feet.y, feet.z, tourPick_, 10);
+            // What it costs, frame by frame: the cover drawn and how, the GPU's scene pass.
+            char line[220] = "";
+            if (const NatureRender* nr = render_.Nature()) {
+                const auto  n  = nr->LastFrame();
+                const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
+                std::snprintf(line, sizeof line, " | grama %zu de %zu (%zu cartoes), %.2f M tri, %zu lotes | GPU cena %.1f ms", n.coverDrawn, n.cover, n.coverImpostors,
+                              static_cast<double>(n.coverTriangles) / 1e6, n.coverBatches, rs.SceneGpuMs);
             }
             shoveText_  = std::string(what) + line;
             shoveUntil_ = t + 0.02f;

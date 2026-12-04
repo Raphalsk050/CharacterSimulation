@@ -257,6 +257,9 @@ struct LevelPlant {
 struct Level {
     std::vector<LevelClouds> clouds;
     std::vector<LevelPlant>  plants;
+    // The ground cover: grass, moss, seedlings by the ten thousand (drawn by se::GroundCover,
+    // thinned with distance; nothing collides with them, none casts a shadow).
+    std::vector<LevelPlant>  cover;
     // Open ground and sea made from a height map (world/Islands.h): the archipelago level. Null elsewhere.
     std::shared_ptr<const IslandMap> islands;
     std::vector<LevelHeightfield>    fields;  // ground from height maps (the water lab's basin)

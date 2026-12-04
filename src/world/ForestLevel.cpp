@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <string>
 
 #include "world/Level.h"
 #include "world/NatureModels.h"
@@ -491,10 +493,100 @@ Level BuildForestLevel() {
     scatter("model.ground.nettle", 10, 0.9f, 1.2f, 0.0f, false, [&](const glm::vec2& q) { const float c = Ground::Clearing(q); return offTrail(q, 0.4f) * c * (1.0f - c) * 4.0f; });
     scatter("model.ground.anthurium", 7, 1.0f, 1.3f, 0.0f, false, [&](const glm::vec2& q) { return offTrail(q, 0.4f) * damp(q); });
     scatter("model.ground.calathea", 7, 1.0f, 1.3f, 0.0f, false, [&](const glm::vec2& q) { return offTrail(q, 0.4f) * damp(q); });
-    scatter("model.ground.grass_tuft", 150, 0.9f, 1.4f, 0.0f, false, [&](const glm::vec2& q) { return offTrail(q, 0.05f) * (0.15f + 0.85f * Ground::Clearing(q)) * (G.OffTrail(q) < 1.0f ? 1.0f : 0.6f); });
-    scatter("model.ground.grass_short", 70, 1.0f, 1.6f, 0.0f, false, [&](const glm::vec2& q) { return offTrail(q, 0.0f) * Ground::Clearing(q); });
-    scatter("model.ground.moss", 70, 1.0f, 1.8f, 0.0f, false, [&](const glm::vec2& q) { return offTrail(q, 0.2f) * Smooth(2.5f, 0.4f, nearFoot(q)); });
     std::printf("forest: %zu plants, %zu colliders\n", L.plants.size(), L.boxes.size());
+
+    // ---- The ground cover: grass, seedlings, dead grass and moss by the ten thousand (Level::cover,
+    // drawn by se::GroundCover, thinned with distance), one copy at most to each 15 cm square.
+    // Thick in the clearing and on the trail's verges, where the light comes in; under the crowns
+    // lower and browner, moss in patches; none on the trodden middle, in the water, on the rocks,
+    // in a trunk or on what is steep ----
+    {
+        constexpr float kCell = 0.25f;  // the grid of what stands (trunks, rocks) and of the light
+        const int       cols = static_cast<int>((2.0f * kPlayX + 8.0f) / kCell), rows = static_cast<int>((kPlayNorth - kPlaySouth + 8.0f) / kCell);
+        const glm::vec2 corner{-kPlayX - 4.0f, kPlaySouth - 4.0f};
+        auto            index = [&](const glm::vec2& q) {
+            const int i = static_cast<int>((q.x - corner.x) / kCell), j = static_cast<int>((q.y - corner.y) / kCell);
+            return (i < 0 || j < 0 || i >= cols || j >= rows) ? -1 : j * cols + i;
+        };
+        // What stands there, and how open to the sky it is: 0.6 of it through each crown overhead
+        // (as the bake has the crowns).
+        std::vector<uint8_t> stand(static_cast<size_t>(cols * rows), 0);
+        std::vector<float>   sky(static_cast<size_t>(cols * rows), 1.0f);
+        // (Each cell any part of which a trunk or a rock takes.)
+        for (const Taken& t : taken) {
+            const float reach = t.r + kCell * 0.71f;
+            for (float z = std::floor((t.at.y - reach - corner.y) / kCell) * kCell + corner.y + 0.5f * kCell; z <= t.at.y + reach; z += kCell)
+                for (float x = std::floor((t.at.x - reach - corner.x) / kCell) * kCell + corner.x + 0.5f * kCell; x <= t.at.x + reach; x += kCell)
+                    if (const int k = index({x, z}); k >= 0 && glm::length(glm::vec2(x, z) - t.at) <= reach) stand[static_cast<size_t>(k)] = 1;
+        }
+        for (const LevelBox& b : L.boxes) {
+            if (b.porosity <= 0.0f) continue;
+            const float r = std::max(b.half.x, b.half.z);
+            for (float z = b.center.z - r; z <= b.center.z + r; z += kCell)
+                for (float x = b.center.x - r; x <= b.center.x + r; x += kCell)
+                    if (const int k = index({x, z}); k >= 0 && glm::length(glm::vec2(x - b.center.x, z - b.center.z)) <= r) sky[static_cast<size_t>(k)] *= b.porosity;
+        }
+        // The variants of each kind, by their names (grass_medium_01_tall_a, grass_bermuda_01_dead_b...).
+        auto named = [](const char* role, std::initializer_list<const char*> parts) {
+            std::vector<int> out;
+            const NatureModel& m = NatureModelFor(role);
+            for (size_t i = 0; i < m.variants.size(); ++i)
+                for (const char* part : parts)
+                    if (m.variants[i].name.find(part) != std::string::npos) {
+                        out.push_back(static_cast<int>(i));
+                        break;
+                    }
+            return out;
+        };
+        const char *kTuft = "model.ground.grass_tuft", *kShort = "model.ground.grass_short", *kMoss = "model.ground.moss";
+        // (A few of each: every variant is drawn in its own batches, a few hundred copies at a time.)
+        const std::vector<int> wide = named(kTuft, {"_large_a", "_large_c"}), clumps = named(kTuft, {"_mid_a", "_mid_b", "_tall_a"});
+        const std::vector<int> blades = named(kShort, {"_medium_a", "_seedling_a"}), dead = named(kShort, {"_dead_a", "_flattened_a", "_small_b"});
+        const std::vector<int> moss   = named(kMoss, {"moss_01_a", "moss_01_tall_a"});
+        struct Kind {
+            const char*             role;
+            const std::vector<int>* variants;
+            float                   lo, hi;  // its scale
+        };
+        // (The models are life size and small: tufts 10 to 30 cm, blades 5 to 15, moss 1 to 4. A
+        // clearing's grass stands knee high, wide tufts closing over the ground; the moss lies in
+        // cushions.)
+        const Kind kinds[5] = {{kTuft, &wide, 1.8f, 2.8f}, {kTuft, &clumps, 1.4f, 2.2f}, {kShort, &blades, 1.8f, 2.6f}, {kShort, &dead, 1.8f, 2.6f}, {kMoss, &moss, 3.0f, 5.0f}};
+        constexpr float kStep = 0.15f;
+        for (float z = kPlaySouth - 3.0f; z < kPlayNorth + 1.0f; z += kStep)
+            for (float x = -kPlayX - 3.0f; x < kPlayX + 3.0f; x += kStep) {
+                const glm::vec2 q{x + rng.Range(0.0f, kStep), z + rng.Range(0.0f, kStep)};
+                const int       k = index(q);
+                if (k < 0 || stand[static_cast<size_t>(k)] || inPuddle(q, 0.08f) || slope(q.x, q.y) < 0.8f) continue;
+                const float worn = G.Worn(q);
+                if (worn > 0.65f) continue;
+                const float clear = Ground::Clearing(q), verge = (1.0f - Smooth(0.0f, 1.8f, G.OffTrail(q))) * (1.0f - worn);
+                const float lit   = std::clamp(std::max({sky[static_cast<size_t>(k)], clear, 0.8f * verge}), 0.0f, 1.0f);
+                // Patches: where it grows thick, where thin (and where the trail's edge is trodden).
+                const float patch = (0.55f + 0.9f * Noise(q.x * 0.45f, q.y * 0.45f, 31)) * (1.0f - worn / 0.65f);
+                const float mossy = Smooth(0.45f, 0.7f, Noise(q.x * 0.6f, q.y * 0.6f, 32)) * (1.0f - lit);
+                // Copies a square metre of each kind: wide tufts, tall ones, blades, dead grass, moss.
+                // (The clearing's grass the thickest: the sun on it all day.)
+                const float want[5] = {(1.5f + 2.5f * lit + 3.0f * clear) * patch, (1.5f + 3.0f * lit + 3.0f * clear) * patch, (2.0f + 5.0f * lit) * patch,
+                                       (3.0f + 3.0f * (1.0f - lit)) * patch, 6.0f * mossy};
+                float       total = 0.0f;
+                for (float w : want) total += w;
+                const float r = rng.Next();
+                if (r >= total * kStep * kStep) continue;
+                float pick = r / (kStep * kStep);
+                int   kind = 0;
+                while (kind < 4 && pick >= want[kind]) pick -= want[kind], ++kind;
+                const Kind& kd = kinds[kind];
+                if (kd.variants->empty()) continue;
+                LevelPlant c;
+                c.role    = kd.role;
+                c.variant = (*kd.variants)[static_cast<size_t>(rng.Pick(static_cast<int>(kd.variants->size())))];
+                c.yaw = rng.Range(0.0f, 6.283f), c.scale = rng.Range(kd.lo, kd.hi), c.shadows = false;
+                c.pos = {q.x, ground(q.x, q.y) - 0.01f, q.y};
+                L.cover.push_back(c);
+            }
+        std::printf("forest: %zu ground cover copies%c", L.cover.size(), 10);
+    }
 
     // ---- The edges: walls no one sees, nothing climbs ----
     {

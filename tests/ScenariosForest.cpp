@@ -10,6 +10,10 @@
 //   - forest_bake: the bake sees the ground and the crowns: probes under the ground are left out,
 //     under the trees the sky's light is less than in the clearing, rays from just over the
 //     ground meet it.
+//   - forest_cover: the ground cover (Level::cover) is thick (copies a square metre off the trail),
+//     thicker in the clearing than under the crowns, none on the trail's trodden middle, in a puddle
+//     or in a trunk; each copy's model is there. se::GroundCover keeps every copy near, fewer far,
+//     none past its reach; a copy of a kind not added is not taken.
 //   - forest_offpath: a model file that is not there gives nothing (and the level is not stopped
 //     by it); a file's own coarser levels are not taken as plants; a variant asked past the last
 //     is the last; walking off the trail into the undergrowth is not stopped by it (plants are
@@ -21,6 +25,7 @@
 #include <vector>
 
 #include "TestKit.h"
+#include "engine/renderer/GroundCover.h"
 #include "physics/Water.h"
 #include "world/LightBake.h"
 #include "world/Nature.h"
@@ -82,6 +87,8 @@ void ForestLayout(Simulation& sim, Report& r) {
             if (p.pos.x > lo && p.pos.x < hi && p.pos.z > south && p.pos.z < north) ++inside;
         }
     }
+    for (const LevelPlant& p : L.cover)
+        if (std::find(roles.begin(), roles.end(), p.role) == roles.end()) roles.push_back(p.role), ++kinds;
     r.Info("plants", static_cast<float>(L.plants.size()));
     r.Min("kinds of model used", static_cast<float>(kinds), 25.0f);
     r.Max("plants whose model is not there", static_cast<float>(missing), 0.0f);
@@ -259,6 +266,88 @@ void ForestBake(Simulation& sim, Report& r) {
     r.Max("rays escaping from 30 cm over the ground (of 256)", static_cast<float>(escaped), 150.0f);
 }
 
+void ForestCover(Simulation& sim, Report& r) {
+    if (!Load(sim, r)) return;
+    const Level&            L = sim.GetLevel();
+    const LevelHeightfield& f = L.fields[0];
+    r.Min("copies of the ground cover", static_cast<float>(L.cover.size()), 40000.0f);
+    int missing = 0, badVariant = 0, onTrail = 0, inWater = 0, inTrunk = 0, shadows = 0;
+    // Per square metre, off the trail (2 m past its middle): in the clearing's middle, far under
+    // the trees. Grass: the green kinds (not the dead, not the moss).
+    float clearing = 0.0f, wood = 0.0f, clearingGrass = 0.0f, woodGrass = 0.0f, floating = 0.0f;
+    auto  isClearing = [](const glm::vec2& q) { return glm::length(glm::vec2((q.x - 2.0f) / 8.5f, (q.y - 6.0f) / 7.0f)) < 0.55f; };
+    auto  isWood     = [](const glm::vec2& q) { return glm::length(glm::vec2((q.x - 2.0f) / 8.5f, (q.y - 6.0f) / 7.0f)) > 1.6f; };
+    for (const LevelPlant& p : L.cover) {
+        const NatureModel& m = NatureModelFor(p.role);
+        if (m.Empty()) ++missing;
+        else if (p.variant < 0 || p.variant >= static_cast<int>(m.variants.size())) ++badVariant;
+        else {
+            const std::string& name  = m.variants[static_cast<size_t>(p.variant)].name;
+            const bool         green = p.role != "model.ground.moss" && name.find("_dead_") == std::string::npos && name.find("_flattened_") == std::string::npos;
+            const glm::vec2    q{p.pos.x, p.pos.z};
+            if (ToTrail(q) > 2.0f) {
+                if (isClearing(q)) clearing += 1.0f, clearingGrass += green ? 1.0f : 0.0f;
+                if (isWood(q)) wood += 1.0f, woodGrass += green ? 1.0f : 0.0f;
+            }
+        }
+        shadows += p.shadows ? 1 : 0;
+        const glm::vec2 q{p.pos.x, p.pos.z};
+        floating = std::max(floating, std::abs(p.pos.y - f.Height(q.x, q.y)));
+        // The trodden middle: within 15 cm of it, away from the bends (where the drawn line and the
+        // trail's curve part).
+        bool nearBend = false;
+        for (const glm::vec2& b : kBends) nearBend = nearBend || glm::length(q - b) < 2.0f;
+        if (!nearBend && ToTrail(q) < 0.15f) ++onTrail;
+        for (const WaterVolume& w : L.water)
+            if (q.x > w.min.x && q.x < w.max.x && q.y > w.min.y && q.y < w.max.y && w.level > f.Height(q.x, q.y)) ++inWater;
+        for (const LevelBox& b : L.boxes)
+            if (!b.visible && b.collide && b.shape == BoxShape::Cylinder && glm::length(q - glm::vec2(b.center.x, b.center.z)) < b.half.x) ++inTrunk;
+    }
+    r.Max("cover copies whose model is not there", static_cast<float>(missing), 0.0f);
+    r.Max("cover copies asking a variant not there", static_cast<float>(badVariant), 0.0f);
+    r.Max("cover copies on the trail's trodden middle", static_cast<float>(onTrail), 0.0f);
+    r.Max("cover copies in a puddle's water", static_cast<float>(inWater), 0.0f);
+    r.Max("cover copies in a trunk", static_cast<float>(inTrunk), 0.0f);
+    r.Max("cover copies casting a shadow", static_cast<float>(shadows), 0.0f);
+    r.Max("a cover copy off the ground (m)", floating, 0.03f, "m");
+    // The areas: counted on a 0.5 m grid with the same rules.
+    float clearingArea = 0.0f, woodArea = 0.0f;
+    for (float z = -30.0f; z < 30.0f; z += 0.5f)
+        for (float x = -22.0f; x < 22.0f; x += 0.5f) {
+            const glm::vec2 q{x + 0.25f, z + 0.25f};
+            if (ToTrail(q) <= 2.0f) continue;
+            if (isClearing(q)) clearingArea += 0.25f;
+            if (isWood(q)) woodArea += 0.25f;
+        }
+    const float perClearing = clearing / std::max(clearingArea, 1e-3f), perWood = wood / std::max(woodArea, 1e-3f);
+    r.Info("clearing: area off the trail (m2)", clearingArea);
+    r.Min("cover copies a square metre in the clearing", perClearing, 15.0f);
+    r.Min("cover copies a square metre under the trees", perWood, 8.0f);
+    r.Min("green grass in the clearing against under the trees", (clearingGrass / std::max(clearingArea, 1e-3f)) / std::max(woodGrass / std::max(woodArea, 1e-3f), 1e-3f), 1.4f);
+
+    // se::GroundCover's thinning, without drawing.
+    se::GroundCover        g;
+    se::GroundCoverOptions o;
+    o.full = 6.0f, o.reach = 35.0f;
+    g.Build(o);
+    r.Near("kept at 0 m", g.Kept(0.0f), 1.0f, 1e-4f);
+    r.Near("kept at the full distance", g.Kept(6.0f), 1.0f, 1e-4f);
+    r.Near("kept at twice it", g.Kept(12.0f), 0.25f, 1e-3f);
+    r.Max("kept at the reach", g.Kept(35.0f), 0.0f);
+    r.Max("kept past the reach", g.Kept(80.0f), 0.0f);
+    float rise = 0.0f;
+    for (float d = 0.0f; d < 40.0f; d += 0.05f) rise = std::max(rise, g.Kept(d + 0.05f) - g.Kept(d));
+    r.Max("kept never rises with distance", rise, 0.0f);
+    // Fading out to none over the reach's last fifth, not at a line.
+    r.Min("kept just inside the reach's last fifth", g.Kept(27.9f), 0.04f);
+    r.Max("kept just short of the reach", g.Kept(34.8f), 0.001f);
+    g.Add(0, {0.0f, 0.0f, 0.0f}, 0.0f, 1.0f);
+    g.Add(-1, {0.0f, 0.0f, 0.0f}, 0.0f, 1.0f);
+    g.Build(o);
+    r.Max("copies of a kind not added, taken", static_cast<float>(g.Copies()), 0.0f);
+    r.Max("cells with no copies", static_cast<float>(g.Cells()), 0.0f);
+}
+
 void ForestOffPath(Simulation& sim, Report& r) {
     // A file that is not there: nothing, no stop.
     r.True("a model file that is not there gives no variants", ReadNatureModel("C:/nowhere/none.gltf").Empty());
@@ -308,6 +397,7 @@ std::vector<kit::Scenario> ForestScenarios() {
         {"forest_puddles", ForestPuddles},
         {"forest_walk", ForestWalk},
         {"forest_bake", ForestBake},
+        {"forest_cover", ForestCover},
         {"forest_offpath", ForestOffPath},
     };
 }

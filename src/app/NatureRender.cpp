@@ -15,6 +15,7 @@
 #include "core/Json.h"
 #include "core/Math.h"
 #include "engine/renderer/Frustum.h"
+#include "engine/renderer/GroundCover.h"
 #include "engine/renderer/Impostor.h"
 #include "engine/renderer/LodModel.h"
 #include "engine/renderer/SceneRenderer.h"
@@ -127,6 +128,7 @@ struct NatureRender::Impl {
     };
     std::vector<Plant> plants;
     se::LodBatch       batch;
+    se::GroundCover    cover;  // Level::cover
     Counts             last;
     uint64_t           frames = 0;
 
@@ -159,7 +161,9 @@ struct NatureRender::Impl {
     }
 
     // One variant of a model file as a LodModel.
-    std::shared_ptr<se::LodModel> Build(const Gltf& g, const NatureVariant& v, const std::string& label) {
+    // (cover: drawn as ground cover only, se::GroundCover, which thins its copies far off and grows
+    // the rest itself: its blades grow less.)
+    std::shared_ptr<se::LodModel> Build(const Gltf& g, const NatureVariant& v, const std::string& label, bool cover) {
         std::map<int, se::LodPartDesc> parts;  // by material
         std::map<int, std::shared_ptr<se::TextureMaterial>> looks;
         std::map<int, bool>                                  leafy;
@@ -214,7 +218,11 @@ struct NatureRender::Impl {
             d.name   = label + (mat >= 0 ? "/" + g.j["materials"].Items()[static_cast<size_t>(mat)]["name"].Str() : "");
             d.look   = mat >= 0 ? looks[mat] : nullptr;
             d.pieces = mat >= 0 && leafy[mat];
-            if (d.pieces) {
+            if (d.pieces && cover) {
+                // Blades of grass: a blade grown four times over stands out of its tuft as a spike;
+                // thinned down to a few blades a tuft (a wide tuft is 6 000 triangles).
+                d.growth = 1.6f, d.minCover = 0.25f;
+            } else if (d.pieces) {
                 // Leaves: far off fewer and bigger, up to four times as big, but never sparse
                 // (a crown's cover kept; past that, an impostor).
                 d.growth = 4.0f, d.minCover = 0.85f;
@@ -236,6 +244,7 @@ struct NatureRender::Impl {
         o.pixels            = 3.0f;
         o.piecePixels       = 8.0f;
         o.maxPieceTriangles = 250000;  // a tree's million leaves: a quarter of them, each grown, even nearest
+        if (cover) o.pixels = 6.0f, o.piecePixels = 14.0f;  // (blades a pixel or two wide: coarser sooner, unseen)
         return se::LodModel::Build(std::move(list), o);
     }
 };
@@ -243,7 +252,7 @@ struct NatureRender::Impl {
 NatureRender::NatureRender() : impl_(std::make_unique<Impl>()) {}
 NatureRender::~NatureRender() = default;
 
-bool NatureRender::Empty() const { return impl_->plants.empty(); }
+bool NatureRender::Empty() const { return impl_->plants.empty() && impl_->cover.Copies() == 0; }
 NatureRender::Counts NatureRender::LastFrame() const { return impl_->last; }
 
 void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>& material) {
@@ -257,10 +266,13 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
     const auto t0 = std::chrono::steady_clock::now();
     // The models each plant needs, file by file (each file read once).
     std::map<std::string, std::vector<int>> wanted;
-    for (const LevelPlant& p : level.plants) {
-        std::vector<int>& v = wanted[p.role];
-        if (std::find(v.begin(), v.end(), p.variant) == v.end()) v.push_back(p.variant);
-    }
+    std::map<std::string, bool>             plantKey;  // "role#variant": a plant's (not ground cover only)
+    for (const auto* list : {&level.plants, &level.cover})
+        for (const LevelPlant& p : *list) {
+            std::vector<int>& v = wanted[p.role];
+            if (std::find(v.begin(), v.end(), p.variant) == v.end()) v.push_back(p.variant);
+            if (list == &level.plants) plantKey[p.role + "#" + std::to_string(p.variant)] = true;
+        }
     for (const auto& [role, vars] : wanted) {
         const NatureModel& m = NatureModelFor(role);
         Gltf               g;
@@ -271,7 +283,7 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
         for (int var : vars) {
             if (var < 0 || var >= static_cast<int>(m.variants.size())) continue;
             const std::string key = role + "#" + std::to_string(var);
-            s.models[key]         = s.Build(g, m.variants[static_cast<size_t>(var)], m.variants[static_cast<size_t>(var)].name);
+            s.models[key] = s.Build(g, m.variants[static_cast<size_t>(var)], m.variants[static_cast<size_t>(var)].name, !plantKey.count(key));
         }
     }
     // The trees' impostors: from where a texel of their pictures is a pixel and a half or less, a
@@ -290,6 +302,25 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
                     }
         std::printf("nature: %d impostors\n", made);
     }
+    // The ground cover's, if asked (LOCO_COVER_IMPOSTORS=1): se::GroundCover then hands its tufts
+    // over to them a few metres off. Not by default: measured in the clearing (GPU, scene pass)
+    // the cards cost 1.2 ms, the tufts thinned 2.1, both handing over 2.1, and the cards come out
+    // a tenth darker than the tufts.
+    {
+        const char*         on   = std::getenv("LOCO_COVER_IMPOSTORS");
+        int                 made = 0;
+        se::ImpostorOptions io;
+        io.cellWidth = 128;
+        // (From where a texel of its pictures is a pixel: some 5 m off for a tuft; nearer, the
+        // picture's flat shading shows. LOCO_COVER_IMPOSTOR_PX: other.)
+        float impPixels = 1.0f;
+        if (const char* v = std::getenv("LOCO_COVER_IMPOSTOR_PX")) impPixels = static_cast<float>(std::atof(v));
+        if (on && std::string(on) == "1")
+            for (auto& [key, m] : s.models)
+                if (m && !plantKey.count(key) && !m->GetImpostor())
+                    if (auto imp = se::Impostor::Bake(*m, io)) m->SetImpostor(imp, impPixels), ++made;
+        std::printf("nature: %d ground cover impostors\n", made);
+    }
     for (const LevelPlant& p : level.plants) {
         auto it = s.models.find(p.role + "#" + std::to_string(p.variant));
         if (it == s.models.end() || !it->second) continue;
@@ -303,14 +334,40 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
         d.shadows   = p.shadows;
         s.plants.push_back(d);
     }
+    // The ground cover: a kind for each model it uses, its copies sorted into cells.
+    // (LOCO_COVER=0: none, to measure what it costs; LOCO_COVER_FULL / LOCO_COVER_REACH: its
+    // distances, m; LOCO_COVER_GROW: most a kept copy grows; LOCO_COVER_LOD: its levels chosen as
+    // if this many times as far.)
+    s.cover.Clear();
+    if (!(std::getenv("LOCO_COVER") && std::string(std::getenv("LOCO_COVER")) == "0")) {
+        std::map<std::string, int> kinds;
+        for (const LevelPlant& p : level.cover) {
+            const std::string key = p.role + "#" + std::to_string(p.variant);
+            auto              it  = kinds.find(key);
+            if (it == kinds.end()) {
+                auto m = s.models.find(key);
+                it     = kinds.emplace(key, m != s.models.end() && m->second ? s.cover.AddKind(m->second) : -1).first;
+            }
+            if (it->second >= 0) s.cover.Add(it->second, p.pos, p.yaw, p.scale);
+        }
+        se::GroundCoverOptions co;
+        co.full = 7.0f, co.reach = 25.0f, co.grow = 1.8f;  // (past 25 m the mist has the grass)
+        if (const char* v = std::getenv("LOCO_COVER_FULL")) co.full = static_cast<float>(std::atof(v));
+        if (const char* v = std::getenv("LOCO_COVER_GROW")) co.grow = static_cast<float>(std::atof(v));
+        co.lodBias = 2.5f;
+        if (const char* v = std::getenv("LOCO_COVER_LOD")) co.lodBias = static_cast<float>(std::atof(v));
+        if (const char* v = std::getenv("LOCO_COVER_REACH")) co.reach = static_cast<float>(std::atof(v));
+        s.cover.Build(co);
+        std::printf("nature: ground cover %zu copies of %zu kinds in %zu cells%c", s.cover.Copies(), kinds.size(), s.cover.Cells(), 10);
+    }
     uint64_t tris = 0;
     for (const auto& [k, m] : s.models)
         if (m) tris += m->Triangles(0);
     // LOCO_STATS: each model's parts, level by level: triangles @ the distance (m, at scale 1, 1080
-    // lines, 60 degrees) from which it is drawn alone.
-    if (std::getenv("LOCO_STATS"))
+    // lines, 60 degrees) from which it is drawn alone. (LOCO_STATS=2: the small ones too.)
+    if (const char* st = std::getenv("LOCO_STATS"))
         for (const auto& [k, m] : s.models) {
-            if (!m || m->Triangles(0) < 20000) continue;
+            if (!m || (m->Triangles(0) < 20000 && std::atoi(st) < 2)) continue;
             for (const se::LodModel::Part& part : m->Parts()) {
                 std::string line;
                 for (size_t i = 0; i < part.levels.size(); ++i) {
@@ -326,6 +383,7 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
 }
 
 void NatureRender::Shutdown() {
+    impl_->cover = se::GroundCover{};
     impl_->plants.clear(), impl_->models.clear(), impl_->textures.clear(), impl_->material.reset();
 }
 
@@ -335,6 +393,9 @@ void NatureRender::Frame(se::SceneRenderer& r) {
     if (stats && s.last.drawn > 0)
         std::printf("## nature: drawn %d of %d, %.2f M triangles (%.2f M casting), %zu batches, %zu impostors\n", s.last.drawn, s.last.plants,
                     static_cast<double>(s.last.triangles) * 1e-6, static_cast<double>(s.last.casting) * 1e-6, s.last.batches, s.last.impostors);
+    if (stats && s.last.cover > 0)
+        std::printf("## nature: cover drawn %zu of %zu (%zu as impostors), %.2f M triangles, %zu batches, %zu cells seen\n", s.last.coverDrawn,
+                    s.last.cover, s.last.coverImpostors, static_cast<double>(s.last.coverTriangles) * 1e-6, s.last.coverBatches, s.last.coverCells);
     s.last        = Counts{};
     s.last.plants = static_cast<int>(s.plants.size());
     se::Frustum view;
@@ -365,6 +426,13 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         else s.batch.Add(*p.model, p.transform, cast);
         if (stats && !single) byModel[*p.key] += s.batch.Triangles() - before;
         ++s.last.drawn;
+    }
+    if (s.cover.Copies() > 0) {
+        s.cover.Submit(r, s.material);
+        const auto& c    = s.cover.LastFrame();
+        s.last.cover     = s.cover.Copies();
+        s.last.coverDrawn = c.drawn, s.last.coverBatches = c.batches, s.last.coverCells = c.cellsSeen, s.last.coverTriangles = c.triangles;
+        s.last.coverImpostors = c.impostors;
     }
     if (!single) {
         s.batch.Submit(r, s.material);

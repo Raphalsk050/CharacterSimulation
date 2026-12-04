@@ -78,18 +78,20 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
+# (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
+# an empty LOCO_PREPASS as 0, the pre-pass off in every picture.)
 function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4") {
     $key = $view + "|" + (($with.Keys | Sort-Object | ForEach-Object { "$_=$($with[$_])" }) -join ",") + "|" + $seconds
     if ($script:shots.ContainsKey($key)) { return $script:shots[$key] }
-    foreach ($v in $all) { Set-Item "env:$v" "" }
+    foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $env:LOCO_DUST = "0"; $env:LOCO_AUTOEXPOSURE = "0"; $env:LOCO_NIGHT_VISION = "0"  # (the goggles' grain is random too)
     foreach ($k in $with.Keys) { Set-Item "env:$k" $with[$k] }
     $dir  = Join-Path $Out ("s{0:D2}" -f $script:shots.Count)
     $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision | ForEach-Object { "$_" }
-    foreach ($v in $all) { Set-Item "env:$v" "" }
+    foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $bad = $line | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' }
     $png = Join-Path $dir "$view.png"
     if (-not (Test-Path $png)) { throw "no picture of $view ($($line -join ' / '))" }
@@ -240,8 +242,29 @@ if (Wanted "forest_render") {
     $band = @(0.25, 0.55, 0.85, 1.0)
     $now = Share $soil $band 2; $was = Share $soilWas $band 2
     "##        the soil showing on and beside the trail (share of pixels): {0:N4} now, {1:N4} with both edges at one level" -f $now, $was
-    Check "the trail's edge: soil showing, over what showed with both edges at one level (0.17)" ($now / [Math]::Max($was, 1e-6)) "<=" 0.35
+    # (0.49 at the trail's own level, 0.22; the 0.17 once measured was the level read as 0 from an
+    # empty variable.)
+    Check "the trail's edge: soil showing, over what showed with both edges at one level (0.49)" ($now / [Math]::Max($was, 1e-6)) "<=" 0.6
     Check "... (and it showed then: the view sees the edge; 0.117)" $was ">=" 0.05
+    # The ground cover (se::GroundCover): some 43 000 tufts of grass and moss, thinned with
+    # distance, each at the level its size on the screen needs. It shows and it holds the frame.
+    # (With cards past some 5 m, LOCO_COVER_IMPOSTORS=1: their colour against the tufts', shown.)
+    $grass  = Shot "forest_clearing" @{} "9"
+    $bare   = Shot "forest_clearing" @{ LOCO_COVER = "0" } "9"
+    $cards  = Shot "forest_clearing" @{ LOCO_COVER_IMPOSTORS = "1" } "9"
+    NoErrors $grass "forest_render, the ground cover"
+    NoErrors $cards "forest_render, the ground cover as cards"
+    $low = @(0.0, 0.45, 1.0, 1.0)
+    $d = Changed $grass $bare $low 12
+    Check "the ground cover: the ground below the horizon changed by it (pixels)" (($d[0] + $d[1]) * $pct) ">=" 20.0 "%"
+    Cost "the ground cover (the clearing, its thickest)" $grass $bare
+    # (Its GPU time from two of each, the quicker of the two: one alone swings by 1.5 ms.)
+    $grass2 = Shot "forest_clearing" @{} "10"; $bare2 = Shot "forest_clearing" @{ LOCO_COVER = "0" } "10"
+    $coverMs = [Math]::Min($grass.SceneMs, $grass2.SceneMs) - [Math]::Min($bare.SceneMs, $bare2.SceneMs)
+    Check "... GPU time in the scene pass, ms (measured 1.3 to 2.1; every level whole 5.6)" $coverMs "<=" 2.8
+    $far = @(0.55, 0.47, 0.98, 0.6)
+    $card = Mean $cards $far; $tuft = Mean $grass $far
+    "##        the grass 8 to 20 m off, as cards / as tufts: luma {0:N1} / {1:N1}, green over red {2:N2} / {3:N2}; cards cost {4:N2} ms GPU" -f $card[3], $tuft[3], ($card[1] / [Math]::Max($card[0], 1)), ($tuft[1] / [Math]::Max($tuft[0], 1)), ($cards.SceneMs - $bare.SceneMs)
 }
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"

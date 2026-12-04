@@ -89,7 +89,7 @@ $vars = "LOCO_LEVEL", "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LO
 foreach ($name in $views.Keys) {
     if ($Only -and $name -notmatch $Only) { continue }
     $marker, $o, $eye, $at, $level = $views[$name]
-    foreach ($v in $vars) { Set-Item "env:$v" "" }
+    foreach ($v in $vars) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     if ($level) { $env:LOCO_LEVEL = $level }
     $env:LOCO_UI = "0"
     $env:LOCO_HUD = "0"     # the picture alone: the crosshair's dot would read as a burnt-out pixel
@@ -124,9 +124,12 @@ foreach ($name in $views.Keys) {
     # (Which models cost the triangles, as the nature drawing sums them.)
     $heavy = ($log | Where-Object { $_ -match '^## nature: heaviest' } | Select-Object -Last 1)
     if ($heavy) { "    " + $heavy.Substring(3) }
+    # (The ground cover, se::GroundCover: how many of its copies drawn, in how many draws.)
+    $cover = ($log | Where-Object { $_ -match '^## nature: cover drawn' } | Select-Object -Last 1)
+    if ($cover) { "    " + $cover.Substring(3) }
     $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
     if ($passes) { "    " + $passes.Substring(3) }
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }
-foreach ($v in $vars) { Set-Item "env:$v" "" }
+foreach ($v in $vars) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
