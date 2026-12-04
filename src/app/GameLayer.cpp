@@ -243,7 +243,7 @@ void GameLayer::OnAttach() {
         if (fopen_s(&trace_, path.c_str(), "w") != 0) trace_ = nullptr;
         if (trace_)
             std::fprintf(trace_, "clock,frame,interval_ms,update_ms,sim_ms,submit_ms,rest_ms,mouse_dx,mouse_dy,yaw_deg,pitch_deg,cam_dist,aim,speed,state,focused,captured,ui,"
-                                 "scene_ms,debug_ms,flush_ms,panels_ms,physics_ms,npcs_ms,ragdolls,shots\n");
+                                 "scene_ms,debug_ms,flush_ms,panels_ms,physics_ms,npcs_ms,ragdolls,shots,cam_x,cam_y,cam_z,car_x,car_y,car_z,car_yaw\n");
     }
     scene_ = se::CreateScope<se::Scene>("Locomotion Lab", se::SceneSettings{.EnablePhysics = false});
     se::Application::Get().SetActiveScene(scene_.get());
@@ -3216,12 +3216,17 @@ void GameLayer::TraceFrame() {
     GLFWwindow*      window = static_cast<GLFWwindow*>(se::Application::Get().GetWindow().GetNativeWindow());
     int ragdolls = 0;
     for (auto& c : sim_.Characters()) ragdolls += c->GetRagdoll().Simulated() && !c->GetRagdoll().Asleep() ? 1 : 0;
-    std::fprintf(trace_, "%02d:%02d:%02d.%03d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%.2f,%d,%.2f,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%.0f\n", tm.tm_hour,
+    std::fprintf(trace_, "%02d:%02d:%02d.%03d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%.2f,%d,%.2f,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%.0f,", tm.tm_hour,
                  tm.tm_min, tm.tm_sec, ms, frames_, interval, traceUpdateMs_, state_.simMs, traceSubmitMs_, interval - traceUpdateMs_ - traceSubmitMs_, mouse.x, mouse.y,
                  glm::degrees(std::atan2(f.x, f.z)), glm::degrees(std::asin(glm::clamp(f.y, -1.0f, 1.0f))), glm::distance(cam.Position(), p.HeadWorld()),
                  mouseDown_[se::Mouse::ButtonRight] ? 1 : 0, glm::length(glm::vec2(p.Velocity().x, p.Velocity().z)), static_cast<int>(p.State()),
                  glfwGetWindowAttrib(window, GLFW_FOCUSED), state_.mouseCaptured ? 1 : 0, state_.showUI ? 1 : 0, traceRenderMs_[0], traceRenderMs_[1], traceRenderMs_[2],
                  traceRenderMs_[3], sim_.Times().physics, sim_.Times().npcs, ragdolls, p.ShotsFired());
+    // Where the camera and the car it follows stood in that frame (on foot: the player, facing).
+    const Car*      car  = sim_.PlayerCar();
+    const glm::vec3 eye  = cam.Position(), body = car ? car->vehicle.Origin().pos : p.Position();
+    const float     head = car ? YawOfQuat(car->vehicle.Origin().rot) : p.Yaw();
+    std::fprintf(trace_, "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f\n", eye.x, eye.y, eye.z, body.x, body.y, body.z, glm::degrees(head));
     if (frames_ % 120 == 0) std::fflush(trace_);
 }
 
@@ -3237,6 +3242,16 @@ void GameLayer::OnUpdate(float ts) {
     // Recording: every rendered frame is one simulation step, whatever it took to render and
     // encode, so the video plays at the right speed.
     if (!dev_.record.empty()) ts = 1.0f / 60.0f;
+    // LOCO_FRAME_MS=<a-b>: each step as long as a frame of a to b ms, drawn from the frame's number,
+    // whatever the frame took: uneven frames as the game gets them, replayed in a recording.
+    {
+        static const std::string frameMs = Env("LOCO_FRAME_MS");
+        float                    lo = 0.0f, hi = 0.0f;
+        if (!frameMs.empty() && std::sscanf(frameMs.c_str(), "%f-%f", &lo, &hi) == 2) {
+            const float h = std::sin(static_cast<float>(frames_) * 12.9898f) * 43758.5453f;
+            ts            = (lo + (hi - lo) * (h - std::floor(h))) * 0.001f;
+        }
+    }
     auto& input  = se::InputManager::Get();
     float realDt = std::min(ts, 1.0f / 20.0f);
     for (int key : kTrackedKeys) keyDown_[key] = input.IsKeyDown(static_cast<se::KeyCode>(key));

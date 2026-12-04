@@ -40,6 +40,7 @@ struct CameraTarget {
     // In a car
     bool  vehicle = false;
     float vehicleYaw = 0.0f, vehicleSpeed = 0.0f, vehicleLength = 4.4f;  // heading, signed forward speed, size
+    float vehicleMoved = -1.0f;  // s: what the car was moved by in this step, when not dt (the physics steps in 1/240 s)
 };
 
 class ThirdPersonCamera {
@@ -66,7 +67,10 @@ class ThirdPersonCamera {
 
    private:
     float     yaw_ = 0.0f, pitch_ = -0.12f, recoil_ = 0.0f, idleLook_ = 0.0f;
-    float     shakeTime_ = 0.0f;
+    float     shakeTime_ = 0.0f, alignWeight_ = 0.0f, alignWant_ = 0.0f;  // the swing behind the car: eased in (0..1), towards
+    float     leaveDistance_ = 0.0f, leaveVel_ = 0.0f;  // getting out of a car: the wanted distance, eased in
+    bool      followingCar_  = false;                   // behind a car: its spring (untrimmed), and where it was last
+    glm::vec3 carPivot_{0.0f}, carPivotVel_{0.0f}, carGoal_{0.0f};
     float     currentDistance_ = 3.4f, distanceVel_ = 0.0f, fov_ = 62.0f, fovVel_ = 0.0f;
     float     shoulder_ = 0.48f, shoulderVel_ = 0.0f, height_ = 1.5f, heightVel_ = 0.0f;
     glm::vec3 pivot_{0.0f}, pivotVel_{0.0f}, position_{0.0f, 2.0f, -3.0f};

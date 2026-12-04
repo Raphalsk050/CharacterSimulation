@@ -220,7 +220,11 @@ PhysicsWorld::~PhysicsWorld() {
 void PhysicsWorld::Step(float dt) {
     contacts_.clear();
     impacts_.clear();
-    impl_->world.stepSimulation(dt, 8, 1.0f / 240.0f);  // 240 Hz substeps, up to 8 per call
+    // 240 Hz substeps, as many as the time asks for: a frame is 50 ms at most (GameLayer), 12 of
+    // them. (Up to 8, a frame of 50 ms lost 17 ms of itself: what the physics moves went in slow
+    // motion meanwhile, and the camera behind a car did not.)
+    const int steps = impl_->world.stepSimulation(dt, 12, 1.0f / 240.0f);
+    stepped_        = static_cast<float>(std::min(steps, 12)) / 240.0f;
     int n = impl_->dispatcher.getNumManifolds();
     for (int i = 0; i < n; ++i) {
         const btPersistentManifold* m = impl_->dispatcher.getManifoldByIndexInternal(i);

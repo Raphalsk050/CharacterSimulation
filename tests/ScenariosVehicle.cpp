@@ -913,6 +913,231 @@ void SkidMarks(Simulation& sim, Report& r) {
     r.Max("pieces: lying along the road (most slope)", slope, 0.15f);
 }
 
+// ---- the camera behind a car ---------------------------------------------------------------------
+
+// The game takes one step per drawn frame, as long as that frame took (50 ms at most). Vsync at
+// 60 Hz with a GPU frame of about 36 ms gives 33 and 50 ms in turn; a busy machine, 60 Hz with a
+// long frame now and then.
+// Measured at 60 Hz, a frame is never quite 16.7 ms: 15 to 18 ms, frame after frame.
+enum class Cadence { Even, Uneven, Alternating, Hitches };
+float FrameTime(Cadence c, int frame) {
+    if (c == Cadence::Alternating) return frame % 2 ? 1.0f / 20.0f : 1.0f / 30.0f;
+    if (c == Cadence::Hitches) return frame % 23 == 22 ? 1.0f / 20.0f : 1.0f / 60.0f;
+    if (c == Cadence::Uneven) {
+        const float h = std::sin(static_cast<float>(frame) * 12.9898f) * 43758.5453f;
+        return (15.2f + 3.0f * (h - std::floor(h))) * 0.001f;
+    }
+    return 1.0f / 60.0f;
+}
+const char* CadenceName(Cadence c) {
+    return c == Cadence::Alternating ? "33/50 ms" : c == Cadence::Hitches ? "60 Hz, a 50 ms frame now and then" : c == Cadence::Uneven ? "15 to 18 ms" : "60 Hz";
+}
+
+// What is drawn after each step: the car where the physics left it, and the camera. A car going
+// steadily keeps its place in the picture, or drifts in it as it speeds up and slows down; one
+// that leaps ahead in a frame and falls back in the next is the camera jerking behind it.
+struct CarInView {
+    glm::vec3 car{0.0f}, cam{0.0f};
+    bool      have = false, counted = false;
+    std::vector<glm::vec2> run;  // the car seen from the camera (ahead, to the right), frame after frame
+    Stat      kinkAhead, kinkSide, pace;  // m off the line through the frames either side; the camera's way over the car's
+    // Counted while `count` holds and the camera looks the way the car goes (not while it swings
+    // round to it).
+    void Sample(Simulation& sim, const Car& c, bool count, float t, float dt) {
+        const glm::vec3 carNow = c.vehicle.Origin().pos, camNow = sim.Camera().Position();
+        const float     speed  = c.vehicle.Telemetry().speed;
+        const glm::vec3 dir    = SafeNormalize(Flatten(c.vehicle.Origin().rot * kFwd), kFwd) * (speed < 0.0f ? -1.0f : 1.0f);
+        const glm::vec2 seen   = {glm::dot(carNow - camNow, dir), glm::dot(carNow - camNow, sim.Camera().FlatRight())};
+        const float     carWay = glm::dot(carNow - car, dir), camWay = glm::dot(camNow - cam, dir);
+        const bool      on     = have && count && glm::dot(sim.Camera().FlatForward(), dir) > std::cos(Radians(20.0f));
+        if (!on) run.clear();
+        if (on) {
+            run.push_back(seen);
+            const size_t n = run.size();
+            if (n >= 3) {
+                const glm::vec2 kink = run[n - 2] - 0.5f * (run[n - 3] + run[n - 1]);
+                kinkAhead.Add(std::abs(kink.x));
+                kinkSide.Add(std::abs(kink.y));
+            }
+            if (carWay > 0.05f) pace.Add(camWay / carWay);
+        }
+        static const bool trace = std::getenv("LOCO_CARCAM_TRACE") != nullptr;
+        if (trace && have) std::printf("## carcam t %6.3f dt %4.1f v %6.2f ahead %7.3f side %7.3f car %6.3f cam %6.3f %s\n", t, dt * 1000.0f, speed, seen.x, seen.y, carWay, camWay, on ? "*" : "");
+        car = carNow, cam = camNow, have = true;
+    }
+};
+
+// Steps the simulation at a cadence, sampling what is drawn after each step.
+struct Drive {
+    Simulation& sim;
+    Car&        car;
+    Cadence     cadence;
+    float       t     = 0.0f;
+    int         frame = 0;
+    // How fast the camera's turn changes, frame to frame (deg/s each second), the whole way.
+    Stat        turn;
+    float       yawWas = 0.0f, rateWas = 0.0f;
+    float Step(const PlayerControls& controls) {
+        const float dt = FrameTime(cadence, frame++);
+        sim.Step(controls, dt);
+        t += dt;
+        const float yaw = sim.Camera().Yaw(), rate = Degrees(AngleDiff(yaw, yawWas)) / dt;
+        if (frame > 2) turn.Add(std::abs(rate - rateWas) / dt);
+        if (std::getenv("LOCO_CARCAM_TRACE") && frame > 2 && std::abs(rate - rateWas) / dt > 2000.0f)
+            std::printf("## carcam turn t %6.3f rate %7.1f was %7.1f v %6.2f%c", t, rate, rateWas, car.vehicle.Telemetry().speed, 10);
+        yawWas = yaw, rateWas = rate;
+        return dt;
+    }
+    void Run(float seconds, const std::function<PlayerControls()>& controls, CarInView* view = nullptr, float countAbove = 1e9f) {
+        for (const float until = t + seconds; t < until;) {
+            const float dt = Step(controls());
+            if (view) view->Sample(sim, car, std::abs(car.vehicle.Telemetry().speed) > countAbove, t, dt);
+        }
+    }
+};
+
+void ViewChecks(Report& r, const char* what, const CarInView& v) {
+    const std::string key = what;
+    r.True((key + ": frames measured").c_str(), v.kinkAhead.v.size() > 30);
+    // Frame by frame the car's place in the picture lies on the line through the frames either
+    // side of it, to a centimetre or two. (The camera reading the car where it was before it moved:
+    // a long frame among short ones put the car 30 to 50 cm ahead for that frame at 130 km/h.)
+    r.Max((key + ": the car jumps ahead or back in the picture (most)").c_str(), v.kinkAhead.Max(), 0.03f, "m");
+    r.Max((key + ": the car jumps sideways in the picture (most)").c_str(), v.kinkSide.Max(), 0.03f, "m");
+    r.Info((key + ": the camera's way over the car's, in a frame (least)").c_str(), v.pace.Min());
+    r.Info((key + ": the camera's way over the car's, in a frame (most)").c_str(), v.pace.Max());
+}
+
+// Driving: the camera behind the car follows it smoothly however long the frames take.
+void CameraFollow(Simulation& sim, Report& r) {
+    const auto* strip   = sim.GetLevel().FindMarker("strip");
+    const auto* skidpad = sim.GetLevel().FindMarker("skidpad");
+    r.True("the drag strip and the skid pad are there", strip && skidpad);
+    if (!strip || !skidpad) return;
+    float evenTop = 0.0f, evenWay = 0.0f;
+    for (Cadence cadence : {Cadence::Even, Cadence::Uneven, Cadence::Alternating, Cadence::Hitches}) {
+        sim.Reset();
+        r.prefix = CadenceName(cadence);
+        Car* car = sim.PutPlayerInCar("sports", strip->pos, strip->yaw);
+        r.True("at the wheel", car && sim.Player().Driving());
+        if (!car) continue;
+        Drive     d{sim, *car, cadence};
+        CarInView flat, slowing, reverse, circle;
+        d.Run(1.0f, [] { return PlayerControls{}; });
+        const glm::vec3 from = car->vehicle.Origin().pos;
+        const float     t0   = d.t;
+        d.Run(8.0f, [] { return Pedals(1.0f); }, &flat, 8.0f);
+        // However long the frames, the car goes as far in the same time: the physics is stepped
+        // through all of it. (It took 8 steps of 1/240 s at most, 33 ms: a frame of 50 ms lost a
+        // third of itself, and the car ran in slow motion while the camera did not.)
+        const float top = car->vehicle.Telemetry().speed * 3.6f, way = glm::distance(from, car->vehicle.Origin().pos) * 8.0f / (d.t - t0);
+        r.Info("top speed on the strip after 8 s", top, "km/h");
+        if (cadence == Cadence::Even) evenTop = top, evenWay = way;
+        else {
+            r.Near("top speed after 8 s, against 60 Hz", top / std::max(evenTop, 1.0f), 1.0f, 0.02f);
+            r.Near("way driven in 8 s, against 60 Hz", way / std::max(evenWay, 1.0f), 1.0f, 0.02f);
+        }
+        d.Run(4.0f, [&] { return car->vehicle.Telemetry().speed > 0.3f ? Pedals(-1.0f) : PlayerControls{}; }, &slowing, 4.0f);
+        // In reverse the camera turns round to look the way the car goes (counted once it has).
+        d.Run(6.0f, [] { return Pedals(-1.0f); }, &reverse, 3.0f);
+        r.Info("reverse speed", car->vehicle.Telemetry().speed * 3.6f, "km/h");
+        ViewChecks(r, "full throttle", flat);
+        ViewChecks(r, "braking", slowing);
+        ViewChecks(r, "reversing", reverse);
+        // Left alone, the camera swings round behind the car, and round again when it goes into
+        // reverse: its turn eases in and out. (It began at full rate at once: from standing to 400
+        // deg/s in one frame, going into reverse.)
+        r.Max("the camera's turn speeds up or slows down (most)", d.turn.Max(), 3000.0f, "deg/s2");
+        // Round the skid pad: the camera swings after the car without jerking either way.
+        car = sim.PutPlayerInCar("sports", skidpad->pos, skidpad->yaw);
+        if (!car) continue;
+        Drive c{sim, *car, cadence};
+        c.Run(1.0f, [] { return PlayerControls{}; });
+        c.Run(3.0f, [] { return Pedals(0.7f, 0.5f); });
+        c.Run(6.0f, [] { return Pedals(0.45f, 0.5f); }, &circle, 6.0f);
+        r.Info("round the skid pad at", car->vehicle.Telemetry().speed * 3.6f, "km/h");
+        ViewChecks(r, "round the skid pad", circle);
+        r.Max("round the skid pad: the camera's turn speeds up or slows down (most)", c.turn.Max(), 3000.0f, "deg/s2");
+    }
+    r.prefix.clear();
+    // The measure sees the fault it is for: the camera placed before the car moves (the old order,
+    // LOCO_CAR_CAMERA_EARLY=1) at 60 Hz with a long frame now and then.
+    _putenv_s("LOCO_CAR_CAMERA_EARLY", "1");
+    sim.Reset();
+    if (Car* car = sim.PutPlayerInCar("sports", strip->pos, strip->yaw)) {
+        Drive     d{sim, *car, Cadence::Hitches};
+        CarInView old;
+        d.Run(1.0f, [] { return PlayerControls{}; });
+        d.Run(8.0f, [] { return Pedals(1.0f); }, &old, 8.0f);
+        r.Min("the old order: the car jumps ahead in the picture (most)", old.kinkAhead.Max(), 0.15f, "m");
+    }
+    _putenv_s("LOCO_CAR_CAMERA_EARLY", "0");
+}
+
+// Getting in and out at the game's uneven frames: the camera goes from behind the shoulder to
+// behind the car and back without a jump.
+void CameraGetInOut(Simulation& sim, Report& r) {
+    Car* car = CarAt(sim, "car_hatchback");
+    r.True("the hatchback is in the car park", car != nullptr);
+    if (!car) return;
+    const glm::vec3 start = car->vehicle.ToWorld({car->model->wheelCentre[0].x + 1.3f, 0.0f, -2.5f});
+    sim.TeleportPlayer({start.x, 0.0f, start.z}, 0.0f);
+    Run(sim, 0.4f, nullptr);
+    Drive     d{sim, *car, Cadence::Alternating};
+    glm::vec3 last = sim.Camera().Position();
+    Stat      in, out, inWall;
+    // One press of the key, then the frames until it is done: the camera's speed in each, and how
+    // deep it stands in anything solid.
+    auto      across = [&](Drive& drive, Stat& speed, const std::function<bool()>& done) {
+        last = sim.Camera().Position();
+        for (int i = 0; i < 400; ++i) {
+            PlayerControls c;
+            c.vehicle         = i == 0;
+            const float     dt  = drive.Step(c);
+            const glm::vec3 now = sim.Camera().Position();
+            speed.Add(glm::distance(now, last) / dt);
+            inWall.Add(sim.Physics().CapsulePenetration(now, 0.1f, 0.001f, Layer::Static));
+            if (std::getenv("LOCO_CARCAM_TRACE")) {
+                std::printf("## carcam %d phase %d dt %4.1f cam (%6.2f %5.2f %6.2f) dist %5.2f step %5.2f%c", i, static_cast<int>(sim.Player().VehiclePhase()), dt * 1000.0f, now.x, now.y, now.z,
+                            sim.Camera().Distance(), glm::distance(now, last), 10);
+            }
+            last = now;
+            if (done()) return true;
+        }
+        return false;
+    };
+    // (sim.Player() each time: a reset makes the people anew.)
+    auto       onFoot = [&] { return !sim.Player().InVehicle() && sim.Player().State() == BodyState::Locomotion; };
+    const bool seated = across(d, in, [&] { return sim.Player().VehiclePhase() == CarPhase::Seated; });
+    d.Run(1.5f, [] { return PlayerControls{}; });
+    const bool outAgain = across(d, out, onFoot);
+    r.True("seated", seated);
+    r.True("out again", outAgain);
+    // The camera eases across: a few metres in half a second, never a leap in one frame (out of the
+    // car it came in by a metre and a half in one: 30 to 40 m/s).
+    r.Max("getting in: the camera's speed (most)", in.Max(), 6.0f, "m/s");
+    r.Max("getting out: the camera's speed (most)", out.Max(), 6.0f, "m/s");
+    r.Max("the camera in anything solid (deepest)", inWall.Max(), 0.02f, "m");
+    // Backed up to a wall: the camera stands in front of it at the wheel, and getting out it still
+    // does (coming in from the car's distance, it must not pass through the wall).
+    const auto* strip = sim.GetLevel().FindMarker("strip");
+    r.True("the drag strip is there", strip != nullptr);
+    if (!strip) return;
+    sim.Reset();
+    Car* parked = sim.PutPlayerInCar("hatchback", {strip->pos.x, 0.0f, -215.6f}, 0.0f);
+    r.True("at the wheel, backed up to the south wall", parked && sim.Player().Driving());
+    if (!parked) return;
+    Drive w{sim, *parked, Cadence::Alternating};
+    Stat  wallOut;
+    w.Run(1.5f, [] { return PlayerControls{}; });
+    r.Max("backed up to a wall, at the wheel: the camera in it", sim.Physics().CapsulePenetration(sim.Camera().Position(), 0.1f, 0.001f, Layer::Static), 0.02f, "m");
+    r.Info("backed up to a wall, at the wheel: the camera's distance", sim.Camera().Distance(), "m");
+    inWall = Stat{};
+    r.True("backed up to a wall: out again", across(w, wallOut, onFoot));
+    r.Max("backed up to a wall, getting out: the camera in it (deepest)", inWall.Max(), 0.02f, "m");
+    r.Max("backed up to a wall, getting out: the camera's speed (most)", wallOut.Max(), 6.0f, "m/s");
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> VehicleScenarios() {
@@ -930,6 +1155,8 @@ std::vector<kit::Scenario> VehicleScenarios() {
         {"vehicle_crash_roof", CrashRoof},
         {"vehicle_hinges", Hinges},
         {"vehicle_skid_marks", SkidMarks},
+        {"vehicle_camera_follow", CameraFollow},
+        {"vehicle_camera_get_in_out", CameraGetInOut},
     };
 }
 

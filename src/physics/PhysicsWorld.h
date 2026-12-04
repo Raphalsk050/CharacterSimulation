@@ -162,6 +162,9 @@ class PhysicsWorld {
 
     // Advances by dt using fixed substeps (240 Hz). Contact events of the step are collected.
     void Step(float dt);
+    // The time the last Step moved things by: whole steps of 1/240 s (what is left over waits for
+    // the next), so one frame of 17 ms moves them by 4 steps and another by 5.
+    float Stepped() const { return stepped_; }
 
     int  AddBody(const ShapeDesc& shape, const Xform& pose, float mass, int layer, int mask, const BodyTag& tag = {}, float friction = 0.8f,
                  float restitution = 0.1f);
@@ -259,6 +262,7 @@ class PhysicsWorld {
     float                            Gravity() const { return gravity_; }
 
    private:
+    float stepped_ = 0.0f;
     struct Impl;
     std::unique_ptr<Impl>     impl_;
     std::vector<ContactEvent> contacts_;

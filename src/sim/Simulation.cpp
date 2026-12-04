@@ -1270,31 +1270,42 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     time_ += dt;
     Character& player = Player();
 
-    CameraTarget ct;
-    ct.feet        = player.Position();
-    ct.aiming      = controls.aim && player.Equipped() != WeaponKind::None && player.TwoHandItem() < 0;
-    ct.crouched    = player.Crouched();
-    ct.sprinting   = controls.sprint && glm::length(Flatten(player.Velocity())) > 4.2f;
-    ct.recoilPitch = player.RecoilPitch();
-    ct.ignoreBody  = player.Mover().BodyId();
-    if (player.State() == BodyState::Ragdoll || player.State() == BodyState::Dead) {
-        ct.feet = player.GetRagdoll().BoneWorld(Ragdoll::Pelvis).pos - kUp * 0.9f;
-    }
-    if (Car* car = PlayerCar()) {
-        // In a car the camera follows the car, not the person getting comfortable in it.
-        Xform o          = car->vehicle.Origin();
-        float in         = player.VehiclePhase() == CarPhase::Seated || player.VehiclePhase() == CarPhase::ShutIn ? 1.0f : 0.0f;
-        ct.vehicle       = in > 0.0f;
-        ct.vehicleYaw    = YawOfQuat(o.rot);
-        ct.vehicleSpeed  = car->vehicle.Telemetry().speed;
-        ct.vehicleLength = car->model->boundsMax.z - car->model->boundsMin.z;
-        if (ct.vehicle) {
-            ct.feet       = o.pos;
-            ct.aiming     = false;
-            ct.ignoreBody = car->vehicle.Body();
+    // What the camera follows, as things stand when it is asked.
+    auto cameraTarget = [&] {
+        CameraTarget ct;
+        ct.feet        = player.Position();
+        ct.aiming      = controls.aim && player.Equipped() != WeaponKind::None && player.TwoHandItem() < 0;
+        ct.crouched    = player.Crouched();
+        ct.sprinting   = controls.sprint && glm::length(Flatten(player.Velocity())) > 4.2f;
+        ct.recoilPitch = player.RecoilPitch();
+        ct.ignoreBody  = player.Mover().BodyId();
+        if (player.State() == BodyState::Ragdoll || player.State() == BodyState::Dead) {
+            ct.feet = player.GetRagdoll().BoneWorld(Ragdoll::Pelvis).pos - kUp * 0.9f;
         }
-    }
-    camera_.Update(ct, controls.lookYaw, controls.lookPitch, *physics_, dt);
+        if (Car* car = PlayerCar()) {
+            // In a car the camera follows the car, not the person getting comfortable in it.
+            Xform o          = car->vehicle.Origin();
+            float in         = player.VehiclePhase() == CarPhase::Seated || player.VehiclePhase() == CarPhase::ShutIn ? 1.0f : 0.0f;
+            ct.vehicle       = in > 0.0f;
+            ct.vehicleYaw    = YawOfQuat(o.rot);
+            ct.vehicleSpeed  = car->vehicle.Telemetry().speed;
+            ct.vehicleLength = car->model->boundsMax.z - car->model->boundsMin.z;
+            if (ct.vehicle) {
+                ct.feet       = o.pos;
+                ct.aiming     = false;
+                ct.ignoreBody = car->vehicle.Body();
+            }
+        }
+        return ct;
+    };
+    // In a car the camera is placed once the car has moved, below. Placed here it followed the car
+    // where it had been a step before, v x dt behind the car that is drawn: when one frame took
+    // longer than the one before, the car leapt ahead and the camera fell back (30 cm at 130 km/h
+    // for a frame of 25 ms among frames of 17), and caught up in the next.
+    // (LOCO_CAR_CAMERA_EARLY=1: the old order, to compare.)
+    const char* early     = std::getenv("LOCO_CAR_CAMERA_EARLY");
+    const bool  carCamera = cameraTarget().vehicle && !(early && early[0] == '1');
+    if (!carCamera) camera_.Update(cameraTarget(), controls.lookYaw, controls.lookPitch, *physics_, dt);
 
     // What the crosshair is on: a ray from the camera, starting past the player.
     glm::vec3 dir  = camera_.Forward();
@@ -1449,6 +1460,15 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     const auto t5 = Clock::now();
     // The cars have moved: whoever rides in one moves with it, not a tick behind.
     for (auto& c : characters_) c->FollowCar();
+    // In a car the camera is placed now the car has moved, and it follows the car by the time the
+    // car moved by: the physics moves it in whole steps of 1/240 s, 4 in one frame of 17 ms and 5 in
+    // the next; followed by the frame's own length, the camera fell back from the car and caught up
+    // by 5 to 7 cm, frame after frame.
+    if (carCamera) {
+        CameraTarget ct  = cameraTarget();
+        ct.vehicleMoved  = physics_->Stepped();
+        camera_.Update(ct, controls.lookYaw, controls.lookPitch, *physics_, dt);
+    }
     if (!cars_.empty()) {
         std::vector<Car*> list;
         for (auto& c : cars_) list.push_back(c.get());

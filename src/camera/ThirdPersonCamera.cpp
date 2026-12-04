@@ -8,7 +8,11 @@ void ThirdPersonCamera::Reset(const glm::vec3& feet, float yaw) {
     height_          = tuning.pivotHeight;
     shoulder_        = tuning.shoulder;
     currentDistance_ = tuning.distance;
-    fov_             = tuning.fov;
+    leaveDistance_   = 0.0f;
+    followingCar_    = false;
+    alignWeight_     = 0.0f;
+    alignWant_       = yaw;
+    fov_           = tuning.fov;
     pivot_           = feet + kUp * height_;
     pivotVel_        = glm::vec3(0.0f);
     position_        = pivot_ - Forward() * currentDistance_;
@@ -26,15 +30,23 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     if (t.vehicle) {
         // Left alone, the camera settles behind the car (behind the way it is going: in reverse
         // it turns to look back).
-        idleLook_ = std::abs(yawDelta) + std::abs(pitchDelta) > 1e-4f ? 0.0f : idleLook_ + dt;
-        if (idleLook_ > tuning.carAlignDelay && std::abs(t.vehicleSpeed) > 1.5f) {
-            float want = t.vehicleSpeed >= 0.0f ? t.vehicleYaw : WrapAngle(t.vehicleYaw + kPi);
-            float k    = Damp(tuning.carAlignRate, dt);
-            yaw_       = WrapAngle(yaw_ + AngleDiff(want, yaw_) * k);
+        const bool mouse  = std::abs(yawDelta) + std::abs(pitchDelta) > 1e-4f;
+        idleLook_         = mouse ? 0.0f : idleLook_ + dt;
+        const bool settle = idleLook_ > tuning.carAlignDelay && std::abs(t.vehicleSpeed) > 1.5f;
+        // The swing round eases in and out over a quarter of a second: it began at its full rate at
+        // once (a jolt when the mouse had been left alone long enough, when the car came out of a
+        // slide, when it went into reverse). The mouse stops it at once.
+        alignWeight_ = mouse ? 0.0f : alignWeight_ + ((settle ? 1.0f : 0.0f) - alignWeight_) * Damp(4.0f, dt);
+        // The way to settle to is taken only while the car goes fast enough to tell it: stopping,
+        // it rocks either side of standing still, and the camera swung round and back.
+        if (settle) alignWant_ = t.vehicleSpeed >= 0.0f ? t.vehicleYaw : WrapAngle(t.vehicleYaw + kPi);
+        if (alignWeight_ > 1e-3f) {
+            float k = Damp(tuning.carAlignRate * alignWeight_, dt);
+            yaw_    = WrapAngle(yaw_ + AngleDiff(alignWant_, yaw_) * k);
             pitch_ += (-0.16f - pitch_) * k;
         }
     } else {
-        idleLook_ = 0.0f;
+        idleLook_ = alignWeight_ = 0.0f;
     }
 
     float wantHeight   = t.aiming ? (t.crouched ? tuning.crouchPivotHeight + 0.08f : tuning.aimPivotHeight) : t.crouched ? tuning.crouchPivotHeight : tuning.pivotHeight;
@@ -47,6 +59,14 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
         wantShoulder = 0.0f;
         wantFov      = tuning.carFov + tuning.carSpeedFov * Saturate(std::abs(t.vehicleSpeed) / 55.0f);
     }
+    // Out of a car the camera comes in from the car's distance to the shoulder's over a moment, as
+    // it goes out to it getting in (it came in by a metre and a half in one frame). Something in
+    // the way still pulls it in at once.
+    if (t.vehicle) leaveDistance_ = wantDistance, leaveVel_ = 0.0f;
+    else if (leaveDistance_ > wantDistance + 0.01f) {
+        SpringDamper(leaveDistance_, leaveVel_, wantDistance, 0.22f, dt);
+        wantDistance = std::max(wantDistance, leaveDistance_);
+    } else leaveDistance_ = 0.0f, leaveVel_ = 0.0f;
     SpringDamper(height_, heightVel_, wantHeight, 0.10f, dt);
     SpringDamper(shoulder_, shoulderVel_, wantShoulder, tuning.zoomHalflife, dt);
     SpringDamper(fov_, fovVel_, wantFov, tuning.zoomHalflife, dt);
@@ -54,16 +74,34 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     // The pivot trails the character slightly: horizontal lag reads as weight, vertical lag
     // hides steps and landings.
     glm::vec3 goal = t.feet + kUp * height_;
-    SpringDamper(pivot_, pivotVel_, goal, tuning.followHalflife, dt);
-    // A spring trails what it follows by a distance that grows with its speed, without end: behind
-    // a car at 200 km/h the camera was ten metres further back than at rest and still going. The
-    // trail stops at carMaxTrail: it eases up to it (the car pulls away a little as it gathers
-    // speed, which reads as speed) and no further.
-    if (t.vehicle) {
-        const glm::vec3 behind = pivot_ - goal;
+    if (!t.vehicle) {
+        SpringDamper(pivot_, pivotVel_, goal, tuning.followHalflife, dt);
+    } else {
+        // Behind a car the spring is stepped as if the car went at an even pace through the frame,
+        // from where it was to where it is: it then trails by the same distance however long the
+        // frame. (Stepped to the car's new place alone, it fell back further in a long frame than in
+        // a short one: the car leapt ahead in the picture for that frame and back in the next.)
+        if (!followingCar_ || glm::distance(goal, carGoal_) > 20.0f) carPivot_ = pivot_, carPivotVel_ = pivotVel_, carGoal_ = goal;  // just in, or the car put elsewhere
+        const float moved = t.vehicleMoved >= 0.0f ? t.vehicleMoved : dt;  // by the car's time, not the frame's
+        if (moved > 0.0f) {
+            const float     y    = HalflifeToDamping(tuning.followHalflife) / 2.0f;
+            const glm::vec3 pace = (goal - carGoal_) / moved, lag = pace * (2.0f / y);  // lag: the trail at that pace
+            const glm::vec3 e0 = carPivot_ - carGoal_ + lag, v0 = carPivotVel_ - pace, j1 = v0 + e0 * y;
+            const float     eydt = std::exp(-y * moved);
+            carPivot_            = goal - lag + eydt * (e0 + j1 * moved);
+            carPivotVel_         = pace + eydt * (v0 - j1 * y * moved);
+        }
+        carGoal_ = goal;
+        // A spring trails what it follows by a distance that grows with its speed, without end:
+        // behind a car at 200 km/h the camera was ten metres further back than at rest and still
+        // going. The trail shown stops at carMaxTrail: it eases up to it (the car pulls away a little
+        // as it gathers speed, which reads as speed) and no further.
+        const glm::vec3 behind = carPivot_ - goal;
         const float     far_   = glm::length(behind);
-        if (far_ > 1e-4f) pivot_ = goal + behind * (tuning.carMaxTrail * std::tanh(far_ / tuning.carMaxTrail) / far_);
+        pivot_                 = far_ > 1e-4f ? goal + behind * (tuning.carMaxTrail * std::tanh(far_ / tuning.carMaxTrail) / far_) : carPivot_;
+        pivotVel_              = carPivotVel_;
     }
+    followingCar_ = t.vehicle;
 
     glm::vec3 fwd   = Forward();
     glm::vec3 right = glm::normalize(glm::cross(fwd, kUp));
