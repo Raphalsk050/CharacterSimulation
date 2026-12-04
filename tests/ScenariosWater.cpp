@@ -184,7 +184,7 @@ void WaterSwell(Simulation& sim, Report& r) {
     });
     r.True("swell: every body's numbers stay finite", finite);
     r.Max("swell: fastest anything moves in the water", worst, 8.0f, "m/s");
-    r.Min("swell: nothing under the deepest floor", low, -11.5f, "m");
+    r.Min("swell: nothing under the deepest floor", low, -40.5f, "m");
     r.Info("water: cost of a substep", w.GetStats().ms, "ms");
 }
 
@@ -274,7 +274,7 @@ void WaterPeople(Simulation& sim, Report& r) {
     const glm::vec3 end = sim.Player().Position();
     r.Info("swim back: ended at z", end.z, "m");
     r.Max("swim back: reached the shallows", sim.WaterDepth(end), 0.6f, "m");
-    // ---- Off the diving tower: 6.6 m into the pit's 11 m of water ----
+    // ---- Off the diving tower: 6.6 m into the blue hole's 40 m of water ----
     sim.TeleportPlayerTo("agua_torre");
     Step(sim, 0.5f);
     float fastIn = 0.0f, deepest = 1e9f;

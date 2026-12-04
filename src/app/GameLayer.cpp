@@ -667,7 +667,9 @@ PlayerControls GameLayer::TourControls(float t) {
         {47.0f, "side", "Agua: entrar no mar (mais fundo, mais lento), boiar onde nao da pe, pular da torre de 6,6 m, coisas jogadas do pier"},
         {75.0f, "look:12,5,47,25,0,40", "Agua: carro cai do cais. Boia no ar da cabine, cofre aberto puxa o bico, cabine enche pelas frestas, afunda de bico"},
         // Under the water (segment 79, LOCO_LEVEL=water): the camera goes down into it.
-        {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Agua: debaixo d'agua (o vermelho some primeiro, a superficie vista de baixo, raios de sol, coisas jogadas do pier, o poco de 11 m)"},
+        {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Agua: debaixo d'agua (o vermelho some primeiro, a superficie vista de baixo, raios de sol, coisas jogadas do pier, o poco de 40 m)"},
+        // Foam and ripples (segment 80, LOCO_LEVEL=water): things thrown in, wading, rounds into it, the shore.
+        {43.0f, "look:11.5,2.6,24.5,15.5,0,29.5", "Agua: espuma e ondulacao (cratera, anel, espuma que estoura; esteira de quem anda; tiros; a beira)"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -721,14 +723,15 @@ PlayerControls GameLayer::TourControls(float t) {
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
-        if (index >= 77 && index <= 79 && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
-            std::printf("## tour: segments 77 to 79 are the water lab's: run with LOCO_LEVEL=water\n");
+        if (index >= 77 && index <= 80 && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
+            std::printf("## tour: segments 77 to 80 are the water lab's: run with LOCO_LEVEL=water\n");
             se::Application::Get().Close();
             return c;
         }
         if (index == 77) sim_.TeleportPlayerTo("agua_praia");
         if (index == 78) seat("hatchback", "agua_cais_carro");
         if (index == 79) sim_.TeleportPlayerTo("agua_fundo");
+        if (index == 80) sim_.TeleportPlayerTo("agua_pier");
         if (index == 76 && !sim_.GetLevel().islands) {
             std::printf("## tour: segment 76 is the archipelago's: run with LOCO_LEVEL=islands\n");
             se::Application::Get().Close();
@@ -2130,7 +2133,7 @@ PlayerControls GameLayer::TourControls(float t) {
             // Into the sea from the beach, on and on: the deeper, the slower, until there is no bottom
             // to stand on; then treading water, the head out.
             if (lt < 16.0f) c.move = {0.0f, 1.0f};
-            // Off the end of the tower's board: 6.6 m over the pit's 11 m of water.
+            // Off the end of the tower's board: 6.6 m over the blue hole's 40 m of water.
             if (at(21.0f)) {
                 sim_.TeleportPlayerTo("agua_torre");
                 p           = &sim_.Player();
@@ -2279,6 +2282,80 @@ PlayerControls GameLayer::TourControls(float t) {
                     shoveText_  = buf;
                     shoveUntil_ = t + 0.02f;
                 }
+            }
+            break;
+        }
+        case 80: {  // foam and ripples: what goes on in the water leaves its mark on it
+            auto look = [&](const glm::vec3& eye, const glm::vec3& target) {
+                char cam[200];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+                dev_.camera = cam;
+            };
+            auto say = [&](const char* text, float hold) {
+                shoveText_  = text;
+                shoveUntil_ = t + hold;
+            };
+            if (lt < 13.0f) {
+                // From the pier, things thrown in: the crater, the ring running out, the white water
+                // thrown round, bursting away as a lace of bubbles.
+                look({11.5f, 2.6f, 24.5f}, {15.5f, 0.0f, 29.5f});
+                struct Throw {
+                    float       at, dx;
+                    PropDef     def;
+                    const char* what;
+                };
+                PropDef steel;
+                steel.name = "steel_block", steel.shape.type = ShapeDesc::Box, steel.shape.half = {0.12f, 0.12f, 0.12f}, steel.mass = 108.0f, steel.color = {0.45f, 0.46f, 0.48f};
+                const Throw kThrows[] = {
+                    {0.6f, 0.0f, PropLibrary::Crate(), "caixote: cratera, anel correndo pra fora, espuma que estoura aos poucos"},
+                    {4.6f, -1.5f, steel, "aco 108 kg: entra rapido, mais espuma, anel maior"},
+                    {8.6f, 1.5f, PropLibrary::Barrel(), "barril: boia balancando, aneis pequenos enquanto assenta"},
+                };
+                for (const Throw& th : kThrows) {
+                    if (!at(th.at)) continue;
+                    sim_.Launch(th.def, {15.5f + 0.3f * th.dx, 2.4f, 24.0f}, {15.5f + th.dx, 0.0f, 29.0f}, 6.0f);
+                    say(th.what, 3.6f);
+                }
+            } else if (lt < 27.0f) {
+                // Wading out from the beach: the wake behind the legs, ripples round them, a trail of
+                // foam left on the water.
+                if (at(13.0f)) {
+                    sim_.TeleportPlayerTo("agua_raso");
+                    p = &sim_.Player();
+                    say("andando na agua: esteira atras das pernas, aneis em volta, rastro de espuma", 5.0f);
+                }
+                if (lt > 13.6f && lt < 21.0f) c.move = {0.0f, 1.0f};
+                if (lt > 21.5f && lt < 25.5f) c.move = {std::sin(0.8f * (lt - 21.5f)), std::cos(0.8f * (lt - 21.5f))};
+                const glm::vec3 me = p->Position();
+                look(me + glm::vec3(-3.2f, 2.0f, -2.6f), me + glm::vec3(0.0f, -0.2f, 1.2f));
+                if (at(21.5f)) say("virando: a esteira faz curva, a espuma de antes fica onde estava", 4.0f);
+            } else if (lt < 35.0f) {
+                // Rounds into the water: a small ring and a fleck of white each.
+                const glm::vec3 aim{-6.0f, 0.0f, 16.0f};
+                look(aim + glm::vec3(-3.5f, 2.2f, -3.5f), aim);
+                for (int k = 0; k < 6; ++k) {
+                    if (!at(28.0f + 1.0f * static_cast<float>(k))) continue;
+                    BulletShot shot;
+                    shot.weapon  = PropLibrary::Weapon(WeaponModel::Pistol).weapon;
+                    shot.shooter = -1;
+                    const glm::vec3 hit = aim + glm::vec3(0.6f * std::sin(2.3f * static_cast<float>(k)), 0.0f, 0.6f * std::cos(1.7f * static_cast<float>(k)));
+                    shot.from    = hit + glm::vec3(0.0f, 6.0f, -4.0f);
+                    shot.dir     = glm::normalize(hit - shot.from);
+                    sim_.Fire(shot);
+                }
+                if (at(27.2f)) say("tiros na agua: um anel pequeno e um pingo de espuma cada", 4.0f);
+            } else {
+                // The shore: foam where the water runs thin, coming and going with the swell.
+                look({-6.0f, 1.4f, -31.0f}, {2.0f, 0.0f, -26.0f});
+                if (at(35.0f)) say("a beira: espuma onde a agua fica rasa, indo e voltando com a onda", 5.0f);
+            }
+            // The rest of the time: the ripples and the foam on the water now, as measured.
+            if (t >= shoveUntil_ && sim_.Ripples()) {
+                const auto& st = sim_.Ripples()->GetStats();
+                char        buf[160];
+                std::snprintf(buf, sizeof buf, "ondulacao mais alta %.0f cm | espuma %.1f m2 | %.2f ms", 100.0f * st.most, st.foam, st.ms);
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.02f;
             }
             break;
         }

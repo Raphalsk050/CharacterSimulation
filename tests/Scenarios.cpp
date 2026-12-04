@@ -555,6 +555,7 @@ std::vector<kit::Scenario> PickupScenarios();
 std::vector<kit::Scenario> BodyRuleScenarios();
 std::vector<kit::Scenario> MatchScenarios();
 std::vector<kit::Scenario> MatchPlayerScenarios();
+std::vector<kit::Scenario> RippleScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -581,6 +582,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : TurnScenarios()) all.push_back(sc);
     for (auto& sc : MatchScenarios()) all.push_back(sc);
     for (auto& sc : MatchPlayerScenarios()) all.push_back(sc);
+    for (auto& sc : RippleScenarios()) all.push_back(sc);
     for (auto& sc : RopeScenarios()) all.push_back(sc);
     for (auto& sc : SlingScenarios()) all.push_back(sc);
     return all;

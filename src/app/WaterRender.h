@@ -9,7 +9,10 @@
  * above and from below (seen from under it: the sky through Snell's window, the water's own
  * mirror outside it).
  */
+#include <cstdint>
 #include <memory>
+
+#include <glm.hpp>
 
 namespace se {
 class SceneRenderer;
@@ -27,6 +30,9 @@ class WaterRender {
     void Init(const Level& level);
     void Shutdown();
     void Frame(se::SceneRenderer& r);
+    // The ripples and foam of what goes on in the water (a texture over the ground plan, see
+    // TextureMaterial::ShadingMap) and the foam's lace of bubbles, repeated every detailScale m.
+    void SetWaterMap(uint32_t map, const glm::vec4& rect, uint32_t detail, float detailScale);
     bool Empty() const;
 
    private:

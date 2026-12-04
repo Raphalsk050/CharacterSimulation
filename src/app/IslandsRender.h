@@ -41,6 +41,9 @@ class IslandsRender {
     void Init(std::shared_ptr<const IslandMap> map, const std::shared_ptr<se::Material>& modelMaterial, const glm::vec3& eye);
     void Shutdown();
     void Frame(se::SceneRenderer& r);
+    // The ripples and foam of what goes on in the water (a texture over the ground plan, see
+    // TextureMaterial::ShadingMap) and the foam's lace of bubbles, repeated every detailScale m.
+    void SetWaterMap(uint32_t map, const glm::vec4& rect, uint32_t detail, float detailScale);
 
     struct Stats {
         int    terrainDraws = 0, plantDraws = 0, waterDraws = 0, boatDraws = 0;

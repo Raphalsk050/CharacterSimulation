@@ -72,8 +72,8 @@ void WaterRender::Init(const Level& L) {
     s.waterLook                    = std::make_shared<se::TextureMaterial>();
     s.waterLook->Shading           = se::TextureMaterial::kShadingWater;
     s.waterLook->RoughnessFactor   = 0.05f;
-    s.waterLook->ShadingParams[0]  = {0.38f, 0.065f, 0.048f, 0.022f};  // absorption /m (red goes first); scattering /m
-    s.waterLook->ShadingParams[1]  = {0.10f, 0.45f, 0.62f, 0.45f};     // what it scatters; refraction
+    s.waterLook->ShadingParams[0]  = {0.38f, 0.065f, 0.048f, 0.06f};   // absorption /m (red goes first); scattering /m (clear coastal water)
+    s.waterLook->ShadingParams[1]  = {0.08f, 0.37f, 0.39f, 0.45f};     // what it scatters (teal, as the photos in _assets/reference/water); refraction
     s.waterLook->ShadingParams[2]  = {0.06f, 14.0f, 1.0f, 1.0f};       // wave slope, longest wave m, speed, foam
     s.waterLook->ShadingParams[3]  = {0.85f, 0.35f, 0.30f, 0.025f};    // wind's way, chop, roughness close by
     // ---- The ground of each height map ----
@@ -119,6 +119,12 @@ void WaterRender::Init(const Level& L) {
 void WaterRender::Shutdown() {
     impl_->grounds.clear(), impl_->waters.clear();
     impl_->model.reset(), impl_->groundLook.reset(), impl_->waterLook.reset();
+}
+
+void WaterRender::SetWaterMap(uint32_t map, const glm::vec4& rect, uint32_t detail, float detailScale) {
+    if (!impl_->waterLook) return;
+    impl_->waterLook->ShadingMap = map, impl_->waterLook->ShadingMapRect = rect;
+    impl_->waterLook->ShadingDetail = detail, impl_->waterLook->ShadingDetailScale = detailScale;
 }
 
 void WaterRender::Frame(se::SceneRenderer& r) {

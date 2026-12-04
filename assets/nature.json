@@ -1,0 +1,7 @@
+{
+  "about": "Where the game finds its nature assets, by role (src/world/Nature.h). Paths are under root unless absolute. Swap what is drawn by changing a path; LOCO_NATURE_DIR overrides root. The set, its sources and licences (all CC0): <root>/manifest.json and <root>/README.md.",
+  "root": "C:/dev/_assets/nature",
+  "roles": {
+    "water.foam": "textures/water/Foam003/Foam003_lace_rank_1k.png"
+  }
+}

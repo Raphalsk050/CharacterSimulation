@@ -91,6 +91,25 @@ function NoErrors($shot, [string]$what) { Check "$what`: shaders compile, nothin
 function Wanted([string]$name) { -not $Only -or $name -match $Only }
 $pct = 100.0
 
+if (Wanted "water_depth") {
+    "## --- the water's depth (the water lab: the beach going down to 4.5 m then 18 m, the 40 m blue hole)"
+    # The floor was as sharp and as bright under 11 m of water as under 1 m (the caustics too): the
+    # water read as a thin sheet. Now the floor goes soft, then dim, then lost in the water's blue.
+    $slope = Shot "water_slope"; $pit = Shot "water_pit"
+    NoErrors $slope "water_depth"
+    $shallow = Sharp $slope @(0.2, 0.625, 0.8, 0.75); $deep = Sharp $slope @(0.2, 0.375, 0.8, 0.5)
+    Check "the beach: floor past the drop-off, its detail over the floor 1 m down (was 1.07; no blur, lost in the water)" ($deep / [Math]::Max($shallow, 1e-6)) "<=" 0.75
+    Check "... the shallows still clear (sharpness, 0..255 steps)" (Sharp $slope @(0.2, 0.75, 0.8, 0.875)) ">=" 4.0
+    Check "the blue hole: its floor 20-40 m down, sharpness (the 11 m pit's was 6)" (Sharp $pit @(0.2, 0.5, 0.8, 0.875)) "<=" 2.0
+    $pitMid = Mean $pit @(0.3, 0.55, 0.6, 0.85)
+    Check "... and blue (blue over red: the red gone first)" ($pitMid[2] / [Math]::Max($pitMid[0], 1)) ">=" 8.0
+    # The photos (C:\dev\_assets\reference\water): past the drop-off a dark teal (rgb 30,83,89),
+    # 0.4 to 0.6 as bright as the shallows over sand; green and blue about even, not navy.
+    $shallowMean = Mean $slope @(0.2, 0.625, 0.8, 0.875)
+    Check "... deep water over the shallows, brightness (photos 0.4-0.6)" ($pitMid[3] / [Math]::Max($shallowMean[3], 1)) "<=" 0.65
+    Check "... (and not black)" ($pitMid[3] / [Math]::Max($shallowMean[3], 1)) ">=" 0.33
+    Check "... its green over its blue (photos 0.94; navy would be under 0.6)" ($pitMid[1] / [Math]::Max($pitMid[2], 1)) ">=" 0.75
+}
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"
     $s = Shot "lab_shadows"

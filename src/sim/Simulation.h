@@ -18,6 +18,7 @@
 #include "vehicle/Car.h"
 #include "sim/Mind.h"
 #include "physics/Water.h"
+#include "physics/WaterRipples.h"
 #include "world/Islands.h"
 #include "world/Level.h"
 
@@ -231,6 +232,12 @@ class Simulation : public ICharacterHost {
     // The level's water (null where it has none): what a body feels in it (physics/Water.h).
     const Water*                                   GetWater() const { return water_.get(); }
     Water*                                         GetWater() { return water_.get(); }
+    // The ripples and the foam on the water round the eye (null where there is no water): wakes,
+    // rings, splashes (physics/WaterRipples.h). They follow the camera, or the point the game sets
+    // (the eye it draws from), and are stepped with the rest.
+    const WaterRipples*                            Ripples() const { return ripples_.get(); }
+    WaterRipples*                                  Ripples() { return ripples_.get(); }
+    void                                           SetRippleFocus(const glm::vec3& p) { rippleFocus_ = p, rippleFocusSet_ = true; }
     // m of water over a point (below 0: above the surface; -1e9 where there is none).
     float                                          WaterDepth(const glm::vec3& p) const { return water_ ? water_->Depth(p) : -1e9f; }
     // A car's engine drowned: water came in through its air intake (it will not start again).
@@ -305,6 +312,10 @@ class Simulation : public ICharacterHost {
     SimOptions                              options_;
     std::unique_ptr<PhysicsWorld>           physics_;
     std::unique_ptr<Water>                  water_;  // (after physics_: it goes first)
+    std::unique_ptr<WaterRipples>           ripples_;
+    std::vector<std::vector<glm::vec3>>     rippleBones_;  // each person's bones as of the last step (their speed through the surface)
+    glm::vec3                               rippleFocus_{0.0f};
+    bool                                    rippleFocusSet_ = false;
     Level                                   level_;
     IslandGround                            ground_;
     // People in water: under each, a pad only their capsule stands on, as deep under the surface
@@ -320,6 +331,8 @@ class Simulation : public ICharacterHost {
     std::vector<DryFall>                    dryFall_;
     std::vector<char>                       carDrowned_;
     void                                    UpdateWater(float dt);
+    void                                    UpdateRipples(float dt);
+    void                                    RippleSplash(const SimEvent& e);
     void                                    WaterInput(const Character& c, CharacterInput& in) const;
     std::vector<std::unique_ptr<Car>>       cars_;
     std::vector<size_t>                     carCrashSeen_;

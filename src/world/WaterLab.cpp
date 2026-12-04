@@ -1,6 +1,7 @@
-// The water lab: a small bay, about a hundred metres across, to test water in. A sand beach slopes
-// into it from the south (dry, then wet, then a long wading shelf), drops to a basin 4.5 m deep and
-// a pit 11 m deep under a diving tower on the quay at the north; a wooden pier runs out from the
+// The water lab: a small bay of the ocean, about a hundred metres across, to test water in. A sand
+// beach slopes into it from the south (dry, then wet, then a long wading shelf), goes down to 4.5 m,
+// then drops off: 18 m at the pier's end, 25 m along the quay at the north, and a blue hole 40 m
+// deep under a diving tower on the quay; a wooden pier runs out from the
 // beach; a concrete ramp takes a car down into the sea; things that float (crates, a barrel, a log,
 // a plank, a ball, a bottle) and things that sink (a brick, a block of steel) are about.
 #include <cmath>
@@ -25,10 +26,12 @@ float Ground(float x, float z) {
     else if (z < -24.0f) h = glm::mix(0.35f, -0.10f, (z + 30.0f) / 6.0f);
     else if (z < -8.0f) h = glm::mix(-0.10f, -1.50f, (z + 24.0f) / 16.0f);
     else if (z < 2.0f) h = glm::mix(-1.50f, -4.50f, Smooth(-8.0f, 2.0f, z));
-    else h = glm::mix(-4.50f, -6.0f, Smooth(36.0f, 44.0f, z));
-    // The pit under the tower: 11 m at its middle, its sides steep but not sheer.
+    // The drop-off: the shelf's edge, then open water as the ocean is a little way out.
+    else if (z < 24.0f) h = glm::mix(-4.50f, -18.0f, Smooth(2.0f, 24.0f, z));
+    else h = glm::mix(-18.0f, -25.0f, Smooth(24.0f, 44.0f, z));
+    // The blue hole under the tower: 40 m at its middle, its sides steep but not sheer.
     const float pit = glm::length(glm::vec2(x + 20.0f, z - 32.0f));
-    h = glm::mix(-11.0f, h, Smooth(4.0f, 11.0f, pit));
+    h = glm::mix(-40.0f, h, Smooth(3.0f, 14.0f, pit));
     // Rock banks east and west.
     const float bank = std::max(std::abs(x) - 38.0f, 0.0f);
     if (bank > 0.0f) h = std::max(h, std::min(-4.5f + 0.9f * bank, 1.6f));
@@ -99,8 +102,8 @@ Level BuildWaterLevel() {
         b.shape     = BoxShape::Cylinder;
     };
     const glm::vec3 concrete{0.62f, 0.61f, 0.58f}, wood{0.42f, 0.32f, 0.22f}, darkWood{0.25f, 0.19f, 0.14f};
-    // ---- The quay along the north side, 8 m wide, its wall going down into the pit's water ----
-    box({0.0f, -3.25f, 48.0f}, {kHalf, 4.75f, 4.0f}, concrete, Surface::Cast).climbable = true;
+    // ---- The quay along the north side, 8 m wide, its wall going down to the floor 25 m under ----
+    box({0.0f, -12.25f, 48.0f}, {kHalf, 13.75f, 4.0f}, concrete, Surface::Cast).climbable = true;
     box({0.0f, 1.55f, 44.05f}, {kHalf, 0.05f, 0.05f}, {0.85f, 0.75f, 0.20f}, Surface::Paint, false);  // the edge's yellow line
     // The diving tower on the quay, its board out over the pit.
     box({-20.0f, 4.0f, 46.5f}, {1.5f, 2.5f, 1.5f}, concrete, Surface::Cast);
@@ -132,10 +135,10 @@ Level BuildWaterLevel() {
     }
     // ---- The edges of the lab: walls no one sees, nothing climbs, from the sea floor up ----
     // (South and north: the beach's end and the quay's back; west and east along the banks.)
-    const glm::vec3 walls[4][2] = {{{0.0f, -3.0f, -kHalf - 0.5f}, {kHalf + 1.0f, 12.0f, 0.5f}},
-                                   {{0.0f, -3.0f, 52.5f}, {kHalf + 1.0f, 12.0f, 0.5f}},
-                                   {{-kHalf - 0.5f, -3.0f, 2.5f}, {0.5f, 12.0f, 51.0f}},
-                                   {{kHalf + 0.5f, -3.0f, 2.5f}, {0.5f, 12.0f, 51.0f}}};
+    const glm::vec3 walls[4][2] = {{{0.0f, -16.0f, -kHalf - 0.5f}, {kHalf + 1.0f, 25.0f, 0.5f}},
+                                   {{0.0f, -16.0f, 52.5f}, {kHalf + 1.0f, 25.0f, 0.5f}},
+                                   {{-kHalf - 0.5f, -16.0f, 2.5f}, {0.5f, 25.0f, 51.0f}},
+                                   {{kHalf + 0.5f, -16.0f, 2.5f}, {0.5f, 25.0f, 51.0f}}};
     for (const auto& w : walls) {
         LevelBox& wall = box(w[0], w[1], concrete, Surface::Cast);
         wall.visible = false, wall.climbable = false;

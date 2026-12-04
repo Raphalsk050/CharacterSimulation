@@ -69,6 +69,7 @@ void Simulation::Shutdown() {
     grenades_.clear(), blasts_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
+    ripples_.reset();
     water_.reset();
     physics_.reset();
     model_.reset();
@@ -99,6 +100,7 @@ void Simulation::Reset() {
 
     // A new physics world: the old one keeps its contact caches and solving order, and the same
     // test gave another result after other tests than on its own.
+    ripples_.reset();
     water_.reset();
     physics_.reset();
     physics_ = std::make_unique<PhysicsWorld>();
@@ -127,6 +129,8 @@ void Simulation::Reset() {
         water_ = std::make_unique<Water>(*physics_);
         for (const WaterVolume& w : level_.water) water_->Add(w);
         physics_->SetWater(water_.get());
+        ripples_ = std::make_unique<WaterRipples>();
+        rippleBones_.clear();
     }
     // The ground of a height map: under where one starts and where the cars stand.
     ground_.Clear();
@@ -621,6 +625,7 @@ void Simulation::Fire(const BulletShot& shot) {
             }
             const glm::vec3 in = glm::mix(start, end, hi);
             events_.push_back({SimEvent::Splash, in, glm::vec3(0.002f, 0.01f, 1.0f), shot.dir, shot.shooter, 300.0f});
+            RippleSplash(events_.back());
             if (glm::distance(in, end) > kReach) end = in + shot.dir * kReach, found = false;
         } else if (d0 > 0.0f && glm::distance(start, end) > kReach) {
             end = start + shot.dir * kReach, found = false;
@@ -1067,6 +1072,78 @@ void Simulation::WaterInput(const Character& c, CharacterInput& in) const {
     if (d > 0.9f) in.jump = false, in.crouch = false;
 }
 
+// ---- Ripples and foam -------------------------------------------------------------------------
+// Each splash: a crater as big as what went in and as deep as it went in fast, white water thrown
+// round it. (A bullet: a small ring and a fleck of white.)
+void Simulation::RippleSplash(const SimEvent& e) {
+    if (!ripples_ || e.type != SimEvent::Splash) return;
+    if (e.b.z > 0.5f) {
+        ripples_->Splash(e.a, 0.12f, 0.025f, 0.3f);
+        return;
+    }
+    const float r    = std::clamp(std::sqrt(std::max(e.b.x, 0.0f) / 3.14159265f), 0.15f, 3.0f);
+    const float v    = std::max(e.value, 0.0f);
+    const float sr   = std::sqrt(r);
+    const float hole = std::clamp(0.035f * v * sr, 0.02f, 0.8f);
+    const float foam = std::clamp(0.16f * v * sr, 0.1f, 1.5f);
+    ripples_->Splash(e.a, std::max(r, 0.3f) + 0.04f * v, hole, foam);
+}
+
+void Simulation::UpdateRipples(float dt) {
+    if (!water_ || !ripples_ || dt <= 0.0f) return;
+    // The square follows the eye. Over each new cell: the water's surface at rest, and the ground
+    // under it (a ray down from over the surface: land, or a deck, over the water is no water).
+    const glm::vec3 focus = rippleFocusSet_ ? rippleFocus_ : camera_.Position();
+    ripples_->Follow(focus.x, focus.z, [&](float x, float z, float& surface, float& ground) {
+        const int vi = water_->VolumeAt(x, z);
+        if (vi < 0) return false;
+        surface = water_->Volumes()[static_cast<size_t>(vi)].level;
+        RayHit hit;
+        if (!physics_->Raycast({x, surface + 40.0f, z}, {x, surface - 60.0f, z}, hit, Layer::Static)) {
+            ground = surface - 60.0f;
+            return true;
+        }
+        ground = hit.point.y;
+        return hit.point.y < surface;
+    });
+    {
+        const int vi = water_->VolumeAt(focus.x, focus.z);
+        ripples_->SetCurrent(vi >= 0 ? water_->Volumes()[static_cast<size_t>(vi)].current : glm::vec2(0.0f));
+    }
+    // Whatever floats or sinks through the surface (crates, cars, a body gone limp: its bones).
+    for (const WaterTouch& t : water_->Touches()) ripples_->Touch(t.point, t.vel, t.area, t.dip, dt);
+    // People on their feet: each bone at the surface, at the speed it goes through the water (the
+    // legs wading, the arms of one treading water, the chest pushing through it).
+    static constexpr float kPartArea[Ragdoll::PartCount] = {0.10f, 0.10f, 0.04f, 0.02f, 0.02f, 0.015f, 0.015f, 0.05f, 0.05f, 0.035f, 0.035f, 0.03f, 0.03f, 0.10f, 0.012f, 0.012f};
+    rippleBones_.resize(characters_.size());
+    for (size_t i = 0; i < characters_.size(); ++i) {
+        Character&                c   = *characters_[i];
+        std::vector<glm::vec3>&   was = rippleBones_[i];
+        const BodyState           st  = c.State();
+        const glm::vec3           at  = c.Position();
+        float                     top = 0.0f;
+        if (c.InVehicle() || st == BodyState::Ragdoll || st == BodyState::Dead || !water_->Surface(at.x, at.z, top) || at.y > top + 0.2f || at.y < top - 2.8f) {
+            was.clear();
+            continue;
+        }
+        const bool fresh = was.size() != static_cast<size_t>(Ragdoll::PartCount);
+        was.resize(static_cast<size_t>(Ragdoll::PartCount));
+        for (int k = 0; k < Ragdoll::PartCount; ++k) {
+            const glm::vec3 p    = c.GetRagdoll().BoneWorld(k).pos;
+            const glm::vec3 prev = was[static_cast<size_t>(k)];
+            was[static_cast<size_t>(k)] = p;
+            if (fresh) continue;
+            float s = 0.0f;
+            if (!water_->Surface(p.x, p.z, s)) continue;
+            const float dip = 1.0f - std::abs(s - p.y) / 0.3f;
+            if (dip <= 0.0f) continue;
+            const glm::vec3 vel = (p - prev) / dt - water_->Flow(glm::vec3(p.x, s, p.z));
+            ripples_->Touch(glm::vec3(p.x, s, p.z), vel, kPartArea[k], dip, dt);
+        }
+    }
+    ripples_->Step(dt);
+}
+
 void Simulation::UpdateWater(float dt) {
     if (!water_) return;
     // What went in fast enough to throw water up. A person's bones are one body: one splash.
@@ -1082,6 +1159,7 @@ void Simulation::UpdateWater(float dt) {
             continue;
         }
         events_.push_back({SimEvent::Splash, s.point, glm::vec3(s.area, s.mass, 0.0f), kUp, who, s.speed});
+        RippleSplash(events_.back());
     }
     // People. Under each one in water deeper than the waist, a pad their capsule stands on (nothing
     // else does), as deep under the surface as the feet hang treading water: the shoulders and the
@@ -1128,7 +1206,10 @@ void Simulation::UpdateWater(float dt) {
         if (over && !limp && feetWas_[i] < 0.0f && depth >= 0.0f) {
             // (The capsule falls by the game's gravity: the speed real gravity gives for the same drop.)
             const float fall = -c.Velocity().y * std::sqrt(std::abs(physics_->Gravity() / std::min(c.Mover().Config().gravity, -1.0f)));
-            if (fall > 1.5f) events_.push_back({SimEvent::Splash, glm::vec3(feet.x, surface, feet.z), glm::vec3(0.12f, 75.0f, 0.0f), kUp, static_cast<int>(i), fall});
+            if (fall > 1.5f) {
+                events_.push_back({SimEvent::Splash, glm::vec3(feet.x, surface, feet.z), glm::vec3(0.12f, 75.0f, 0.0f), kUp, static_cast<int>(i), fall});
+                RippleSplash(events_.back());
+            }
             if (deep && fall > 3.0f) diveTop_[i] = surface - std::max(kTread, std::min(fall / kBrake, surface - floor - 0.3f));
         }
         // In the water, falling: braked as the water brakes a body (and no longer pulled down: a
@@ -1362,6 +1443,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     const auto t4 = Clock::now();
     physics_->Step(dt);
     UpdateWater(dt);
+    UpdateRipples(dt);
     UpdateDebris(dt);
     UpdateGrenades(dt);
     const auto t5 = Clock::now();

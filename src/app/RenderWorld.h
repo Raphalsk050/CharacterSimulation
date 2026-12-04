@@ -216,6 +216,12 @@ class RenderWorld {
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it
     bool                         night_ = false, nightVision_ = false, nightKnown_ = false;
     bool                         underwater_ = false;  // the camera under water (SyncLights)
+    // The water's ripples and foam, as a texture each frame (Simulation::Ripples), and the lace of
+    // the foam's bubbles (Nature "water.foam").
+    uint32_t                     rippleTex_ = 0;
+    int                          rippleCells_ = 0;
+    std::shared_ptr<se::Texture> foamLace_;
+    bool                         foamTried_ = false;
     int                          lampsLit_ = 0, appliedLook_ = -1;  // the zone, night and night vision as last applied
     bool                         zoneOpenSky_ = false;
     float                        zoneAmbient_ = 1.0f, zoneExposure_ = 0.0f, zoneHaze_ = 0.0f;

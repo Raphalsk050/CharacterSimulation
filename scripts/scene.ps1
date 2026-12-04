@@ -14,12 +14,14 @@ param(
     [string]$BuildDir = "C:\dev\_build\gta-loco"
 )
 # name = marker ; eye x,y,z ; target x,y,z (metres from the marker's place: see the origins below)
+# [; level (LOCO_LEVEL) when it is not the test level's]
 $apartment = @(-140.0, 30.0, 0.0)
 $yard      = @(-320.0, 0.0, -80.0)
 $gym       = @(0.0, 0.0, 0.0)
 $lab       = @(-140.0, 0.0, -300.0)   # the validation lab (Level.cpp, AddPbrLab)
 $furnace   = @(-140.0, 0.0, -240.0)
 $bake      = @(-140.0, 0.0, -340.0)   # the bake's test rooms (Level.cpp, AddBakeLab)
+$water     = @(0.0, 0.0, 0.0)         # the water lab (LOCO_LEVEL=water, WaterLab.cpp)
 $views = [ordered]@{
     "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
     "apartment_kitchen"  = @("apartment",   $apartment, @(4.3, 1.6, 4.5),    @(0.6, 1.0, 2.6))
@@ -50,15 +52,19 @@ $views = [ordered]@{
     "bake_lamps"         = @("bake_lamps",     $bake,   @(28.45, 2.5, -1.55), @(31.0, 0.9, 1.4))
     "bake_ladder"        = @("bake_ladder",    $bake,   @(35.45, 2.5, -1.55), @(38.0, 1.2, 1.8))
     "bake_mirror"        = @("bake_mirror",    $bake,   @(42.45, 2.2, -1.55), @(45.0, 0.5, 1.4))
+    # The water lab: the beach going down from ankle deep to 4.5 m, and the 11 m pit from its edge.
+    "water_slope"        = @("agua_praia",     $water,  @(0.0, 3.2, -23.0),  @(0.0, -2.5, -4.0),  "water")
+    "water_pit"          = @("agua_praia",     $water,  @(-20.0, 5.0, 19.0), @(-20.0, -7.0, 31.0), "water")
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
 New-Item -ItemType Directory -Force $Out | Out-Null
-$vars = "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_STATS", "LOCO_VSYNC"
+$vars = "LOCO_LEVEL", "LOCO_UI", "LOCO_HUD", "LOCO_TELEPORT", "LOCO_CAMERA", "LOCO_CAPTURE", "LOCO_CAPTURE_TIMES", "LOCO_CAPTURE_SCALE", "LOCO_QUIT_AT", "LOCO_NIGHT_VISION", "LOCO_STATS", "LOCO_VSYNC"
 foreach ($name in $views.Keys) {
     if ($Only -and $name -notmatch $Only) { continue }
-    $marker, $o, $eye, $at = $views[$name]
+    $marker, $o, $eye, $at, $level = $views[$name]
     foreach ($v in $vars) { Set-Item "env:$v" "" }
+    if ($level) { $env:LOCO_LEVEL = $level }
     $env:LOCO_UI = "0"
     $env:LOCO_HUD = "0"     # the picture alone: the crosshair's dot would read as a burnt-out pixel
     $env:LOCO_STATS = "1"

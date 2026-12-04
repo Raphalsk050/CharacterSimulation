@@ -84,6 +84,17 @@ struct WaterState {
     float     wet = 0.0f;        // s it has been touching the water (0: not now)
 };
 
+// A piece of a body's skin where it crosses the surface, as of the last substep: where (on the
+// surface), how fast it goes through the water (less the water's own motion), how big it is, and
+// how much of it is at the surface (1 across it .. 0 clear of it). What makes the ripples and the
+// foam of a wake (WaterRipples).
+struct WaterTouch {
+    glm::vec3 point{0.0f};
+    glm::vec3 vel{0.0f};
+    float     area = 0.0f;
+    float     dip  = 0.0f;
+};
+
 // Something going in fast enough to throw water up.
 struct WaterSplash {
     glm::vec3 point{0.0f};
@@ -119,6 +130,7 @@ class Water {
 
     void Tick(float dt);  // one substep (PhysicsWorld calls it)
     std::vector<WaterSplash> TakeSplashes();
+    const std::vector<WaterTouch>& Touches() const { return touches_; }
 
     struct Stats {
         int   bodies = 0, wet = 0, samples = 0;  // bodies looked at, in the water, points worked out
@@ -166,6 +178,7 @@ class Water {
     std::unordered_map<int, Body> bodies_;
     std::unordered_map<int, WaterBodyParams> pending_;  // SetBody before the body was first seen
     std::vector<WaterSplash>      splashes_;
+    std::vector<WaterTouch>       touches_;
     float                         time_ = 0.0f;
     Stats                         stats_;
 };

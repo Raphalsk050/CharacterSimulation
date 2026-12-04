@@ -367,6 +367,7 @@ void Water::Tick(float dt) {
     const auto t0 = std::chrono::steady_clock::now();
     time_ += dt;
     stats_ = Stats{};
+    touches_.clear();
     if (volumes_.empty() || dt <= 0.0f) return;
     const float g = Gravity();
     for (int id : physics_.Movers()) {
@@ -526,6 +527,9 @@ void Water::Tick(float dt) {
                 splashArea += q.a, splashSpeed += q.a * -pv.y, splashAt += q.a * glm::vec3(p.x, s, p.z);
             }
             q.was = depth;
+            // At the surface: a source of ripples (moving through the water, as the water does not).
+            if (const float dip = 1.0f - std::abs(depth) / std::max(q.h, 0.2f); dip > 0.0f)
+                touches_.push_back({glm::vec3(p.x, s, p.z), pv - glm::vec3(V.current.x, 0.0f, V.current.y), q.a, dip});
             if (f <= 0.0f) continue;
             glm::vec3 flow{0.0f};
             float     sh = 0.0f;

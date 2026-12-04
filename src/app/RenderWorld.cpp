@@ -21,6 +21,7 @@
 #include "app/MeshBuilder.h"
 #include "app/Surfaces.h"
 #include "world/Islands.h"
+#include "world/Nature.h"
 #include "world/WeaponBake.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
@@ -1162,6 +1163,8 @@ void RenderWorld::Shutdown() {
         islands_.reset();
     }
     if (waterDraw_) waterDraw_->Shutdown(), waterDraw_.reset();
+    se::SceneRenderer::DeleteTexture(rippleTex_);
+    rippleTex_ = 0, rippleCells_ = 0;
     arrow_ = se::Entity{};
     grenadeBalls_.clear(), fireBalls_.clear(), smokeBalls_.clear();
     characters_.clear();
@@ -1571,6 +1574,24 @@ void RenderWorld::SyncLights(Simulation& sim) {
         }
         underwater_ = under.Enabled;
         renderer.SetUnderwater(under);
+    }
+    // The ripples and the foam of what goes on in the water, round the eye: the simulation's map
+    // of them sent up as a texture each frame, over the water of whichever level draws it.
+    sim.SetRippleFocus(eyeSet_ ? eye_ : sim.Camera().Position());
+    if (WaterRipples* rip = sim.Ripples(); rip && (islands_ || waterDraw_)) {
+        const int n = rip->Cells();
+        if (rippleCells_ != n) {
+            se::SceneRenderer::DeleteTexture(rippleTex_);
+            rippleTex_ = se::SceneRenderer::CreateShadingMap(n, n), rippleCells_ = n;
+        }
+        se::SceneRenderer::UpdateShadingMap(rippleTex_, rip->Texels().data(), n, n);
+        if (!foamTried_) {
+            foamTried_ = true;
+            if (const std::string f = Nature::Get().Path("water.foam"); !f.empty()) foamLace_ = se::Texture::Create(f);
+        }
+        const uint32_t lace = foamLace_ && foamLace_->IsValid() ? foamLace_->GetId() : 0;
+        if (islands_) islands_->SetWaterMap(rippleTex_, rip->Rect(), lace, 3.2f);
+        if (waterDraw_) waterDraw_->SetWaterMap(rippleTex_, rip->Rect(), lace, 3.2f);
     }
     // And the dust hanging in it, seen where a sunbeam or a lamp's cone crosses it (LOCO_DUST=0: none).
     static const bool dustOff = [] {
