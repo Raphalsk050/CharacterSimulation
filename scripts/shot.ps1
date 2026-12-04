@@ -11,11 +11,12 @@ param(
 $names = "LOCO_RENDER_DEBUG", "LOCO_CSM", "LOCO_SSGI", "LOCO_POST"
 foreach ($variant in $Variants.Split(";")) {
     $label, $sets = $variant.Split("=", 2)
-    foreach ($n in $names) { Set-Item "env:$n" "" }
+    # Removed, never set to "": PowerShell 7.7 keeps an empty variable and the game sees it as set.
+    foreach ($n in $names) { Remove-Item "env:$n" -ErrorAction SilentlyContinue }
     if ($sets) {
         foreach ($pair in $sets.Split(",")) {
             $k, $v = $pair.Split(":", 2)
-            Set-Item "env:$k" $v
+            if ($v) { Set-Item "env:$k" $v } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
         }
     }
     $dir = Join-Path $Out $label
@@ -23,4 +24,4 @@ foreach ($variant in $Variants.Split(";")) {
     & "$PSScriptRoot\run.ps1" -NoBuild -Gallery -Only $Only -Scale $Scale -Capture $dir -Config $Config -BuildDir $BuildDir | Out-Null
     "$label -> $((Get-ChildItem $dir -Filter *.png).Count) png"
 }
-foreach ($n in $names) { Set-Item "env:$n" "" }
+foreach ($n in $names) { Remove-Item "env:$n" -ErrorAction SilentlyContinue }

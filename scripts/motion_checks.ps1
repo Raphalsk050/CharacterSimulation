@@ -82,7 +82,8 @@ $vars = "LOCO_SMOKE_AT", "SE_CLOUD_SHADE_NEAR", "LOCO_UI", "LOCO_HUD", "LOCO_TEL
         "LOCO_AUTOEXPOSURE", "LOCO_SSR", "LOCO_BOUNCE", "LOCO_CLOUDS", "LOCO_CLOUD_SHADE", "LOCO_LOD", "LOCO_LEVEL", "SE_CLOUD_THROUGH"
 $script:shot = 0
 function Shot([string]$marker, [string]$camera, [hashtable]$with) {
-    foreach ($v in $vars) { Set-Item "env:$v" "" }
+    # Removed, never set to "": PowerShell 7.7 keeps an empty variable and the game sees it as set.
+    foreach ($v in $vars) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $dir = Join-Path $Out ("m{0:D2}" -f $script:shot); $script:shot++
     New-Item -ItemType Directory -Force $dir | Out-Null
     Get-ChildItem $dir -Filter *.png | Remove-Item -Force
@@ -91,7 +92,7 @@ function Shot([string]$marker, [string]$camera, [hashtable]$with) {
     $env:LOCO_CAPTURE = "$dir\"; $env:LOCO_CAPTURE_TIMES = "3.0"; $env:LOCO_CAPTURE_SCALE = "2"; $env:LOCO_QUIT_AT = "3.4"
     foreach ($k in $with.Keys) { Set-Item "env:$k" $with[$k] }
     Push-Location "$BuildDir\run"
-    try { $log = & $exe 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location; foreach ($v in $vars) { Set-Item "env:$v" "" } }
+    try { $log = & $exe 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location; foreach ($v in $vars) { Remove-Item "env:$v" -ErrorAction SilentlyContinue } }
     $png = Get-ChildItem $dir -Filter *.png | Select-Object -First 1
     if (-not $png) { throw "no picture ($marker, $camera)" }
     $pose = ($log | Where-Object { $_ -match '^## pose 0 (look:\S+)' } | Select-Object -Last 1)

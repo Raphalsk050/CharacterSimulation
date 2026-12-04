@@ -13,7 +13,8 @@ param(
     [string]$Test = "C:\dev\_build\gta-loco-teste"
 )
 $env:LOCO_BAKE_QUALITY = $Quality
-$env:LOCO_BAKE_CACHE = if ($Force) { "0" } else { "" }
+# Switches are removed, never set to "": PowerShell 7.7 keeps an empty variable and the game sees it as set.
+if ($Force) { $env:LOCO_BAKE_CACHE = "0" } else { Remove-Item env:LOCO_BAKE_CACHE -ErrorAction SilentlyContinue }
 $env:LOCO_QUIT_AT = "0.5"
 $env:LOCO_UI = "0"
 Push-Location "$BuildDir\run"
@@ -21,7 +22,7 @@ try {
     $time = Measure-Command { $log = & "$BuildDir\$Config\loco_lab.exe" 2>&1 | ForEach-Object { "$_" } }
 } finally {
     Pop-Location
-    foreach ($v in "LOCO_BAKE_QUALITY", "LOCO_BAKE_CACHE", "LOCO_QUIT_AT", "LOCO_UI") { Set-Item "env:$v" "" }
+    foreach ($v in "LOCO_BAKE_QUALITY", "LOCO_BAKE_CACHE", "LOCO_QUIT_AT", "LOCO_UI") { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
 }
 $log | Where-Object { $_ -match '^## (bake|lightmap)' }
 "{0:N1} s in all" -f $time.TotalSeconds

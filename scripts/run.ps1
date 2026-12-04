@@ -30,23 +30,27 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 if ($Showcase -or $Gallery -or $WeaponGallery -or $Tour) { $Demo = $true }
-$env:LOCO_DEMO = if ($WeaponGallery) { "5" } elseif ($Tour) { "4" } elseif ($Gallery) { "3" } elseif ($Showcase) { "2" } elseif ($Demo) { "1" } else { "" }
-$env:LOCO_CAMERA = $Camera
-$env:LOCO_STATS = if ($Demo -or $Seconds -gt 0) { "1" } else { "" }
-$env:LOCO_QUIT_AT = if ($Seconds -gt 0) { "$Seconds" } else { "" }
-$env:LOCO_TELEPORT = $Teleport
-$env:LOCO_VSYNC = if ($NoVSync) { "0" } else { "" }
-$env:LOCO_UI = if ($Demo -or $NoUi) { "0" } else { "" }
-$env:LOCO_CAPTURE = $Capture
-$env:LOCO_CAPTURE_TIMES = $CaptureTimes
-$env:LOCO_CAPTURE_SCALE = if ($Scale -gt 0) { "$Scale" } elseif ($WeaponGallery) { "1" } elseif ($Gallery) { "2" } elseif ($Capture) { "4" } else { "" }  # thumbnails
-$env:LOCO_GALLERY_ONLY = $Only
-$env:LOCO_PREVIEW = $Preview
-$env:LOCO_ANIMSET = $AnimSet
-$env:LOCO_RECORD = $Record
-$env:LOCO_TOUR = $Segments
-$env:LOCO_RECORD_KBPS = if ($Kbps -gt 0) { "$Kbps" } else { "" }
-if ($Record) { $env:LOCO_VSYNC = "0" }
+# An empty value removes the switch: PowerShell 7.7 keeps a variable set to "", and the game then
+# sees it as set (LOCO_STATS printed the nature lines in every run, some switches read "" as 0).
+function Set-Switch([string]$name, [string]$value) {
+    if ($value) { Set-Item "env:$name" $value } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+}
+Set-Switch LOCO_DEMO $(if ($WeaponGallery) { "5" } elseif ($Tour) { "4" } elseif ($Gallery) { "3" } elseif ($Showcase) { "2" } elseif ($Demo) { "1" } else { "" })
+Set-Switch LOCO_CAMERA $Camera
+Set-Switch LOCO_STATS $(if ($Demo -or $Seconds -gt 0) { "1" } else { "" })
+Set-Switch LOCO_QUIT_AT $(if ($Seconds -gt 0) { "$Seconds" } else { "" })
+Set-Switch LOCO_TELEPORT $Teleport
+Set-Switch LOCO_VSYNC $(if ($NoVSync -or $Record) { "0" } else { "" })
+Set-Switch LOCO_UI $(if ($Demo -or $NoUi) { "0" } else { "" })
+Set-Switch LOCO_CAPTURE $Capture
+Set-Switch LOCO_CAPTURE_TIMES $CaptureTimes
+Set-Switch LOCO_CAPTURE_SCALE $(if ($Scale -gt 0) { "$Scale" } elseif ($WeaponGallery) { "1" } elseif ($Gallery) { "2" } elseif ($Capture) { "4" } else { "" })  # thumbnails
+Set-Switch LOCO_GALLERY_ONLY $Only
+Set-Switch LOCO_PREVIEW $Preview
+Set-Switch LOCO_ANIMSET $AnimSet
+Set-Switch LOCO_RECORD $Record
+Set-Switch LOCO_TOUR $Segments
+Set-Switch LOCO_RECORD_KBPS $(if ($Kbps -gt 0) { "$Kbps" } else { "" })
 Push-Location "$BuildDir\run"
 try {
     if ($Demo -or $Seconds -gt 0) {

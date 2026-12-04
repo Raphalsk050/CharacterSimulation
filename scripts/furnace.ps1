@@ -6,9 +6,10 @@
 # does: the lens darkens the picture towards its corners, and that is not what is being measured.
 #   scripts\furnace.ps1 [-Debug 7]     # -Debug: a debug view of the renderer (7 sky specular, 8 sky diffuse, 9 DFG)
 param([string]$Out = "C:\dev\_build\gta-loco\cap\furnace", [string]$Debug = "")
-$env:LOCO_RENDER_DEBUG = $Debug
+# Removed, never set to "": PowerShell 7.7 keeps an empty variable and the game sees it as set.
+if ($Debug) { $env:LOCO_RENDER_DEBUG = $Debug } else { Remove-Item env:LOCO_RENDER_DEBUG -ErrorAction SilentlyContinue }
 & "$PSScriptRoot\scene.ps1" -Out $Out -Only "lab_furnace" -Scale 1 | Out-Null
-$env:LOCO_RENDER_DEBUG = ""
+Remove-Item env:LOCO_RENDER_DEBUG -ErrorAction SilentlyContinue
 Add-Type -AssemblyName System.Drawing
 $b = New-Object System.Drawing.Bitmap (Join-Path $Out "lab_furnace.png")
 $cx = $b.Width / 2; $cy = $b.Height / 2
