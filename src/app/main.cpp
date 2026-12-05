@@ -1,5 +1,6 @@
 // Locomotion Lab - third-person character animation test level, built on Monster Engine.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include "app/GameLayer.h"
 #include "engine/Application.h"
+#include "engine/core/LoadProfile.h"
 
 namespace {
 std::string Env(const char* name) {
@@ -20,6 +22,7 @@ std::string Env(const char* name) {
 }  // namespace
 
 int main() {
+    const auto                   started = std::chrono::steady_clock::now();
     se::ApplicationSpecification spec;
     spec.Name            = "Locomotion Lab";
     spec.WindowWidth     = 1600;
@@ -57,6 +60,10 @@ int main() {
         }
         if (window) glfwShowWindow(window);
     }
+    se::LoadProfile::Add("engine: window and renderer", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     app.PushLayer<loco::GameLayer>();
-    return app.Run();
+    const int code = app.Run();
+    std::printf("## exit: program ends at %.2f s%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count(), 10);
+    std::fflush(stdout);
+    return code;
 }

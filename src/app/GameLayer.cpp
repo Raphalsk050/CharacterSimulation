@@ -23,6 +23,9 @@
 #include "world/Islands.h"
 #include "engine/Application.h"
 #include "engine/ImGuiLayer.h"
+#include "engine/core/DiskCache.h"
+#include "engine/core/LoadProfile.h"
+#include "engine/renderer/Texture.h"
 #include "engine/Log.h"
 #include "engine/debug/DebugRenderer.h"
 #include "engine/input/GamepadManager.h"
@@ -273,9 +276,12 @@ void GameLayer::OnAttach() {
     loadStarted_ = std::chrono::steady_clock::now();
     memoryAtStart_ = ProcessMemory();
     loadStage_   = 0;
+    stepsDoneEarly_ = 0;
+    levelLaidOut_.store(false);
     loading_     = std::async(std::launch::async, [this] {
         SimOptions options;
         options.level = Env("LOCO_LEVEL");  // "city": the city; unset: the test level
+        options.levelReady = [this] { levelLaidOut_.store(true, std::memory_order_release); };
         // Shot, the player flinches and stays up; a burst, a load of shot or rounds in the legs
         // are what put them down (LOCO_PLAYER_SHOCK=0: any round does, as it does the others).
         options.playerBulletShock = ParseFloat(Env("LOCO_PLAYER_SHOCK"), 75.0f);
@@ -290,10 +296,48 @@ void GameLayer::OnAttach() {
     });
 }
 
+// The engine's cache of worked-out data so far, and the digest of what it gave out (the same with
+// SE_CACHE=0, else the cache is wrong: scripts\load_times.ps1 -CacheCheck).
+void GameLayer::PrintCacheStats(const char* prefix) {
+    const se::DiskCache::Stats c = se::DiskCache::GetStats();
+    std::printf("%s cache: %llu read (%.0f MB), %llu missed, %llu rejected, %llu written (%.0f MB)%c", prefix, static_cast<unsigned long long>(c.hits),
+                static_cast<double>(c.bytesRead) / 1048576.0, static_cast<unsigned long long>(c.misses), static_cast<unsigned long long>(c.rejected),
+                static_cast<unsigned long long>(c.writes), static_cast<double>(c.bytesWritten) / 1048576.0, 10);
+    std::printf("%s digest: %016llx of %llu results%c", prefix, static_cast<unsigned long long>(c.digest), static_cast<unsigned long long>(c.results), 10);
+}
+
+// One of the steps of what is drawn (RenderWorld::InitStep), timed.
+void GameLayer::RunInitStep(int step) {
+    const std::string stage = std::string("render: ") + RenderWorld::InitStepName(step);
+    const std::string gpu   = stage + " (gpu catching up)";
+    {
+        se::LoadProfile::Scope timed(stage.c_str());
+        render_.InitStep(*scene_, sim_, step);
+        // The step's textures, decoded meanwhile on the engine's workers, to the GPU now: not in
+        // the middle of the first frames.
+        se::Texture::FinishLoads();
+    }
+    // What the step gave the GPU to do (cubemaps of the skies and rooms, mip chains) done here,
+    // under the loading screen, and counted as this step's: else the first frame of the game
+    // waits for all of it.
+    {
+        se::LoadProfile::Scope timed(gpu.c_str());
+        glFinish();
+    }
+}
+
 // One step of making the game (GameLayer::OnAttach). True once it is ready to play.
 bool GameLayer::ContinueLoading() {
     if (loadStage_ < 0) return false;  // it failed: the reason is on the screen
     if (loadStage_ == 0) {
+        // The sky and the plants while the animations load: they read nothing of the level but
+        // what its layout fixed (RenderWorld::kStepsBeforeSimulation), a step a frame.
+        static const bool serial = Env("LOCO_LOAD_SERIAL") == "1";  // (one thing after another, to measure)
+        if (!serial && stepsDoneEarly_ < RenderWorld::kStepsBeforeSimulation && levelLaidOut_.load(std::memory_order_acquire)) {
+            RunInitStep(stepsDoneEarly_);
+            ++stepsDoneEarly_;
+            return false;
+        }
         // (Waited for a moment each frame, not looked at and left: a loading screen drawn as fast as
         // the machine can takes the processor from the very thing being waited for.)
         if (loading_.wait_for(std::chrono::milliseconds(30)) != std::future_status::ready) return false;
@@ -303,12 +347,12 @@ bool GameLayer::ContinueLoading() {
             return false;
         }
         std::printf("## start: simulation %.2f s%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count(), 10);
-        loadStage_ = 1;
+        loadStage_ = 1 + stepsDoneEarly_;
         return false;  // (a frame is drawn that says what comes next)
     }
     const int step = loadStage_ - 1;
     if (step < RenderWorld::kInitSteps) {
-        render_.InitStep(*scene_, sim_, step);
+        RunInitStep(step);
         ++loadStage_;
         return false;
     }
@@ -319,11 +363,14 @@ bool GameLayer::ContinueLoading() {
         const bool        scripted = dev_.demo || !dev_.captureDir.empty() || !dev_.record.empty() || dev_.quitAt > 0.0f;
         const std::string asked    = Env("LOCO_AUDIO");
         if (asked == "1" || (asked != "0" && !scripted)) {
+            SE_LOAD_SCOPE("audio: init");
             audio_.Init(std::string(LOCO_ASSETS_DIR) + "/sounds");
             if (const std::string volume = Env("LOCO_VOLUME"); !volume.empty()) audio_.SetVolume(ParseFloat(volume, 0.8f));
         }
     }
     readyIn_ = std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count();
+    se::LoadProfile::Report();
+    PrintCacheStats("## load:");
     std::printf("## start: ready in %.2f s%c", readyIn_, 10);
     std::fflush(stdout);
     ready_ = true;
@@ -337,6 +384,7 @@ const char* GameLayer::LoadingWhat() const {
 }
 
 void GameLayer::OnDetach() {
+    const auto closing = std::chrono::steady_clock::now();
     if (recorder_.IsOpen()) {
         int frames = recorder_.Frames();
         recorder_.Close();
@@ -354,6 +402,8 @@ void GameLayer::OnDetach() {
     se::Application::Get().SetActiveScene(nullptr);
     scene_.reset();
     se::Layer::OnDetach();
+    std::printf("## exit: game closed in %.2f s%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - closing).count(), 10);
+    std::fflush(stdout);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -4183,6 +4233,17 @@ void GameLayer::SampleImage() {
 void GameLayer::RunDevHooks(float ts) {
     realTime_ += ts;
     ++frames_;
+    // The first frames of the game, wall time: what they cost after the loading is over (work
+    // left for the first draw: shaders, uploads) is part of the wait.
+    if (frames_ <= 10) {
+        std::printf("## start: frame %llu at %.2f s%c", static_cast<unsigned long long>(frames_),
+                    std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count(), 10);
+        if (frames_ == 10) {
+            se::LoadProfile::Report(stdout, "## load (first frames):");
+            PrintCacheStats("## load (to frame 10):");
+        }
+        std::fflush(stdout);
+    }
     // LOCO_SMOKE_AT=x,y,z: a body of smoke there from the start (the picture checks: its shade).
     if (static bool smoked = false; !smoked && realTime_ > 0.4f) {
         smoked = true;
@@ -4237,6 +4298,9 @@ void GameLayer::RunDevHooks(float ts) {
         nextImageSample_ += 2.0f;
     }
     if (dev_.quitAt > 0.0f && realTime_ >= dev_.quitAt) {
+        std::printf("## exit: quit at %.2f s, %llu frames%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count(),
+                    static_cast<unsigned long long>(frames_), 10);
+        std::fflush(stdout);
         dev_.quitAt = -1.0f;
         se::Application::Get().Close();
     }

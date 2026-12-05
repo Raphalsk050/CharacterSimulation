@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <future>
 
 #include "engine/animation/SkinnedModelLoader.h"
+#include "engine/core/LoadProfile.h"
 
 namespace loco {
 
@@ -25,8 +27,12 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     std::string json = AssetPath(options_.animset), modelRel;
     float       height = 0.0f;
     const auto opening = std::chrono::steady_clock::now();
+    auto       lastLap = opening;
     const auto lap     = [&](const char* what) {
-        std::printf("## start:   %-26s %6.2f s%c", what, std::chrono::duration<float>(std::chrono::steady_clock::now() - opening).count(), 10);
+        const auto now = std::chrono::steady_clock::now();
+        se::LoadProfile::Add((std::string("sim: ") + what).c_str(), std::chrono::duration<double, std::milli>(now - lastLap).count());
+        lastLap = now;
+        std::printf("## start:   %-26s %6.2f s%c", what, std::chrono::duration<float>(now - opening).count(), 10);
         std::fflush(stdout);
     };
     if (!AnimSet::ReadCharacter(json, modelRel, height, error)) return false;
@@ -42,11 +48,25 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
         return false;
     }
     lap("character model");
-    if (!anims_.Load(json, skeleton_, error)) return false;
-    lap("animations");
-
+    // The animations on a thread of their own while the level is laid out: neither reads anything
+    // of the other, and the level is then ready seconds sooner (SimOptions::levelReady: what is
+    // drawn of it can be made meanwhile).
+    std::string animError;
+    auto        animations = std::async(std::launch::async, [&] {
+        se::LoadProfile::Scope timed("sim: animations (own thread)");
+        return anims_.Load(json, skeleton_, &animError);
+    });
+    // LOCO_LOAD_SERIAL=1: the animations first, then the level, as it was (what the overlap saves).
+    if (const char* serial = std::getenv("LOCO_LOAD_SERIAL"); serial && serial[0] == '1') animations.wait();
     level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.level == "forest" ? BuildForestLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     lap("level laid out");
+    if (options_.levelReady) options_.levelReady();
+    const bool animated = animations.get();
+    lap("animations (waited for)");
+    if (!animated) {
+        if (error) *error = animError;
+        return false;
+    }
     Reset();
     lap("physics, people, cars");
     // Which edges can be climbed, judged as a character judges them, and a band on each to show it.

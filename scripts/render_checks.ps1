@@ -9,7 +9,7 @@
 #   scripts\render_checks.ps1 -Keep            # keeps the pictures (in -Out) to look at
 # Checked without pictures, in loco_tests: render_clusters, marks_from_shots, vehicle_skid_marks,
 # light_bake (the sky worked out from the air).
-param([string]$Only = "", [string]$Out = "C:\dev\_build\gta-loco\cap\checks", [switch]$Keep)
+param([string]$Only = "", [string]$Out = "C:\dev\_build\gta-loco\cap\checks", [switch]$Keep, [string]$BuildDir = "C:\dev\_build\gta-loco")
 
 $ErrorActionPreference = "Stop"  # a check that cannot be worked out is not a check passed
 Add-Type -AssemblyName System.Drawing
@@ -140,7 +140,7 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
     $env:LOCO_DUST = "0"; $env:LOCO_AUTOEXPOSURE = "0"; $env:LOCO_NIGHT_VISION = "0"  # (the goggles' grain is random too)
     foreach ($k in $with.Keys) { Set-Item "env:$k" $with[$k] }
     $dir  = Join-Path $Out ("s{0:D2}" -f $script:shots.Count)
-    $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision -Next $next | ForEach-Object { "$_" }
+    $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision -Next $next -BuildDir $BuildDir | ForEach-Object { "$_" }
     foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $bad = $line | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' }
     $png = Join-Path $dir "$view.png"

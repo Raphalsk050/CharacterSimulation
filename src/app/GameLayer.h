@@ -19,6 +19,7 @@
  */
 
 #include "app/VideoRecorder.h"
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <chrono>
@@ -134,6 +135,13 @@ class GameLayer : public se::Layer {
     std::future<bool>                     loading_;
     int                                   loadStage_ = 0;
     std::chrono::steady_clock::time_point loadStarted_;
+    // Set by the simulation's thread once the level is laid out (SimOptions::levelReady): the sky
+    // and the plants (RenderWorld::kStepsBeforeSimulation) are then made while the animations
+    // still load.
+    std::atomic<bool>                     levelLaidOut_{false};
+    int                                   stepsDoneEarly_ = 0;
+    void                                  RunInitStep(int step);
+    static void                           PrintCacheStats(const char* prefix);
     bool                                  ContinueLoading();
     const char*                           LoadingWhat() const;
     GaitLatch                       gait_;

@@ -9,11 +9,13 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "core/Json.h"
 #include "core/Math.h"
+#include "engine/core/LoadProfile.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GroundCover.h"
 #include "engine/renderer/Impostor.h"
@@ -39,13 +41,18 @@ struct Gltf {
 };
 
 bool Load(const std::string& file, Gltf& g) {
+    SE_LOAD_SCOPE("nature: glTF read");
     if (!Json::ParseFile(file, g.j)) return false;
     g.dir                  = fs::path(file).parent_path();
     const std::string uri  = g.j["buffers"].Items().empty() ? "" : g.j["buffers"].Items()[0]["uri"].Str();
-    std::ifstream     in(g.dir / uri, std::ios::binary);
+    std::ifstream     in(g.dir / uri, std::ios::binary | std::ios::ate);
     if (uri.empty() || !in) return false;
-    g.bin.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    return !g.bin.empty();
+    // In one read (a character at a time, through a stream iterator, took 3 s for the forest's 27).
+    const std::streamoff size = in.tellg();
+    if (size <= 0) return false;
+    g.bin.resize(static_cast<size_t>(size));
+    in.seekg(0);
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(g.bin.data()), static_cast<std::streamsize>(size)));
 }
 
 // An accessor's data: where its first element is, how far apart they are, how many.
@@ -166,6 +173,7 @@ struct NatureRender::Impl {
     // (cover: drawn as ground cover only, se::GroundCover, which thins its copies far off and grows
     // the rest itself: its blades grow less.)
     std::shared_ptr<se::LodModel> Build(const Gltf& g, const NatureVariant& v, const std::string& label, bool cover) {
+        std::optional<se::LoadProfile::Scope> timed(std::in_place, "nature: vertices from the glTF");
         std::map<int, se::LodPartDesc> parts;  // by material
         std::map<int, std::shared_ptr<se::TextureMaterial>> looks;
         std::map<int, bool>                                  leafy;
@@ -247,6 +255,7 @@ struct NatureRender::Impl {
         o.piecePixels       = 8.0f;
         o.maxPieceTriangles = 250000;  // a tree's million leaves: a quarter of them, each grown, even nearest
         if (cover) o.pixels = 6.0f, o.piecePixels = 14.0f;  // (blades a pixel or two wide: coarser sooner, unseen)
+        timed.reset();
         return se::LodModel::Build(std::move(list), o);
     }
 };

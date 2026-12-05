@@ -75,8 +75,12 @@ class RenderWorld {
     NatureRender*  Nature() const { return nature_.get(); }
 
     bool Init(se::Scene& scene, Simulation& sim);
-    // Init, a step at a time (0 .. kInitSteps - 1, in order), and what each step makes.
-    static constexpr int kInitSteps = 4;
+    // Init, a step at a time (0 .. kInitSteps - 1, in order), and what each step makes. The first
+    // kStepsBeforeSimulation read nothing of the level but what its layout fixes (its sun, plants,
+    // islands and where the player starts): they may run while the simulation is still being made
+    // (SimOptions::levelReady), the rest only once it is.
+    static constexpr int kInitSteps             = 5;
+    static constexpr int kStepsBeforeSimulation = 2;
     void                 InitStep(se::Scene& scene, Simulation& sim, int step);
     static const char*   InitStepName(int step);
     void Shutdown();
@@ -200,6 +204,7 @@ class RenderWorld {
     void SelectCarLods(Simulation& sim);
     std::vector<CarVisual>           cars_;
     std::vector<float>               scratch_;
+    void BuildPlants(Simulation& sim);
     void BuildLevel(Simulation& sim);
     std::vector<std::vector<se::Entity>> fixtureEntities_;  // one for each part of each fixture
     void SyncArrow();
@@ -258,6 +263,7 @@ class RenderWorld {
     std::shared_ptr<IslandsRender>                           islands_;
     std::shared_ptr<WaterRender>                             waterDraw_;
     std::shared_ptr<NatureRender>                            nature_;  // the level's plants and rocks (Level::plants)
+    bool                                                     plantsMade_ = false;  // by BuildPlants, for the BuildLevel after it
     std::unordered_map<uint64_t, std::shared_ptr<se::Texture>> textures_;
     std::vector<se::Entity>                                  levelEntities_, walkwayEntities_;
     std::vector<CharacterVisual>                             characters_;

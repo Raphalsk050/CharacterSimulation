@@ -576,7 +576,8 @@ void RenderWorld::BuildLevel(Simulation& sim) {
     }
     se::Application::Get().GetRenderer().GetSceneRenderer().SetStaticOccluders(shapes);
 
-    // The archipelago: its ground, sea, plants and boats, drawn each frame from where the eye is.
+    // The archipelago: its ground, sea, plants and boats, drawn each frame from where the eye is
+    // (made by BuildPlants, or here when it was not).
     auto& scene = se::Application::Get().GetRenderer().GetSceneRenderer();
     if (sim.GetLevel().islands && !islands_) {
         islands_ = std::make_shared<IslandsRender>();
@@ -592,13 +593,17 @@ void RenderWorld::BuildLevel(Simulation& sim) {
         waterDraw_->Init(sim.GetLevel());
         if (waterDraw_->Empty()) waterDraw_.reset();
     }
-    // The nature set's plants, rocks and dead wood (the forest): any level that has them.
-    if (nature_) nature_->Shutdown(), nature_.reset();
-    if (!sim.GetLevel().plants.empty()) {
-        nature_ = std::make_shared<NatureRender>();
-        nature_->Init(sim.GetLevel(), material_);
-        if (nature_->Empty()) nature_.reset();
+    // The nature set's plants, rocks and dead wood (the forest): any level that has them. Kept as
+    // BuildPlants made them just before; made again after a new bake (PollBake).
+    if (!plantsMade_) {
+        if (nature_) nature_->Shutdown(), nature_.reset();
+        if (!sim.GetLevel().plants.empty()) {
+            nature_ = std::make_shared<NatureRender>();
+            nature_->Init(sim.GetLevel(), material_);
+            if (nature_->Empty()) nature_.reset();
+        }
     }
+    plantsMade_ = false;
     IslandsRender* isl = islands_.get();
     WaterRender*   wat = waterDraw_.get();
     NatureRender*  nat = nature_.get();
@@ -975,10 +980,29 @@ bool RenderWorld::Init(se::Scene& scene, Simulation& sim) {
 const char* RenderWorld::InitStepName(int step) {
     switch (step) {
         case 0: return "the sky";
-        case 1: return "the baked light";
-        case 2: return "the level";
+        case 1: return "the plants";
+        case 2: return "the baked light";
+        case 3: return "the level";
         default: return "people, props and cars";
     }
+}
+
+// The level's plants and the archipelago's ground, from the level's layout alone (its plants,
+// ground cover, islands and where the player starts: all as laid out): GameLayer has them made
+// while the simulation still loads its animations. BuildLevel then keeps them.
+void RenderWorld::BuildPlants(Simulation& sim) {
+    const Level& level = sim.GetLevel();
+    if (level.islands && !islands_) {
+        islands_ = std::make_shared<IslandsRender>();
+        islands_->Init(level.islands, material_, level.playerSpawn + glm::vec3(0.0f, 1.7f, 0.0f));
+    }
+    if (nature_) nature_->Shutdown(), nature_.reset();
+    if (!level.plants.empty()) {
+        nature_ = std::make_shared<NatureRender>();
+        nature_->Init(level, material_);
+        if (nature_->Empty()) nature_.reset();
+    }
+    plantsMade_ = true;
 }
 
 void RenderWorld::InitStep(se::Scene& scene, Simulation& sim, int step) {
@@ -990,8 +1014,9 @@ void RenderWorld::InitStep(se::Scene& scene, Simulation& sim, int step) {
             if (const glm::vec2 sun = sim.GetLevel().sunAngles; sun.x > 0.0f) settings.sunAngles = {sun.x, sun.y, 0.0f};
             SetupLighting();
             break;
-        case 1: BakeLight(sim); break;   // before the level's meshes: they carry their places in the baked light
-        case 2: BuildLevel(sim); break;
+        case 1: BuildPlants(sim); break;
+        case 2: BakeLight(sim); break;   // before the level's meshes: they carry their places in the baked light
+        case 3: BuildLevel(sim); break;
         default: Rebuild(sim); break;
     }
     std::printf("## start:   %-26s %6.2f s%c", InitStepName(step), std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count(), 10);

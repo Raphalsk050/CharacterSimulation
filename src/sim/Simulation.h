@@ -7,6 +7,7 @@
  * read the metrics. Same code path either way.
  */
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -152,6 +153,11 @@ struct SimOptions {
     // few seconds, by a way in the player cannot see (the game: 6; 0: none come, and a test's
     // fight stays as it was set up).
     int         policeKeep = 0;
+    // Called by Init (on its own thread) once the level is laid out, while the animations are
+    // still loading: from then on GetLevel's plants, ground cover, islands, sun, zones and player
+    // spawn stay as they are (its boxes do not: the climbable edges' marks are added at the end
+    // of Init).
+    std::function<void()> levelReady;
 };
 
 class Simulation : public ICharacterHost {

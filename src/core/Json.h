@@ -4,6 +4,7 @@
  * Also accepts // line comments, so config files can be annotated.
  */
 
+#include "engine/core/LoadProfile.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -78,6 +79,7 @@ class Json {
         return true;
     }
     static bool ParseFile(const std::string& path, Json& out, std::string* error = nullptr) {
+        SE_LOAD_SCOPE("json: read and parse file");
         std::ifstream f(path, std::ios::binary);
         if (!f) {
             if (error) *error = "cannot open " + path;
