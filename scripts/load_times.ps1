@@ -127,6 +127,8 @@ try {
             $loads = $out | Where-Object { $_ -match '^## load: ' }
             # (The game prints them slowest first.)
             if ($Stages) { $loads | ForEach-Object { "    $_" } } else { $loads | Select-Object -First 12 | ForEach-Object { "    $_" } }
+            # What was still loaded between "ready" and the tenth frame.
+            if ($Stages) { $out | Where-Object { $_ -match '^## load \((first frames|to frame 10)\)' } | ForEach-Object { "    $_" } }
             $out | Where-Object { $_ -match '^## (start|exit):' } | ForEach-Object { "    $_" }
             $out | Where-Object { $_ -match '\[error\]|\[critical\]' } | Select-Object -First 5 | ForEach-Object { "    $_" }
             $rows += [pscustomobject]@{ level = $level; run = $i; total = $total; ready = $readyS; first = $firstFrames; code = $code }

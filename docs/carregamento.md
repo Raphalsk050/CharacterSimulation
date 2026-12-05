@@ -49,7 +49,11 @@ O que mudou, por fase:
    sol ou ajuste novos (`cache\light_*.bin`, do jogo).
 3. **Floresta fria: plantas 7,7 s**, dos quais `MeshLod::Build` 2,5 s e `MeshLod::Thin` 2,5 s
    (nenhum cache ainda) e as imagens dos materiais em camadas 7 s em threads.
-4. **Primeiro quadro, 0,4 a 0,8 s em toda fase.** Ainda não atribuído.
+4. **Primeiro quadro, 0,4 a 0,8 s em toda fase.** Na fase de teste, cinco execuções seguidas:
+   0,53 s do quadro 1 ao 2, dos quais 60 ms são os níveis de detalhe dos 300 carros lidos do
+   cache e 70 ms os 30 programas de shader compilados no primeiro desenho; o resto não está
+   atribuído (o driver na primeira vez de cada estado). Com a máquina ocupada, esse quadro já
+   levou 2,1 s (o orçamento de 2 s para os quadros 1 a 10 estourou uma vez em quatro medições).
 
 Próximos passos possíveis, nesta ordem: cache das imagens dos impostores (`Impostor::Bake`);
 separar `LodModel` em preparar (threads) e enviar (GPU) para a floresta fria; o céu decodifica o
