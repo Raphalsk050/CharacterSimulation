@@ -1,4 +1,4 @@
-//   loco_tests traverse <clip file or folder> [-every s] [-height m]
+//   loco_tests traverse <clip file or folder | trav_ slot prefix of the loaded set> [-every s] [-height m]
 //       What a climbing or vaulting clip does, in numbers: where the hands plant and for how long,
 //       when each foot leaves the ground and where it comes down, how high the hips go, and the
 //       shape of the obstacle the actor must have been climbing (the z range no part of the body
@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,7 +36,7 @@ float HeightFromName(const std::string& name) {
 
 int RunTraversalCheck(int argc, char** argv) {
     if (argc < 3) {
-        std::puts("usage: loco_tests traverse <clip file or folder> [-every s] [-height m]");
+        std::puts("usage: loco_tests traverse <clip file or folder | trav_ slot prefix of the loaded set> [-every s] [-height m]");
         return 1;
     }
     float every = 0.0f, heightArg = 0.0f;
@@ -53,25 +54,52 @@ int RunTraversalCheck(int argc, char** argv) {
     }
     const Skeleton&    sk = sim.Skel();
     const HumanoidMap& m  = sk.Map();
-    std::vector<std::string> files;
-    if (std::filesystem::is_directory(argv[2])) {
-        for (auto& e : std::filesystem::directory_iterator(argv[2])) files.push_back(e.path().string());
-        std::sort(files.begin(), files.end());
-    } else {
-        files.push_back(argv[2]);
-    }
-    for (const std::string& path : files) {
-        ClipImportSettings set;
-        set.loop = false;
-        ClipImportReport rep;
-        auto             clip = ImportClip(path, sk, set, &rep);
-        const std::string name = std::filesystem::path(path).stem().string();
-        if (!clip) {
-            std::printf("#T %s FAIL %s\n", name.c_str(), rep.error.c_str());
-            continue;
+    // Slots of the loaded set (LOCO_ANIMSET) as the game has them, or files read afresh.
+    struct Item {
+        std::string           name;
+        const Clip*           clip = nullptr;
+        std::shared_ptr<Clip> own;
+        float                 height = 0.0f;
+    };
+    std::vector<Item> items;
+    const std::string arg = argv[2];
+    if (arg.rfind("trav_", 0) == 0) {
+        for (const AnimSlot& as : sim.Anims().Slots()) {
+            if (as.name.rfind(arg, 0) != 0) continue;
+            Item it;
+            it.name   = as.name;
+            it.clip   = sim.Anims().Get(as.name);
+            it.height = as.obstacle > 0.0f ? as.obstacle : (as.name.find("climb") != std::string::npos ? 2.5f : 1.0f);
+            if (it.clip) items.push_back(it);
         }
-        const Clip& c = *clip;
-        const float H = heightArg > 0.0f ? heightArg : HeightFromName(name);
+    } else {
+        std::vector<std::string> files;
+        if (std::filesystem::is_directory(arg)) {
+            for (auto& e : std::filesystem::directory_iterator(arg)) files.push_back(e.path().string());
+            std::sort(files.begin(), files.end());
+        } else {
+            files.push_back(arg);
+        }
+        for (const std::string& path : files) {
+            ClipImportSettings set;
+            set.loop = false;
+            ClipImportReport rep;
+            Item             it;
+            it.name = std::filesystem::path(path).stem().string();
+            it.own  = ImportClip(path, sk, set, &rep);
+            if (!it.own) {
+                std::printf("#T %s FAIL %s\n", it.name.c_str(), rep.error.c_str());
+                continue;
+            }
+            it.clip   = it.own.get();
+            it.height = HeightFromName(it.name);
+            items.push_back(it);
+        }
+    }
+    for (const Item& it : items) {
+        const std::string& name = it.name;
+        const Clip&        c    = *it.clip;
+        const float        H    = heightArg > 0.0f ? heightArg : it.height;
         // Every frame in clip space.
         std::vector<std::vector<Xform>> G(static_cast<size_t>(c.frames));
         Pose                            pose;
@@ -100,9 +128,12 @@ int RunTraversalCheck(int argc, char** argv) {
         std::printf("#T ==== %s: %.2f s, obstacle %.2f m (name), root ends (%.2f, %.2f) turned %.0f deg, hips %.2f -> top %.2f at %.2f s -> %.2f\n", name.c_str(), c.duration, H,
                     end.pos.x, end.pos.z, Degrees(end.yaw), P(0, m.hips).y, hipsTop, hipsTopT, P(c.frames - 1, m.hips).y);
         // What the character reads off it to play it against a real obstacle.
-        TraverseKind kind = name.find("Hurdle") != std::string::npos || name.find("Vault") != std::string::npos ? TraverseKind::Hurdle
-                            : name.find("Climb") != std::string::npos                                             ? TraverseKind::Climb
-                                                                                                                   : TraverseKind::Mantle;
+        std::string low = name;
+        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        TraverseKind kind = low.find("hurdle") != std::string::npos || low.find("vault") != std::string::npos ? TraverseKind::Hurdle
+                            : low.find("mantle") != std::string::npos                                           ? TraverseKind::Mantle
+                            : low.find("climb") != std::string::npos                                            ? TraverseKind::Climb
+                                                                                                                 : TraverseKind::Mantle;
         if (H > 0.0f) {
             TraverseClip a = AnalyzeTraverse(c, sk, kind, H);
             if (!a.ok) {
@@ -123,15 +154,21 @@ int RunTraversalCheck(int argc, char** argv) {
         }
         if (every <= 0.0f) continue;
         // The motion every `every` seconds.
-        std::printf("#T      t  rootZ  hipsY hipsZ | handL y   z | handR y   z | soleL y   z | soleR y   z | head y\n");
+        std::printf("#T      t  rootZ  hipsY hipsZ | handL y   z | handR y   z | soleL y   z | soleR y   z | head y | furthest bone under the top\n");
         float next = 0.0f;
         for (int f = 0; f < c.frames; ++f) {
             if (T(f) + 1e-4f < next && f != c.frames - 1) continue;
             next += every;
             RootSample rs = c.RootAt(T(f));
             glm::vec3  hl = P(f, m.hand[0]), hr = P(f, m.hand[1]), fl = P(f, m.foot[0]), fr = P(f, m.foot[1]);
-            std::printf("#T   %5.2f %6.2f %6.2f %5.2f | %6.2f %5.2f | %6.2f %5.2f | %6.2f %5.2f | %6.2f %5.2f | %5.2f\n", T(f), rs.pos.z, P(f, m.hips).y, P(f, m.hips).z, hl.y, hl.z, hr.y, hr.z,
-                        fl.y - ankle[0], fl.z, fr.y - ankle[1], fr.z, P(f, m.head).y);
+            // What decides the face: the bone furthest ahead while below the top.
+            int under = -1;
+            for (int b = 0; b < sk.Count(); ++b) {
+                if (P(f, b).y < H - 0.06f && (under < 0 || P(f, b).z > P(f, under).z)) under = b;
+            }
+            std::printf("#T   %5.2f %6.2f %6.2f %5.2f | %6.2f %5.2f | %6.2f %5.2f | %6.2f %5.2f | %6.2f %5.2f | %5.2f | %s %.2f %.2f\n", T(f), rs.pos.z, P(f, m.hips).y, P(f, m.hips).z, hl.y, hl.z,
+                        hr.y, hr.z, fl.y - ankle[0], fl.z, fr.y - ankle[1], fr.z, P(f, m.head).y, under >= 0 ? sk[under].name.c_str() : "-", under >= 0 ? P(f, under).y : 0.0f,
+                        under >= 0 ? P(f, under).z : 0.0f);
         }
     }
     return 0;

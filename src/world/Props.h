@@ -23,7 +23,7 @@ enum class WeaponKind { None, Pistol, Rifle };
 
 // Which weapon it is (its model, its numbers). Each is held as one WeaponKind; all of a kind share
 // the grip and the trigger, so the hand fits every one of them alike.
-enum class WeaponModel { None, Pistol, HeavyPistol, MachinePistol, Smg, Rifle, Shotgun, Marksman, GrenadeLauncher, Count };
+enum class WeaponModel { None, Pistol, HeavyPistol, MachinePistol, Smg, Rifle, Shotgun, Marksman, GrenadeLauncher, PropGun, Count };
 
 struct WeaponDef {
     WeaponKind  kind         = WeaponKind::None;
@@ -49,6 +49,9 @@ struct WeaponDef {
     float       blastRadius  = 0.0f;
     float       fuse         = 2.5f;    // s
     float       armDistance  = 3.5f;    // m
+    // The test gun: each round is a loose prop (PropLibrary::GunLoads, the one Simulation::PropGunLoad
+    // picks), thrown at launchSpeed along the same arc a grenade takes, that stays in the level.
+    bool        firesProps   = false;
     // Body-local points (origin = centre of the prop). +Z is the muzzle direction, +Y is up.
     glm::vec3 muzzle{0.0f, 0.05f, 0.10f};
     glm::vec3 foregrip{0.0f, 0.0f, 0.0f};  // support-hand position (rifles)
@@ -139,6 +142,12 @@ PropDef Watch();
 PropDef Pistol();  // Weapon(WeaponModel::Pistol)
 PropDef Rifle();   // Weapon(WeaponModel::Rifle)
 PropDef Weapon(WeaponModel model);  // (world/Weapons.cpp)
+// What the test gun fires, in the order its load key steps through them; label as the HUD shows it.
+struct GunLoad {
+    const char* label;
+    PropDef     def;
+};
+const std::vector<GunLoad>& GunLoads();
 // The solid parts the fingers rest on: the first is the grip the hand closes on; of a long gun the
 // third is the handguard the support hand holds.
 const std::vector<WeaponPart>& Parts(WeaponModel model);

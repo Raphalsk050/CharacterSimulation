@@ -48,7 +48,8 @@ class DebugUI {
     bool showCharacter_ = true, showAnimation_ = true, showAnimSet_ = false, showPhysics_ = false, showCamera_ = false, showPerf_ = true, showBake_ = false;
     int  bakeQuality_ = -1;
     Plot slide_, accel_, aimError_, stretch_, speed_, frameMs_, simMs_, footError_, pelvis_, energy_;
-    int  selectedSlot_ = -1, spawnType_ = 0;
+    int  selectedSlot_ = -1, spawnType_ = 0, teleportPick_ = -1;
+    char teleportFilter_[64] = {};
     char fileBuffer_[260] = {};
     float reloadTimer_ = 0.0f;
     std::string status_;

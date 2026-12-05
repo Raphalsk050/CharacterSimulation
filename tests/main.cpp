@@ -1,9 +1,13 @@
 // loco_tests - headless checks. Every check prints numbers; nothing here opens a window.
 //   loco_tests inspect <model> [animation file or folder]   skeleton + clip statistics
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "anim/ClipImporter.h"
@@ -18,18 +22,15 @@
 #pragma comment(lib, "dbghelp.lib")
 #undef near
 #undef far
-// A crash prints where it happened (function, file and line of each frame), as text: a check that
-// brings the program down says so in the log, not only with an exit code.
-static LONG WINAPI PrintCrash(EXCEPTION_POINTERS* ep) {
-    HANDLE proc = GetCurrentProcess(), thread = GetCurrentThread();
-    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-    SymInitialize(proc, nullptr, TRUE);
-    std::printf("## CRASH 0x%08lx at %p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
-    CONTEXT      ctx = *ep->ContextRecord;
+// The frames of a thread's stack (function, file and line), written into `out` (no allocation of
+// our own: the thread may be stopped holding the heap).
+static void WalkStack(HANDLE thread, CONTEXT ctx, char* out, size_t room) {
+    HANDLE       proc = GetCurrentProcess();
     STACKFRAME64 f{};
     f.AddrPC.Offset = ctx.Rip, f.AddrPC.Mode = AddrModeFlat;
     f.AddrFrame.Offset = ctx.Rbp, f.AddrFrame.Mode = AddrModeFlat;
     f.AddrStack.Offset = ctx.Rsp, f.AddrStack.Mode = AddrModeFlat;
+    size_t used = 0;
     for (int i = 0; i < 24 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, thread, &f, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
         char         buf[sizeof(SYMBOL_INFO) + 256] = {};
         SYMBOL_INFO* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
@@ -40,11 +41,79 @@ static LONG WINAPI PrintCrash(EXCEPTION_POINTERS* ep) {
         line.SizeOfStruct = sizeof line;
         const bool named  = SymFromAddr(proc, f.AddrPC.Offset, &off, sym);
         const bool lined  = SymGetLineFromAddr64(proc, f.AddrPC.Offset, &loff, &line);
-        std::printf("##   %2d %s  %s:%lu\n", i, named ? sym->Name : "?", lined ? line.FileName : "?", lined ? line.LineNumber : 0UL);
+        const int  n      = std::snprintf(out + used, room - used, "##   %2d %s  %s:%lu\n", i, named ? sym->Name : "?", lined ? line.FileName : "?",
+                                          lined ? line.LineNumber : 0UL);
+        if (n <= 0 || used + static_cast<size_t>(n) >= room) break;
+        used += static_cast<size_t>(n);
     }
+}
+
+// A crash prints where it happened, as text: a check that brings the program down says so in the
+// log, not only with an exit code.
+static LONG WINAPI PrintCrash(EXCEPTION_POINTERS* ep) {
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    std::printf("## CRASH 0x%08lx at %p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+    static char frames[16384];
+    frames[0] = 0;
+    WalkStack(GetCurrentThread(), *ep->ContextRecord, frames, sizeof frames);
+    std::fputs(frames, stdout);
     std::fflush(stdout);
     return EXCEPTION_EXECUTE_HANDLER;
 }
+
+// A scenario that never ends (a loop that does not stop) would hold a processor for hours with
+// nothing more in the log. Past LOCO_TEST_LIMIT seconds in one scenario (900 unless set; 0: no
+// limit) the run stops, saying which scenario and where the main thread was.
+static std::atomic<long long>   gScenarioSince{0};
+static std::atomic<const char*> gScenarioName{nullptr};
+void ScenarioStarted(const char* name) {
+    gScenarioName  = name;
+    gScenarioSince = std::chrono::steady_clock::now().time_since_epoch().count();
+}
+
+static void StartWatchdog() {
+    const char*  set   = std::getenv("LOCO_TEST_LIMIT");
+    const double limit = set && *set ? std::atof(set) : 900.0;
+    if (limit <= 0.0) return;
+    HANDLE main = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+    std::thread([main, limit] {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const long long since = gScenarioSince;
+            if (since == 0) continue;
+            const auto   now = std::chrono::steady_clock::now().time_since_epoch();
+            const double ran = std::chrono::duration<double>(now - std::chrono::steady_clock::duration(since)).count();
+            if (ran < limit) continue;
+            const char* name = gScenarioName.load();
+            std::printf("## FAIL %s still running after %.0f s (LOCO_TEST_LIMIT %.0f): stopped. The main thread was in:\n", name ? name : "?", ran, limit);
+            std::fflush(stdout);
+            // If reading the stack sticks (the main thread stopped holding a lock it needs), the
+            // process ends anyway.
+            std::thread([] {
+                std::this_thread::sleep_for(std::chrono::seconds(20));
+                TerminateProcess(GetCurrentProcess(), 3);
+            }).detach();
+            SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+            SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+            static char frames[16384];
+            frames[0] = 0;
+            if (SuspendThread(main) != static_cast<DWORD>(-1)) {
+                alignas(16) CONTEXT ctx{};
+                ctx.ContextFlags = CONTEXT_FULL;
+                if (GetThreadContext(main, &ctx)) WalkStack(main, ctx, frames, sizeof frames);
+                ResumeThread(main);
+            }
+            std::fputs(frames, stdout);
+            std::fflush(stdout);
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+    }).detach();
+}
+#else
+void ScenarioStarted(const char*) {}
+static void StartWatchdog() {}
 #endif
 
 using namespace loco;
@@ -111,6 +180,17 @@ static int Inspect(const std::string& modelPath, const std::string& animPath, bo
                 if (b >= 0 && file->NodeGlobalBind(sk[b].name, g)) std::printf(" %s (%.3f, %.3f, %.3f)", sk[b].name.c_str(), g[3].x, g[3].y, g[3].z);
             }
             std::printf("\n");
+            {
+                // The root bone's rest axes in the file's scene, and the map from the model's scene
+                // to character space: files that stand on another up axis show it here.
+                glm::mat4 g;
+                if (file->NodeGlobalBind(sk[sk.Root()].name, g)) {
+                    const glm::mat4& X = sk.SourceToChar();
+                    std::printf("## root axes x(%.2f %.2f %.2f) y(%.2f %.2f %.2f) z(%.2f %.2f %.2f) | model scene->char x(%.2f %.2f %.2f) y(%.2f %.2f %.2f) z(%.2f %.2f %.2f)\n",
+                                g[0].x, g[0].y, g[0].z, g[1].x, g[1].y, g[1].z, g[2].x, g[2].y, g[2].z, X[0].x, X[0].y, X[0].z, X[1].x,
+                                X[1].y, X[1].z, X[2].x, X[2].y, X[2].z);
+                }
+            }
             // Same rig family: how far each bone's rest frame (relative to its parent) is from ours.
             // Local rotations copy over only where these agree; the bone axis (towards the child)
             // says whether the frames match even when the rest poses differ (A-pose, T-pose).
@@ -144,6 +224,32 @@ static int Inspect(const std::string& modelPath, const std::string& animPath, bo
                 continue;
             }
             PrintClip(*c, rep, sk);
+            if (std::getenv("LOCO_INSPECT_FACE")) {
+                // Which way the chest faces (from the line of the shoulders) against the way the
+                // root moves, both in degrees towards the character's left (+X) from straight
+                // ahead (+Z): strafing clips named by another convention are read by this.
+                Pose               pose;
+                std::vector<Xform> g;
+                const auto&        mm = sk.Map();
+                glm::vec3          fwd(0.0f), hipFwd(0.0f);
+                for (int i = 0; i < 16; ++i) {  // over the whole clip: the clavicles and the thighs
+                    c->Sample(c->duration * (static_cast<float>(i) + 0.5f) / 16.0f, pose, sk);
+                    ComputeGlobals(sk, pose, g);
+                    // (A sampled pose stands in the clip's moving frame at that time.)
+                    fwd += glm::cross(g[mm.clavicle[kLeft]].pos - g[mm.clavicle[kRight]].pos, glm::vec3(0.0f, 1.0f, 0.0f));
+                    hipFwd += glm::cross(g[mm.thigh[kLeft]].pos - g[mm.thigh[kRight]].pos, glm::vec3(0.0f, 1.0f, 0.0f));
+                }
+                const Xform d    = c->RootDelta(0.0f, c->duration);
+                const float face = Degrees(std::atan2(fwd.x, fwd.z));
+                std::printf("## hips %-30s %6.0f\n", c->name.c_str(), Degrees(std::atan2(hipFwd.x, hipFwd.z)));
+                // A clip kept in place moves by its feet: the way they push (the clip's velocity).
+                const glm::vec3 v    = glm::length(glm::vec2(d.pos.x, d.pos.z)) > 0.05f ? d.pos : c->velocity;
+                const float     move = glm::length(glm::vec2(v.x, v.z)) > 0.05f ? Degrees(std::atan2(v.x, v.z)) : 0.0f;
+                float           rel  = move - face;
+                while (rel > 180.0f) rel -= 360.0f;
+                while (rel < -180.0f) rel += 360.0f;
+                std::printf("## face %-30s chest %6.0f  moves %6.0f  moves vs chest %6.0f\n", c->name.c_str(), face, move, rel);
+            }
             if (file->Takes().size() == 1) break;
         }
     }
@@ -188,7 +294,10 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "clips") == 0) return RunClipAudit(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "seat") == 0) return RunSeatFit(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "body") == 0) return RunBodyProbe(argc, argv);
-    if (argc > 1 && std::strcmp(argv[1], "run") == 0) return RunScenarios(argc > 2 ? argv[2] : "");
+    if (argc > 1 && std::strcmp(argv[1], "run") == 0) {
+        StartWatchdog();
+        return RunScenarios(argc > 2 ? argv[2] : "");
+    }
     if (argc > 2 && std::strcmp(argv[1], "inspect") == 0) {
         bool loop = !(argc > 4 && std::strcmp(argv[4], "noloop") == 0);
         return Inspect(argv[2], argc > 3 ? argv[3] : "", loop);

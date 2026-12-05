@@ -88,6 +88,9 @@ void Character::BuildBlendSpaces() {
         if (get(slot)) standSpace_.Add(get(slot), fit(slot, {t.aimSpeed, t.aimJogSpeed}));
     crouchSpace_.AddAt(get("crouch_idle"), glm::vec2(0.0f));
     crouchSpace_.Add(get("crouch_f"), fit("crouch_f", {t.crouchSpeed}));
+    // Crouched walking every way, where the set has it (the new pack's sneaking walk).
+    for (const char* slot : {"crouch_walk_b", "crouch_walk_l", "crouch_walk_r", "crouch_walk_fl", "crouch_walk_fr", "crouch_walk_bl", "crouch_walk_br"})
+        if (get(slot)) crouchSpace_.Add(get(slot), fit(slot, {t.crouchSpeed}));
     // The crouched run, every way (a set without these clips has the slow walk alone, played faster).
     for (const char* slot : {"crouch_run_f", "crouch_run_b", "crouch_run_l", "crouch_run_r", "crouch_run_fl", "crouch_run_fr", "crouch_run_bl", "crouch_run_br"}) {
         if (get(slot)) crouchSpace_.Add(get(slot), fit(slot, {t.crouchRunSpeed}));
@@ -356,7 +359,9 @@ void Character::EvaluateBase(float dt, Pose& out) {
     {
         const bool was = mmOn_ && mmTick_ + 1 == animTick_;
         mmOn_          = EvaluateMatched(dt, out, speed, local);
-        if (mmOn_ != was) {
+        // (Not on a character's first ticks: there is no pose yet to ease from, and eased from the
+        // bind pose the feet were locked where that had them, not where the stand has them.)
+        if (mmOn_ != was && animTick_ > 2) {
             TransitionNow(0.14f);
             ++debug_.switches;
             wasMoving_ = false;  // (out of it, the blend sets off from where the feet are)

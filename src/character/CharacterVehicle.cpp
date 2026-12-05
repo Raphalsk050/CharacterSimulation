@@ -140,7 +140,11 @@ CharacterInput Character::ApproachCar(const CharacterInput& in, float dt) {
     out.move = glm::vec3(0.0f);
     // On the spot: turn to the door, then start.
     float diff = AngleDiff(want, yaw_);
-    yaw_ += std::clamp(diff, -6.0f * dt, 6.0f * dt);
+    // (Matched, the body is drawn to the facing's spring, simYaw_: both turn, or the turn here was
+    // undone every tick and the door never opened.)
+    const float turn = std::clamp(diff, -6.0f * dt, 6.0f * dt);
+    yaw_             = WrapAngle(yaw_ + turn);
+    simYaw_          = WrapAngle(simYaw_ + turn);
     if (std::abs(diff) < 0.12f && glm::length(Velocity()) < 0.25f && (state_ == BodyState::Locomotion || state_ == BodyState::Land)) BeginCarSequence();
     return out;
 }

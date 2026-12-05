@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace loco {
 
@@ -571,6 +573,11 @@ void Inertializer::Transition(const Pose& prev, const Pose& prevPrev, const Pose
         rotVel_[i] = vel;
         posOff_[i] = prev.local[i].pos - next.local[i].pos;
         posVel_[i] = pvel;
+        if (static const bool trace = std::getenv("LOCO_INERT_TRACE") != nullptr; trace && (glm::length(posOff_[i]) > 0.2f || glm::length(pvel) > 3.0f || glm::length(off) > 1.5f))
+            std::printf("## inert bone %d off %.2f %.2f %.2f vel %.2f %.2f %.2f rot %.2f rad | prev %.2f %.2f %.2f (%.2f %.2f %.2f %.2f) next %.2f %.2f %.2f (%.2f %.2f %.2f %.2f)\n", i, posOff_[i].x,
+                        posOff_[i].y, posOff_[i].z, pvel.x, pvel.y, pvel.z, glm::length(off), prev.local[i].pos.x, prev.local[i].pos.y, prev.local[i].pos.z, prev.local[i].rot.w,
+                        prev.local[i].rot.x, prev.local[i].rot.y, prev.local[i].rot.z, next.local[i].pos.x, next.local[i].pos.y, next.local[i].pos.z, next.local[i].rot.w, next.local[i].rot.x,
+                        next.local[i].rot.y, next.local[i].rot.z);
     }
     nextRot_.resize(static_cast<size_t>(n));
     nextPos_.resize(static_cast<size_t>(n));

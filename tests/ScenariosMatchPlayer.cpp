@@ -65,7 +65,8 @@ struct Watch {
         if (ticks > 2) yawJerk.Add(std::abs(yawVel - yawVelWas) / dt);
         yawWas = p.Yaw(), yawVelWas = yawVel;
         const glm::vec3 v = Flatten(p.Velocity());
-        if (glm::length(v) > 1.0f && !p.Aiming()) facing.Add(std::abs(Degrees(AngleDiff(YawOf(v), p.Yaw()))));
+        // (Not while it side-steps to keys swapped to and fro: it faces as it faced, on purpose.)
+        if (glm::length(v) > 1.0f && !p.Aiming() && !p.Debug().match.sideStep) facing.Add(std::abs(Degrees(AngleDiff(YawOf(v), p.Yaw()))));
         if (!db || !md.on) {
             entry = -1;
             return;
@@ -82,7 +83,8 @@ struct Watch {
             }
             // (Within the second, not at its end: begun again 1.0000 s after, the two clocks' sums
             // of sixtieths rounded either side of it.)
-            if (auto it = left.find(md.entry); it != left.end() && !E[static_cast<size_t>(md.entry)].clip->loop && now - it->second.first < 1.0f - 0.5f * dt &&
+            // (A turning clip: a stop is begun again as often as the key is tapped.)
+            if (auto it = left.find(md.entry); it != left.end() && turns.count(E[static_cast<size_t>(md.entry)].clip) && now - it->second.first < 1.0f - 0.5f * dt &&
                                                md.time < it->second.second - 0.05f)
                 ++restarts;
             if (E[static_cast<size_t>(md.entry)].slot.rfind("turn_", 0) == 0) {
@@ -446,11 +448,322 @@ void AimLike(Simulation& sim, Report& r) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Standing still while the view moves.
+
+// Standing with the stick let go, the mouse moves the camera and nothing else: the body plays its
+// idle, one clip, and does not turn. (The prediction carried the view's turning on into the facing
+// asked for, and a stand with the mouse moved was matched as a turn: clips picked one after
+// another.)
+void StandStill(Simulation& sim, Report& r) {
+    struct Look {
+        const char*                 name;
+        std::function<float(float)> rate;  // rad/s the view turns at time t
+    };
+    const std::vector<Look> looks = {
+        {"view still", [](float) { return 0.0f; }},
+        {"view turned 60 deg/s", [](float) { return Radians(60.0f); }},
+        {"view turned 180 deg/s", [](float) { return Radians(180.0f); }},
+        {"view turned 400 deg/s", [](float) { return Radians(400.0f); }},
+        {"view swept to and fro, 2 Hz", [](float t) { return Radians(240.0f) * std::sin(t * 4.0f * kPi); }},
+        {"view flicked 40 deg every 0.5 s", [](float t) { return std::fmod(t, 0.5f) < kDt ? Radians(40.0f) / kDt : 0.0f; }},
+        {"view jittered (a hand on the mouse)", [](float t) { return Radians(25.0f) * std::sin(t * 37.0f) + Radians(12.0f) * std::sin(t * 91.0f); }},
+    };
+    // Standing, matched or not, is the same stand: the same idle at the same moment of it. (What
+    // is tuned on a body standing, how it takes a shove or lands a drop, is tuned on this pose.)
+    {
+        std::vector<Xform> stand[2];
+        for (int matched = 0; matched < 2; ++matched) {
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            sim.Player().tuning.motionMatching = matched != 0;
+            Run(sim, 1.0f, nullptr);
+            stand[matched] = sim.Player().Globals();
+            if (std::getenv("LOCO_MM_LOG")) {
+                const Character& q = sim.Player();
+                const auto&      m = q.Skel().Map();
+                std::printf("##     %s yaw %.2f at %.3f %.3f %.3f | clip %s | foot L %.3f %.3f %.3f R %.3f %.3f %.3f | lock %d%d contact %.0f%.0f pelvis %.3f\n", matched ? "matched" : "blend  ",
+                            Degrees(q.Yaw()), q.Position().x, q.Position().y, q.Position().z, q.Debug().clipName.c_str(), stand[matched][m.foot[0]].pos.x, stand[matched][m.foot[0]].pos.y,
+                            stand[matched][m.foot[0]].pos.z, stand[matched][m.foot[1]].pos.x, stand[matched][m.foot[1]].pos.y, stand[matched][m.foot[1]].pos.z, q.Debug().locked[0] ? 1 : 0,
+                            q.Debug().locked[1] ? 1 : 0, q.Debug().contact[0], q.Debug().contact[1], q.Metrics().pelvisOffset);
+            }
+        }
+        if (std::getenv("LOCO_MM_LOG")) {
+            const Character& q = sim.Player();
+            const auto&      md = q.Debug().match;
+            if (const Clip* idle = q.Motion() && md.entry >= 0 ? q.Motion()->Entries()[static_cast<size_t>(md.entry)].clip : nullptr) {
+                Pose               pose;
+                std::vector<Xform> g;
+                for (float t : {0.0f, 0.5f, 1.0f, md.time}) {
+                    idle->Sample(t, pose, q.Skel());
+                    ComputeGlobals(q.Skel(), pose, g);
+                    std::printf("##     the idle at %.2f s: foot L z %.3f R z %.3f (playing at %.2f)\n", t, g[static_cast<size_t>(q.Skel().Map().foot[0])].pos.z, g[static_cast<size_t>(q.Skel().Map().foot[1])].pos.z, md.time);
+                }
+            }
+        }
+        float apart = 0.0f, turned = 0.0f;
+        int   worst = 0;
+        for (size_t i = 0; i < stand[0].size() && i < stand[1].size(); ++i) {
+            const float d = glm::distance(stand[0][i].pos, stand[1][i].pos);
+            if (d > apart) apart = d, worst = static_cast<int>(i);
+            turned = std::max(turned, Degrees(2.0f * std::acos(std::min(1.0f, std::abs(glm::dot(stand[0][i].rot, stand[1][i].rot))))));
+        }
+        std::printf("##   standing 1 s, matched against the blend: bones apart by %.4f m at most (%s), turned by %.2f deg\n", apart, sim.Player().Skel()[worst].name.c_str(), turned);
+        r.Max("standing: matched and blended poses apart", apart, 0.005f, "m");
+    }
+    // Each from a stand, and just after a jog let go (the stop still playing when the mouse moves).
+    for (int after = 0; after < 2; ++after) {
+        for (const Look& k : looks) {
+            sim.Reset();
+            sim.TeleportPlayerTo("track");
+            Character& p            = sim.Player();
+            p.tuning.motionMatching = true;
+            if (after) Run(sim, 1.5f, [](float) { return Gaited(Move(1.0f), 1); });
+            // (Out of a jog, the stop is played out with the view moving already.)
+            Run(sim, after ? 2.5f : 1.0f, [&](float t) {
+                PlayerControls c;
+                if (after) c.lookYaw = k.rate(t) * kDt;
+                return c;
+            });
+            const int   switches0 = p.Debug().switches;
+            const float yaw0      = p.Yaw();
+            float       turned    = 0.0f;
+            int         notIdle   = 0, ticks = 0;
+            glm::vec3   at0       = p.Position();
+            Recorder    rec;
+            Run(
+                sim, 5.0f,
+                [&](float t) {
+                    PlayerControls c;
+                    c.lookYaw = k.rate(t) * kDt;
+                    return c;
+                },
+                &rec, [&](float) {
+                    const auto& md = p.Debug().match;
+                    const auto* db = p.Motion();
+                    ++ticks;
+                    if (!db || !md.on || md.entry < 0 || !(db->Entries()[static_cast<size_t>(md.entry)].tags & MotionDatabase::kIdle)) ++notIdle;
+                    turned = std::max(turned, std::abs(Degrees(AngleDiff(p.Yaw(), yaw0))));
+                });
+            char name[96];
+            std::snprintf(name, sizeof(name), "%s%s", after ? "after a jog: " : "", k.name);
+            r.prefix = name;
+            r.quiet  = true;
+            std::printf("##   %-52s changes %2d  not idle %3d/%d  turned %5.1f deg  moved %.3f m  pose speed p99 %.2f\n", name, p.Debug().switches - switches0, notIdle, ticks, turned,
+                        glm::distance(p.Position(), at0), rec.poseSpeed.Pct(0.99f));
+            r.Max("clip changes standing", static_cast<float>(p.Debug().switches - switches0), 0.0f);
+            r.Max("ticks not on the idle", static_cast<float>(notIdle), 0.0f);
+            r.Max("the body turned", turned, 1.0f, "deg");
+            r.Max("the body moved", glm::distance(p.Position(), at0), 0.02f, "m");
+            r.Max("foot slide p95", rec.slide.Pct(0.95f), 0.05f, "m/s");
+            r.True("no NaN in pose", rec.nanFrames == 0);
+            r.quiet = false;
+            r.prefix.clear();
+        }
+    }
+}
+
+// Coming to a stand and setting off, on the feet themselves: a foot the clip has planted stays
+// where it is in the world, and no foot is drawn back. Matched and with the blend, side by side.
+void StopsAndStarts(Simulation& sim, Report& r) {
+    struct Feet {
+        float       slide = 0.0f, back = 0.0f, ankle = 0.0f, went = 0.0f, settle = -1.0f;
+        std::string log;
+    };
+    auto play = [&](int gait, bool matched, float held, bool start) {
+        sim.Reset();
+        sim.TeleportPlayerTo("track");
+        Character& p            = sim.Player();
+        p.tuning.motionMatching = matched;
+        // (LOCO_MM_STOP_PACE / LOCO_MM_STOP_EASE: to weigh one against the other.)
+        if (const char* v = std::getenv("LOCO_MM_STOP_PACE")) p.tuning.mmStopPace = static_cast<float>(std::atof(v));
+        if (const char* v = std::getenv("LOCO_MM_STOP_EASE")) p.tuning.mmStopEase = static_cast<float>(std::atof(v));
+        Run(sim, 0.5f, nullptr);
+        Watch w;
+        w.Begin(p);
+        const auto& m = p.Skel().Map();
+        Feet        f;
+        glm::vec3   p1[2], p2[2], at0(0.0f);
+        float       back[2] = {0.0f, 0.0f};
+        int         n       = 0;
+        const float total   = start ? 2.0f : held + 3.0f;
+        Run(
+            sim, total, [&](float t) { return t < held || start ? Gaited(Move(1.0f), gait) : PlayerControls{}; }, nullptr,
+            [&](float t) {
+                w.Tick(p, kDt);
+                const bool measured = start ? true : t >= held;
+                if (measured && at0 == glm::vec3(0.0f)) at0 = p.Position();
+                for (int s = 0; s < 2; ++s) {
+                    const glm::vec3 at = p.BoneWorld(m.foot[s]).pos;
+                    if (measured && n >= 2) {
+                        const float along = glm::dot(at - p1[s], p.Forward());
+                        back[s]           = along < -0.002f ? back[s] - along : 0.0f;
+                        f.back            = std::max(f.back, back[s]);
+                        f.ankle           = std::max(f.ankle, glm::length(at - 2.0f * p1[s] + p2[s]) / (kDt * kDt));
+                        if (p.Debug().contact[s] > 0.5f) f.slide += glm::length(Flatten(at - p1[s]));
+                    }
+                    p2[s] = p1[s], p1[s] = at;
+                }
+                ++n;
+                if (!start && t >= held && f.settle < 0.0f && glm::length(Flatten(p.Velocity())) < 0.05f) f.settle = t - held;
+            });
+        f.went = glm::distance(Flatten(p.Position()), Flatten(at0));
+        f.log  = w.log;
+        return f;
+    };
+    const bool logs = std::getenv("LOCO_MM_LOG") != nullptr;
+    // The stops on their own, as authored: how far each goes, and how far it draws a foot back.
+    float authoredBack = 0.0f, authoredStart = 0.0f;  // (the stops; the starts)
+    {
+        sim.Reset();
+        Character& p            = sim.Player();
+        p.tuning.motionMatching = true;
+        Run(sim, 0.2f, nullptr);
+        const Skeleton& sk = p.Skel();
+        if (const MotionDatabase* db = p.Motion()) {
+            for (const auto& e : db->Entries()) {
+                const bool isStart = (e.tags & MotionDatabase::kStart) != 0 && e.slot.rfind("mm_start_", 0) == 0;
+                if ((!(e.tags & MotionDatabase::kStop) && !isStart) || !(e.tags & MotionDatabase::kFree) || e.slot.find("reface") != std::string::npos) continue;
+                const Clip&        c = *e.clip;
+                Pose               pose;
+                std::vector<Xform> g;
+                glm::vec3          was[2];
+                float              back[2] = {0.0f, 0.0f}, worst = 0.0f, worstAt = 0.0f;
+                for (float t = 0.0f; t <= c.duration; t += 1.0f / 60.0f) {
+                    c.Sample(t, pose, sk);
+                    ComputeGlobals(sk, pose, g);
+                    const RootSample rs = c.RootAt(t);
+                    const Xform      root{rs.pos, YawQuat(rs.yaw)};
+                    for (int s = 0; s < 2; ++s) {
+                        const glm::vec3 at = root.Apply(g[static_cast<size_t>(sk.Map().foot[s])].pos);
+                        if (t > 0.0f) {
+                            const float along = (at - was[s]).z;
+                            back[s]           = along < -0.002f ? back[s] - along : 0.0f;
+                            if (back[s] > worst) worst = back[s], worstAt = t;
+                        }
+                        was[s] = at;
+                    }
+                }
+                (isStart ? authoredStart : authoredBack) = std::max(isStart ? authoredStart : authoredBack, worst);
+                if (logs) {
+                    const Stat own = ClipAccel(c, sk, e.rate);
+                    std::printf("##   %-28s pose accel as recorded, at its rate %.2f: p99 %.0f, most %.0f rad/s2\n", e.slot.c_str(), e.rate, own.Pct(0.99f), own.Max());
+                }
+                if (logs) std::printf("##   %-28s %.2f s  goes %.2f m  draws a foot back %.3f m (by %.2f s)\n", e.slot.c_str(), c.duration, glm::length(c.RootDelta(0.0f, c.duration).pos), worst, worstAt);
+            }
+        }
+        r.Info("stops as authored: a foot drawn back, most", authoredBack, "m");
+        r.Info("starts as authored: a foot drawn back, most", authoredStart, "m");
+    }
+    std::printf("##   %-34s %28s | %28s\n", "", "matched", "blend");
+    std::printf("##   %-34s %6s %6s %6s %6s | %6s %6s %6s %6s\n", "case", "slide", "back", "ankle", "went", "slide", "back", "ankle", "went");
+    for (int start = 0; start < 2; ++start) {
+        for (int gait = 0; gait < 3; ++gait) {
+            // (Let go at several moments of the stride: a stop finds either foot ahead.)
+            for (float held : {2.0f, 2.13f, 2.27f, 2.4f}) {
+                if (start && held != 2.0f) continue;
+                char name[96];
+                if (start) std::snprintf(name, sizeof(name), "start, %s", gait == 0 ? "walking" : gait == 1 ? "jogging" : "sprinting");
+                else std::snprintf(name, sizeof(name), "stop, %s, let go at %.2f s", gait == 0 ? "walking" : gait == 1 ? "jogging" : "sprinting", held);
+                const Feet a = play(gait, true, held, start != 0), b = play(gait, false, held, start != 0);
+                std::printf("##   %-34s %6.3f %6.3f %6.0f %6.2f | %6.3f %6.3f %6.0f %6.2f\n", name, a.slide, a.back, a.ankle, a.went, b.slide, b.back, b.ankle, b.went);
+                if (logs) std::printf("##     %s\n", a.log.c_str());
+                r.prefix = name;
+                r.quiet  = true;
+                // (A sprint's feet are seldom down and never long: more is let through.)
+                r.Max("planted feet slid", a.slide, std::max(start ? 0.25f : 0.15f, 1.25f * b.slide), "m");
+                // (No further than the stops draw one back on their own: the lead foot brought back
+                // under the body as it settles, up to 0.44 m in Epic's walking stop.)
+                // (Setting off likewise: the starts push off a foot set back, as recorded.)
+                // (From a stand into a sprint a foot is dropped back to push off, as sprinters do off no
+                // blocks: 0.38 m here, 0.24 m with the blend. Held to 0.40 m.)
+                r.Max("a foot drawn back", a.back, std::max(start ? std::max(authoredStart + 0.10f, 0.40f) : 1.25f * authoredBack, 1.25f * b.back), "m");
+                r.Max("ankle acceleration", a.ankle, std::max(250.0f, 1.25f * b.ankle), "m/s2");
+                r.quiet = false;
+                r.prefix.clear();
+            }
+        }
+    }
+}
+
+// Getting into a car matched: the walk to the door is locomotion with the stick taken over, and it
+// ends turned to the door on the spot. (Matched, the body's facing was the matching's own: the turn
+// to the door was undone every tick and the door never opened.)
+void CarMatched(Simulation& sim, Report& r) {
+    struct From {
+        const char* name;
+        glm::vec3   at;     // in the car's frame, from the driver's door (x out of the car, z along it)
+        float       yaw;    // facing, against the car's
+        int         gait;   // -1 standing, else walked up to the key press at this gait
+        float       look;   // rad/s the view turns all along
+    };
+    const std::vector<From> froms = {
+        {"standing behind the door", {1.3f, 0.0f, -2.5f}, 0.0f, -1, 0.0f},
+        {"standing ahead, facing away", {1.5f, 0.0f, 2.5f}, 0.0f, -1, 0.0f},
+        {"standing at the door, back to it", {0.9f, 0.0f, 0.0f}, kPi * 0.5f, -1, 0.0f},
+        {"standing on the other side", {-4.0f, 0.0f, 0.0f}, 0.0f, -1, 0.0f},
+        {"jogging up", {4.0f, 0.0f, -4.0f}, 0.0f, 1, 0.0f},
+        {"sprinting past", {2.0f, 0.0f, -6.0f}, 0.0f, 2, 0.0f},
+        {"standing, the view turned 120 deg/s", {1.3f, 0.0f, -2.5f}, 0.0f, -1, Radians(120.0f)},
+        {"jogging up, the view swept", {4.0f, 0.0f, -4.0f}, 0.0f, 1, Radians(90.0f)},
+    };
+    for (const char* model : {"hatchback", "truck"}) {
+        for (const From& f : froms) {
+            sim.Reset();
+            Car* car = nullptr;
+            if (const auto* m = sim.GetLevel().FindMarker(std::string("car_") + model)) {
+                float d = 6.0f;
+                for (auto& c : sim.Cars())
+                    if (const float dist = glm::distance(Flatten(c->vehicle.Origin().pos), Flatten(m->pos)); dist < d) d = dist, car = c.get();
+            }
+            char name[96];
+            std::snprintf(name, sizeof(name), "%s, %s", model, f.name);
+            r.prefix = name;
+            r.quiet  = true;
+            r.True("car is in the car park", car != nullptr);
+            if (!car) continue;
+            Character& p            = sim.Player();
+            p.tuning.motionMatching = true;
+            const float     carYaw  = YawOfQuat(car->vehicle.Origin().rot);
+            const float     side    = car->model->wheelCentre[0].x;
+            const glm::vec3 start   = car->vehicle.ToWorld({side + (side > 0.0f ? f.at.x : -f.at.x), 0.0f, f.at.z});
+            sim.TeleportPlayer({start.x, 0.0f, start.z}, carYaw + f.yaw);
+            Run(sim, 0.4f, nullptr);
+            if (f.gait >= 0) Run(sim, 0.8f, [&](float) { return Gaited(Move(1.0f), f.gait); });
+            float tSeated = -1.0f, tDoor = -1.0f;
+            bool  matched = false;
+            Run(
+                sim, 12.0f,
+                [&](float t) {
+                    PlayerControls c;
+                    c.vehicle = t < kDt * 0.5f;
+                    c.lookYaw = f.look * kDt * std::sin(t * 3.0f);
+                    return c;
+                },
+                nullptr, [&](float t) {
+                    if (p.VehiclePhase() == CarPhase::Approach && p.Debug().match.on) matched = true;
+                    if (tDoor < 0.0f && p.VehiclePhase() != CarPhase::Approach && p.VehiclePhase() != CarPhase::None) tDoor = t;
+                    if (tSeated < 0.0f && p.VehiclePhase() == CarPhase::Seated) tSeated = t;
+                });
+            std::printf("##   %-52s door at %5.2f s  seated at %5.2f s  %s\n", name, tDoor, tSeated, p.Driving() ? "driving" : "NOT IN");
+            r.True("the walk to the door was matched", matched);
+            r.True("ends up at the wheel", p.Driving());
+            r.Max("time from the key to the door", tDoor < 0.0f ? 99.0f : tDoor, 7.0f, "s");
+            r.Max("time from the key to seated", tSeated < 0.0f ? 99.0f : tSeated, 10.0f, "s");
+            r.quiet = false;
+            r.prefix.clear();
+        }
+    }
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> MatchPlayerScenarios() {
     return {
         {"match_player", PlayerLike},
+        {"match_still", StandStill},
+        {"match_car", CarMatched},
+        {"match_feet", StopsAndStarts},
         {"aim_player", AimLike},
     };
 }

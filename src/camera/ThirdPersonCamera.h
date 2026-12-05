@@ -12,11 +12,11 @@
 namespace loco {
 
 struct CameraTuning {
-    float distance = 3.4f, aimDistance = 1.75f, crouchDistance = 3.0f;
-    float shoulder = 0.48f, aimShoulder = 0.55f;  // sideways offset to the character's right
-    float pivotHeight = 1.50f, crouchPivotHeight = 1.05f, aimPivotHeight = 1.56f;
-    float fov = 62.0f, aimFov = 46.0f, sprintFov = 68.0f;
-    float followHalflife = 0.07f, zoomHalflife = 0.10f;
+    float distance = 2.235f, aimDistance = 1.75f, crouchDistance = 2.0f;
+    float shoulder = 0.299f, aimShoulder = 0.55f;  // sideways offset to the character's right
+    float pivotHeight = 1.462f, crouchPivotHeight = 1.05f, aimPivotHeight = 1.56f;
+    float fov = 66.464f, aimFov = 33.602f, sprintFov = 68.0f;
+    float followHalflife = 0.019f, zoomHalflife = 0.10f;
     float minPitch = -1.25f, maxPitch = 1.30f;
     float probeRadius = 0.16f;
     // What is no wider than this (m, across in both directions on the ground: a tree trunk, a

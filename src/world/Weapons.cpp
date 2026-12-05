@@ -645,6 +645,28 @@ ModelData MakeGrenadeLauncher() {
     return m;
 }
 
+// The test gun: the launcher's body in sand-coloured furniture, throwing whatever prop is loaded
+// (PropLibrary::GunLoads) instead of a grenade. Fed from a long box: a level's worth of tries.
+ModelData MakePropGun() {
+    ModelData m               = MakeGrenadeLauncher();
+    m.def.name                = "prop_gun";
+    m.def.weapon.model        = WeaponModel::PropGun;
+    m.def.color               = {0.50f, 0.41f, 0.27f};
+    m.def.weapon.firesProps   = true;
+    m.def.weapon.fireInterval = 0.35f;
+    m.def.weapon.damage       = 0.0f;  // what it hurts, the prop hurts as it lands
+    m.def.weapon.impulse      = 0.0f;
+    m.def.weapon.blastRadius  = 0.0f;
+    m.def.weapon.launchSpeed  = 16.0f;
+    m.def.weapon.recoilKick   = 0.10f;
+    m.def.weapon.magazine     = 12;
+    m.def.weapon.reserve      = 240;
+    for (WeaponShape& s : m.look.shapes) {
+        if (s.mat == WeaponMat::Polymer) s.mat = WeaponMat::Tan;
+    }
+    return m;
+}
+
 ModelData MakeMarksman() {
     ModelData m;
     m.def                     = BaseDef("marksman", WeaponKind::Rifle, WeaponModel::Marksman);
@@ -733,6 +755,7 @@ const std::vector<ModelData>& Data() {
         v[static_cast<size_t>(WeaponModel::Shotgun)]       = MakeShotgun();
         v[static_cast<size_t>(WeaponModel::Marksman)]      = MakeMarksman();
         v[static_cast<size_t>(WeaponModel::GrenadeLauncher)] = MakeGrenadeLauncher();
+        v[static_cast<size_t>(WeaponModel::PropGun)]         = MakePropGun();
         for (auto& m : v) {
             if (m.def.weapon.model != WeaponModel::None) FitShape(m);
         }
@@ -762,6 +785,7 @@ const char*           Name(WeaponModel model) {
         case WeaponModel::Shotgun: return "Escopeta";
         case WeaponModel::Marksman: return "Fuzil de precisão";
         case WeaponModel::GrenadeLauncher: return "Lança-granadas";
+        case WeaponModel::PropGun: return "Lança-objetos";
         default: return "Nenhuma";
     }
 }
@@ -775,6 +799,7 @@ const char* Id(WeaponModel model) {
         case WeaponModel::Shotgun: return "shotgun";
         case WeaponModel::Marksman: return "marksman";
         case WeaponModel::GrenadeLauncher: return "grenade_launcher";
+        case WeaponModel::PropGun: return "prop_gun";
         default: return "none";
     }
 }
@@ -785,7 +810,7 @@ WeaponModel FromId(const std::string& id) {
     return WeaponModel::None;
 }
 std::vector<WeaponModel> All() {
-    return {WeaponModel::Pistol, WeaponModel::HeavyPistol, WeaponModel::MachinePistol, WeaponModel::Smg, WeaponModel::Rifle, WeaponModel::Shotgun, WeaponModel::Marksman, WeaponModel::GrenadeLauncher};
+    return {WeaponModel::Pistol, WeaponModel::HeavyPistol, WeaponModel::MachinePistol, WeaponModel::Smg, WeaponModel::Rifle, WeaponModel::Shotgun, WeaponModel::Marksman, WeaponModel::GrenadeLauncher, WeaponModel::PropGun};
 }
 
 namespace {

@@ -22,6 +22,7 @@
  * throw water up is kept as a splash for the game to show and play (TakeSplashes).
  */
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -51,8 +52,10 @@ struct WaterVolume {
     float     clarity = 18.0f;
 };
 
-// Its waves as one description, for the renderer as for Water.
+// Its waves as one description, for the renderer as for Water (shaped by its floor).
 se::OceanWaves Swell(const WaterVolume& v, float gravity = 9.81f);
+// How many of a sea's waves (the highest) what floats in it feels.
+constexpr int kFeltWaves = 32;
 // Waves the wind raises, from `speed` m/s blowing towards `way` (se::OceanWaves::FromWind).
 void WindWaves(WaterVolume& v, float speed, glm::vec2 way, uint32_t seed = 1);
 
@@ -141,6 +144,8 @@ class Water {
     struct Stats {
         int   bodies = 0, wet = 0, samples = 0;  // bodies looked at, in the water, points worked out
         float ms     = 0.0f;                     // the last Tick's cost
+        int   points = 0;                        // ... the surface worked out at (the bodies' grids)
+        float gridMs = 0.0f, prepMs = 0.0f;      // ... of it on those, on bodies measured afresh
     };
     const Stats& GetStats() const { return stats_; }
 
@@ -175,6 +180,7 @@ class Water {
         std::vector<float> inside;         // m^3 of water in each room (the main one first)
         bool               splashed = false;  // its splash going in is out (one each time it goes in)
         WaterState         state;
+        std::shared_ptr<struct SurfaceGrid> grid;  // the surface over it (Water.cpp), made afresh every few substeps
     };
     void Prepare(int id, Body& b);
     void Wave(const WaterVolume& v, float x, float z, float& height, glm::vec3* flowTop, float depth, glm::vec3* flow) const;
@@ -187,6 +193,8 @@ class Water {
     std::vector<WaterSplash>      splashes_;
     std::vector<WaterTouch>       touches_;
     float                         time_ = 0.0f;
+    uint32_t                      tick_ = 0;                // substeps so far
+    static constexpr uint32_t     kGridEvery = 4;           // substeps a body's surface grid is kept for
     Stats                         stats_;
 };
 

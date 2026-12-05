@@ -42,8 +42,8 @@ const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D
                             se::Key::C,    se::Key::E,   se::Key::G,  se::Key::Q,  se::Key::R,     se::Key::X,         se::Key::K,           se::Key::H,
                             se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F3, se::Key::F4, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
                             se::Key::D3,   se::Key::F,   se::Key::D4, se::Key::D5, se::Key::D6,    se::Key::D7,        se::Key::D8,        se::Key::D9,
-                            se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7};
-constexpr int kWheelSlices = 9;  // unarmed and the eight models
+                            se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7, se::Key::D0};
+constexpr int kWheelSlices = 10;  // unarmed and the nine models (the last on key 0)
 
 WeaponModel WheelModel(int slice) {
     const std::vector<WeaponModel> all = Weapons::All();
@@ -443,6 +443,12 @@ PlayerControls GameLayer::ReadControls(float dt) {
         c.lookPitch = -delta.y * state_.mouseSensitivity;
         c.aim       = mouseDown_[se::Mouse::ButtonRight];
         c.fire      = mouseDown_[se::Mouse::ButtonLeft];
+        // The test gun in hand: the mouse wheel steps through what it fires (down: the next).
+        const float scroll = input.GetScrollDelta();
+        if (scroll != 0.0f && sim_.Player().Equipped() != WeaponKind::None && sim_.Player().EquippedModel() == WeaponModel::PropGun) {
+            const int n = static_cast<int>(PropLibrary::GunLoads().size());
+            c.gunLoad   = (sim_.PropGunLoad() + (scroll < 0.0f ? 1 : -1) + n) % n;
+        }
     }
     if (const se::GamepadId id = pad.GetFirstConnectedId(); id >= 0) {
         // The first pad there is, whichever slot it is in. GTA's layout.
@@ -495,6 +501,7 @@ PlayerControls GameLayer::ReadControls(float dt) {
         // The mouse (or the right stick) is the wheel's: the camera holds still and nothing is fired.
         c.lookYaw = c.lookPitch = 0.0f;
         c.aim = c.fire = false;
+        c.gunLoad = -1;
     }
     c.pickWeapon = wheel_.pick;
     wheel_.pick  = -1;
@@ -722,14 +729,21 @@ PlayerControls GameLayer::TourControls(float t) {
         {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Agua: debaixo d'agua (o vermelho some primeiro, a superficie vista de baixo, raios de sol, coisas jogadas do pier, o poco de 40 m)"},
         // Foam and ripples (segment 80, LOCO_LEVEL=water): things thrown in, wading, rounds into it, the shore.
         {43.0f, "look:11.5,2.6,24.5,15.5,0,29.5", "Agua: espuma e ondulacao (cratera, anel, espuma que estoura; esteira de quem anda; tiros; a beira)"},
-        // Real waves (segment 81, LOCO_LEVEL=water): the wind's sea, a floater on it, the shallows.
-        {42.0f, "look:0,6,47,0,0,90", "Agua: ondas de verdade (vento 7 m/s): cristas pontudas, carneirinhos onde a crista dobra, caixote subindo e descendo, onda baixando e quebrando no raso"},
+        // Real waves (segment 81, LOCO_LEVEL=water): the wind's sea, a floater on it, the surf, the
+        // swash up the sand.
+        {52.0f, "look:0,6,47,0,0,90", "Agua: ondas de verdade (vento 7 m/s): 32 ondas espalhadas em volta do vento, caixote subindo e descendo, no raso a onda freia, vira para a praia, cresce e arrebenta, a agua sobe a areia e volta"},
         // The forest (segment 82, LOCO_LEVEL=forest): the trail walked from the south wall to the
         // crest, through the puddle at the bend, a turn all the way round in the clearing, the valley.
         {60.0f, "", "Floresta: a trilha do muro ate a crista"},
         // The forest's ground cover (segment 83, LOCO_LEVEL=forest): through the clearing's grass
         // off the trail, a slow turn round near the ground, across the trail into the grass again.
         {30.0f, "", "Floresta: a grama da clareira (touceiras finas de longe, cheias de perto)"},
+        // How the water answers what goes into it (segment 84, LOCO_LEVEL=water): someone dropping in,
+        // a crate, a jog knee deep, rounds, a car flat from 2 m; close up, with the numbers.
+        {50.0f, "look:-9.5,1.4,12.5,-6,0.6,16", "Agua: reacoes (spray, jato, trem de aneis, onda de proa, espuma) medidas contra agua de verdade"},
+        // The test gun (segment 85; prop_gun): each load in turn, as the mouse wheel picks it, then a
+        // barrel at the one down the range.
+        {29.0f, "", "Lança-objetos: a roda do mouse troca o projétil; sai reto pela mira, a parábola vem da inclinação da arma"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -759,9 +773,10 @@ PlayerControls GameLayer::TourControls(float t) {
         arrowUntil_          = -1.0f;
         state_.draw.feet     = false;  // a clean picture: only the aim line stays
         state_.draw.velocity = false;
-        // Motion matching: played and drawn in its own segment (or all along, LOCO_MM / LOCO_MM_DEBUG).
+        // Motion matching: played all along (LOCO_MM=0: the blend), drawn in its own segments (or
+        // all along, LOCO_MM_DEBUG).
         state_.draw.motionMatch  = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM_DEBUG") == "1";
-        p->tuning.motionMatching = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM") == "1";
+        p->tuning.motionMatching = Env("LOCO_MM") != "0";
         if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46 || index == 47 || index == 48 || index == 49 || index == 50 || index == 59 ||
             index == 60 || index == 61 || index == 62 || index == 63 || index == 64)
             sim_.TeleportPlayerTo("track");
@@ -783,7 +798,7 @@ PlayerControls GameLayer::TourControls(float t) {
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
-        if (index >= 77 && index <= 81 && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
+        if (((index >= 77 && index <= 81) || index == 84) && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
             std::printf("## tour: segments 77 to 80 are the water lab's: run with LOCO_LEVEL=water\n");
             se::Application::Get().Close();
             return c;
@@ -2427,6 +2442,75 @@ PlayerControls GameLayer::TourControls(float t) {
             }
             break;
         }
+        case 84: {  // how the water answers what goes into it, close up, with the numbers
+            auto look = [&](const glm::vec3& eye, const glm::vec3& target) {
+                char cam[200];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+                dev_.camera = cam;
+            };
+            auto say = [&](const char* text, float hold) {
+                shoveText_  = text;
+                shoveUntil_ = t + hold;
+            };
+            if (lt < 10.0f) {
+                // Someone dropping in feet first from 1.5 m over 4.5 m of water.
+                const glm::vec2 spot{-6.0f, 16.0f};
+                if (at(0.5f) || at(5.5f)) sim_.TeleportPlayer({spot.x, 1.5f, spot.y}, 0.0f), p = &sim_.Player();
+                look({spot.x - 3.5f, 1.4f, spot.y - 3.5f}, {spot.x, 0.6f, spot.y});
+                if (at(0.6f)) say("pessoa cai de pe de 1,5 m: entra a 5,4 m/s; coroa de spray, jato no meio quando o buraco fecha", 4.0f);
+            } else if (lt < 18.0f) {
+                // A crate from 3 m.
+                const glm::vec2 spot{2.0f, 14.0f};
+                if (at(10.3f)) sim_.AddProp(PropLibrary::Crate(), {{spot.x, 3.3f, spot.y}, kQuatIdentity});
+                look({spot.x - 4.0f, 1.6f, spot.y - 4.0f}, {spot.x, 0.5f, spot.y});
+                if (at(10.3f)) say("caixote de 3 m (7,7 m/s): spray ate 2 m, trem de aneis, os longos na frente", 4.0f);
+            } else if (lt < 32.0f) {
+                // Jogging knee deep along the beach, then walking back.
+                if (at(18.0f)) sim_.TeleportPlayer({-16.0f, sim_.GetLevel().fields.empty() ? 0.0f : sim_.GetLevel().fields[0].Height(-16.0f, -19.5f) + 0.05f, -19.5f}, 1.5707963f), p = &sim_.Player();
+                if (lt > 18.8f && lt < 24.5f) c.move = {0.0f, 1.0f};
+                if (lt > 25.5f && lt < 31.5f) c.move = {0.0f, -1.0f}, c.walk = true;
+                const glm::vec3 me = p->Position();
+                look(me + glm::vec3(0.0f, 1.3f, -3.6f), me + glm::vec3(0.0f, 0.3f, 0.0f));
+                if (at(18.8f)) say("correndo com agua no joelho: a agua sobe na frente das pernas (v^2/2g) e voa", 5.0f);
+                if (at(25.5f)) say("andando: onda de proa, esteira em V, pouco spray", 5.0f);
+            } else if (lt < 38.0f) {
+                // Rounds into the water.
+                const glm::vec3 aim{-10.0f, 0.0f, 20.0f};
+                look(aim + glm::vec3(-2.6f, 1.2f, -2.6f), aim + glm::vec3(0.0f, 0.4f, 0.0f));
+                for (int k = 0; k < 3; ++k) {
+                    if (!at(32.8f + 1.6f * static_cast<float>(k))) continue;
+                    BulletShot shot;
+                    shot.weapon  = PropLibrary::Weapon(WeaponModel::Pistol).weapon;
+                    shot.shooter = -1;
+                    const glm::vec3 hit = aim + glm::vec3(0.5f * std::sin(2.3f * static_cast<float>(k)), 0.0f, 0.5f * std::cos(1.7f * static_cast<float>(k)));
+                    shot.from = hit + glm::vec3(0.0f, 6.0f, -4.0f);
+                    shot.dir  = glm::normalize(hit - shot.from);
+                    sim_.Fire(shot);
+                }
+                if (at(32.2f)) say("tiros: pluma fina de meio metro a metro e meio, anel pequeno", 4.0f);
+            } else {
+                // A car flat from 2 m.
+                const glm::vec2 spot{8.0f, 16.0f};
+                if (at(38.3f) && !sim_.Cars().empty()) {
+                    const int body = sim_.Cars()[0]->vehicle.Body();
+                    sim_.Physics().SetPose(body, {{spot.x, 2.6f, spot.y}, kQuatIdentity});
+                    sim_.Physics().SetVelocity(body, glm::vec3(0.0f), glm::vec3(0.0f));
+                }
+                look({spot.x - 9.0f, 2.4f, spot.y - 6.0f}, {spot.x, 0.3f, spot.y});
+                if (at(38.3f)) say("carro de chapa a 2 m: folha de spray larga, sem jato (buraco largo), ondas de palmo", 5.0f);
+            }
+            // The rest of the time: the spray and the ripples now, as measured.
+            if (t >= shoveUntil_ && sim_.Ripples()) {
+                const auto& st = sim_.Ripples()->GetStats();
+                char        buf[200];
+                const WaterSpray* sp = sim_.Spray();
+                std::snprintf(buf, sizeof buf, "spray %.1f m acima, %.1f kg no ar | ondulacao mais alta %.0f cm | espuma %.1f m2", sp ? sp->GetStats().highest : 0.0f,
+                              sp ? sp->GetStats().aloft : 0.0f, 100.0f * st.most, st.foam);
+                shoveText_  = buf;
+                shoveUntil_ = t + 0.02f;
+            }
+            break;
+        }
         case 82: {  // the forest: the trail walked, a turn round in the clearing, the valley from the crest
             // The trail's bends (world/ForestLevel.cpp, Ground::trail), walked one after another; the
             // fifth is the clearing's middle.
@@ -2544,9 +2628,13 @@ PlayerControls GameLayer::TourControls(float t) {
                 target = {-6.0f, 0.2f, 34.0f};
                 look({-9.5f, 1.6f, 28.0f}, target);
             } else if (lt < 32.0f) {
-                what   = "no raso a onda baixa (no maximo 0,4 da profundidade) e quebra: espuma na crista";
+                what   = "no raso a onda freia (3,2 m/s a 1 m de fundo, 8 m/s no fundo), encurta, vira para a praia, cresce e arrebenta: a crista tomba para a frente e a espuma fica atras";
                 target = {3.0f, 0.0f, -14.0f};
                 look({7.0f, 2.4f, -29.0f}, target);
+            } else if (lt < 42.0f) {
+                what   = "na areia: a onda quebrada sobe a rampa e volta (espraiamento), ate uns 0,5 m acima do nivel, como medido em praias";
+                target = {0.0f, 0.1f, -24.0f};
+                look({5.0f, 1.3f, -33.0f}, target);
             } else {
                 what   = "do alto: os carneirinhos espalhados, cada um com o rastro de espuma atras";
                 target = {0.0f, 0.0f, 75.0f};
@@ -2559,6 +2647,34 @@ PlayerControls GameLayer::TourControls(float t) {
             std::snprintf(buf, sizeof buf, "%s | superficie no alvo %+.2f m", what, h);
             shoveText_  = buf;
             shoveUntil_ = t + 0.02f;
+            break;
+        }
+        case 85: {  // the test gun on the range: each load at the ground ahead, a little apart; the barrel at the one down the range
+            if (at(0.4f)) c.pickWeapon = static_cast<int>(WeaponModel::PropGun);
+            if (at(1.5f)) {
+                sim_.TeleportPlayer({-12.8f - sim_.Camera().tuning.aimShoulder, 0.0f, -7.0f}, kPi);
+                sim_.Camera().SetAngles(kPi, -0.12f);
+            }
+            c.aim         = lt >= 2.0f;
+            const int n   = static_cast<int>(PropLibrary::GunLoads().size());
+            for (int k = 0; k < n; ++k) {
+                const float from = 2.5f + 4.0f * static_cast<float>(k);
+                // Fired straight along the aim: level first (it drops short), then tilted up (it
+                // goes further). The last, the barrel, at the one down the range, tilted up to reach.
+                const float yaw = k == n - 1 ? kPi : kPi + 0.14f * static_cast<float>(k - 2);
+                if (at(from)) {
+                    c.gunLoad = k;
+                    sim_.Camera().SetAngles(yaw, k == n - 1 ? 0.3f : 0.0f);
+                    shoveText_  = std::string("roda do mouse: ") + PropLibrary::GunLoads()[static_cast<size_t>(k)].label + (k == n - 1 ? "" : ", mira reta");
+                    shoveUntil_ = t + 1.6f;
+                }
+                if (k < n - 1 && at(from + 2.0f)) {
+                    sim_.Camera().SetAngles(yaw, 0.3f);
+                    shoveText_  = "arma inclinada para cima";
+                    shoveUntil_ = t + 1.2f;
+                }
+                if (at(from + 1.4f) || (k < n - 1 && at(from + 2.6f))) c.fire = true;
+            }
             break;
         }
         case 75: {  // dropped standing still from 2, 3, 3.5 and 5 m onto the pad
@@ -3203,7 +3319,7 @@ void GameLayer::HandleEvents() {
                     } else {
                         lastShotTracer_ = false;
                     }
-                    if (dev_.tracers && glm::distance(e.a, e.b) > 0.5f && model != WeaponModel::GrenadeLauncher) render_.Fx().Tracer(e.a, e.b, speed, lastShotTracer_);
+                    if (dev_.tracers && glm::distance(e.a, e.b) > 0.5f && model != WeaponModel::GrenadeLauncher && model != WeaponModel::PropGun) render_.Fx().Tracer(e.a, e.b, speed, lastShotTracer_);
                 }
                 break;
             case SimEvent::Impact: {
@@ -3686,6 +3802,277 @@ void GameLayer::DrawDebug() {
     if (d.camera) dbg.DrawSphere(sim_.Camera().Pivot(), 0.05f, {1.0f, 1.0f, 0.2f}, 6);
 }
 
+// The HUD's pictograms (the test gun's loads, the weapons in the wheel): grey faces lit from above
+// and the left, a black border all round. The border is the shape drawn in black a few times
+// round a small circle under the faces, so it is as thick everywhere and round at the corners
+// (a thick line drawn along a sharp corner sticks out past it); the faces are each moved in a
+// little on top, which leaves a thinner black line where two of them meet.
+namespace {
+
+struct IconInk {
+    ImU32 ink, paper, lit, shade;
+};
+IconInk Inks(int alpha) {
+    const ImU32 a = static_cast<ImU32>(std::clamp(alpha, 0, 255)) << IM_COL32_A_SHIFT;
+    return {a | IM_COL32(0, 0, 0, 0), a | IM_COL32(196, 196, 196, 0), a | IM_COL32(236, 236, 236, 0), a | IM_COL32(128, 128, 128, 0)};
+}
+
+// Clockwise on the screen (y down), which is what ImGui fills smoothly.
+void Clockwise(std::vector<ImVec2>& v) {
+    float area = 0.0f;
+    for (size_t i = 0; i < v.size(); ++i) area += v[i].x * v[(i + 1) % v.size()].y - v[(i + 1) % v.size()].x * v[i].y;
+    if (area < 0.0f) std::reverse(v.begin(), v.end());
+}
+
+// A convex outline, clockwise, with every side moved in by d (out, for d < 0).
+std::vector<ImVec2> Inset(const std::vector<ImVec2>& v, float d) {
+    const size_t        n = v.size();
+    std::vector<ImVec2> out(n);
+    auto normal = [&](size_t i) {  // out of the side from v[i] to v[i + 1]
+        const ImVec2 a = v[i], b = v[(i + 1) % n];
+        const float  dx = b.x - a.x, dy = b.y - a.y, l = std::max(std::sqrt(dx * dx + dy * dy), 1e-6f);
+        return ImVec2(dy / l, -dx / l);
+    };
+    for (size_t i = 0; i < n; ++i) {
+        const ImVec2 n1 = normal((i + n - 1) % n), n2 = normal(i);
+        const float  k  = d / std::max(1.0f + n1.x * n2.x + n1.y * n2.y, 0.2f);
+        out[i]          = ImVec2(v[i].x - (n1.x + n2.x) * k, v[i].y - (n1.y + n2.y) * k);
+    }
+    return out;
+}
+
+std::vector<ImVec2> Shifted(const std::vector<ImVec2>& v, ImVec2 by) {
+    std::vector<ImVec2> out(v);
+    for (ImVec2& p : out) p.x += by.x, p.y += by.y;
+    return out;
+}
+
+// The black under a set of outlines: each drawn twelve times round a circle of `edge` pixels.
+void Border(ImDrawList* dl, const std::vector<std::vector<ImVec2>>& outlines, float edge, ImU32 ink, bool convex) {
+    for (int i = 0; i < 12; ++i) {
+        const float  a = kTwoPi * static_cast<float>(i) / 12.0f;
+        const ImVec2 by(std::cos(a) * edge, std::sin(a) * edge);
+        for (const auto& o : outlines) {
+            const auto s = Shifted(o, by);
+            if (convex) dl->AddConvexPolyFilled(s.data(), static_cast<int>(s.size()), ink);
+            else dl->AddConcavePolyFilled(s.data(), static_cast<int>(s.size()), ink);
+        }
+    }
+}
+
+void Fill(ImDrawList* dl, const std::vector<ImVec2>& v, ImU32 col) { dl->AddConvexPolyFilled(v.data(), static_cast<int>(v.size()), col); }
+
+}  // namespace
+
+// Text with a black border round it (the HUD's numbers and names, straight on the picture).
+static void OutlinedText(ImDrawList* dl, ImVec2 at, float size, ImU32 col, const char* text, int alpha = 255) {
+    const ImU32 ink = static_cast<ImU32>(std::clamp(alpha, 0, 255)) << IM_COL32_A_SHIFT;
+    const float e   = std::max(1.5f, size * 0.06f);
+    for (int i = 0; i < 8; ++i) {
+        const float a = kTwoPi * static_cast<float>(i) / 8.0f;
+        dl->AddText(ImGui::GetFont(), size, ImVec2(at.x + std::cos(a) * e, at.y + std::sin(a) * e), ink, text);
+    }
+    dl->AddText(ImGui::GetFont(), size, at, col, text);
+}
+
+// A load of the test gun (PropLibrary::GunLoads order), `size` pixels across.
+static void DrawLoadIcon(ImDrawList* dl, ImVec2 c, float size, int load, int alpha = 255) {
+    const float   s = size * 0.5f, edge = std::max(1.5f, size * 0.045f), seam = std::max(1.0f, size * 0.03f);
+    const IconInk k = Inks(alpha);
+    auto P = [&](float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); };
+    // (Angles grow clockwise on the screen. Closed: the last point is not the first again.)
+    auto arc = [&](float cx, float cy, float rx, float ry, float a0, float a1, bool closed) {
+        std::vector<ImVec2> v;
+        const int           n = 28;
+        for (int i = 0; i <= n - (closed ? 1 : 0); ++i) {
+            const float a = a0 + (a1 - a0) * static_cast<float>(i) / static_cast<float>(n);
+            v.push_back(P(cx + rx * std::cos(a), cy + ry * std::sin(a)));
+        }
+        return v;
+    };
+    auto line = [&](float x0, float y0, float x1, float y1, float w) { dl->AddLine(P(x0, y0), P(x1, y1), k.ink, w); };
+    // A box seen from the front, a little from above and from the right; half sizes. Its front
+    // face (x0, y0 top left; x1, y1 bottom right) and how far back the top goes.
+    struct Box {
+        float x0, y0, x1, y1, dx, dy;
+    };
+    auto box = [&](float w, float h, float d) {
+        Box b{0.0f, 0.0f, 0.0f, 0.0f, d * 0.8f, d * 0.6f};
+        b.x0 = -(2.0f * w + b.dx) * 0.5f, b.x1 = b.x0 + 2.0f * w;
+        b.y1 = (2.0f * h + b.dy) * 0.5f, b.y0 = b.y1 - 2.0f * h;
+        const std::vector<ImVec2> top{P(b.x0, b.y0), P(b.x0 + b.dx, b.y0 - b.dy), P(b.x1 + b.dx, b.y0 - b.dy), P(b.x1, b.y0)};
+        const std::vector<ImVec2> side{P(b.x1, b.y0), P(b.x1 + b.dx, b.y0 - b.dy), P(b.x1 + b.dx, b.y1 - b.dy), P(b.x1, b.y1)};
+        const std::vector<ImVec2> front{P(b.x0, b.y0), P(b.x1, b.y0), P(b.x1, b.y1), P(b.x0, b.y1)};
+        const std::vector<ImVec2> all{P(b.x0, b.y0), P(b.x0 + b.dx, b.y0 - b.dy), P(b.x1 + b.dx, b.y0 - b.dy), P(b.x1 + b.dx, b.y1 - b.dy), P(b.x1, b.y1), P(b.x0, b.y1)};
+        Border(dl, {all}, edge, k.ink, true);
+        Fill(dl, all, k.ink);
+        Fill(dl, Inset(top, seam * 0.5f), k.lit);
+        Fill(dl, Inset(side, seam * 0.5f), k.shade);
+        Fill(dl, Inset(front, seam * 0.5f), k.paper);
+        return b;
+    };
+    switch (load) {
+        case 0: {  // ball: its seams
+            for (int i = 0; i < 12; ++i) {
+                const float a = kTwoPi * static_cast<float>(i) / 12.0f;
+                dl->AddCircleFilled(ImVec2(c.x + std::cos(a) * edge, c.y + std::sin(a) * edge), 0.8f * s, k.ink, 40);
+            }
+            dl->AddCircleFilled(c, 0.8f * s, k.shade, 40);
+            dl->AddCircleFilled(P(-0.08f, -0.08f), 0.7f * s, k.paper, 40);
+            dl->AddCircleFilled(P(-0.3f, -0.3f), 0.22f * s, k.lit, 24);
+            line(-0.8f, 0.0f, 0.8f, 0.0f, seam);
+            line(0.0f, -0.8f, 0.0f, 0.8f, seam);
+            const auto l = arc(-1.3f, 0.0f, 1.0f, 1.0f, -0.66f, 0.66f, false), r = arc(1.3f, 0.0f, 1.0f, 1.0f, kPi - 0.66f, kPi + 0.66f, false);
+            dl->AddPolyline(l.data(), static_cast<int>(l.size()), k.ink, ImDrawFlags_None, seam);
+            dl->AddPolyline(r.data(), static_cast<int>(r.size()), k.ink, ImDrawFlags_None, seam);
+            break;
+        }
+        case 1: {  // brick: long and flat, two holes on top
+            const Box   b  = box(0.86f, 0.28f, 0.5f);
+            const float cx = 0.5f * (b.x0 + b.x1) + 0.5f * b.dx, cy = b.y0 - 0.5f * b.dy;
+            for (float off : {-0.42f, 0.42f}) Fill(dl, arc(cx + off, cy, 0.15f, 0.08f, 0.0f, kTwoPi, true), k.ink);
+            break;
+        }
+        case 2: {  // small box: cardboard, taped shut (the tape a black band along the faces)
+            const Box   b  = box(0.44f, 0.4f, 0.44f);
+            const float mx = 0.5f * (b.x0 + b.x1), w = 0.06f;
+            Fill(dl, {P(mx - w, b.y0), P(mx - w + b.dx, b.y0 - b.dy), P(mx + w + b.dx, b.y0 - b.dy), P(mx + w, b.y0)}, k.ink);
+            Fill(dl, {P(mx - w, b.y0), P(mx + w, b.y0), P(mx + w, b.y0 + 0.4f * (b.y1 - b.y0)), P(mx - w, b.y0 + 0.4f * (b.y1 - b.y0))}, k.ink);
+            break;
+        }
+        case 3: {  // crate: a framed front with a brace, a plank seam on top
+            const Box   b  = box(0.6f, 0.56f, 0.5f);
+            const float e  = 0.14f;
+            const std::vector<ImVec2> frame{P(b.x0 + e, b.y0 + e), P(b.x1 - e, b.y0 + e), P(b.x1 - e, b.y1 - e), P(b.x0 + e, b.y1 - e)};
+            Fill(dl, frame, k.ink);
+            Fill(dl, Inset(frame, seam), k.paper);
+            // The brace, its ends cut along the frame's sides.
+            const ImVec2 lo = Inset(frame, seam)[3], hi = Inset(frame, seam)[1];
+            const float  h  = 2.2f * seam;
+            Fill(dl, {ImVec2(lo.x, lo.y - h), hi, ImVec2(hi.x, hi.y + h), lo}, k.ink);
+            const float my = b.y0 - 0.5f * b.dy;
+            dl->AddLine(P(b.x0 + 0.5f * b.dx, my), P(b.x1 + 0.5f * b.dx, my), k.ink, seam);
+            break;
+        }
+        case 4: {  // heavy box: big, two steel straps round it
+            const Box b = box(0.76f, 0.64f, 0.5f);
+            for (float t : {0.3f, 0.7f}) {
+                const float x = b.x0 + t * (b.x1 - b.x0), w = 0.08f;
+                Fill(dl, {P(x - w, b.y0), P(x + w, b.y0), P(x + w, b.y1), P(x - w, b.y1)}, k.ink);
+                Fill(dl, {P(x - w, b.y0), P(x - w + b.dx, b.y0 - b.dy), P(x + w + b.dx, b.y0 - b.dy), P(x + w, b.y0)}, k.ink);
+            }
+            break;
+        }
+        default: {  // barrel: a drum with two hoops, its lid lit, the bung on it
+            const float rx = 0.55f, ry = 0.2f, top = -0.62f, bottom = 0.68f;
+            std::vector<ImVec2> all = arc(0.0f, top, rx, ry, kPi, kTwoPi, false);
+            for (const ImVec2& p : arc(0.0f, bottom, rx, ry, 0.0f, kPi, false)) all.push_back(p);
+            Border(dl, {all}, edge, k.ink, true);
+            Fill(dl, all, k.ink);
+            Fill(dl, Inset(all, seam * 0.5f), k.paper);
+            const float a = std::acos(0.25f / rx);
+            std::vector<ImVec2> dark = arc(0.0f, top, rx, ry, -a, 0.0f, false);
+            for (const ImVec2& p : arc(0.0f, bottom, rx, ry, 0.0f, a, false)) dark.push_back(p);
+            Fill(dl, Inset(dark, seam * 0.5f), k.shade);
+            for (float y : {-0.16f, 0.26f}) {
+                const auto hoop = arc(0.0f, y, rx, ry, 0.0f, kPi, false);
+                dl->AddPolyline(hoop.data(), static_cast<int>(hoop.size()), k.ink, ImDrawFlags_None, seam);
+            }
+            const auto lid = arc(0.0f, top, rx, ry, 0.0f, kTwoPi, true);
+            Fill(dl, Inset(lid, -seam * 0.5f), k.ink);
+            Fill(dl, Inset(lid, seam * 0.5f), k.lit);
+            Fill(dl, arc(0.18f, top, 0.09f, 0.045f, 0.0f, kTwoPi, true), k.ink);
+            break;
+        }
+    }
+}
+
+// A weapon from its right side, muzzle to the right, made from the shapes its model is built of
+// (world/Weapons.cpp): each part grey by what it is made of, fitted into `box` pixels.
+static void DrawWeaponIcon(ImDrawList* dl, ImVec2 c, ImVec2 box, WeaponModel model, int alpha = 255) {
+    const auto& shapes = Weapons::Look(model).shapes;
+    // Each shape's side outline in (z, y): a block's own, a tube's four corners.
+    std::vector<std::vector<glm::vec2>> sides;
+    std::vector<size_t>                 order;
+    glm::vec2                           lo(1e9f), hi(-1e9f);
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        const WeaponShape& sh = shapes[i];
+        std::vector<glm::vec2> o;
+        if (sh.kind == WeaponShape::Block) o = sh.outline;
+        else o = {{sh.z0, sh.axis.y - sh.r0}, {sh.z1, sh.axis.y - sh.r1}, {sh.z1, sh.axis.y + sh.r1}, {sh.z0, sh.axis.y + sh.r0}};
+        if (!sh.cut) {
+            for (const glm::vec2& p : o) lo = glm::min(lo, p), hi = glm::max(hi, p);
+        }
+        sides.push_back(std::move(o));
+        order.push_back(i);
+    }
+    if (hi.x <= lo.x) return;
+    // The far side first (+x is the left; the right is seen).
+    auto across = [&](size_t i) { return shapes[i].kind == WeaponShape::Block ? shapes[i].x : shapes[i].axis.x; };
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return across(a) > across(b); });
+    const float  scale = std::min(box.x / (hi.x - lo.x), box.y / (hi.y - lo.y));
+    const ImVec2 mid(0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y));
+    auto toScreen = [&](const std::vector<glm::vec2>& o) {
+        std::vector<ImVec2> v;
+        for (const glm::vec2& p : o) v.push_back(ImVec2(c.x + (p.x - mid.x) * scale, c.y - (p.y - mid.y) * scale));
+        Clockwise(v);
+        return v;
+    };
+    const IconInk k    = Inks(alpha);
+    const float   edge = std::max(1.5f, box.y * 0.045f);
+    std::vector<std::vector<ImVec2>> solid;
+    for (size_t i : order) {
+        if (!shapes[i].cut) solid.push_back(toScreen(sides[i]));
+    }
+    Border(dl, solid, edge, k.ink, false);
+    const ImU32 a = static_cast<ImU32>(std::clamp(alpha, 0, 255)) << IM_COL32_A_SHIFT;
+    auto grey = [&](WeaponMat m) {
+        switch (m) {
+            case WeaponMat::Steel: return a | IM_COL32(150, 150, 150, 0);
+            case WeaponMat::Polymer: return a | IM_COL32(112, 112, 112, 0);
+            case WeaponMat::Wood: return a | IM_COL32(176, 176, 176, 0);
+            case WeaponMat::Bright: return a | IM_COL32(226, 226, 226, 0);
+            case WeaponMat::Tan: return a | IM_COL32(188, 188, 188, 0);
+            case WeaponMat::Brass: return a | IM_COL32(206, 206, 206, 0);
+            case WeaponMat::Glass: return a | IM_COL32(70, 70, 70, 0);
+            default: return a | IM_COL32(60, 60, 60, 0);
+        }
+    };
+    for (size_t i : order) {
+        const WeaponShape& sh = shapes[i];
+        if (sh.cut && sh.kind == WeaponShape::Tube) continue;  // (a bore: inside, not seen from the side)
+        const auto v = toScreen(sides[i]);
+        dl->AddConcavePolyFilled(v.data(), static_cast<int>(v.size()), sh.cut ? k.ink : grey(sh.mat));
+        if (!sh.cut) dl->AddPolyline(v.data(), static_cast<int>(v.size()), static_cast<ImU32>(std::clamp(alpha, 0, 255) * 45 / 100) << IM_COL32_A_SHIFT, ImDrawFlags_Closed, 1.0f);
+    }
+}
+
+// Unarmed: a fist seen from the front, knuckles up.
+static void DrawFistIcon(ImDrawList* dl, ImVec2 c, float size, int alpha = 255) {
+    const IconInk k = Inks(alpha);
+    const float   s = size * 0.5f, edge = std::max(1.5f, size * 0.045f), seam = std::max(1.0f, size * 0.03f);
+    struct Round {
+        float x0, y0, x1, y1, r;
+    };
+    // The palm and the thumb across it; four fingers rolled on top.
+    const Round parts[] = {{-0.55f, -0.2f, 0.5f, 0.75f, 0.22f}, {-0.62f, 0.12f, 0.2f, 0.42f, 0.15f}, {-0.6f, -0.62f, -0.3f, -0.08f, 0.14f},
+                           {-0.3f, -0.7f, 0.0f, -0.08f, 0.14f}, {0.0f, -0.68f, 0.3f, -0.08f, 0.14f},  {0.3f, -0.58f, 0.56f, -0.08f, 0.13f}};
+    auto rect = [&](const Round& r, float grow, ImU32 col, ImVec2 by) {
+        dl->AddRectFilled(ImVec2(c.x + r.x0 * s - grow + by.x, c.y + r.y0 * s - grow + by.y), ImVec2(c.x + r.x1 * s + grow + by.x, c.y + r.y1 * s + grow + by.y), col, r.r * s + grow);
+    };
+    for (int i = 0; i < 12; ++i) {
+        const float a = kTwoPi * static_cast<float>(i) / 12.0f;
+        for (const Round& r : parts) rect(r, 0.0f, k.ink, ImVec2(std::cos(a) * edge, std::sin(a) * edge));
+    }
+    rect(parts[0], -seam * 0.5f, k.paper, ImVec2(0.0f, 0.0f));
+    for (int i = 2; i < 6; ++i) {
+        rect(parts[i], 0.0f, k.ink, ImVec2(0.0f, 0.0f));
+        rect(parts[i], -seam * 0.5f, k.lit, ImVec2(0.0f, 0.0f));
+    }
+    rect(parts[1], 0.0f, k.ink, ImVec2(0.0f, 0.0f));
+    rect(parts[1], -seam * 0.5f, k.shade, ImVec2(0.0f, 0.0f));
+}
+
 void GameLayer::UpdateWeaponWheel(float dt) {
     auto&      input = se::InputManager::Get();
     auto&      pads  = se::GamepadManager::Get();
@@ -3714,7 +4101,7 @@ void GameLayer::UpdateWeaponWheel(float dt) {
             const float a = std::atan2(wheel_.pointer.x, -wheel_.pointer.y);  // 0 straight up, clockwise
             wheel_.hover  = (static_cast<int>(std::round(a / (kTwoPi / kWheelSlices))) + kWheelSlices) % kWheelSlices;
         }
-        const int keys[kWheelSlices] = {se::Key::D1, se::Key::D2, se::Key::D3, se::Key::D4, se::Key::D5, se::Key::D6, se::Key::D7, se::Key::D8, se::Key::D9};
+        const int keys[kWheelSlices] = {se::Key::D1, se::Key::D2, se::Key::D3, se::Key::D4, se::Key::D5, se::Key::D6, se::Key::D7, se::Key::D8, se::Key::D9, se::Key::D0};
         for (int i = 0; i < kWheelSlices; ++i) {
             if (!Pressed(keys[i])) continue;
             wheel_.pick = static_cast<int>(WheelModel(i));
@@ -3738,42 +4125,47 @@ void GameLayer::UpdateWeaponWheel(float dt) {
 }
 
 void GameLayer::DrawWeaponWheel(ImDrawList* dl, const glm::vec2& centre) {
-    const ImVec2 c(centre.x, centre.y);
-    const float  rIn = 78.0f, rOut = 200.0f, rMid = 0.5f * (rIn + rOut), step = kTwoPi / kWheelSlices;
-    Character&   p   = sim_.Player();
-    const WeaponModel now = p.Equipped() == WeaponKind::None ? WeaponModel::None : p.EquippedModel();
-    dl->AddCircleFilled(c, rOut + 10.0f, IM_COL32(0, 0, 0, 120), 72);
-    auto centred = [&](float x, float y, float size, ImU32 col, const char* s) {
+    // Straight on the picture, as the rest of the HUD: each weapon as its pictogram round a ring,
+    // the one under the pointer bigger and full, the others dimmed; its rounds under each, the
+    // number key under that, the name of the one pointed at in the middle.
+    const ImVec2      c(centre.x, centre.y);
+    const float       ring = 200.0f, step = kTwoPi / kWheelSlices;
+    Character&        p    = sim_.Player();
+    const WeaponModel now  = p.Equipped() == WeaponKind::None ? WeaponModel::None : p.EquippedModel();
+    auto centred = [&](float x, float y, float size, ImU32 col, const char* s, int alpha) {
         const ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(size, 1e6f, 0.0f, s);
-        dl->AddText(ImGui::GetFont(), size, ImVec2(x - ext.x * 0.5f + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 200), s);
-        dl->AddText(ImGui::GetFont(), size, ImVec2(x - ext.x * 0.5f, y), col, s);
+        OutlinedText(dl, ImVec2(x - ext.x * 0.5f, y), size, col, s, alpha);
     };
     char buf[64];
     for (int i = 0; i < kWheelSlices; ++i) {
         const WeaponModel model = WheelModel(i);
         const bool        hot   = i == wheel_.hover;
-        // The slice: a thick arc (0 is straight up, then clockwise).
-        const float mid = -0.5f * kPi + step * static_cast<float>(i);
-        dl->PathArcTo(c, rMid, mid - 0.5f * step + 0.025f, mid + 0.5f * step - 0.025f, 20);
-        dl->PathStroke(hot ? IM_COL32(255, 220, 120, 150) : model == now ? IM_COL32(255, 255, 255, 70) : IM_COL32(255, 255, 255, 30), 0, rOut - rIn);
-        const float x = c.x + std::cos(mid) * rMid, y = c.y + std::sin(mid) * rMid;
-        const ImU32 col = hot ? IM_COL32(255, 245, 200, 255) : IM_COL32(230, 230, 230, 235);
-        centred(x, y - 22.0f, 15.0f, col, model == WeaponModel::None ? "Desarmado" : Weapons::Name(model));
+        const int         alpha = hot ? 255 : 170;
+        const float       grow  = hot ? 1.25f : 1.0f;
+        const float       mid   = -0.5f * kPi + step * static_cast<float>(i);  // 0 straight up, then clockwise
+        const float       x = c.x + std::cos(mid) * ring, y = c.y + std::sin(mid) * ring;
+        if (model == WeaponModel::None) DrawFistIcon(dl, ImVec2(x, y - 8.0f), 40.0f * grow, alpha);
+        else DrawWeaponIcon(dl, ImVec2(x, y - 8.0f), ImVec2(96.0f * grow, 36.0f * grow), model, alpha);
+        const ImU32 white = static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT | IM_COL32(255, 255, 255, 0);
+        const ImU32 gold  = static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT | IM_COL32(255, 220, 120, 0);
         if (model != WeaponModel::None) {
             int       reserve = 0;
             const int ammo    = sim_.RoundsOf(p, model, &reserve);
             const PropDef def = PropLibrary::Weapon(model);
-            std::snprintf(buf, sizeof(buf), "%d / %d", ammo >= 0 ? ammo : def.weapon.magazine, ammo >= 0 ? reserve : def.weapon.reserve);
-            centred(x, y - 4.0f, 14.0f, IM_COL32(200, 200, 200, 220), buf);
+            std::snprintf(buf, sizeof(buf), "%d  %d", ammo >= 0 ? ammo : def.weapon.magazine, ammo >= 0 ? reserve : def.weapon.reserve);
+            centred(x, y + 14.0f * grow, 17.0f, white, buf, alpha);
         }
-        std::snprintf(buf, sizeof(buf), "[%d]%s", i + 1, model == now ? "  na mão" : "");
-        centred(x, y + 13.0f, 13.0f, IM_COL32(255, 220, 120, 200), buf);
+        std::snprintf(buf, sizeof(buf), model == now ? "[%d] na mão" : "[%d]", (i + 1) % 10);
+        centred(x, y + 14.0f * grow + 20.0f, 14.0f, gold, buf, alpha);
     }
     const WeaponModel hot = wheel_.hover >= 0 ? WheelModel(wheel_.hover) : now;
-    centred(c.x, c.y - 18.0f, 18.0f, IM_COL32(255, 245, 200, 255), hot == WeaponModel::None ? "Desarmado" : Weapons::Name(hot));
-    centred(c.x, c.y + 6.0f, 13.0f, IM_COL32(210, 210, 210, 220), "solte Tab para pegar");
-    // Where the pointer is.
-    dl->AddCircleFilled(ImVec2(c.x + wheel_.pointer.x * 0.5f, c.y + wheel_.pointer.y * 0.5f), 4.0f, IM_COL32(255, 220, 120, 230));
+    centred(c.x, c.y - 20.0f, 26.0f, IM_COL32(255, 255, 255, 255), hot == WeaponModel::None ? "Desarmado" : Weapons::Name(hot), 255);
+    centred(c.x, c.y + 12.0f, 15.0f, IM_COL32(220, 220, 220, 255), "solte Tab para pegar", 255);
+    // Where the pointer is (once it has moved off the middle, where the name is).
+    if (glm::length(wheel_.pointer) > 28.0f) {
+        dl->AddCircleFilled(ImVec2(c.x + wheel_.pointer.x * 0.5f, c.y + wheel_.pointer.y * 0.5f), 5.0f, IM_COL32(0, 0, 0, 255));
+        dl->AddCircleFilled(ImVec2(c.x + wheel_.pointer.x * 0.5f, c.y + wheel_.pointer.y * 0.5f), 3.5f, IM_COL32(255, 220, 120, 255));
+    }
 }
 
 void GameLayer::DrawHud() {
@@ -3822,7 +4214,11 @@ void GameLayer::DrawHud() {
             dl->AddLine(ImVec2(c.x + d.x * 8.0f, c.y + d.y * 8.0f), ImVec2(c.x + d.x * 15.0f, c.y + d.y * 15.0f), IM_COL32(255, 70, 50, 255), 2.0f);
         }
     }
-    if (wheel_.open) DrawWeaponWheel(dl, {c.x, c.y});
+    // LOCO_SHOW_WHEEL=<slice>: the wheel drawn open on that slice all along (pictures of it from
+    // a scripted run, where nobody holds Tab).
+    static const int showWheel = Env("LOCO_SHOW_WHEEL").empty() ? -1 : std::atoi(Env("LOCO_SHOW_WHEEL").c_str());
+    if (showWheel >= 0 && !wheel_.open) wheel_.hover = std::min(showWheel, kWheelSlices - 1);
+    if (wheel_.open || showWheel >= 0) DrawWeaponWheel(dl, {c.x, c.y});
     auto text = [&](float x, float y, ImU32 color, const std::string& s) {
         dl->AddText(ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 200), s.c_str());
         dl->AddText(ImVec2(x, y), color, s.c_str());
@@ -3892,8 +4288,9 @@ void GameLayer::DrawHud() {
         std::snprintf(buf, sizeof(buf), "%s  motor %3.0f%%  lataria %.2f m  %s", car->def.model.c_str(), car->vehicle.EngineHealth() * 100.0f, car->body.MaxDent(),
                       t.wheelsOnGround == 0 ? "no ar" : "");
         dl->AddText(ImVec2(x, y + 32.0f), IM_COL32(255, 235, 150, 235), buf);
-    } else if (armed && p.EquippedModel() != WeaponModel::None) {
+    } else if (armed && p.EquippedModel() != WeaponModel::None && p.EquippedModel() != WeaponModel::PropGun) {
         // The weapon in hand, bottom right: its name, rounds in it / spare, the reload as it goes.
+        // (The test gun has its own box, top right.)
         const PropDef def = PropLibrary::Weapon(p.EquippedModel());
         const int     mag = def.weapon.magazine, ammo = p.Ammo(), spare = p.Reserve();
         float         x = origin.x + io.DisplaySize.x - 250.0f, y = origin.y + io.DisplaySize.y - 96.0f;
@@ -4093,6 +4490,25 @@ void GameLayer::DrawHud() {
         dl->AddRectFilled(ImVec2(pos.x - 14.0f, pos.y - 8.0f), ImVec2(pos.x + ext.x + 14.0f, pos.y + ext.y + 8.0f), IM_COL32(0, 0, 0, 165), 6.0f);
         dl->AddText(font, size, pos, IM_COL32(255, 235, 150, 255), caption_.c_str());
     }
+    // The test gun in hand, top right (under the mission, when there is one): the load's picture and
+    // the rounds, in the magazine and spare, straight on the picture (both outlined in black, they
+    // read on any background). The mouse wheel changes the load.
+    if (armed && p.EquippedModel() == WeaponModel::PropGun && !p.InVehicle()) {
+        const LevelZone* zone  = sim_.GetLevel().ZoneAt(p.Position());
+        const float      right = origin.x + io.DisplaySize.x - 24.0f;
+        // (Below the tour's caption bar too, when one is up.)
+        const float      top   = origin.y + (zone && zone->name == "apartment" ? 64.0f : 20.0f) + (caption_.empty() ? 0.0f : 52.0f);
+        const float      h = 64.0f, icon = 58.0f, size = 38.0f;
+        std::snprintf(buf, sizeof(buf), "%d  %d", p.Ammo(), p.Reserve());
+        const ImVec2 ext  = ImGui::GetFont()->CalcTextSizeA(size, 1e6f, 0.0f, buf);
+        const float  left = right - (12.0f + icon + 18.0f + ext.x + 14.0f);
+        DrawLoadIcon(dl, ImVec2(left + 12.0f + 0.5f * icon, top + 0.5f * h), icon, sim_.PropGunLoad());
+        const ImVec2 at(left + 12.0f + icon + 18.0f, top + 0.5f * (h - ext.y));
+        OutlinedText(dl, at, size, p.Ammo() == 0 ? IM_COL32(255, 90, 70, 255) : IM_COL32(255, 255, 255, 255), buf);
+        if (p.Reloading()) {
+            dl->AddRectFilled(ImVec2(left, top + h + 3.0f), ImVec2(left + (right - left) * p.ReloadProgress(), top + h + 6.0f), IM_COL32(255, 255, 255, 200), 1.0f);
+        }
+    }
     // What the interact key would do now, under the crosshair; and the mission's step in hand,
     // in the place it belongs to.
     // (Off the screen, or nothing in the world to put it on (a sip of what is in the hand): by the crosshair.)
@@ -4115,7 +4531,7 @@ void GameLayer::DrawHud() {
         const char* lines[] = {
             "WASD walk   Mouse look   Shift sprint (jog after, until you stop)   C crouch   Space jump",
             "E pick up   G drop   Q throw   1 pistol   2 rifle   3 holster   R reload",
-            "Tab (hold) weapon wheel: point with the mouse, let go to take it   RMB aim   LMB fire / throw",
+            "Tab (hold) weapon wheel: point with the mouse, let go to take it   RMB aim   LMB fire / throw   mouse wheel: what the prop gun fires",
             "K ragdoll test   F5 reset level   F3 god mode   F4 endless rounds   V fly   M mute   F1 debug panels   F2 skeleton   Tab (tap) free the mouse   P pause   H hide this",
             "Pads by the spawn: apartment (blue), night yard (green)   N night vision",
             "Controller: sticks move / look   L3 run   A jump   B crouch   X pick up   Y car   RB roll   LT aim   RT fire",

@@ -47,6 +47,15 @@ struct ClipImportSettings {
     // Looping clips cut out of a longer take: spread the small difference between the last and
     // the first frame over the clip, so that the loop closes exactly.
     bool           closeLoop = false;
+    // A take saved with the body under the floor (offset down as a whole, or lying a few centimetres
+    // into it): raised until the lowest point of the skin is on the floor at its first frame (1), and
+    // then (2) at every frame still under it (a take whose whole body sinks as it plays).
+    int            liftToFloor = 0;
+    // A take saved facing the other way (the body's front half round from the file's forward):
+    // -1 let the importer judge from the hips at the first frame, 1 turn its root half round onto
+    // it, 0 leave it as saved. A set whose hips turn away from the way the clip faces (strafing
+    // with the hips across) needs one answer for every clip, not one guessed from each.
+    int            turnAbout = -1;
 };
 
 // Ground trajectory sample: position on the XZ plane and facing.

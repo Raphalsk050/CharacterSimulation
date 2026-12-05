@@ -27,6 +27,11 @@ struct ClipImportReport {
     float       hipHeightRatio = 1.0f;  // clip hips height at frame 0 / skeleton bind hips height
     bool        loopClosed = false;  // a loop that stopped a frame short of its first pose: that pose was put again at the end
     float       hipHeightRatioEnd = 1.0f;  // ... at its last frame (a clip that begins on the ground ends standing)
+    float       lifted = 0.0f;  // m the clip was raised by to bring its skin onto the floor ("floor": "lift")
+    bool        turnedAbout = false;  // the take faced the other way at its first frame: its root was turned half round onto it
+    bool        loopSnapped = false;  // a loop whose last frame was its first again, place and all: put one step on
+    float       rootPulled  = 0.0f;   // m: the most a smoothed root was drawn towards the hips (a sharp change of way)
+    std::string liftedBone;     // the bone whose skin was lowest at the first frame (what was under the floor)
 
     // Conversion audit (clips that come from another rig). The converted pose is compared with the
     // source pose, evaluated on the source rig itself, on every frame; these are the worst frames.
@@ -86,5 +91,12 @@ std::shared_ptr<Clip> ImportClip(const std::string& path, const Skeleton& sk, co
 
 // Recomputes contacts, speed and stride data. Called on import; exposed for tests.
 void AnalyzeClip(Clip& clip, const Skeleton& sk, const ClipImportSettings& settings);
+
+// Puts `next` after `c`: a move its source split in two (climbing onto a ledge, then standing up
+// on it). Next's frames follow c's last, its hips put on the ground where c's end and turned as
+// they face, its root motion carried on from there. False (c untouched) if the two clips do not
+// share a layout. `obstacle`: the top a climb was made against (m; 0 = unknown), which the second
+// part is stood on (or the floor, when c ends with the hips come back down).
+bool AppendClip(Clip& c, const Clip& next, const Skeleton& sk, const ClipImportSettings& settings, float obstacle = 0.0f);
 
 }  // namespace loco

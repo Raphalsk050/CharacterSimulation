@@ -13,6 +13,7 @@
     "idle":        { "file": "packs/uefn/M_Relaxed_Stand_Idle_Loop.FBX" },
 
     "walk_f":      { "file": "packs/uefn/M_Neutral_Walk_Loop_F.FBX" },
+    "walk_novo":   { "file": "../animacoes_fbx/movimentacao/locomotion_generic/walk.fbx", "hinges": false },
     "walk_b":      { "file": "packs/uefn/M_Neutral_Walk_Loop_B.FBX", "convert": "position" },
     "walk_l":      { "file": "packs/uefn/M_Neutral_Walk_Loop_LL.FBX" },
     "walk_r":      { "file": "packs/uefn/M_Neutral_Walk_Loop_RR.FBX" },

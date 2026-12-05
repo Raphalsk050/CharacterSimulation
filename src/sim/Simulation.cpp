@@ -85,11 +85,13 @@ void Simulation::Shutdown() {
     brains_.clear();
     police_.reset();
     props_.clear();
+    firedProps_.clear();
     debris_.clear();
     grenades_.clear(), blasts_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
     ripples_.reset();
+    spray_.reset();
     water_.reset();
     physics_.reset();
     model_.reset();
@@ -101,6 +103,7 @@ void Simulation::Reset() {
     brains_.clear();
     police_.reset();
     props_.clear();
+    firedProps_.clear();
     propPrevVel_.clear();
     propHitCooldown_.clear();
     debris_.clear();  // their bodies go with the old physics world
@@ -121,10 +124,11 @@ void Simulation::Reset() {
     // A new physics world: the old one keeps its contact caches and solving order, and the same
     // test gave another result after other tests than on its own.
     ripples_.reset();
+    spray_.reset();
     water_.reset();
     physics_.reset();
     physics_ = std::make_unique<PhysicsWorld>();
-    floatPads_.clear(), feetWas_.clear(), floatTop_.clear(), diveTop_.clear(), dryFall_.clear(), carDrowned_.clear();
+    floatPads_.clear(), feetWas_.clear(), floatTop_.clear(), diveTop_.clear(), dryFall_.clear(), carDrowned_.clear(), splashedAt_.clear();
     physics_->SetPreTick([this](float dt) {
         for (auto& c : cars_) c->PreTick(dt);
     });
@@ -150,6 +154,7 @@ void Simulation::Reset() {
         for (const WaterVolume& w : level_.water) water_->Add(w);
         physics_->SetWater(water_.get());
         ripples_ = std::make_unique<WaterRipples>();
+        spray_   = std::make_unique<WaterSpray>();
         rippleBones_.clear();
     }
     // The ground of a height map: under where one starts and where the cars stand.
@@ -289,10 +294,15 @@ int Simulation::SpawnNpc(const NpcSpawn& spawn) { return MakeNpc(static_cast<int
 
 int Simulation::MakeNpc(int id, const NpcSpawn& spawn) {
     auto npc = std::make_unique<Character>();
-    npc->tuning.immortal = spawn.immortal;
+    npc->tuning.immortal  = spawn.immortal;
+    npc->tuning.lobAssist = true;  // (a brain aims at a spot, not along a line)
     // (The turning clips are the player's: a clip's turn takes its own path round a corner, and the
     // brains steer along theirs.)
     npc->tuning.turnClips = false;
+    // (Motion matching is the player's too, as it was before it became the default: matched, a body
+    // turning about is held back while it turns, and what the squad does in a given time, tuned on
+    // the blend, comes out otherwise: one fled 1.6 m where 2.5 m is asked. LOCO_MM=1: everyone.)
+    if (!std::getenv("LOCO_MM")) npc->tuning.motionMatching = false;
     // (Officers and bystanders fire aimed: from the hip is the player's, fire without the aim button.)
     npc->tuning.hipFire = false;
     // Bystanders do not all stand the same way; an officer is on its feet and alert (no idle
@@ -711,6 +721,10 @@ void Simulation::Fire(const BulletShot& shot) {
 // Grenades
 // ------------------------------------------------------------------------------------------
 void Simulation::Launch(const BulletShot& shot) {
+    if (shot.weapon.firesProps) {
+        FireProp(shot);
+        return;
+    }
     Grenade g;
     g.serial  = ++grenadeSerial_;
     g.shooter = shot.shooter;
@@ -719,6 +733,67 @@ void Simulation::Launch(const BulletShot& shot) {
     g.weapon  = shot.weapon;
     grenades_.push_back(g);
     events_.push_back({SimEvent::Shot, shot.from, shot.from + shot.dir * 0.4f, shot.dir, shot.shooter, 0.0f});
+}
+
+void Simulation::SetPropGunLoad(int load) {
+    const int n  = static_cast<int>(PropLibrary::GunLoads().size());
+    propGunLoad_ = ((load % n) + n) % n;
+}
+
+// A round of the test gun: the loaded prop put just past the muzzle (short of a wall there), its
+// local +Z along the flight, at the gun's speed plus the shooter's own. It clears the shooter's
+// body first, as a throw does; then it is a prop like any other: it hurts what it lands on by its
+// weight and speed, can be picked up or pushed, and stays.
+void Simulation::FireProp(const BulletShot& shot) {
+    const PropDef&  def   = PropLibrary::GunLoads()[static_cast<size_t>(propGunLoad_)].def;
+    const glm::vec3 dir   = SafeNormalize(shot.dir, kFwd);
+    const float     reach = def.shape.type == ShapeDesc::Sphere ? def.shape.radius : def.shape.half.z;
+    float           ahead = reach + 0.03f;
+    RayHit          wall;
+    const float     look  = ahead + reach;
+    if (physics_->Raycast(shot.from, shot.from + dir * look, wall, Layer::Static | Layer::Vehicle)) ahead = std::min(ahead, wall.fraction * look - reach - 0.02f);
+    const Xform pose{shot.from + dir * ahead, FromTo(kFwd, dir)};
+    int         idx = -1;
+    if (static_cast<int>(firedProps_.size()) >= kMaxFired) {
+        for (size_t i = 0; i < firedProps_.size(); ++i) {
+            const Prop& old = props_[static_cast<size_t>(firedProps_[i])];
+            if (old.heldBy >= 0 || old.inBag) continue;
+            idx = firedProps_[i];
+            firedProps_.erase(firedProps_.begin() + static_cast<long>(i));
+            break;
+        }
+    }
+    if (idx < 0) {
+        idx = AddProp(def, pose);
+    } else {
+        Prop& old = props_[static_cast<size_t>(idx)];
+        if (old.ignoreBody >= 0) physics_->IgnorePair(old.body, old.ignoreBody, false);
+        for (int b : old.ignoreMore) physics_->IgnorePair(old.body, b, false);
+        physics_->RemoveBody(old.body);
+        Prop p;
+        p.def   = def;
+        p.spawn = pose;
+        p.body  = physics_->AddBody(def.shape, pose, def.mass, Layer::Prop, kPropMask, {BodyKind::Prop, idx, -1}, def.friction, def.restitution);
+        old     = p;
+        propPrevVel_[static_cast<size_t>(idx)]     = glm::vec3(0.0f);
+        propHitCooldown_[static_cast<size_t>(idx)] = 0.0f;
+    }
+    firedProps_.push_back(idx);
+    Prop&     p   = props_[static_cast<size_t>(idx)];
+    glm::vec3 vel = dir * shot.weapon.launchSpeed;
+    if (Character* c = GetCharacter(shot.shooter)) {
+        p.noCollideTimer = 0.3f;
+        p.ignoreBody     = c->Mover().BodyId();
+        physics_->IgnorePair(p.body, p.ignoreBody, true);
+        for (const auto& part : c->GetRagdoll().Parts()) {
+            if (part.body < 0) continue;
+            physics_->IgnorePair(p.body, part.body, true);
+            p.ignoreMore.push_back(part.body);
+        }
+        vel += c->Mover().Velocity();
+    }
+    physics_->SetVelocity(p.body, vel, glm::vec3(0.0f));
+    events_.push_back({SimEvent::Shot, shot.from, shot.from + dir * 0.4f, dir, shot.shooter, 0.0f});
 }
 
 void Simulation::UpdateGrenades(float dt) {
@@ -1092,21 +1167,23 @@ void Simulation::WaterInput(const Character& c, CharacterInput& in) const {
     if (d > 0.9f) in.jump = false, in.crouch = false;
 }
 
-// ---- Ripples and foam -------------------------------------------------------------------------
-// Each splash: a crater as big as what went in and as deep as it went in fast, white water thrown
-// round it. (A bullet: a small ring and a fleck of white.)
+// ---- Ripples, foam and spray -------------------------------------------------------------------
+// Each splash: the energy it brings down into the water (half its mass by its speed in, squared)
+// makes a crater with a rim, white water and a crown of spray with a jet after it, each its share
+// (WaterRipples::Impact, WaterSpray::Impact). A round spends nearly all of its ~500 J under the
+// water; some 20 J of it at the surface: a small ring, a fleck of white and a thin plume.
 void Simulation::RippleSplash(const SimEvent& e) {
     if (!ripples_ || e.type != SimEvent::Splash) return;
     if (e.b.z > 0.5f) {
-        ripples_->Splash(e.a, 0.12f, 0.025f, 0.3f);
+        ripples_->Impact(e.a, 0.03f, 20.0f);
+        if (spray_) spray_->Shot(e.a, e.normal);
         return;
     }
-    const float r    = std::clamp(std::sqrt(std::max(e.b.x, 0.0f) / 3.14159265f), 0.15f, 3.0f);
-    const float v    = std::max(e.value, 0.0f);
-    const float sr   = std::sqrt(r);
-    const float hole = std::clamp(0.035f * v * sr, 0.02f, 0.8f);
-    const float foam = std::clamp(0.16f * v * sr, 0.1f, 1.5f);
-    ripples_->Splash(e.a, std::max(r, 0.3f) + 0.04f * v, hole, foam);
+    const float r      = std::clamp(std::sqrt(std::max(e.b.x, 0.0f) / 3.14159265f), 0.08f, 3.0f);
+    const float v      = std::max(e.value, 0.0f);
+    const float energy = 0.5f * std::max(e.b.y, 0.05f) * v * v;
+    ripples_->Impact(e.a, r, energy);
+    if (spray_) spray_->Impact(e.a, r, energy, v);
 }
 
 void Simulation::UpdateRipples(float dt) {
@@ -1130,8 +1207,13 @@ void Simulation::UpdateRipples(float dt) {
         const int vi = water_->VolumeAt(focus.x, focus.z);
         ripples_->SetCurrent(vi >= 0 ? water_->Volumes()[static_cast<size_t>(vi)].current : glm::vec2(0.0f));
     }
-    // Whatever floats or sinks through the surface (crates, cars, a body gone limp: its bones).
-    for (const WaterTouch& t : water_->Touches()) ripples_->Touch(t.point, t.vel, t.area, t.dip, dt);
+    // Whatever floats or sinks through the surface (crates, cars, a body gone limp: its bones), and
+    // the spray off it where it goes through fast.
+    for (const WaterTouch& t : water_->Touches()) {
+        ripples_->Touch(t.point, t.vel, t.area, t.dip, dt);
+        // (Going along through it: going in hard is the splash's.)
+        if (spray_) spray_->Wade(t.point, glm::vec3(t.vel.x, 0.0f, t.vel.z), t.area, t.dip, dt);
+    }
     // People on their feet: each bone at the surface, at the speed it goes through the water (the
     // legs wading, the arms of one treading water, the chest pushing through it).
     static constexpr float kPartArea[Ragdoll::PartCount] = {0.10f, 0.10f, 0.04f, 0.02f, 0.02f, 0.015f, 0.015f, 0.05f, 0.05f, 0.035f, 0.035f, 0.03f, 0.03f, 0.10f, 0.012f, 0.012f};
@@ -1152,34 +1234,57 @@ void Simulation::UpdateRipples(float dt) {
             const glm::vec3 p    = c.GetRagdoll().BoneWorld(k).pos;
             const glm::vec3 prev = was[static_cast<size_t>(k)];
             was[static_cast<size_t>(k)] = p;
-            if (fresh) continue;
+            // (Faster than 18 m/s, or more than 30 cm in a step: put somewhere else, not going through
+            // the water. Falling in faster than that is the splash's.)
+            if (fresh || glm::length(p - prev) > std::max(0.3f, 18.0f * dt)) continue;
             float s = 0.0f;
             if (!water_->Surface(p.x, p.z, s)) continue;
             const float dip = 1.0f - std::abs(s - p.y) / 0.3f;
             if (dip <= 0.0f) continue;
             const glm::vec3 vel = (p - prev) / dt - water_->Flow(glm::vec3(p.x, s, p.z));
-            ripples_->Touch(glm::vec3(p.x, s, p.z), vel, kPartArea[k], dip, dt);
+            ripples_->Touch(glm::vec3(p.x, s, p.z), vel, kPartArea[k], dip, dt, false);
+            // (Spray off what goes along through the water. A leg plunging in throws up the splash's
+            // crown, not a film torn off its front; one lifted out drains.)
+            if (spray_) spray_->Wade(glm::vec3(p.x, s, p.z), glm::vec3(vel.x, 0.0f, vel.z), kPartArea[k], dip, dt);
         }
     }
     ripples_->Step(dt);
+    // The spray flies; what comes down onto the water dimples it. (Within the ripples' square, where
+    // its cells say there is no water, the beach or a rock, it is gone into the sand.)
+    if (spray_) {
+        const glm::vec4 rect = ripples_->Rect();
+        spray_->Step(
+            dt,
+            [&](float x, float z, float& surface) {
+                if (!water_->Surface(x, z, surface)) return false;
+                const float u = (x - rect.x) * rect.z, w = (z - rect.y) * rect.w;
+                if (u > 0.0f && u < 1.0f && w > 0.0f && w < 1.0f && ripples_->WaterDepth(x, z) <= 0.0f) return false;
+                surface += ripples_->Height(x, z);
+                return true;
+            },
+            [&](const glm::vec3& at, float mass, float speed) { ripples_->Drop(at, mass, speed); });
+    }
 }
 
 void Simulation::UpdateWater(float dt) {
     if (!water_) return;
-    // What went in fast enough to throw water up. A person's bones are one body: one splash.
+    // What went in fast enough to throw water up. Each part throws up the water where it went in,
+    // with its own weight. A person's bones going in one after another are one body falling in: for
+    // the game (the sound, the count) one splash, as heavy as a person.
+    splashedAt_.resize(characters_.size(), -1e9);
     for (const WaterSplash& s : water_->TakeSplashes()) {
         const BodyTag tag = physics_->Tag(s.body);
         const int     who = tag.kind == BodyKind::RagdollBone ? tag.owner : -1;
-        SimEvent*     same = nullptr;
-        for (SimEvent& e : events_) {
-            if (e.type == SimEvent::Splash && who >= 0 && e.character == who) same = &e;
+        SimEvent      e{SimEvent::Splash, s.point, glm::vec3(s.area, s.mass, 0.0f), kUp, who, s.speed};
+        RippleSplash(e);
+        if (who >= 0 && who < static_cast<int>(splashedAt_.size())) {
+            double&    last  = splashedAt_[static_cast<size_t>(who)];
+            const bool again = time_ - last < 0.6;
+            last             = time_;
+            if (again) continue;
+            e.b.y = 75.0f;
         }
-        if (same) {
-            same->value = std::max(same->value, s.speed), same->b.x += s.area, same->b.y += s.mass;
-            continue;
-        }
-        events_.push_back({SimEvent::Splash, s.point, glm::vec3(s.area, s.mass, 0.0f), kUp, who, s.speed});
-        RippleSplash(events_.back());
+        events_.push_back(e);
     }
     // People. Under each one in water deeper than the waist, a pad their capsule stands on (nothing
     // else does), as deep under the surface as the feet hang treading water: the shoulders and the
@@ -1229,6 +1334,7 @@ void Simulation::UpdateWater(float dt) {
             if (fall > 1.5f) {
                 events_.push_back({SimEvent::Splash, glm::vec3(feet.x, surface, feet.z), glm::vec3(0.12f, 75.0f, 0.0f), kUp, static_cast<int>(i), fall});
                 RippleSplash(events_.back());
+                splashedAt_[i] = time_;
             }
             if (deep && fall > 3.0f) diveTop_[i] = surface - std::max(kTread, std::min(fall / kBrake, surface - floor - 0.3f));
         }
@@ -1417,6 +1523,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     in.reload    = controls.reload;
     in.equip     = controls.equip;
     if (controls.pickWeapon >= 0 && controls.pickWeapon < static_cast<int>(WeaponModel::Count)) SelectWeapon(player, static_cast<WeaponModel>(controls.pickWeapon));
+    if (controls.gunLoad >= 0) SetPropGunLoad(controls.gunLoad);
     in.vehicle   = controls.vehicle;
     in.aimDir    = dir;
     in.aimPoint  = aimPoint_;

@@ -65,11 +65,11 @@ struct DevOptions {
 };
 
 struct DebugDrawFlags {
-    bool skeleton = false, feet = true, capsule = false, velocity = true, aim = true, ragdoll = false, labels = true, npcs = false, camera = false;
+    bool skeleton = false, feet = true, capsule = false, velocity = true, aim = true, ragdoll = false, labels = true, npcs = true, camera = false;
     // Where the feet are going to be put down, and the limits a planted foot is held to (see DrawDebug).
     bool footPlan = false;
     // Motion matching (F6): what the capsule is about to do against what the playing frame does.
-    bool motionMatch = false;
+    bool motionMatch = true;
 };
 
 // Shared between the layer and the debug panels.
@@ -77,7 +77,7 @@ struct GameState {
     float          timeScale = 1.0f;
     bool           paused = false, stepOnce = false, showUI = true, showHelp = true, mouseCaptured = true;
     DebugDrawFlags draw;
-    float          frameMs = 0.0f, simMs = 0.0f, mouseSensitivity = 0.0022f;
+    float          frameMs = 0.0f, simMs = 0.0f, mouseSensitivity = 0.0010f;
     bool           resetRequested = false;
     // Clip preview (Animation Set panel)
     const Clip*    previewClip = nullptr;

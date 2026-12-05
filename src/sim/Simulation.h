@@ -20,6 +20,7 @@
 #include "sim/Mind.h"
 #include "physics/Water.h"
 #include "physics/WaterRipples.h"
+#include "physics/WaterSpray.h"
 #include "world/Islands.h"
 #include "world/Level.h"
 
@@ -40,6 +41,7 @@ struct PlayerControls {
     bool      jump = false, interact = false, drop = false, throwItem = false, reload = false;  // edges
     int       equip = -1;
     int       pickWeapon = -1;  // the weapon menu: a WeaponModel to take out (0 = None: put it away), -1 none (edge)
+    int       gunLoad    = -1;  // the test gun: which of PropLibrary::GunLoads to fire from now on, -1 keep (edge)
     bool      ragdoll = false;  // debug: knock the player over
     // Cars. `vehicle` is the get in / get out key. At the wheel, `move` drives (forward = gas,
     // back = brake then reverse, sideways = steer) unless these are given.
@@ -181,6 +183,13 @@ class Simulation : public ICharacterHost {
     const std::vector<Grenade>& Grenades() const { return grenades_; }
     const std::vector<Blast>&   Blasts() const { return blasts_; }
     void               Drop(const WeaponDrop& drop) override;
+    // The test gun (WeaponModel::PropGun): which of PropLibrary::GunLoads it fires, and the props
+    // its rounds made, oldest first. Past kMaxFired the oldest one not in a hand is taken back for
+    // the next round (props are never erased: their indices are held elsewhere).
+    static constexpr int    kMaxFired = 24;
+    int                     PropGunLoad() const { return propGunLoad_; }
+    void                    SetPropGunLoad(int load);  // wraps round both ways
+    const std::vector<int>& FiredProps() const { return firedProps_; }
     const std::vector<Debris>& DebrisList() const { return debris_; }
     // Puts this weapon in the character's hand for its kind (the one of that kind it had goes),
     // magazine full and its spare rounds with it. Returns the prop.
@@ -243,6 +252,10 @@ class Simulation : public ICharacterHost {
     // (the eye it draws from), and are stepped with the rest.
     const WaterRipples*                            Ripples() const { return ripples_.get(); }
     WaterRipples*                                  Ripples() { return ripples_.get(); }
+    // The water thrown up into the air by splashes, rounds and legs running through it
+    // (physics/WaterSpray.h); null where there is no water.
+    const WaterSpray*                              Spray() const { return spray_.get(); }
+    WaterSpray*                                    Spray() { return spray_.get(); }
     void                                           SetRippleFocus(const glm::vec3& p) { rippleFocus_ = p, rippleFocusSet_ = true; }
     // m of water over a point (below 0: above the surface; -1e9 where there is none).
     float                                          WaterDepth(const glm::vec3& p) const { return water_ ? water_->Depth(p) : -1e9f; }
@@ -319,6 +332,7 @@ class Simulation : public ICharacterHost {
     std::unique_ptr<PhysicsWorld>           physics_;
     std::unique_ptr<Water>                  water_;  // (after physics_: it goes first)
     std::unique_ptr<WaterRipples>           ripples_;
+    std::unique_ptr<WaterSpray>             spray_;
     std::vector<std::vector<glm::vec3>>     rippleBones_;  // each person's bones as of the last step (their speed through the surface)
     glm::vec3                               rippleFocus_{0.0f};
     bool                                    rippleFocusSet_ = false;
@@ -328,6 +342,7 @@ class Simulation : public ICharacterHost {
     // as one treads water at (Layer::Walkway); how deep each one's feet were; drowned engines.
     std::vector<int>                        floatPads_;
     std::vector<float>                      feetWas_, floatTop_, diveTop_;
+    std::vector<double>                     splashedAt_;  // when each person last went into the water (a body's bones: one splash)
     // Over water too deep to stand in, a fall is the water's to brake, not the body's to land: each
     // one's own fall settings, kept while they are swapped for the water's.
     struct DryFall {
@@ -361,6 +376,9 @@ class Simulation : public ICharacterHost {
     std::vector<Blast>                      blasts_;
     int                                     grenadeSerial_ = 0;
     void                                    UpdateGrenades(float dt);
+    int                                     propGunLoad_ = 0;
+    std::vector<int>                        firedProps_;
+    void                                    FireProp(const BulletShot& shot);
     struct KeptRounds {
         int character = -1;
         WeaponModel model = WeaponModel::None;

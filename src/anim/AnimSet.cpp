@@ -1,5 +1,8 @@
 #include "anim/AnimSet.h"
 
+#include <algorithm>
+#include <atomic>
+#include <iterator>
 #include <fstream>
 
 #include "core/Json.h"
@@ -46,11 +49,25 @@ void AnimSet::Import(AnimSlot& slot, const Skeleton& sk) {
     if (!s.sourceRig.empty()) s.sourceRig = AssetPath(s.sourceRig);
     ClipImportReport rep;
     slot.clip  = ImportClip(AssetPath(slot.file), sk, s, &rep, slot.take);
+    for (const std::string& file : slot.then) {
+        if (!slot.clip) break;
+        ClipImportReport more;
+        auto             next = ImportClip(AssetPath(file), sk, s, &more);
+        if (!next || !AppendClip(*slot.clip, *next, sk, s, slot.obstacle)) {
+            rep.error  = "cannot play " + file + " after it: " + (next ? std::string("not the same layout") : more.error);
+            slot.clip  = nullptr;
+        }
+    }
     slot.report = rep;
     slot.error = slot.clip ? "" : rep.error;
     if (slot.clip) slot.clip->name = slot.take.empty() ? std::filesystem::path(slot.file).stem().string() : slot.take;
     if (slot.clip && cleanHinges_ && hingesMeasured_) CleanHinges(*slot.clip, sk, hinges_);
-    ++version_;
+    // A number no other set has had, nor this one before: what is built from the clips and kept by
+    // set and version (the motion database) is never taken for another set's. (Counted up from 0 in
+    // each set, the next level's set, at the same address with as many clips, had the same version,
+    // and its characters played the clips of the level before, freed.)
+    static std::atomic<int> serial{0};
+    version_ = ++serial;
 }
 
 bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string* error) {
@@ -59,12 +76,25 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
     path_   = jsonPath;
     model_  = j["model"].Str();
     height_ = j["height"].Float(0.0f);
+    speeds_.clear();
+    for (const auto& gait : j["speeds"].Keys()) speeds_[gait] = j["speeds"][gait].Float(0.0f);
     std::error_code ec;
     stamp_ = std::filesystem::last_write_time(jsonPath, ec);
     slots_.clear();
     cleanHinges_    = j["hinges"].Str() == "clean";
     hingesMeasured_ = false;
     const Json& clips = j["clips"];
+    // A set written for a newer build than this one: an option read as missing would play the clip
+    // wrong without a word (a strafe left turned the wrong way round), so the set is refused.
+    static const char* const kOptions[] = {"file",      "take",      "rate",    "loop",      "hinges", "root",  "rootYaw", "trimStart", "trimEnd",
+                                           "speed",     "sourceRig", "reference", "convert", "closeLoop", "floor", "about", "then",    "obstacle"};
+    for (const auto& key : clips.Keys()) {
+        for (const auto& opt : clips[key].Keys()) {
+            if (std::find(std::begin(kOptions), std::end(kOptions), opt) != std::end(kOptions)) continue;
+            if (error) *error = jsonPath + ": clip \"" + key + "\" has the option \"" + opt + "\", which this build does not read (build it again)";
+            return false;
+        }
+    }
     for (const auto& key : clips.Keys()) {
         const Json& c = clips[key];
         AnimSlot    s;
@@ -83,6 +113,11 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
         s.settings.autoReference = c["reference"].Str() == "auto";
         s.settings.positionSpace = s.settings.autoReference || c["convert"].Str() == "position";
         s.settings.closeLoop     = c["closeLoop"].Bool(false);
+        s.settings.liftToFloor   = c["floor"].Str() == "lift" ? 1 : c["floor"].Str() == "keep" ? 2 : 0;
+        s.settings.turnAbout     = c["about"].Str() == "turn" ? 1 : c["about"].Str() == "keep" ? 0 : -1;
+        if (c["then"].IsString()) s.then.push_back(c["then"].Str());
+        for (const Json& t : c["then"].Items()) s.then.push_back(t.Str());
+        s.obstacle = c["obstacle"].Float(0.0f);
         Import(s, sk);
         slots_.push_back(std::move(s));
     }
@@ -108,6 +143,11 @@ bool AnimSet::Save(const std::string& jsonPath) const {
     j.Set("model", Json(model_));
     j.Set("height", Json(static_cast<double>(height_)));
     if (cleanHinges_) j.Set("hinges", Json(std::string("clean")));
+    if (!speeds_.empty()) {
+        Json speeds = Json::Object();
+        for (const auto& [gait, v] : speeds_) speeds.Set(gait, Json(static_cast<double>(v)));
+        j.Set("speeds", speeds);
+    }
     Json clips = Json::Object();
     for (const auto& s : slots_) {
         Json c = Json::Object();
@@ -115,6 +155,14 @@ bool AnimSet::Save(const std::string& jsonPath) const {
         if (!s.take.empty()) c.Set("take", Json(s.take));
         if (!s.settings.loop) c.Set("loop", Json(false));
         if (!s.hinges) c.Set("hinges", Json(false));
+        if (s.settings.liftToFloor) c.Set("floor", Json(std::string(s.settings.liftToFloor == 2 ? "keep" : "lift")));
+        if (s.settings.turnAbout >= 0) c.Set("about", Json(std::string(s.settings.turnAbout ? "turn" : "keep")));
+        if (!s.then.empty()) {
+            Json then = Json::Array();
+            for (const std::string& t : s.then) then.Push(Json(t));
+            c.Set("then", then);
+        }
+        if (s.obstacle > 0.0f) c.Set("obstacle", Json(static_cast<double>(s.obstacle)));
         if (s.settings.rootMotion != RootMotionMode::Auto) c.Set("root", Json(std::string(RootName(s.settings.rootMotion))));
         if (!s.settings.rootYaw) c.Set("rootYaw", Json(false));
         if (s.settings.trimStart > 0.0f) c.Set("trimStart", Json(static_cast<double>(s.settings.trimStart)));

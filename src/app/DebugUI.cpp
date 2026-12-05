@@ -149,6 +149,7 @@ void DebugUI::Character(Simulation& sim, GameState& state) {
     }
     ImGui::Checkbox("God mode (F3): nothing hurts the player", &t.god);
     ImGui::Checkbox("Endless rounds (F4): a shot takes none from the magazine", &t.endlessAmmo);
+    ImGui::Checkbox("Launchers: arc worked out to land on the crosshair (off: straight along the aim)", &t.lobAssist);
     if (ImGui::Button("Copy tuning to NPCs")) {
         for (size_t i = 1; i < sim.Characters().size(); ++i) {
             const bool immortal               = sim.Characters()[i]->tuning.immortal;  // who they are, not a tuning
@@ -156,6 +157,7 @@ void DebugUI::Character(Simulation& sim, GameState& state) {
             sim.Characters()[i]->tuning.immortal = immortal;
             sim.Characters()[i]->tuning.god      = false;  // (the player's alone)
             sim.Characters()[i]->tuning.endlessAmmo = false;
+            sim.Characters()[i]->tuning.lobAssist   = true;
         }
     }
     ImGui::End();
@@ -528,11 +530,27 @@ void DebugUI::CameraRender(Simulation& sim, RenderWorld& render, GameState& stat
         ImGui::Checkbox("Camera pivot", &d.camera);
     }
     if (ImGui::CollapsingHeader("Teleport")) {
-        for (const auto& m : sim.GetLevel().markers) {
-            if (ImGui::SmallButton(m.name.c_str())) sim.TeleportPlayer(m.pos, m.yaw);
-            ImGui::SameLine();
+        // A list that drops down, typed into to narrow it: the level has dozens of places.
+        const auto& markers = sim.GetLevel().markers;
+        const int   count   = static_cast<int>(markers.size());
+        if (teleportPick_ >= count) teleportPick_ = -1;
+        ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Go").x - ImGui::GetStyle().FramePadding.x * 2.0f - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::BeginCombo("##place", teleportPick_ >= 0 ? markers[static_cast<size_t>(teleportPick_)].name.c_str() : "place", ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint("##filter", "type to filter", teleportFilter_, sizeof(teleportFilter_));
+            for (int i = 0; i < count; ++i) {
+                const std::string& name = markers[static_cast<size_t>(i)].name;
+                if (teleportFilter_[0] && name.find(teleportFilter_) == std::string::npos) continue;
+                if (ImGui::Selectable(name.c_str(), i == teleportPick_)) {
+                    teleportPick_ = i;
+                    sim.TeleportPlayer(markers[static_cast<size_t>(i)].pos, markers[static_cast<size_t>(i)].yaw);
+                }
+            }
+            ImGui::EndCombo();
         }
-        ImGui::NewLine();
+        ImGui::SameLine();
+        if (ImGui::Button("Go") && teleportPick_ >= 0) sim.TeleportPlayer(markers[static_cast<size_t>(teleportPick_)].pos, markers[static_cast<size_t>(teleportPick_)].yaw);
     }
     ImGui::End();
 }

@@ -272,7 +272,9 @@ void TraverseExitFeet(Simulation& sim, Report& r) {
                 }
                 ++n;
             }
-            r.Max("a foot drawn back", worst, 0.10f, "m");
+            // (Matched, the walk-off ends in one of Epic's stops, which bring the lead foot back under
+            // the body as it settles: up to 0.44 m as recorded, match_feet measures it.)
+            r.Max("a foot drawn back", worst, c.tuning.motionMatching ? 0.55f : 0.10f, "m");
             r.Max("planted feet slid", slide, 0.10f, "m");
             r.Max("ankle acceleration", acc, 200.0f, "m/s2");
             char line[160];
@@ -353,6 +355,7 @@ struct Outcome {
     BodyState      endState = BodyState::Locomotion, laterState = BodyState::Locomotion;
     bool           laterGrounded = false;
     Recorder       rec;
+    float          ownAccel = 0.0f;  // the move's clip on its own, at the pace it was played: pose accel p99
 };
 
 Outcome RunLane(Simulation& sim, const LaneSpec& L, Gait g) {
@@ -394,6 +397,7 @@ Outcome RunLane(Simulation& sim, const LaneSpec& L, Gait g) {
         if (st.started > startedBefore && !o.started) {
             o.started = true;
             o.st      = st;
+            if (const Clip* own = sim.Anims().Get(st.slot)) o.ownAccel = ClipAccel(*own, sim.Skel(), st.rate).Pct(0.99f);
         }
         if (c.State() == BodyState::Air || c.State() == BodyState::JumpStart) o.jumped |= !st.active;
         if (st.active) {
@@ -437,7 +441,7 @@ Outcome RunLane(Simulation& sim, const LaneSpec& L, Gait g) {
     return o;
 }
 
-std::string sim_why(const Outcome& o) { return o.st.why.empty() ? std::string("?") : o.st.why; }
+std::string sim_why(const Outcome& o) { return (o.st.why.empty() ? std::string("?") : o.st.why) + (o.st.fit.empty() ? "" : " [" + o.st.fit + "]") + (o.st.fitNear.empty() ? "" : " near: [" + o.st.fitNear + "]"); }
 
 void Check(Report& r, const LaneSpec& L, Gait g, const Outcome& o) {
     r.prefix = std::string(L.lane) + " " + GaitName(g);
@@ -467,7 +471,10 @@ void Check(Report& r, const LaneSpec& L, Gait g, const Outcome& o) {
     r.True("a second later, on its feet", o.laterGrounded && (o.laterState == BodyState::Locomotion || o.laterState == BodyState::Land));
     if (o.handTicks > 0.0f) r.Max("hands off the edge max", o.handErr, 0.03f, "m");
     r.Max("body inside the obstacle", o.bodyIn, 0.06f, "m");
-    r.Max("pose accel p99", o.rec.poseAccel.Pct(0.99f), 3000.0f, "rad/s2");
+    // (Or the move's own clip, as recorded and at the pace it was played, and a tenth: a sprint's
+    // mantle drives the knee up at over 2900 on its own.)
+    r.Max("pose accel p99", o.rec.poseAccel.Pct(0.99f), std::max(3000.0f, 1.1f * o.ownAccel), "rad/s2");
+    if (o.rec.poseAccel.Pct(0.99f) > 3000.0f) r.Info("... the clip's own p99", o.ownAccel, "rad/s2");
     r.Max("head vertical speed max", o.headVy, 6.0f, "m/s");  // a 10 cm pop in one tick is 6 m/s
     r.True("no NaN in pose", o.rec.nanFrames == 0);
     std::snprintf(line, sizeof line, "%-6s %-20s h %.2f d %.2f off %+.2f x%.2f | hands %.3f (%.2fs) | in %.3f %-7s | end y %+.3f z %+.2f | head %.1f m/s | %.2fs",
@@ -487,7 +494,15 @@ const LaneSpec kLanes[] = {
 void TraverseMatrix(Simulation& sim, Report& r) {
     r.quiet = true;
     r.Info("moves read off the clips", static_cast<float>(sim.Player().TraverseMoves().size()));
-    r.Min("traversal clips usable", static_cast<float>(sim.Player().TraverseMoves().size()), 18.0f);
+    // Every trav_ clip the set gives is read as a move (a set with fewer of them than Epic's 18 is
+    // fine; one that gives a clip and cannot use it is not), and each kind has one.
+    for (const auto& [slot, why] : sim.Player().TraverseRejects()) std::printf("##   not usable: %-22s %s%c", slot.c_str(), why.c_str(), 10);
+    r.Near("trav_ clips in the set that cannot be used", static_cast<float>(sim.Player().TraverseRejects().size()), 0.0f, 0.0f);
+    for (TraverseKind kind : {TraverseKind::Mantle, TraverseKind::Climb, TraverseKind::Hurdle}) {
+        int n = 0;
+        for (const auto& mv : sim.Player().TraverseMoves()) n += mv.info.kind == kind ? 1 : 0;
+        r.Min((std::string("moves to ") + ToString(kind)).c_str(), static_cast<float>(n), 1.0f);
+    }
     for (const LaneSpec& L : kLanes) {
         for (Gait g : {Stand, Walk, Jog, Sprint}) {
             Outcome  o    = RunLane(sim, L, g);

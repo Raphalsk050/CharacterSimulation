@@ -360,9 +360,17 @@ void WaterOffPath(Simulation& sim, Report& r) {
     r.Min("60 m/s steel: stays over the floor", bp.y, sim.GetLevel().fields[0].Height(bp.x, bp.z) - 0.3f, "m");
     // ---- A hundred crates at once ----
     for (int i = 0; i < 100; ++i) sim.AddProp(PropLibrary::Crate(), {{-12.0f + 2.4f * static_cast<float>(i % 10), 0.4f, 6.0f + 2.4f * static_cast<float>(i / 10)}, kQuatIdentity});
-    float worst = 0.0f;
-    Step(sim, 3.0f, [&](float) { worst = std::max(worst, w.GetStats().ms); });
+    float        worst = 0.0f, when = 0.0f;
+    Water::Stats at;
+    Step(sim, 3.0f, [&](float t) {
+        if (w.GetStats().ms > worst) worst = w.GetStats().ms, at = w.GetStats(), when = t;
+    });
     r.Info("100 crates: bodies in the water", static_cast<float>(w.GetStats().wet));
+    r.Info("... the worst substep at", when, "s");
+    r.Info("... on the surface grids", at.gridMs, "ms");
+    r.Info("... points worked out then", static_cast<float>(at.points));
+    r.Info("... on bodies measured afresh", at.prepMs, "ms");
+    r.Info("... bodies in the water then", static_cast<float>(at.wet));
     r.Max("100 crates: worst substep of the water", worst, 3.0f, "ms");
 }
 

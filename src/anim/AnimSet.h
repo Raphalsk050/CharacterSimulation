@@ -9,6 +9,7 @@
  */
 
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +29,10 @@ struct AnimSlot {
     // Its elbows and knees teach the body which way they fold (Ragdoll::Calibrate): false for a
     // clip made on another rig (a pack's), whose joints fold about axes of their own.
     bool                  hinges = true;
+    // Files played straight after this one, as one clip ("then": a move its source split in two).
+    std::vector<std::string> then;
+    // The obstacle a climbing or vaulting clip was made against (m; 0 = the move's usual one).
+    float                 obstacle = 0.0f;
     std::shared_ptr<Clip> clip;         // null when the import failed
     std::string           error;
     ClipImportReport      report;  // what the importer measured (conversion audit included)
@@ -60,6 +65,12 @@ class AnimSet {
     // axis (see HingeClean.h), and the physical body may then give those joints a hinge's limits.
     bool                         HingesClean() const { return cleanHinges_; }
     const HingeAxes&             Hinges() const { return hinges_; }
+    // The pace a set's clips are made at ("speeds": {"walk": 1.73, "jog": 4.7, ...}), where it says:
+    // the characters move at it. `fallback` where the set does not say.
+    float                        Speed(const std::string& gait, float fallback) const {
+        auto it = speeds_.find(gait);
+        return it == speeds_.end() ? fallback : it->second;
+    }
 
    private:
     void Import(AnimSlot& slot, const Skeleton& sk);
@@ -70,6 +81,7 @@ class AnimSet {
     int                             version_ = 0;
     bool                            cleanHinges_ = false, hingesMeasured_ = false;
     HingeAxes                       hinges_;
+    std::map<std::string, float>    speeds_;
     std::filesystem::file_time_type stamp_{};
 };
 

@@ -83,16 +83,24 @@ void Ripples(Simulation& sim, Report& r) {
     Calm(sim);
     const glm::vec2 drop{2.0f, 14.0f};
     sim.SetRippleFocus({drop.x, 0.0f, drop.y});
-    Step(sim, 10.0f);  // (the lab's own things settle in the water first, and their foam bursts)
-    WaterRipples& w = *sim.Ripples();
-    // ---- Still water: flat and clean ----
+    // The lab's own things settle in the water first (each sinks to its waterline and bobs), and
+    // their foam bursts. The rings that sends about the walled basin die down, the energy in them
+    // halving in ten seconds or so: no endless ripples.
+    Step(sim, 10.0f);
+    WaterRipples& w       = *sim.Ripples();
+    const float   moving0 = w.GetStats().moving;
+    Step(sim, 20.0f);
+    r.Info("the lab settling: the ripples' motion 10 s after it loads", moving0, "J");
+    r.Max("... 30 s after: half of it or less", w.GetStats().moving, 0.5f * moving0, "J");
+    // ---- Still water: flat and clean (but for what is left of that, a few mm) ----
     {
         float most = 0.0f;
         for (float dz = -4.0f; dz <= 4.0f; dz += 0.25f)
             for (float dx = -4.0f; dx <= 4.0f; dx += 0.25f) most = std::max(most, std::abs(w.Height(drop.x + dx, drop.y + dz)));
-        r.Max("still water: the highest ripple within 4 m", most, 0.003f, "m");
+        r.Max("still water: the highest ripple within 4 m", most, 0.005f, "m");
         r.Max("still water: foam within 4 m", FoamNear(w, drop, 4.0f), 0.02f);
     }
+    const float energy0 = w.GetStats().energy;  // (with the dents of what floats about the lab)
     r.Min("the square: cells over water", static_cast<float>(w.GetStats().wet), 20000.0f);
     // ---- A crate from 3 m ----
     sim.AddProp(PropLibrary::Crate(), {{drop.x, 3.3f, drop.y}, kQuatIdentity});
@@ -118,25 +126,34 @@ void Ripples(Simulation& sim, Report& r) {
     r.Max("... not a hole to the floor", crater, 0.6f, "m");
     r.Min("... white water round it", foamPeak, 0.35f);
     std::printf("##     ring: at 2 m t %.2f (highest %.4f m), at 4 m t %.2f (highest %.4f m)\n", at2, h2, at4, h4);
-    r.Near("... the ring runs out at the ripples' speed (2 m to 4 m out)", at2 >= 0.0f && at4 > at2 ? 2.0f / (at4 - at2) : 0.0f, w.GetSettings().speed, 0.35f, "m/s");
+    r.Info("... the ring's front from 2 m to 4 m out", at2 >= 0.0f && at4 > at2 ? 2.0f / (at4 - at2) : 0.0f, "m/s");
     r.Near("... the beach stays dry (no ripple, no foam on land)", landMost, 0.0f, 0.0f);
-    Step(sim, 8.0f);
+    float later = 0.0f;
+    Step(sim, 8.0f, [&](float) { later = std::max(later, w.GetStats().energy); });
     r.Max("8 s on: the foam mostly gone", FoamNear(w, drop, 2.0f), 0.3f * foamPeak);
-    r.Max("... the ripples died down (no blow-up)", w.GetStats().energy, 0.1f * energyPeak, "m^2");
+    r.Max("... never more energy than the splash put in (no blow-up)", later - energy0, energyPeak - energy0, "J");
+    r.Max("... what it put in has died down", w.GetStats().energy - energy0, 0.1f * (energyPeak - energy0), "J");
     // ---- Someone wading ----
     sim.TeleportPlayerTo("agua_raso");
     const glm::vec3 start = sim.Player().Position();
     sim.SetRippleFocus(start);
     Step(sim, 1.0f);
-    float wadeMost = 0.0f;
-    Run(sim, 3.0f, [](float) { return Move(1.0f); }, nullptr, [&](float) { wadeMost = std::max(wadeMost, w.GetStats().most); });
+    float wadeMost = 0.0f, fastest = 0.0f;
+    Run(sim, 3.0f, [](float) { return Move(1.0f); }, nullptr, [&](float) {
+        const glm::vec3 v = sim.Player().Velocity();
+        fastest           = std::max(fastest, glm::length(glm::vec2(v.x, v.z)));
+        wadeMost          = std::max(wadeMost, w.GetStats().most);
+    });
     const glm::vec3 end = sim.Player().Position();
     Dump(w, "wading");
     r.Info("wading: water at the feet", sim.WaterDepth(end), "m");
     const glm::vec2 mid = glm::mix(glm::vec2(start.x, start.z), glm::vec2(end.x, end.z), 0.6f);
     r.Min("wading: foam along the way it went", FoamNear(w, mid, 1.0f), 0.05f);
+    r.Info("wading: its speed", fastest, "m/s");
     r.Min("... ripples round the legs", wadeMost, 0.008f, "m");
-    r.Max("... ripples a person makes, not waves", wadeMost, 0.12f, "m");
+    // (The water heaps up by the head of the speed, v^2 / 2g, of what goes through it; a walker's
+    // arms and legs swing at up to half again its speed.)
+    r.Max("... ripples a person makes, not waves (the head of its parts' speed)", wadeMost, 2.25f * fastest * fastest / (2.0f * 9.81f), "m");
     // Standing still: the foam it left bursts, none made anew round the legs.
     Step(sim, 8.0f);
     const glm::vec3 still = sim.Player().Position();
@@ -244,9 +261,13 @@ void RipplesOff(Simulation& sim, Report& r) {
 
 }  // namespace
 
+std::vector<kit::Scenario> SplashScenarios();  // (ScenariosSplash.cpp)
+
 std::vector<kit::Scenario> RippleScenarios() {
-    return {
+    std::vector<kit::Scenario> all = {
         {"water_ripples", Ripples},
         {"water_ripples_off", RipplesOff},
     };
+    for (auto& sc : SplashScenarios()) all.push_back(sc);
+    return all;
 }

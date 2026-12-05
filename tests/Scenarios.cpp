@@ -352,7 +352,12 @@ void SoleOnGround(Simulation& sim, Report& r, bool stairs) {
                 trunkY = y, capsuleY = cy, offsetY = oy, haveTrunk = true;
             }
             const float pelvis = c.BoneWorld(m.hips).pos.y;
-            if (still && havePelvis) pelvisSpeed.Add(std::abs(pelvis - lastPelvis) / kDt);
+            // (Not while a stop plays, matched, nor for the moment after it: the hips dip as the body
+            // brakes and come up again as it stands, 5 cm in a third of a second, on flat ground as
+            // here.)
+            const auto& md      = c.Debug().match;
+            const bool  settled = !md.on || (!md.stopping && md.standing && md.sinceSwitch > 0.6f);
+            if (still && havePelvis && settled) pelvisSpeed.Add(std::abs(pelvis - lastPelvis) / kDt);
             lastPelvis = pelvis, havePelvis = still;
             if (still) stillSpeed.Add(glm::length(Flatten(c.Velocity())));
             for (int s = 0; s < 2; ++s) {
@@ -560,6 +565,7 @@ std::vector<kit::Scenario> MatchPlayerScenarios();
 std::vector<kit::Scenario> PaceScenarios();
 std::vector<kit::Scenario> RippleScenarios();
 std::vector<kit::Scenario> LoadScenarios();
+std::vector<kit::Scenario> AnimBatteryScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -593,8 +599,11 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : RopeScenarios()) all.push_back(sc);
     for (auto& sc : SlingScenarios()) all.push_back(sc);
     for (auto& sc : LoadScenarios()) all.push_back(sc);
+    for (auto& sc : AnimBatteryScenarios()) all.push_back(sc);
     return all;
 }
+
+void ScenarioStarted(const char* name);  // main.cpp: starts the clock of the run's time limit
 
 int RunScenarios(const std::string& filter) {
     Simulation  sim;
@@ -626,6 +635,7 @@ int RunScenarios(const std::string& filter) {
         Report r;
         r.scenario = sc.name;
         std::printf("## --- %s\n", sc.name);
+        ScenarioStarted(sc.name);
         sc.run(sim, r);
         // A scenario that loaded another level leaves the test level back for the next.
         const SimOptions& now = sim.Options();

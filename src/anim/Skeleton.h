@@ -93,6 +93,8 @@ class Skeleton {
     // The skin over the front of each shoulder and the top of the chest beside it, where a butt
     // plate is put.
     const SkinPatch& ShoulderSkin(Side s) const { return shoulderSkin_[s]; }
+    // Some two thousand points spread over the whole skin (where the body touches the floor).
+    const std::vector<SkinVertex>& BodySkin() const { return bodySkin_; }
     // Where a skin point is with the bones at `globals` (character space).
     glm::vec3 Skinned(const SkinVertex& v, const std::vector<Xform>& globals) const;
 
@@ -101,6 +103,8 @@ class Skeleton {
     const glm::mat4& SourceToChar() const { return sourceToChar_; }
     glm::quat        SourceToCharRot() const { return sourceToCharRot_; }
     glm::vec3        SourceRootPosToChar(const glm::vec3& p) const { return glm::vec3(sourceToChar_ * glm::vec4(p, 1.0f)); }
+    // The parentless bone at rest in the source file's scene (what SourceToChar sends onto its bind).
+    const glm::mat4& SourceRootBind() const { return sourceRootBind_; }
     const glm::mat4& GlobalInverse() const { return globalInverse_; }
 
    private:
@@ -110,8 +114,9 @@ class Skeleton {
     float             height_ = 1.8f, unitScale_ = 0.01f, bindScale_ = 0.01f;
     float             legLen_[2] = {0.9f, 0.9f}, ankleHeight_[2] = {0.1f, 0.1f};
     SkinPatch               shoulderSkin_[2];
+    std::vector<SkinVertex> bodySkin_;
     std::vector<Xform>      bindInverse_;  // per bone, character space
-    glm::mat4         sourceToChar_{1.0f}, globalInverse_{1.0f};
+    glm::mat4         sourceToChar_{1.0f}, globalInverse_{1.0f}, sourceRootBind_{1.0f};
     glm::quat         sourceToCharRot_{1.0f, 0.0f, 0.0f, 0.0f};
 };
 

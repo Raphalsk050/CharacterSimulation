@@ -132,10 +132,17 @@ void WaterRender::Init(const Level& L) {
         // shows a floater out of step with.)
         const char* oceanEnv = std::getenv("LOCO_OCEAN");
         if (!w.waves.empty() && !s.ocean && !(oceanEnv && std::strcmp(oceanEnv, "0") == 0)) {
-            s.ocean                       = se::OceanSurface::Create(Swell(w));
-            s.waterLook->Ocean            = s.ocean;
-            s.waterLook->ShadingParams[2] = {0.035f, 3.5f, 1.0f, 1.0f};
-            const glm::vec2 way           = glm::normalize(w.waves[0].dir);
+            s.ocean            = se::OceanSurface::Create(Swell(w));
+            s.waterLook->Ocean = s.ocean;
+            // The shading's short waves go on from the shortest drawn one down (Pierson-Moskowitz's
+            // tail: each band 0.62 as long carries a slope of about 0.06 whatever its length).
+            float shortest = 1e9f;
+            for (const WaterWave& v : w.waves) shortest = std::min(shortest, v.length);
+            s.waterLook->ShadingParams[2] = {0.06f, std::max(0.8f * shortest, 1.0f), 1.0f, 1.0f};
+            // The wind's way: the waves' ways weighed by their energy (each is off it by its spread).
+            glm::vec2 way{0.0f};
+            for (const WaterWave& v : w.waves) way += v.height * v.height * glm::normalize(v.dir);
+            way = glm::length(way) > 0.0f ? glm::normalize(way) : glm::vec2(1.0f, 0.0f);
             s.waterLook->ShadingParams[3].x = way.x, s.waterLook->ShadingParams[3].y = way.y;
             continue;
         }

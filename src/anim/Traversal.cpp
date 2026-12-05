@@ -97,6 +97,16 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
             if (downAt(f, s, 0.0f)) lastFloor[s] = f;
         }
     }
+    // A clip cut right at the start of the move (the pack's): a foot already lifting at the first
+    // frame, its heel a few centimetres up, leaves the floor there.
+    for (int s = 0; s < 2; ++s) {
+        if (lastFloor[s] < 0 && ankleSole(0, s) < 0.16f) lastFloor[s] = 0;
+    }
+    // One foot on the floor and the other still in its stride at the first frame (or already up
+    // on the wall, a running climb cut at its first step): that one left before the clip began.
+    if ((lastFloor[0] < 0) != (lastFloor[1] < 0)) {
+        for (int s = 0; s < 2; ++s) lastFloor[s] = std::max(lastFloor[s], 0);
+    }
     if (lastFloor[0] < 0 || lastFloor[1] < 0) {
         r.problem = "a foot is never on the floor before the take-off";
         return r;
@@ -112,8 +122,9 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
         parts.push_back({m.thigh[s], m.calf[s], 0.08f, -1});
         parts.push_back({m.calf[s], m.foot[s], 0.06f, -1});
         parts.push_back({m.foot[s], m.toe[s] >= 0 ? m.toe[s] : m.foot[s], 0.05f, s});
-        parts.push_back({m.upperArm[s], m.lowerArm[s], 0.05f, -1});
-        parts.push_back({m.lowerArm[s], m.hand[s], 0.04f, -1});
+        // (Not the arms: a forearm resting on the top sinks a few centimetres into it, and a
+        // hand hanging from the edge has its wrist under the top and its fingers over it. Read
+        // as body under the top, the pack's 2.2 m climb put the face 20 cm past the edge.)
     }
     float zLo = 1e9f, zHi = -1e9f;
     for (int f = 0; f < N; ++f) {
@@ -123,7 +134,10 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
     const float          bin = 0.01f, z0 = zLo - 1.0f;
     const int            bins = static_cast<int>((zHi + 1.5f - z0) / bin) + 1;
     std::vector<uint8_t> used(static_cast<size_t>(bins), 0);
-    for (int f = 0; f < N; ++f) {
+    // Up to the landing: what the body does after is on the top (or past the wall). A clip put
+    // together from two parts blends the second leg up while the next part already walks on,
+    // and the leg still under the top was carried 40 cm past the edge.
+    for (int f = 0; f <= land; ++f) {
         for (const Part& p : parts) {
             if (p.a < 0 || p.b < 0) continue;
             for (int k = 0; k <= 4; ++k) {
