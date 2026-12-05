@@ -4,14 +4,13 @@
 
 Per (piece, material): triangles, bounds (cm), triangles thinner than 1e-10 m^2, triangles whose
 corner normals point away from their face (shading that looks inside out), and normals that are
-not unit length.
+not unit length. The material is the index into the materials of the <id>.json beside the file.
 """
 import struct
 import sys
 from pathlib import Path
 
 PIECES = ["Body", "Slide", "Charger", "Magazine", "Trigger"]
-MATS = ["Steel", "Polymer", "Wood", "Bright", "Tan", "Glass", "Brass", "Rubber", "Bore", "ShellRed"]
 
 
 def read(path):
@@ -19,16 +18,18 @@ def read(path):
     if data[:4] != b"WMSH":
         raise ValueError(f"{path}: not a weapon mesh")
     version, recipe_hash, count = struct.unpack_from("<III", data, 4)
+    if version != 2:
+        raise ValueError(f"{path}: version {version}, not 2")
     at = 16
     chunks = []
     for _ in range(count):
         piece, mat, _, nv, ni = struct.unpack_from("<BBHII", data, at)
         at += 12
-        verts = struct.unpack_from(f"<{nv * 6}f", data, at)
-        at += nv * 24
+        verts = struct.unpack_from(f"<{nv * 8}f", data, at)
+        at += nv * 32
         index = struct.unpack_from(f"<{ni}I", data, at)
         at += ni * 4
-        chunks.append((piece, mat, [verts[i * 6 : i * 6 + 6] for i in range(nv)], index))
+        chunks.append((piece, mat, [verts[i * 8 : i * 8 + 6] for i in range(nv)], index))
     return version, recipe_hash, chunks
 
 
@@ -67,7 +68,7 @@ def check(path):
         tris = len(index) // 3
         total += tris
         print(
-            f"  {PIECES[piece]:9s} {MATS[mat]:8s} {tris:6d} tris  x {lo[0]:6.2f}..{hi[0]:6.2f}  y {lo[1]:6.2f}..{hi[1]:6.2f}  z {lo[2]:6.2f}..{hi[2]:6.2f} cm"
+            f"  {PIECES[piece]:9s} material {mat:2d} {tris:6d} tris  x {lo[0]:6.2f}..{hi[0]:6.2f}  y {lo[1]:6.2f}..{hi[1]:6.2f}  z {lo[2]:6.2f}..{hi[2]:6.2f} cm"
             f"  thin {thin}  flipped {flipped}  bad normals {badn}"
         )
     print(f"  total {total} triangles")

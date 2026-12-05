@@ -1,11 +1,12 @@
 #pragma once
 /**
- * Weapons - The weapon roster: what each one is made of (for the renderer and the tests), its
- * numbers, and how its reload goes.
+ * Weapons - The weapon roster: which model each one is drawn from, its numbers, and how its reload
+ * goes.
  *
- * Frame of every weapon: origin at the centre of its body, +Z out of the muzzle, +Y up, +X its left.
- * The models of one WeaponKind share the grip and the trigger exactly (the hand was fitted to
- * them); everything else is free.
+ * Frame of every weapon: origin where its model has it, +Z out of the muzzle, +Y up, +X its left.
+ * Each is drawn from a rigged model (world/WeaponBake.h), and the places the game uses are read off
+ * that model: the grip the hand closes on (its bone grip_r), the support hand's place (grip_l), the
+ * muzzle, the trigger's face, the sights, the butt plate, the magazine.
  */
 
 #include <string>
@@ -15,10 +16,10 @@
 
 namespace loco {
 
-// What a shape is drawn in.
+// What the cases and shells that fly out are drawn in.
 enum class WeaponMat : uint8_t { Steel, Polymer, Wood, Bright, Tan, Glass, Brass, Rubber, Bore, ShellRed, Count };
 
-// Which part of the weapon a shape moves with.
+// Which part of the weapon a triangle moves with.
 enum class WeaponPiece : uint8_t {
     Body,      // the frame, the receiver, the barrel: fixed
     Slide,     // pistol slide, rifle bolt: back with each shot, held back when empty, racked in a reload
@@ -28,27 +29,8 @@ enum class WeaponPiece : uint8_t {
     Count
 };
 
-struct WeaponShape {
-    enum Kind : uint8_t { Block, Tube } kind = Block;
-    // Block: a side outline in (z, y), extruded across x by 2 * halfWidth about x, its edges
-    // bevelled by `chamfer`.
-    std::vector<glm::vec2> outline;
-    float                  x = 0.0f, halfWidth = 0.01f;
-    // Tube: along z from z0 to z1 about the line (x, y) = axis, radius r0 at z0 and r1 at z1.
-    glm::vec2   axis{0.0f};
-    float       z0 = 0.0f, z1 = 0.0f, r0 = 0.0f, r1 = 0.0f;
-    int         segments = 16;
-    float       chamfer  = 0.0f;
-    WeaponMat   mat      = WeaponMat::Steel;
-    WeaponPiece piece    = WeaponPiece::Body;
-    // Taken out of the shapes of its piece that come before it (a port, a slot, a bore, a groove);
-    // its material is what the walls of the hole show. Only the baked mesh has the holes: the mesh
-    // built in code leaves cuts out.
-    bool cut = false;
-};
-
 struct WeaponLook {
-    std::vector<WeaponShape> shapes;
+    bool      fitted        = false;  // read off its model (false: the model was not there, rough numbers)
     float     slideTravel   = 0.03f;  // m the slide or bolt goes back
     float     chargerTravel = 0.0f;   // m the charging handle comes back
     bool      lockBack      = true;   // the slide (bolt) stays back on the last round
@@ -61,6 +43,26 @@ struct WeaponLook {
     // The butt plate's back face (long guns): where it is along z, how high it goes and its half
     // width. It is what is put against the shoulder.
     float plateZ = 0.0f, plateY0 = 0.0f, plateY1 = 0.0f, plateHalfX = 0.0f;
+    // The model's own grip bones: the main hand's (grip_r, on the back of the grip where the palm
+    // lies) and the support hand's (grip_l, under the handguard; none on a one-hand weapon).
+    glm::vec3 gripBone{0.0f}, gripBoneFingers{0.0f, 0.0f, 1.0f}, gripBoneUp{0.0f, 1.0f, 0.0f};
+    bool      hasSupportBone = false;
+    glm::vec3 supportBone{0.0f};
+};
+
+// The model's own surface where a hand closes on it, as distances (m, negative inside) sampled on a
+// grid in the weapon's frame: round the grip for the main hand, round grip_l for the support hand.
+// What the fingers are wrapped onto. Made from the drawn triangles the first time it is asked for;
+// empty when the model is not there (the parts stand in).
+struct HandField {
+    glm::vec3          origin{0.0f};  // corner of the grid
+    float              cell = 0.003f;
+    glm::ivec3         count{0};
+    float              band = 0.015f;  // further than this from the surface it reads `band`
+    std::vector<float> d;
+
+    bool  Covers(const glm::vec3& p) const;
+    float Distance(const glm::vec3& p) const;  // where it covers
 };
 
 // When things happen in a reload clip (seconds of the clip, at its own pace). Measured off the
@@ -77,12 +79,15 @@ struct ReloadTimeline {
 namespace Weapons {
 const WeaponLook&     Look(WeaponModel model);
 const ReloadTimeline& Reload(WeaponModel model);
-const char*           Name(WeaponModel model);  // for the menu and the HUD
-const char*           Id(WeaponModel model);    // short ascii name (logs, tests)
+const HandField&      Hand(WeaponModel model, bool support);  // the main hand's (false) or the support hand's
+const char*           Name(WeaponModel model);    // for the menu and the HUD
+const char*           Id(WeaponModel model);      // short ascii name (logs, tests)
+const char*           Source(WeaponModel model);  // its model file, under the weapon models folder
 WeaponModel           FromId(const std::string& id);
 std::vector<WeaponModel> All();
-// The shapes as JSON for tools/blender/bake_weapons.py, and a hash of them: a baked mesh made
-// from other shapes than these is stale.
+// What tools/blender/bake_weapons.py is to make of the model (its file, the bones that move
+// pieces, the colours its maps are tinted), as JSON, and a hash of it: a bake made for another
+// recipe is stale.
 std::string Recipe(WeaponModel model);
 uint32_t    RecipeHash(WeaponModel model);
 }  // namespace Weapons

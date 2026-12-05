@@ -328,6 +328,35 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
         if (const float low = CarriedLow(); low > 0.0f && !freeArm_.empty()) {
             for (const auto& [bone, rot] : freeArm_) pose_.local[static_cast<size_t>(bone)].rot = glm::slerp(pose_.local[static_cast<size_t>(bone)].rot, rot, low);
             ComputeGlobals(*sk_, pose_, globals_);
+            // The wrist keeps the gun off the leg: the arm swings as it does empty, and a long
+            // barrel (22 cm from the grip to the muzzle) came within 7 cm of the thigh's bone line
+            // at a walk. The muzzle and the gun's middle are turned out until each is kLegRoom
+            // from the leg.
+            if (m.thigh[kRight] >= 0 && m.calf[kRight] >= 0 && m.foot[kRight] >= 0) {
+                constexpr float kLegRoom = 0.095f;
+                const Xform     hand     = globals_[m.hand[kRight]];
+                const glm::quat rot      = hand.rot * GunInHand();
+                const glm::vec3 grip     = (hand * gripInHand_[kRight]).pos;
+                float           turn     = 0.0f;
+                glm::vec3       axis(0.0f);
+                for (const glm::vec3& at : {def.weapon.muzzle, glm::vec3(0.0f)}) {
+                    const glm::vec3 q = grip + rot * (at - def.grip);
+                    glm::vec3       nearest(0.0f);
+                    float           least = 1e9f;
+                    for (const auto& [from, to] : {std::pair<int, int>{m.thigh[kRight], m.calf[kRight]}, std::pair<int, int>{m.calf[kRight], m.foot[kRight]}}) {
+                        const glm::vec3 a = globals_[from].pos, b = globals_[to].pos;
+                        const glm::vec3 c = a + (b - a) * Saturate(glm::dot(q - a, b - a) / std::max(glm::dot(b - a, b - a), 1e-6f));
+                        if (glm::distance(q, c) < least) least = glm::distance(q, c), nearest = c;
+                    }
+                    const glm::vec3 arm = q - hand.pos;
+                    if (least >= kLegRoom || glm::length(arm) < 0.03f) continue;
+                    const glm::vec3 away = SafeNormalize(q - nearest, kAxisX);
+                    const glm::vec3 spin = glm::cross(arm, away);
+                    const float     need = (kLegRoom - least) / glm::length(arm);
+                    if (need > turn && glm::length(spin) > 1e-6f) turn = need, axis = glm::normalize(spin);
+                }
+                if (turn > 0.0f) RotateGlobal(*sk_, pose_, globals_, m.hand[kRight], glm::angleAxis(std::min(turn, Radians(30.0f)) * low, axis));
+            }
             if (aimW > 0.01f && tuning.aimIK) {
                 muzzle(pos, dir);
                 const glm::vec3 to = lastAimPoint_ - World().Apply(pos);
@@ -379,9 +408,14 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                 const glm::vec3 palmC = (hand * gripInHand_[kRight]).pos, tipC = palmC + rot * (def.weapon.muzzle - def.grip);
                 if (prevWeaponKnown_ && dt > 1e-4f) {
                     constexpr float kLead = 0.08f;  // s: about what the correction's spring takes to get there
-                    auto            lead  = [&](const glm::vec3& now, const glm::vec3& before) {
+                    // How far ahead it looks at most. A pistol brought up from the low carry moves its
+                    // muzzle 0.2 m a tick: in front of a face too tall to aim over, looking 0.25 m
+                    // ahead let it into the face for two ticks (4.8 cm). In front of a top it goes
+                    // over (or nothing), looking further holds it back too early and it comes over late.
+                    const float most = tallAhead_ ? 0.4f : 0.25f;
+                    auto        lead = [&](const glm::vec3& now, const glm::vec3& before) {
                         glm::vec3 v = W.rot * ((now - before) * (kLead / dt));
-                        return glm::length(v) > 0.25f ? v * (0.25f / glm::length(v)) : v;
+                        return glm::length(v) > most ? v * (most / glm::length(v)) : v;
                     };
                     leadPalm = lead(palmC, prevPalmW_);
                     leadTip  = lead(tipC, prevTipW_);
@@ -411,6 +445,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
                 else if (under.wall) tall = under;
             }
             constexpr float kZone = 0.12f, kRamp = 0.10f;  // m in front of the face it starts; m over which it grows
+            tallAhead_ = tall.wall;
             if (tall.wall) {
                 // The hand, where it will be in a moment and as already brought back (1.), kept
                 // room for the fist in front of it (the barrel is the swing's, 2.).
@@ -483,7 +518,7 @@ void Character::ApplyProcedural(const CharacterInput& in, float dt) {
             }
             wantCorr = yawInv * corr;
         } else {
-            prevWeaponKnown_ = false;
+            prevWeaponKnown_ = tallAhead_ = false;
         }
         // In quickly, out a little less so, each on its own (pulling the hand back must not drop
         // the swing), and each on a spring: a hand sets off and arrives gently, it does not jump
@@ -648,8 +683,22 @@ void Character::TriggerFinger(const Xform& weapon, const glm::vec3& pad, float w
 
 void Character::WrapFingers(Side s, const Xform& weapon, float weight, float dt) {
     const auto& m     = sk_->Map();
-    const auto& parts = PropLibrary::Parts(EquippedModel());
-    const Xform inv   = weapon.Inverse();
+    const auto&      parts = PropLibrary::Parts(EquippedModel());
+    const HandField& field = Weapons::Hand(EquippedModel(), s == kLeft);
+    const Xform      inv   = weapon.Inverse();
+    // The model's own surface where the hand is (the parts are boxes: on a rounded or flared handle
+    // the fingers closed on them stood 4 to 9 mm off the drawn one); its parts where there is none,
+    // and further from it than the field reads (there it reads the same everywhere, and a finger
+    // standing up past a slim handguard did not close: closing changed nothing it could see).
+    auto distance = [&](const glm::vec3& at) {
+        if (field.Covers(at)) {
+            const float d = field.Distance(at);
+            if (d < field.band - field.cell) return d;
+        }
+        float least = 1.0f;
+        for (const WeaponPart& part : parts) least = std::min(least, PartDistance(part, at));
+        return least;
+    };
     // The support thumb does not fold like the others: its first two bones swing so that the joint
     // beyond each rests on the surface, towards it or out of it.
     if (s == kLeft) {
@@ -657,11 +706,6 @@ void Character::WrapFingers(Side s, const Xform& weapon, float weight, float dt)
             const int b = m.finger[s][0][k], next = m.finger[s][0][k + 1];
             if (b < 0 || next < 0) continue;
             const glm::vec3 pivot = globals_[b].pos, end = globals_[next].pos;
-            auto distance = [&](const glm::vec3& at) {
-                float least = 1.0f;
-                for (const WeaponPart& part : parts) least = std::min(least, PartDistance(part, at));
-                return least;
-            };
             const glm::vec3 q = inv.Apply(end);
             const float     d = distance(q);
             glm::vec3       want(0.0f);  // a turn, as axis * angle
@@ -698,12 +742,7 @@ void Character::WrapFingers(Side s, const Xform& weapon, float weight, float dt)
             }
             auto gap = [&](float angle) {  // skin to surface, negative when through it
                 const glm::quat turn = glm::angleAxis(angle, axis);
-                auto            skin = [&](float at) {
-                    const glm::vec3 q     = inv.Apply(pivot + turn * ((end - pivot) * at));
-                    float           least = 1.0f;
-                    for (const WeaponPart& part : parts) least = std::min(least, PartDistance(part, q) - 0.009f);
-                    return least;
-                };
+                auto            skin = [&](float at) { return distance(inv.Apply(pivot + turn * ((end - pivot) * at))) - 0.009f; };
                 // The far end is what should touch; the middle of the segment only must not sink in.
                 return std::min(skin(1.0f), skin(0.55f) + 0.004f);
             };
@@ -1145,9 +1184,13 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     // --- Recoil: the shot shoves the weapon hand back (the support hand follows the weapon) ----
     // A shouldered rifle is pushed back by HoldOnTarget, the shoulder giving with it.
     if (WeaponProp(equipped_) >= 0 && recoilBack_ > 1e-4f && weaponAlpha_ > 0.5f) {
-        Xform     hand = globals_[m.hand[kRight]];
-        glm::vec3 fwd  = (hand.rot * GunInHand()) * kAxisZ;
-        reach(kRight, (hand * gripInHand_[kRight]).pos - fwd * recoilBack_, 1.0f - shouldered_);
+        // (Straight back: the hand keeps its turn. Left to the arm's solve, it tipped the barrel
+        // up to 7 degrees off the target for as long as the shove lasted, the stock off the
+        // shoulder over a wall; the climb is recoilAngle_'s.)
+        Xform           hand = globals_[m.hand[kRight]];
+        const glm::quat keep = hand.rot;
+        glm::vec3       fwd  = (hand.rot * GunInHand()) * kAxisZ;
+        reach(kRight, (hand * gripInHand_[kRight]).pos - fwd * recoilBack_, 1.0f - shouldered_, &keep);
     }
 
     // --- Drawing / holstering: the hand travels to where the weapon rides --------------------

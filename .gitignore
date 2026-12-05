@@ -20,6 +20,10 @@ __pycache__/
 /assets/packs/
 /assets/characters/
 /assets/vehicles/*/car.bin
+# Weapons baked from the models in armas_fbx/ (scripts\bake-weapons.ps1): meshes, bones, textures
+/assets/weapons/*.wmesh
+/assets/weapons/*.json
+/assets/weapons/*/
 
 # Recordings from the sound packs (scripts\sounds.ps1 puts them there): other people's files
 /assets/sounds/

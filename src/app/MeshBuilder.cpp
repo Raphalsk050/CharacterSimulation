@@ -20,6 +20,12 @@ void MeshBuilder::Append(const float* positionsNormals, size_t vertexCount, cons
     for (size_t i = 0; i < indexCount; ++i) indices_.push_back(base + triangles[i]);
 }
 
+void MeshBuilder::AppendTextured(const float* positionsNormalsUvs, size_t vertexCount, const uint32_t* triangles, size_t indexCount) {
+    const uint32_t base = static_cast<uint32_t>(VertexCount());
+    vertices_.insert(vertices_.end(), positionsNormalsUvs, positionsNormalsUvs + vertexCount * 8);
+    for (size_t i = 0; i < indexCount; ++i) indices_.push_back(base + triangles[i]);
+}
+
 void MeshBuilder::Quad(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, const glm::vec3& d, const glm::vec3& n, const glm::vec2& uvSize) {
     uint32_t base = static_cast<uint32_t>(VertexCount());
     Vertex(a, n, {0.0f, 0.0f});

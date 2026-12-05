@@ -369,34 +369,49 @@ std::shared_ptr<se::TextureMaterial> RenderWorld::WeaponMaterial(WeaponMat mat) 
     return weaponMaterials_[std::min(static_cast<size_t>(mat), weaponMaterials_.size() - 1)];
 }
 
+std::shared_ptr<se::Texture> RenderWorld::WeaponTexture(const std::string& file) {
+    if (file.empty()) return nullptr;
+    auto it = weaponTextures_.find(file);
+    if (it != weaponTextures_.end()) return it->second;
+    const std::string path = WeaponBakes::Texture(file);
+    std::shared_ptr<se::Texture> tex;
+    if (std::filesystem::exists(path)) tex = se::Texture::Create(path);
+    else SE_LOG_WARN("[weapons] no texture {}", path);
+    return weaponTextures_.emplace(file, tex).first->second;
+}
+
 const std::vector<RenderWorld::WeaponMesh>& RenderWorld::WeaponMeshes(WeaponModel model) {
     if (weaponMeshes_.empty()) weaponMeshes_.resize(static_cast<size_t>(WeaponModel::Count));
     auto& out = weaponMeshes_[static_cast<size_t>(model)];
     if (!out.empty()) return out;
-    // The Blender bake when it was made from these shapes; else the shapes as they are, no holes.
-    const WeaponBake bake = WeaponBakes::Load(model);
-    if (bake.status == WeaponBake::Fresh) {
+    const WeaponBake& bake = WeaponBakes::Get(model);
+    if (bake.status == WeaponBake::Fresh || bake.status == WeaponBake::Stale) {
+        std::vector<std::shared_ptr<se::TextureMaterial>> looks;
+        for (const WeaponBakeMaterial& m : bake.materials) {
+            auto look             = std::make_shared<se::TextureMaterial>();
+            look->Albedo          = WeaponTexture(m.albedo);
+            look->Normal          = WeaponTexture(m.normal);
+            look->Packed          = WeaponTexture(m.arm);
+            look->BaseColor       = m.color;
+            look->MetallicFactor  = m.metallic;
+            look->RoughnessFactor = m.roughness;
+            look->AlphaCutoff     = m.cutoff;
+            looks.push_back(look);
+        }
         for (const WeaponBakeChunk& c : bake.chunks) {
             MeshBuilder mb;
-            mb.Append(c.vertices.data(), c.vertices.size() / 6, c.indices.data(), c.indices.size());
-            if (!mb.Empty()) out.push_back({c.piece, c.mat, mb.Build()});
+            mb.AppendTextured(c.vertices.data(), c.vertices.size() / 8, c.indices.data(), c.indices.size());
+            if (!mb.Empty()) out.push_back({c.piece, looks[static_cast<size_t>(c.material)], mb.Build()});
         }
-        SE_LOG_INFO("[weapons] {}: Blender bake, {} triangles", Weapons::Id(model), bake.Triangles());
+        SE_LOG_INFO("[weapons] {}: {} ({}), {} triangles, {} materials", Weapons::Id(model), bake.source, WeaponBakes::StatusName(bake.status), bake.Triangles(), bake.materials.size());
         return out;
     }
-    SE_LOG_WARN("[weapons] {}: bake {} ({}), drawing the code mesh; run scripts\\bake-weapons.ps1", Weapons::Id(model), WeaponBakes::StatusName(bake.status), WeaponBakes::Path(model));
-    const WeaponLook& look = Weapons::Look(model);
-    for (int piece = 0; piece < static_cast<int>(WeaponPiece::Count); ++piece) {
-        for (int mat = 0; mat < static_cast<int>(WeaponMat::Count); ++mat) {
-            MeshBuilder mb;
-            for (const WeaponShape& s : look.shapes) {
-                if (s.cut || static_cast<int>(s.piece) != piece || static_cast<int>(s.mat) != mat) continue;
-                if (s.kind == WeaponShape::Block) mb.Extrude(s.outline, s.x, s.halfWidth, s.chamfer);
-                else mb.TubeZ(s.axis.x, s.axis.y, s.z0, s.z1, s.r0, s.r1, s.segments, s.chamfer);
-            }
-            if (!mb.Empty()) out.push_back({static_cast<WeaponPiece>(piece), static_cast<WeaponMat>(mat), mb.Build()});
-        }
-    }
+    // No model: a grey box where it would be, so that it is plain something is missing.
+    SE_LOG_WARN("[weapons] {}: bake {} ({}): drawn as a box; run scripts\\bake-weapons.ps1", Weapons::Id(model), WeaponBakes::StatusName(bake.status), WeaponBakes::Path(model));
+    const ShapeDesc& shape = PropLibrary::Weapon(model).shape;
+    MeshBuilder      mb;
+    mb.Box(glm::vec3(0.0f), shape.half, 0.0f, 0.0f);
+    out.push_back({WeaponPiece::Body, Material({0.3f, 0.3f, 0.3f}, 0.0f, 0.8f), mb.Build()});
     return out;
 }
 
@@ -1037,7 +1052,7 @@ void RenderWorld::RebuildProps(Simulation& sim) {
         v.name                 = p.def.name;
         const std::string name = "prop_" + p.def.name + "_" + std::to_string(i++);
         if (p.def.carry == CarryKind::Weapon && p.def.weapon.model != WeaponModel::None) {
-            for (const WeaponMesh& wm : WeaponMeshes(p.def.weapon.model)) v.pieces.push_back({Spawn(name, wm.mesh, WeaponMaterial(wm.mat)), wm.piece});
+            for (const WeaponMesh& wm : WeaponMeshes(p.def.weapon.model)) v.pieces.push_back({Spawn(name, wm.mesh, wm.look), wm.piece});
         } else {
             auto& mesh = meshes[p.def.name];
             if (!mesh) mesh = PropMesh(p.def);
@@ -1440,7 +1455,7 @@ void RenderWorld::SyncDebris(Simulation& sim) {
                 v->entities.push_back(Spawn("case", brass.Build(), WeaponMaterial(WeaponMat::Brass), false));
             } else {
                 for (const WeaponMesh& wm : WeaponMeshes(d.model)) {
-                    if (wm.piece == WeaponPiece::Magazine) v->entities.push_back(Spawn("dropped_magazine", wm.mesh, WeaponMaterial(wm.mat)));
+                    if (wm.piece == WeaponPiece::Magazine) v->entities.push_back(Spawn("dropped_magazine", wm.mesh, wm.look));
                 }
             }
         }

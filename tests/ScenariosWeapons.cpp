@@ -1,6 +1,7 @@
 // The weapon roster: every model in the hand. A long gun's butt plate goes on the skin of the
 // shoulder and the eye comes behind its sights in every stance and aim.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -253,12 +254,11 @@ void WeaponMenu(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
-// --- The Blender bakes ---------------------------------------------------------------------------
+// --- The weapon models ---------------------------------------------------------------------------
 struct BakeCheck {
     WeaponBake::Status status    = WeaponBake::Missing;
     size_t             triangles = 0;
-    int                piecesMissing = 0;  // pieces with shapes in the recipe and no triangles in the bake
-    float              boundsOff = 0.0f;   // m, the worst gap between a piece's box in the bake and in the recipe
+    std::string        missing;            // bones, pieces and texture files the game needs and the bake lacks
     float              flipped   = 0.0f;   // fraction of triangles whose corner normals face away from them
 };
 
@@ -267,65 +267,192 @@ BakeCheck CheckBake(WeaponModel model) {
     const WeaponBake bake = WeaponBakes::Load(model);
     c.status              = bake.status;
     c.triangles           = bake.Triangles();
-    if (bake.status != WeaponBake::Fresh) return c;
-    constexpr int kPieces = static_cast<int>(WeaponPiece::Count);
-    glm::vec3     lo[kPieces], hi[kPieces], blo[kPieces], bhi[kPieces];
-    for (int p = 0; p < kPieces; ++p) lo[p] = blo[p] = glm::vec3(1e9f), hi[p] = bhi[p] = glm::vec3(-1e9f);
-    for (const WeaponShape& s : Weapons::Look(model).shapes) {
-        if (s.cut) continue;
-        const int p = static_cast<int>(s.piece);
-        if (s.kind == WeaponShape::Block) {
-            for (const glm::vec2& q : s.outline) {
-                lo[p] = glm::min(lo[p], glm::vec3(s.x - s.halfWidth, q.y, q.x));
-                hi[p] = glm::max(hi[p], glm::vec3(s.x + s.halfWidth, q.y, q.x));
-            }
-        } else {
-            const float r = std::max(s.r0, s.r1);
-            lo[p]         = glm::min(lo[p], glm::vec3(s.axis.x - r, s.axis.y - r, s.z0));
-            hi[p]         = glm::max(hi[p], glm::vec3(s.axis.x + r, s.axis.y + r, s.z1));
-        }
-    }
+    if (bake.status != WeaponBake::Fresh && bake.status != WeaponBake::Stale) return c;
+    const PropDef&    def  = PropLibrary::Weapon(model);
+    const WeaponLook& look = Weapons::Look(model);
+    auto              lack = [&](const std::string& what) { c.missing += (c.missing.empty() ? "" : ", ") + what; };
+    std::vector<std::string> bones = {"grip_r", "muzzle"};
+    if (def.weapon.kind == WeaponKind::Rifle) bones.insert(bones.end(), {"grip_l", "stock_butt_marker"});
+    for (const std::string& b : bones)
+        if (!bake.Bone(b)) lack("bone " + b);
+    bool has[static_cast<int>(WeaponPiece::Count)] = {};
+    for (const WeaponBakeChunk& ch : bake.chunks) has[static_cast<int>(ch.piece)] |= !ch.indices.empty();
+    if (!has[static_cast<int>(WeaponPiece::Body)]) lack("body");
+    if (!has[static_cast<int>(WeaponPiece::Trigger)]) lack("trigger piece");
+    if (!has[static_cast<int>(WeaponPiece::Magazine)]) lack("magazine piece");
+    if (look.slideTravel > 0.0f && !has[static_cast<int>(WeaponPiece::Slide)]) lack("slide piece");
+    if (look.chargerTravel > 0.0f && !has[static_cast<int>(WeaponPiece::Charger)]) lack("charging handle piece");
+    for (const WeaponBakeMaterial& m : bake.materials)
+        for (const std::string& f : {m.albedo, m.normal, m.arm})
+            if (!f.empty() && !std::filesystem::exists(WeaponBakes::Texture(f))) lack(f);
+    if (!look.fitted) lack("its places (not fitted)");
     size_t flipped = 0;
     for (const WeaponBakeChunk& ch : bake.chunks) {
-        const int p = static_cast<int>(ch.piece);
-        auto      at = [&](uint32_t i) { return glm::vec3(ch.vertices[i * 6], ch.vertices[i * 6 + 1], ch.vertices[i * 6 + 2]); };
-        auto      nrm = [&](uint32_t i) { return glm::vec3(ch.vertices[i * 6 + 3], ch.vertices[i * 6 + 4], ch.vertices[i * 6 + 5]); };
-        for (size_t v = 0; v < ch.vertices.size() / 6; ++v) blo[p] = glm::min(blo[p], at(static_cast<uint32_t>(v))), bhi[p] = glm::max(bhi[p], at(static_cast<uint32_t>(v)));
+        auto at  = [&](uint32_t i) { return glm::vec3(ch.vertices[i * 8], ch.vertices[i * 8 + 1], ch.vertices[i * 8 + 2]); };
+        auto nrm = [&](uint32_t i) { return glm::vec3(ch.vertices[i * 8 + 3], ch.vertices[i * 8 + 4], ch.vertices[i * 8 + 5]); };
         for (size_t t = 0; t + 2 < ch.indices.size(); t += 3) {
             const uint32_t a = ch.indices[t], b = ch.indices[t + 1], d = ch.indices[t + 2];
             if (glm::dot(glm::cross(at(b) - at(a), at(d) - at(a)), nrm(a) + nrm(b) + nrm(d)) < 0.0f) ++flipped;
         }
     }
-    for (int p = 0; p < kPieces; ++p) {
-        if (lo[p].x > hi[p].x) continue;  // nothing of this piece in the recipe
-        if (blo[p].x > bhi[p].x) {
-            ++c.piecesMissing;
-            continue;
-        }
-        const glm::vec3 d = glm::max(glm::abs(lo[p] - blo[p]), glm::abs(hi[p] - bhi[p]));
-        c.boundsOff       = std::max({c.boundsOff, d.x, d.y, d.z});
-    }
     c.flipped = c.triangles > 0 ? static_cast<float>(flipped) / static_cast<float>(c.triangles) : 1.0f;
     return c;
 }
 
-// Every model drawn from a bake of its current shapes: a stale bake means the shapes changed in
-// Weapons.cpp and scripts\bake-weapons.ps1 was not run.
+// Every weapon drawn from its model, baked for the current recipe, with what the game reads off it.
 void WeaponBakeCheck(Simulation&, Report& r) {
     r.quiet = true;
     for (WeaponModel model : Weapons::All()) {
         r.prefix          = Weapons::Id(model);
         const BakeCheck c = CheckBake(model);
-        r.True("bake made from the current shapes", c.status == WeaponBake::Fresh);
+        r.True("baked for the current recipe", c.status == WeaponBake::Fresh);
         if (c.status != WeaponBake::Fresh) {
             r.Summary((std::string("bake ") + WeaponBakes::StatusName(c.status) + ": run scripts\\bake-weapons.ps1").c_str());
             continue;
         }
-        r.Max("pieces with no triangles", static_cast<float>(c.piecesMissing), 0.0f, "");
-        r.Max("piece bounds off the recipe", c.boundsOff, 0.0015f, "m");
+        r.True("has every bone, piece and texture the game uses", c.missing.empty());
         r.Max("triangles facing in", c.flipped, 0.005f, "of triangles");
-        char line[160];
-        std::snprintf(line, sizeof(line), "%zu triangles, bounds within %.2f mm, %.2f%% facing in", c.triangles, c.boundsOff * 1000.0f, c.flipped * 100.0f);
+        const PropDef& def = PropLibrary::Weapon(model);
+        char           line[260];
+        std::snprintf(line, sizeof(line), "%s: %zu triangles, %.2f%% facing in | grip %+.3f %+.3f %+.3f  muzzle %+.3f %+.3f %+.3f  trigger z %+.3f%s%s", Weapons::Source(model), c.triangles,
+                      c.flipped * 100.0f, def.grip.x, def.grip.y, def.grip.z, def.weapon.muzzle.x, def.weapon.muzzle.y, def.weapon.muzzle.z, def.weapon.trigger.z, c.missing.empty() ? "" : " | lacks ",
+                      c.missing.c_str());
+        r.Summary(line);
+    }
+    r.prefix.clear();
+}
+
+// Each model in the hand, aimed and fired: the right hand closes round its grip where the model's
+// grip_r bone is, the support hand holds a long gun where its grip_l is, the fingers rest on the
+// model's own triangles (neither through them nor on air), and the rounds leave from its muzzle.
+void WeaponGrips(Simulation& sim, Report& r) {
+    r.quiet = true;
+    for (WeaponModel model : Weapons::All()) {
+        r.prefix               = Weapons::Id(model);
+        const WeaponBake& bake = WeaponBakes::Get(model);
+        const WeaponBone* R    = bake.Bone("grip_r");
+        const WeaponBone* L    = bake.Bone("grip_l");
+        r.True("model with a grip_r bone", R != nullptr);
+        if (!R) continue;
+        const ModelSurface& surface = ModelSurface::Of(model);
+        // The field the fingers close on agrees with the model: the handle's middle is inside it,
+        // and a point a little off the surface reads as far off as it is.
+        {
+            const HandField& field = Weapons::Hand(model, false);
+            r.True("main hand field made", !field.d.empty());
+            if (!field.d.empty()) {
+                r.Max("handle's middle inside the hand field", field.Distance(PropLibrary::Weapon(model).grip), -0.004f, "m");
+                Stat agree;
+                for (int i = 0; i < 400; ++i) {
+                    const glm::vec3 q = PropLibrary::Weapon(model).grip + glm::vec3(std::sin(i * 1.7f), std::sin(i * 2.3f + 1.0f), std::sin(i * 3.1f + 2.0f)) * 0.04f;
+                    const float     d = surface.Distance(q);
+                    if (std::abs(d) < 0.012f) agree.Add(std::abs(field.Distance(q) - d));
+                }
+                // (On its 3 mm grid a plate thinner than that, a trigger guard, reads a little off.)
+                r.Max("hand field off the model's surface median (within 12 mm of it)", agree.Pct(0.5f), 0.0005f, "m");
+                r.Max("hand field off the model's surface p95", agree.Pct(0.95f), 0.003f, "m");
+            }
+        }
+        sim.Reset();
+        sim.TeleportPlayerTo("track");
+        Run(sim, 0.3f, nullptr);
+        Character& p    = sim.Player();
+        const int  prop = sim.GiveWeapon(p, model, true);
+        Run(sim, 1.4f, nullptr);
+        const PropDef& def   = sim.Props()[prop].def;
+        const bool     rifle = def.weapon.kind == WeaponKind::Rifle;
+        const auto&    m     = p.Rig().Map();
+        auto           aim   = [&](float) {
+            PlayerControls k;
+            k.aim = true;
+            return k;
+        };
+        Run(sim, 1.0f, aim);
+        Stat rightOff, leftOff, palmR, palmL, fistOff, inside, padOff;
+        Stat   meshAt[3], boxAt[3];  // each joint of the right fingers (root, middle, last), signed: the model's surface and the parts the hand closes on
+        Stat   leftTip, palmUp;      // the support fingertips off the surface (signed); the support palm's normal, up
+        int    tick = 0;
+        Run(sim, 0.8f, aim, nullptr, [&](float) {
+            if (tick++ % 4) return;
+            const auto&  g   = p.Globals();
+            const Xform  w   = sim.Physics().GetPose(sim.Props()[prop].body);
+            const Xform  inv = w.Inverse();
+            auto         at  = [&](int bone) { return inv.Apply(p.World().Apply(g[bone].pos)); };
+            // The right palm (between the wrist and the middle finger's root) on grip_r.
+            const glm::vec3 palm = 0.5f * (at(m.hand[kRight]) + at(m.finger[kRight][2][0]));
+            palmR.Add(glm::distance(palm, R->pos));
+            // The middle, ring and little fingers round the handle: the handle's middle (the grip
+            // the game holds) inside them.
+            glm::vec3 ring(0.0f);
+            int       n = 0;
+            for (int f = 2; f < 5; ++f)
+                for (int k = 0; k < 3; ++k)
+                    if (m.finger[kRight][f][k] >= 0) {
+                        const glm::vec3 q = at(m.finger[kRight][f][k]);
+                        ring += q, ++n;
+                        const float d = surface.Distance(q);
+                        rightOff.Add(BoneOffModelGrip(model, q, inv.Apply(p.World().Apply(FingerBoneEnd(p.Rig(), g, kRight, f, k)))));
+                        inside.Add(std::max(0.0f, 0.009f - d));
+                        float box = 1.0f;
+                        for (const WeaponPart& part : PropLibrary::Parts(model)) box = std::min(box, PartDistance(part, q));
+                        meshAt[k].Add(d - 0.009f), boxAt[k].Add(box - 0.009f);
+                    }
+            if (n) fistOff.Add(glm::distance(0.5f * (ring / static_cast<float>(n) + palm), def.grip));
+            // The index's last bone on the trigger.
+            if (m.finger[kRight][1][2] >= 0) padOff.Add(glm::distance(at(m.finger[kRight][1][2]), def.weapon.trigger));
+            if (!rifle || !L) return;
+            const glm::vec3 palmLeft = 0.5f * (at(m.hand[kLeft]) + at(m.finger[kLeft][2][0]));
+            palmL.Add(glm::distance(palmLeft, L->pos));
+            for (int f = 1; f < 5; ++f)
+                for (int k = 1; k < 3; ++k)
+                    if (m.finger[kLeft][f][k] >= 0) {
+                        const float d = surface.Distance(at(m.finger[kLeft][f][k]));
+                        leftOff.Add(std::abs(d - 0.009f));
+                        inside.Add(std::max(0.0f, 0.009f - d));
+                        if (k == 2) leftTip.Add(surface.Distance(inv.Apply(p.World().Apply(FingerBoneEnd(p.Rig(), g, kLeft, f, k)))) - 0.009f);
+                    }
+            // Which way the support palm faces, in the weapon's frame (+y: up into the handguard).
+            const glm::vec3 F = at(m.finger[kLeft][2][0]) - at(m.hand[kLeft]), T = at(m.finger[kLeft][0][0]) - at(m.hand[kLeft]);
+            palmUp.Add(glm::normalize(glm::cross(glm::normalize(F), glm::normalize(T - F * glm::dot(T, F) / glm::dot(F, F)))).y);
+        });
+        // Fire: each round from the muzzle, where it was as the trigger broke (the tick before:
+        // by the end of the shot's own tick the recoil has thrown the gun back and up).
+        Stat  muzzleOff;
+        int   shots  = 0;
+        Xform before = sim.Physics().GetPose(sim.Props()[prop].body);
+        Run(sim, 1.2f, [&](float t) {
+            PlayerControls k = aim(t);
+            k.fire           = std::fmod(t, 0.5f) < 0.1f;
+            return k;
+        }, nullptr, [&](float) {
+            for (const SimEvent& e : sim.Events()) {
+                if (e.type != SimEvent::Shot || e.character != p.Id()) continue;
+                muzzleOff.Add(glm::distance(e.a, before.Apply(def.weapon.muzzle)));
+                ++shots;
+            }
+            before = sim.Physics().GetPose(sim.Props()[prop].body);
+        });
+        r.True("aimed", !palmR.Empty());
+        if (palmR.Empty()) continue;
+        r.Max("right palm off grip_r p95", palmR.Pct(0.95f), 0.035f, "m");
+        r.Max("handle's middle off the closed fist p95", fistOff.Pct(0.95f), 0.03f, "m");
+        r.Max("right fingers off the model's surface median", rightOff.Pct(0.5f), 0.008f, "m");
+        r.Max("fingers into the model p95", inside.Pct(0.95f), 0.007f, "m");
+        r.Max("index off the trigger p95", padOff.Pct(0.95f), 0.02f, "m");
+        if (rifle && L) {
+            r.Max("left palm off grip_l p95", palmL.Pct(0.95f), 0.04f, "m");
+            r.Max("left fingers off the model's surface median", leftOff.Pct(0.5f), 0.01f, "m");
+        }
+        r.Min("rounds fired", static_cast<float>(shots), 1.0f, "");
+        if (!muzzleOff.Empty()) r.Max("round's start off the muzzle", muzzleOff.Pct(1.0f), 0.01f, "m");
+        char line[300];
+        std::snprintf(line, sizeof(line), "palm-grip_r %4.1f mm  fist %4.1f mm  fingers R %4.1f mm  in %4.1f mm  index %4.1f mm | palm-grip_l %5.1f mm  fingers L %4.1f mm | %d rounds, %4.1f mm off muzzle",
+                      palmR.Pct(0.95f) * 1000.0f, fistOff.Pct(0.95f) * 1000.0f, rightOff.Pct(0.5f) * 1000.0f, inside.Pct(0.95f) * 1000.0f, padOff.Pct(0.95f) * 1000.0f,
+                      palmL.Empty() ? -1.0f : palmL.Pct(0.95f) * 1000.0f, leftOff.Empty() ? -1.0f : leftOff.Pct(0.5f) * 1000.0f, shots, muzzleOff.Empty() ? -1.0f : muzzleOff.Pct(1.0f) * 1000.0f);
+        r.Summary(line);
+        std::snprintf(line, sizeof(line), "right finger joints off the surface (root, middle, last), mm: model %+5.1f %+5.1f %+5.1f  parts %+5.1f %+5.1f %+5.1f | left tips %+5.1f mm, palm up %+.2f",
+                      meshAt[0].Mean() * 1000.0f, meshAt[1].Mean() * 1000.0f, meshAt[2].Mean() * 1000.0f, boxAt[0].Mean() * 1000.0f, boxAt[1].Mean() * 1000.0f, boxAt[2].Mean() * 1000.0f,
+                      leftTip.Empty() ? 0.0f : leftTip.Mean() * 1000.0f, palmUp.Empty() ? 0.0f : palmUp.Mean());
         r.Summary(line);
     }
     r.prefix.clear();
@@ -350,9 +477,7 @@ int RunWeaponTools(int argc, char** argv) {
             const std::string json = Weapons::Recipe(model);
             std::fwrite(json.data(), 1, json.size(), f);
             std::fclose(f);
-            int cuts = 0;
-            for (const WeaponShape& s : Weapons::Look(model).shapes) cuts += s.cut ? 1 : 0;
-            std::printf("## %-15s hash %08x  %3zu shapes (%d cuts) -> %s\n", Weapons::Id(model), Weapons::RecipeHash(model), Weapons::Look(model).shapes.size(), cuts, path.string().c_str());
+            std::printf("## %-17s hash %08x  %s -> %s\n", Weapons::Id(model), Weapons::RecipeHash(model), Weapons::Source(model), path.string().c_str());
         }
         return 0;
     }
@@ -360,9 +485,28 @@ int RunWeaponTools(int argc, char** argv) {
         int bad = 0;
         for (WeaponModel model : Weapons::All()) {
             const BakeCheck c = CheckBake(model);
-            std::printf("## %-15s %-7s %7zu tris  pieces missing %d  bounds off %.2f mm  facing in %.2f%%  (%s)\n", Weapons::Id(model), WeaponBakes::StatusName(c.status), c.triangles, c.piecesMissing,
-                        c.boundsOff * 1000.0f, c.flipped * 100.0f, WeaponBakes::Path(model).c_str());
-            bad += c.status != WeaponBake::Fresh || c.piecesMissing > 0 || c.boundsOff > 0.0015f || c.flipped > 0.005f;
+            std::printf("## %-17s %-7s %7zu tris  facing in %.2f%%  %s%s (%s)\n", Weapons::Id(model), WeaponBakes::StatusName(c.status), c.triangles, c.flipped * 100.0f,
+                        c.missing.empty() ? "" : "lacks ", c.missing.c_str(), WeaponBakes::Path(model).c_str());
+            bad += c.status != WeaponBake::Fresh || !c.missing.empty() || c.flipped > 0.005f;
+            // What the game reads off it: the solid parts the fingers rest on, in mm.
+            const PropDef& def = PropLibrary::Weapon(model);
+            std::printf("##   grip %+.1f %+.1f %+.1f  muzzle %+.1f %+.1f %+.1f  trigger %+.1f %+.1f %+.1f  sight %+.1f  foregrip %+.1f %+.1f %+.1f\n", def.grip.x * 1e3f, def.grip.y * 1e3f,
+                        def.grip.z * 1e3f, def.weapon.muzzle.x * 1e3f, def.weapon.muzzle.y * 1e3f, def.weapon.muzzle.z * 1e3f, def.weapon.trigger.x * 1e3f, def.weapon.trigger.y * 1e3f,
+                        def.weapon.trigger.z * 1e3f, def.weapon.sight * 1e3f, def.weapon.foregrip.x * 1e3f, def.weapon.foregrip.y * 1e3f, def.weapon.foregrip.z * 1e3f);
+            for (const WeaponPart& part : PropLibrary::Parts(model))
+                std::printf("##   part centre %+6.1f %+6.1f %+6.1f  half %5.1f %5.1f %5.1f  tilt %+5.1f  round %4.1f\n", part.centre.x * 1e3f, part.centre.y * 1e3f, part.centre.z * 1e3f, part.half.x * 1e3f,
+                            part.half.y * 1e3f, part.half.z * 1e3f, part.tiltDeg, part.round * 1e3f);
+            // The surfaces the fingers close on, and what making them costs (the first time a
+            // weapon is held).
+            for (int support = 0; support < 2; ++support) {
+                const auto       t0    = std::chrono::steady_clock::now();
+                const HandField& field = Weapons::Hand(model, support == 1);
+                const double     ms    = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (field.d.empty()) continue;
+                const glm::vec3 at = support ? def.weapon.foregrip : def.grip;
+                std::printf("##   %s hand field %dx%dx%d made in %.1f ms; at its %s %+.1f mm\n", support ? "support" : "main", field.count.x, field.count.y, field.count.z, ms,
+                            support ? "foregrip" : "grip", field.Distance(at) * 1e3f);
+            }
         }
         return bad > 0 ? 1 : 0;
     }
@@ -552,6 +696,7 @@ std::vector<kit::Scenario> WeaponScenarios() {
         {"hip_fire", HipFire},
         {"weapon_shoulder", WeaponShoulder},
         {"weapon_bakes", WeaponBakeCheck},
+        {"weapon_grips", WeaponGrips},
         {"weapon_reload", WeaponReload},
         {"weapon_menu", WeaponMenu},
     };

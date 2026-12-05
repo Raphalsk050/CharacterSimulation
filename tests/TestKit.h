@@ -6,10 +6,12 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "sim/Simulation.h"
+#include "world/WeaponBake.h"
 
 namespace kit {
 
@@ -165,14 +167,101 @@ inline void FingerBends(const Skeleton& sk, const std::vector<Xform>& g, int sid
     out[2]         = bend(d2, d3);
 }
 
-// How far into the drawn weapon a finger bone of radius 9 mm reaches: 0 when it only touches.
+// The triangles of a weapon's model as it rests (every piece), in its frame: what is drawn.
+// handle: only those near the grip the hand closes on.
+struct ModelSurface {
+    std::vector<glm::vec3> corners;
+    std::vector<glm::vec4> spheres;  // each triangle's middle and the radius round its corners
+
+    static const ModelSurface& Of(WeaponModel model, bool handle = false) {
+        static std::map<int, ModelSurface> made;
+        const int key = static_cast<int>(model) * 2 + (handle ? 1 : 0);
+        auto      it  = made.find(key);
+        if (it != made.end()) return it->second;
+        ModelSurface                 s;
+        const glm::vec3              grip = PropLibrary::Weapon(model).grip;
+        const std::vector<glm::vec3> all  = WeaponBakes::Get(model).Corners({WeaponPiece::Body, WeaponPiece::Slide, WeaponPiece::Charger, WeaponPiece::Magazine, WeaponPiece::Trigger});
+        for (size_t t = 0; t + 2 < all.size(); t += 3) {
+            const glm::vec3 c = (all[t] + all[t + 1] + all[t + 2]) / 3.0f;
+            if (handle && glm::distance(c, grip) > 0.07f) continue;
+            s.corners.insert(s.corners.end(), {all[t], all[t + 1], all[t + 2]});
+            s.spheres.emplace_back(c, std::max({glm::distance(c, all[t]), glm::distance(c, all[t + 1]), glm::distance(c, all[t + 2])}));
+        }
+        return made.emplace(key, std::move(s)).first->second;
+    }
+
+    // How far p is from the surface: + outside, - inside (by the side of the nearest triangle).
+    float Distance(const glm::vec3& p) const {
+        float best = 1e9f, sign = 1.0f, lean = 0.0f;
+        for (size_t t = 0; t < spheres.size(); ++t) {
+            const glm::vec4& sp = spheres[t];
+            if (glm::distance(p, glm::vec3(sp)) - sp.w > best + 1e-6f) continue;
+            const glm::vec3 a = corners[t * 3], b = corners[t * 3 + 1], c = corners[t * 3 + 2];
+            const glm::vec3 q = Closest(p, a, b, c);
+            const float     d = glm::distance(p, q);
+            const glm::vec3 n = glm::cross(b - a, c - a);
+            const float     l = glm::length(n);
+            if (l < 1e-12f) continue;
+            const float side = glm::dot(p - q, n / l);
+            // (where two triangles are as near, at the edge they share, the one p is more clearly on a side of)
+            if (d < best - 1e-7f || (d <= best + 1e-7f && std::abs(side) > lean)) best = d, sign = side < 0.0f ? -1.0f : 1.0f, lean = std::abs(side);
+        }
+        return best * sign;
+    }
+
+    static glm::vec3 Closest(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
+        const glm::vec3 ab = b - a, ac = c - a, ap = p - a;
+        const float     d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
+        if (d1 <= 0.0f && d2 <= 0.0f) return a;
+        const glm::vec3 bp = p - b;
+        const float     d3 = glm::dot(ab, bp), d4 = glm::dot(ac, bp);
+        if (d3 >= 0.0f && d4 <= d3) return b;
+        const float vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) return a + ab * (d1 / (d1 - d3));
+        const glm::vec3 cp = p - c;
+        const float     d5 = glm::dot(ab, cp), d6 = glm::dot(ac, cp);
+        if (d6 >= 0.0f && d5 <= d6) return c;
+        const float vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) return a + ac * (d2 / (d2 - d6));
+        const float va = d3 * d6 - d5 * d4;
+        if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+        const float den = 1.0f / (va + vb + vc);
+        return a + ab * (vb * den) + ac * (vc * den);
+    }
+};
+
+// The same two measures against the model itself (the drawn weapon) rather than its boxes.
+inline float InModel(WeaponModel model, const glm::vec3& p) { return std::max(0.0f, 0.009f - ModelSurface::Of(model).Distance(p)); }
+inline float OffModelGrip(WeaponModel model, const glm::vec3& p) { return std::abs(ModelSurface::Of(model, true).Distance(p) - 0.009f); }
+
+// How far a finger bone (9 mm round its line from `from` to `to`, in the weapon's frame) is from
+// just touching the model's grip, either way. (Its joints alone do not tell: on a rounded handle a
+// straight bone touches with its middle and its ends stand off.)
+inline float BoneOffModelGrip(WeaponModel model, const glm::vec3& from, const glm::vec3& to) {
+    const ModelSurface& s     = ModelSurface::Of(model, true);
+    float               least = 1.0f;
+    for (int i = 0; i <= 8; ++i) least = std::min(least, s.Distance(from + (to - from) * (static_cast<float>(i) / 8.0f)));
+    return std::abs(least - 0.009f);
+}
+
+// The far end of a finger bone: the next joint, or past the last one its tip (as the hand's own
+// wrap takes it, Character::WrapFingers).
+inline glm::vec3 FingerBoneEnd(const Skeleton& sk, const std::vector<Xform>& g, Side s, int f, int k) {
+    const auto& m = sk.Map();
+    const int   b = m.finger[s][f][k];
+    if (k < 2 && m.finger[s][f][k + 1] >= 0) return g[m.finger[s][f][k + 1]].pos;
+    const int prev = m.finger[s][f][std::max(k - 1, 0)];
+    return g[b].Apply(glm::conjugate(sk[b].bindGlobal.rot) * ((sk[b].bindGlobal.pos - sk[prev].bindGlobal.pos) * 0.8f));
+}
+
+// How far into the weapon's boxes (Props.h WeaponPart) a finger bone of radius 9 mm reaches: 0 when it only touches.
 inline float InWeapon(bool rifle, const glm::vec3& p) {
     float deepest = 0.0f;
     for (const WeaponPart& part : PropLibrary::Parts(rifle ? WeaponKind::Rifle : WeaponKind::Pistol)) deepest = std::max(deepest, 0.009f - PartDistance(part, p));
     return deepest;
 }
 
-// How far a finger bone is from just touching the grip (either way).
+// How far a finger bone is from just touching the grip box (either way).
 inline float OffGrip(bool rifle, const glm::vec3& p) { return std::abs(PartDistance(PropLibrary::Parts(rifle ? WeaponKind::Rifle : WeaponKind::Pistol).front(), p) - 0.009f); }
 
 inline PlayerControls Move(float forward, float right = 0.0f) {

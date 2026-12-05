@@ -21,6 +21,7 @@
 #include "app/NatureRender.h"
 #include "app/ProcessMemory.h"
 #include "world/Islands.h"
+#include "world/WeaponBake.h"
 #include "engine/Application.h"
 #include "engine/ImGuiLayer.h"
 #include "engine/core/DiskCache.h"
@@ -730,6 +731,8 @@ PlayerControls GameLayer::TourControls(float t) {
         // The forest's ground cover (segment 83, LOCO_LEVEL=forest): through the clearing's grass
         // off the trail, a slow turn round near the ground, across the trail into the grass again.
         {30.0f, "", "Floresta: a grama da clareira (touceiras finas de longe, cheias de perto)"},
+        // Each weapon model in the hand, aimed and fired (segment 84; weapon_grips). LOCO_TOUR_WEAPON=<id>: that one alone.
+        {80.0f, "grip", "Armas"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -763,7 +766,7 @@ PlayerControls GameLayer::TourControls(float t) {
         state_.draw.motionMatch  = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM_DEBUG") == "1";
         p->tuning.motionMatching = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM") == "1";
         if (index == 0 || index == 1 || index == 28 || index == 29 || index == 30 || index == 46 || index == 47 || index == 48 || index == 49 || index == 50 || index == 59 ||
-            index == 60 || index == 61 || index == 62 || index == 63 || index == 64)
+            index == 60 || index == 61 || index == 62 || index == 63 || index == 64 || index == 84)
             sim_.TeleportPlayerTo("track");
         auto seat = [&](const char* car, const char* marker) {
             if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
@@ -1802,6 +1805,42 @@ PlayerControls GameLayer::TourControls(float t) {
                 c.aim       = s.aim;
                 c.fire      = s.fire && std::fmod(lt - s.from, 0.6f) < 0.1f;
                 caption_    = std::string(kSegments[index].caption) + "   |   " + s.what;
+            }
+            break;
+        }
+        case 84: {  // each weapon model in the hand, aimed and fired, 10 s each
+            static const std::string only   = Env("LOCO_TOUR_WEAPON");
+            const std::vector<WeaponModel> models = only.empty() ? Weapons::All() : std::vector<WeaponModel>{Weapons::FromId(only)};
+            constexpr float                kEach  = 10.0f;
+            const int                      slot   = static_cast<int>(lt / kEach);
+            if (slot >= static_cast<int>(models.size()) || models[0] == WeaponModel::None) {
+                se::Application::Get().Close();
+                return c;
+            }
+            const WeaponModel model = models[static_cast<size_t>(slot)];
+            const float       st    = lt - kEach * static_cast<float>(slot);
+            if (tourPick_ != slot) {
+                tourPick_ = slot;
+                sim_.GiveWeapon(*p, model, true);
+            }
+            const bool longGun = PropLibrary::Weapon(model).weapon.kind == WeaponKind::Rifle;
+            struct Shot {
+                float       from;
+                const char* camera;
+                bool        aim, fire;
+                const char* what;
+            };
+            const Shot shots[] = {{0.0f, "grip", false, false, "na mão, sem mirar: a mão direita fecha no cabo"},
+                                  {2.6f, longGun ? "handl" : "handr", false, false, longGun ? "a mão esquerda sob o guarda-mão" : "os dedos em volta do cabo"},
+                                  {4.4f, "grip", true, false, "mirando: o dedo no gatilho"},
+                                  {6.4f, "grip", true, true, "atirando: o tiro sai da boca do cano"},
+                                  {8.4f, "front34", true, true, "atirando: ombros e tronco"}};
+            for (const Shot& s : shots) {
+                if (st < s.from) continue;
+                dev_.camera = s.camera;
+                c.aim       = s.aim;
+                c.fire      = s.fire && std::fmod(st - s.from, 0.5f) < 0.1f;
+                caption_    = std::string(kSegments[index].caption) + "   |   " + Weapons::Name(model) + ": " + s.what;
             }
             break;
         }
@@ -3085,18 +3124,15 @@ constexpr int         kWeaponViewCount = 3;
 
 void WeaponBounds(WeaponModel model, glm::vec3& lo, glm::vec3& hi) {
     lo = glm::vec3(1e9f), hi = glm::vec3(-1e9f);
-    for (const WeaponShape& s : Weapons::Look(model).shapes) {
-        if (s.cut) continue;
-        if (s.kind == WeaponShape::Block) {
-            for (const glm::vec2& p : s.outline) {
-                lo = glm::min(lo, glm::vec3(s.x - s.halfWidth, p.y, p.x));
-                hi = glm::max(hi, glm::vec3(s.x + s.halfWidth, p.y, p.x));
-            }
-        } else {
-            const float r = std::max(s.r0, s.r1);
-            lo = glm::min(lo, glm::vec3(s.axis.x - r, s.axis.y - r, s.z0));
-            hi = glm::max(hi, glm::vec3(s.axis.x + r, s.axis.y + r, s.z1));
+    for (const WeaponBakeChunk& c : WeaponBakes::Get(model).chunks) {
+        for (size_t i = 0; i + 2 < c.vertices.size(); i += 8) {
+            const glm::vec3 p(c.vertices[i], c.vertices[i + 1], c.vertices[i + 2]);
+            lo = glm::min(lo, p), hi = glm::max(hi, p);
         }
+    }
+    if (lo.x > hi.x) {
+        hi = PropLibrary::Weapon(model).shape.half;
+        lo = -hi;
     }
 }
 }  // namespace

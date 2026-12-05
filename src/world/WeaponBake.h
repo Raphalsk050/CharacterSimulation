@@ -1,14 +1,19 @@
 #pragma once
 /**
- * WeaponBake - The weapon meshes baked in Blender (tools/blender/bake_weapons.py, run by
- * scripts/bake-weapons.ps1) from the recipes in Weapons.cpp: assets/weapons/<id>.wmesh.
+ * WeaponBake - The weapon models baked in Blender (tools/blender/bake_weapons.py, run by
+ * scripts/bake-weapons.ps1) from the rigged model files named in Weapons.cpp:
  *
- * A bake carries the hash of the recipe it was made from. One made from other shapes than the
- * current ones is stale: the renderer then falls back to the mesh built in code (no holes) and
- * says so, and the weapon_bakes test fails until the bake is redone.
+ *   assets/weapons/<id>.wmesh   the triangles per (moving piece, material): position, normal, uv
+ *   assets/weapons/<id>.json    the model's bones (grip_r, grip_l, muzzle...) and its materials
+ *   assets/weapons/<id>/*.png   the textures
+ *
+ * Everything is in the weapon's frame (Weapons.h). A bake carries the hash of the recipe it was made
+ * for (the file and the bones that move pieces): one made for another recipe is stale, and the
+ * weapon_bakes test fails until it is redone.
  */
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -17,23 +22,48 @@
 namespace loco {
 
 struct WeaponBakeChunk {
-    WeaponPiece           piece = WeaponPiece::Body;
-    WeaponMat             mat   = WeaponMat::Steel;
-    std::vector<float>    vertices;  // x y z nx ny nz per vertex: metres, the weapon's frame
-    std::vector<uint32_t> indices;   // triangles, counter-clockwise seen from outside
+    WeaponPiece           piece    = WeaponPiece::Body;
+    int                   material = 0;  // into WeaponBake::materials
+    std::vector<float>    vertices;      // x y z nx ny nz u v per vertex: metres, the weapon's frame
+    std::vector<uint32_t> indices;       // triangles, counter-clockwise seen from outside
+};
+
+struct WeaponBakeMaterial {
+    std::string name;
+    std::string albedo, normal, arm;  // texture files under assets/weapons ("" none); arm: AO, roughness, metal
+    float       cutoff = 0.0f;        // over 0: a decal, cut where the albedo's alpha is under this
+    glm::vec4   color{0.5f, 0.5f, 0.5f, 1.0f};
+    float       metallic = 0.0f, roughness = 0.5f;
+};
+
+// A bone of the model: where it is and its axes, in the weapon's frame.
+struct WeaponBone {
+    glm::vec3   pos{0.0f}, x{1.0f, 0.0f, 0.0f}, y{0.0f, 1.0f, 0.0f}, z{0.0f, 0.0f, 1.0f};
+    std::string parent;
 };
 
 struct WeaponBake {
     enum Status { Fresh, Missing, Stale, Broken } status = Missing;
-    uint32_t                     hash = 0;  // of the recipe it was baked from
-    std::vector<WeaponBakeChunk> chunks;
-    size_t                       Triangles() const;
+    uint32_t                          hash = 0;  // of the recipe it was baked for
+    std::string                       source;    // the model file it came from
+    std::vector<WeaponBakeChunk>      chunks;
+    std::vector<WeaponBakeMaterial>   materials;
+    std::map<std::string, WeaponBone> bones;
+    std::string                       error;  // what is wrong with a broken one
+
+    size_t            Triangles() const;
+    const WeaponBone* Bone(const std::string& name) const;
+    // Every triangle of these pieces (three corners each), as baked.
+    std::vector<glm::vec3> Corners(std::initializer_list<WeaponPiece> pieces) const;
 };
 
 namespace WeaponBakes {
-std::string Path(WeaponModel model);
-WeaponBake  Load(WeaponModel model);  // read and checked against the current recipe
-const char* StatusName(WeaponBake::Status status);
+std::string       Path(WeaponModel model);      // the .wmesh
+std::string       MetaPath(WeaponModel model);  // the .json beside it
+std::string       Texture(const std::string& file);  // a texture named by a material, on disk
+WeaponBake        Load(WeaponModel model);      // read now, and checked against the current recipe
+const WeaponBake& Get(WeaponModel model);       // read once and kept
+const char*       StatusName(WeaponBake::Status status);
 }  // namespace WeaponBakes
 
 }  // namespace loco

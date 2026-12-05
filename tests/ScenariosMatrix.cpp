@@ -361,7 +361,8 @@ void Hold(Simulation& sim, Report& r) {
                           {"crouch walk aim", true, true, 1.0f, 0.0f}, {"stand aim", true, false, 0.0f, 0.0f},     {"aim up", true, false, 0.0f, 45.0f},
                           {"aim down", true, false, 0.0f, -40.0f},     {"crouch aim up", true, true, 0.0f, 40.0f}};
     for (WeaponKind kind : {WeaponKind::Pistol, WeaponKind::Rifle}) {
-        const bool rifle = kind == WeaponKind::Rifle;
+        const bool        rifle = kind == WeaponKind::Rifle;
+        const WeaponModel model = rifle ? WeaponModel::Rifle : WeaponModel::Pistol;
         for (const Mode& mode : modes) {
             r.prefix = std::string(rifle ? "rifle " : "pistol ") + mode.name;
             sim.Reset();
@@ -434,18 +435,18 @@ void Hold(Simulation& sim, Report& r) {
                         for (int k = 1; k < 3; ++k)
                             if (m.finger[kLeft][f][k] >= 0) {
                                 const glm::vec3 q    = w.Inverse().Apply((p.World() * g[m.finger[kLeft][f][k]]).pos);
-                                float           least = 1.0f;  // ("near" is a windows.h macro)
-                                for (const WeaponPart& part : PropLibrary::Parts(WeaponKind::Rifle)) least = std::min(least, PartDistance(part, q));
-                                offLeft += std::abs(least - 0.009f), ++leftSamples;
+                                offLeft += std::abs(ModelSurface::Of(model).Distance(q) - 0.009f), ++leftSamples;
                             }
                 for (int s = 0; s < 2; ++s)
                     for (int f = 0; f < 5; ++f)
                         for (int k = 0; k < 3; ++k)
-                            if (m.finger[s][f][k] >= 0) inside = std::max(inside, InWeapon(rifle, w.Inverse().Apply((p.World() * g[m.finger[s][f][k]]).pos)));
-                // The fingers round the grip touch it: neither through it nor closing on air.
+                            if (m.finger[s][f][k] >= 0) inside = std::max(inside, InModel(model, w.Inverse().Apply((p.World() * g[m.finger[s][f][k]]).pos)));
+                // The fingers round the grip touch it: each bone neither through it nor closing on air.
+                const Xform toGun = w.Inverse() * p.World();
                 for (int f = 2; f < 5; ++f)
                     for (int k = 0; k < 3; ++k)
-                        if (m.finger[kRight][f][k] >= 0) offGrip += OffGrip(rifle, w.Inverse().Apply((p.World() * g[m.finger[kRight][f][k]]).pos)), ++gripSamples;
+                        if (m.finger[kRight][f][k] >= 0)
+                            offGrip += BoneOffModelGrip(model, toGun.Apply(g[m.finger[kRight][f][k]].pos), toGun.Apply(FingerBoneEnd(sk, g, kRight, f, k))), ++gripSamples;
                 if (ag.empty()) return;
                 for (int f = 2; f < 5; ++f) {  // the fingers wrapped round the grip
                     float now[3], clip[3];

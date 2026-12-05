@@ -159,15 +159,17 @@ class RenderWorld {
         std::vector<PieceVisual> pieces;
     };
     struct WeaponMesh {
-        WeaponPiece                      piece;
-        WeaponMat                        mat;
-        std::shared_ptr<se::VertexArray> mesh;
+        WeaponPiece                          piece;
+        std::shared_ptr<se::TextureMaterial> look;
+        std::shared_ptr<se::VertexArray>     mesh;
     };
     const std::vector<WeaponMesh>&       WeaponMeshes(WeaponModel model);
-    std::shared_ptr<se::TextureMaterial> WeaponMaterial(WeaponMat mat);
+    std::shared_ptr<se::TextureMaterial> WeaponMaterial(WeaponMat mat);  // cases and shells
+    std::shared_ptr<se::Texture>         WeaponTexture(const std::string& file);
     void                                 RebuildProps(Simulation& sim);
     std::vector<std::vector<WeaponMesh>>                  weaponMeshes_;
     std::vector<std::shared_ptr<se::TextureMaterial>>     weaponMaterials_;
+    std::unordered_map<std::string, std::shared_ptr<se::Texture>> weaponTextures_;
     std::vector<PropVisual>                               props_;
     // Things that fell off weapons (magazines, cases): drawn while the simulation keeps them.
     struct DebrisVisual {

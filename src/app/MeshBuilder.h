@@ -35,6 +35,8 @@ class MeshBuilder {
     void TubeZ(float x, float y, float z0, float z1, float r0, float r1, int segments, float chamfer);
     // A mesh made elsewhere, as it is: vertexCount x (position, normal) and its triangles.
     void Append(const float* positionsNormals, size_t vertexCount, const uint32_t* triangles, size_t indexCount);
+    // The same with texture coordinates: vertexCount x (position, normal, uv).
+    void AppendTextured(const float* positionsNormalsUvs, size_t vertexCount, const uint32_t* triangles, size_t indexCount);
     void Transform(const Xform& x, size_t fromVertex = 0);  // moves everything appended so far
     size_t VertexCount() const { return vertices_.size() / 8; }
     // Baked-light coordinates (a lightmap's) for the vertices from `fromVertex` on: uvOf(position,

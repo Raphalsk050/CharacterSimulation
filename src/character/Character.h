@@ -992,6 +992,7 @@ class Character {
     } coverFace_;
     glm::vec3   prevPalmW_{0.0f}, prevTipW_{0.0f};  // the weapon as posed last tick (world), before the obstacle correction
     bool        prevWeaponKnown_ = false;
+    bool        tallAhead_       = false;  // last tick: a face in front of the weapon too tall to aim over
     // The gun's own weight: how far it is left behind the body (character space, metres) and how
     // far round (radians) when the body sets off, stops or turns. `gunFree_`: how much of it the
     // hold lets through (none when aiming).

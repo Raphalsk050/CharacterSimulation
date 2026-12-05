@@ -223,17 +223,10 @@ StockContact MeasureStock(Simulation& sim, const Character& p, const Xform& weap
     StockContact out{};
     const auto& sk = p.Rig();
     const auto& m  = sk.Map();
-    // The plate: the rubber block at the back end.
-    glm::vec3 lo(1e9f), hi(-1e9f);
-    for (const WeaponShape& s : Weapons::Look(model).shapes) {
-        if (s.mat != WeaponMat::Rubber || s.kind != WeaponShape::Block) continue;
-        for (const glm::vec2& q : s.outline) {
-            if (q.x > -0.39f) continue;
-            lo = glm::min(lo, glm::vec3(s.x - s.halfWidth, q.y, q.x));
-            hi = glm::max(hi, glm::vec3(s.x + s.halfWidth, q.y, q.x));
-        }
-    }
-    if (lo.x > hi.x) return out;
+    // The plate: the back face of the stock, as read off the model.
+    const WeaponLook& look = Weapons::Look(model);
+    if (look.plateY1 <= look.plateY0) return out;
+    const glm::vec3 lo(-look.plateHalfX, look.plateY0, look.plateZ), hi(look.plateHalfX, look.plateY1, look.plateZ);
     // The skin in the weapon's frame; the triangles of the trunk, the right shoulder and arm.
     const int              base = m.spineChain.empty() ? m.chest : m.spineChain.front();
     const SkinMesh         mesh = SkinnedMesh(sim);

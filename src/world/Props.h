@@ -62,14 +62,15 @@ struct WeaponDef {
 struct WeaponPart {
     glm::vec3 centre, half;
     float     tiltDeg = 0.0f;
+    float     round   = 0.0f;  // m: its edges rounded off by this (a handle's section is rounded)
 };
 
 // Distance from a point (in the weapon's frame) to one part: negative inside.
 inline float PartDistance(const WeaponPart& part, const glm::vec3& p) {
     const glm::vec3 q   = glm::conjugate(glm::angleAxis(glm::radians(part.tiltDeg), glm::vec3(1, 0, 0))) * (p - part.centre);
-    const glm::vec3 d   = glm::abs(q) - part.half;
+    const glm::vec3 d   = glm::abs(q) - part.half + glm::vec3(part.round);
     const float     out = glm::length(glm::max(d, glm::vec3(0.0f)));
-    return out > 0.0f ? out : std::max(d.x, std::max(d.y, d.z));
+    return (out > 0.0f ? out : std::max(d.x, std::max(d.y, d.z))) - part.round;
 }
 
 struct PropDef {

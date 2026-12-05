@@ -197,10 +197,13 @@ void Character::ReadSupport(const Pose& hold) {
     // side. Here it holds this handguard: from below, palm up against it, the fingers going round
     // to the far side and the thumb forward along the near one.
     if (equipped_ == WeaponKind::Rifle && WeaponProp(equipped_) >= 0) {
-        const glm::vec3   grip  = host_->Props()[WeaponProp(equipped_)].def.grip;
+        const PropDef&    def   = host_->Props()[WeaponProp(equipped_)].def;
         const WeaponPart& guard = PropLibrary::Parts(EquippedModel())[2];
-        // the palm's place in the weapon's frame (x+ is the weapon's left)
-        supportNow_ = glm::vec3(-0.004f, guard.centre.y - guard.half.y + kPalmUnder, guard.centre.z - 0.02f) - grip;
+        // The palm's place in the weapon's frame (x+ is the weapon's left): under the handguard
+        // where the model puts the support hand (its bone grip_l), else under the guard's middle.
+        const glm::vec3 under = Weapons::Look(EquippedModel()).hasSupportBone ? def.weapon.foregrip
+                                                                             : glm::vec3(0.0f, guard.centre.y - guard.half.y, guard.centre.z - 0.02f);
+        supportNow_ = glm::vec3(under.x - 0.004f, under.y + kPalmUnder, under.z) - def.grip;
         const glm::vec3 fingers = glm::normalize(glm::vec3(-0.80f, 0.06f, 0.60f));  // wrist to knuckles
         const glm::vec3 up      = glm::normalize(glm::vec3(-0.25f, 1.0f, 0.0f));    // out of the palm
         const glm::vec3 thumb   = glm::normalize(glm::cross(up, fingers));
