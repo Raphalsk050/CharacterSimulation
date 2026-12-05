@@ -43,6 +43,14 @@ bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const Ani
     simYaw_ = yaw;
     // LOCO_MM=1 / 0: motion matching on or off for everyone, whatever the tuning says (to compare).
     if (const char* mm = std::getenv("LOCO_MM")) tuning.motionMatching = mm[0] == '1';
+    // The gaits go at the pace the set's clips are made at, where the set says.
+    tuning.walkSpeed      = anims->Speed("walk", tuning.walkSpeed);
+    tuning.jogSpeed       = anims->Speed("jog", tuning.jogSpeed);
+    tuning.sprintSpeed    = anims->Speed("sprint", tuning.sprintSpeed);
+    tuning.crouchSpeed    = anims->Speed("crouch", tuning.crouchSpeed);
+    tuning.crouchRunSpeed = anims->Speed("crouchRun", tuning.crouchRunSpeed);
+    tuning.aimSpeed       = anims->Speed("aim", tuning.aimSpeed);
+    tuning.aimJogSpeed    = anims->Speed("aimJog", tuning.aimJogSpeed);
     health_ = tuning.maxHealth;
     MoverConfig cfg;
     cfg.height = sk->Height();
@@ -825,12 +833,14 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     // A shotgun's pellets each go their own way inside the pattern (spread evenly over its disc).
     const int pellets = w.launchSpeed > 0.0f ? 0 : std::max(1, w.pellets);
     if (w.launchSpeed > 0.0f) {
-        // A grenade: thrown up by as much as it takes to come down on what the crosshair is on (the
-        // low one of the two arcs that get there); out of its reach, at the angle that goes furthest.
+        // A launcher's round: out of the muzzle towards what the crosshair is on, in a straight line
+        // that gravity bends down; aimed higher, it goes further. With lobAssist (NPCs): thrown up by
+        // as much as it takes to come down on that spot (the low one of the two arcs that get there),
+        // out of its reach at the angle that goes furthest.
         const glm::vec3 to   = in.aimPoint - from;
         const float     flat = glm::length(Flatten(to)), v2 = w.launchSpeed * w.launchSpeed, g = 9.81f;
         glm::vec3       d    = dir;
-        if (flat > 1.0f && glm::dot(to, ahead) > 0.0f) {
+        if (tuning.lobAssist && flat > 1.0f && glm::dot(to, ahead) > 0.0f) {
             const float     disc = v2 * v2 - g * (g * flat * flat + 2.0f * to.y * v2);
             const float     tanA = disc >= 0.0f ? (v2 - std::sqrt(disc)) / (g * flat) : 1.0f;
             const glm::vec3 lvl  = Flatten(dir) / std::max(glm::length(Flatten(dir)), 1e-4f);
@@ -1005,6 +1015,7 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     // Just over an obstacle and the stick let go: the body goes on to where the swinging foot is
     // about to land, then stops over it. (Braked at once, the foot was drawn back in the air.)
     if (mag > 0.1f) followT_ = 0.0f;
+    carried_ = followT_ > 0.0f;  // (this tick's way is the carry's, its last tick too)
     if (followT_ > 0.0f) {
         followT_ -= dt;
         desired = followVel_;
@@ -1018,11 +1029,36 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
 
     // Matched, moving freely: the spring turns simYaw_, and the body (yaw_) follows the clip's own
     // turn towards it (CharacterMatch.cpp). Otherwise the spring turns the body.
-    const bool animFacing = tuning.motionMatching && mmOn_ && mmTick_ == animTick_ && !strafe && state_ == BodyState::Locomotion;
+    // Keys swapped to and fro faster than a body turns about (twice running within 0.35 s): it
+    // side-steps, facing as it faced, until 0.45 s pass with no swap. (Turned about at every swap,
+    // a sprint mashed left and right four times a second began a turning clip each time and its
+    // planted feet slid at 1.5 m/s.)
+    {
+        const glm::vec3 ask = Flatten(desired);
+        if (glm::length(ask) > 0.3f) {
+            const glm::vec3 d = glm::normalize(ask);
+            if (glm::length(ditherDir_) > 0.5f && glm::dot(d, ditherDir_) < -0.5f) {
+                ditherFast_  = ditherSince_ < 0.35f ? ditherFast_ + 1 : 0;
+                ditherSince_ = 0.0f;
+            }
+            ditherDir_ = d;
+        }
+        ditherSince_ += dt;
+        if (ditherSince_ > 0.45f) ditherFast_ = 0;
+        mmDither_ = tuning.motionMatching && !strafe && ditherFast_ >= 1 && state_ == BodyState::Locomotion;
+    }
+    // (Not while the facing is held to something else than the way it goes: the step back from a
+    // face about to be climbed is taken facing it.)
+    mmFaceHeld_           = (travWant_ > 0.0f && travBack_) || mmDither_;
+    const bool animFacing = tuning.motionMatching && mmOn_ && mmTick_ == animTick_ && !strafe && !mmFaceHeld_ && state_ == BodyState::Locomotion;
     if (!animFacing) simYaw_ = yaw_;
     // Where the facing goes, for the motion matching's prediction (turnTo below says it when it turns).
-    faceGoal_    = !strafe && glm::length(desired) > 0.05f ? YawOf(desired) : simYaw_;
+    faceGoal_    = !strafe && !mmDither_ && glm::length(desired) > 0.05f ? YawOf(desired) : simYaw_;
     mmFree_      = animFacing;
+    // The facing follows the view only when something ties it to the view: the camera holds it
+    // (strafing), or the stick asks for a way, which is measured against the view. Standing with
+    // the stick let go, the mouse turns the camera and nothing else.
+    mmFaceView_  = strafe || glm::length(desired) > 0.05f;
     if (glm::length(Flatten(in.aimDir)) > 0.1f) mmViewYaw_ = YawOf(Flatten(in.aimDir));
     faceHl_   = tuning.turnHalflife;
     auto turnTo = [&](float target, float halflife) {
@@ -1059,7 +1095,7 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
                 if (glm::length(to) > 0.2f) turnTo(YawOf(to), 0.09f);
             } else if (strafe) {
                 turnTo(YawOf(Flatten(in.aimDir)), tuning.aimTurnHalflife);
-            } else if (glm::length(simVel_) > 0.25f && mag > 0.05f) {
+            } else if (glm::length(simVel_) > 0.25f && mag > 0.05f && !mmDither_) {
                 // Face where we are heading; faster movement turns a little slower (momentum).
                 const float base   = animFacing ? tuning.mmTurnHalflife : tuning.turnHalflife;
                 float       hlTurn = base * (1.0f + 0.35f * Saturate(glm::length(simVel_) / tuning.sprintSpeed));
@@ -1550,8 +1586,10 @@ float Character::FitGetUp(const Clip& clip, float& yaw, glm::vec3& at) const {
 const Clip* Character::ChooseGetUp(float& yaw, glm::vec3& at, float* fit) const {
     const Clip* chosen = nullptr;
     float       nearest = 1e30f;
-    for (const char* name : {"getup_back", "getup_front", "getup"}) {
-        const Clip* c = anims_->Get(name);
+    // Every get-up the set has ("getup", "getup_back", "getup_front", "getup_left", ...).
+    for (const AnimSlot& slot : anims_->Slots()) {
+        if (slot.name != "getup" && slot.name.rfind("getup_", 0) != 0) continue;
+        const Clip* c = slot.clip.get();
         if (!c) continue;
         float     y = yaw;
         glm::vec3 p = at;
@@ -1733,6 +1771,22 @@ void Character::Update(const CharacterInput& inRaw, float dt) {
             metrics_.upperLeak = std::max(metrics_.upperLeak, Degrees(2.0f * std::acos(d)));
         }
     }
+    // The gun arm's own swing (a pistol by the side, freeArm_) is the base clip's arm, laid on after
+    // the inertializer: over a switch it is eased here, as the pose is. (Matched, the base is one
+    // clip and then another, not a blend sliding over: the arm went 74 degrees in the tick a jog
+    // became its stop.)
+    if (freeArmShown_.size() != freeArm_.size()) {
+        freeArmOff_.assign(freeArm_.size(), kQuatIdentity);
+    } else {
+        const float keep = std::exp(-0.69314718f * dt / std::max(freeArmHl_, 1e-3f));
+        for (size_t i = 0; i < freeArm_.size(); ++i) {
+            if (pendingTransition_ > 0.0f) freeArmOff_[i] = glm::normalize(freeArmShown_[i] * glm::conjugate(freeArm_[i].second));
+            else freeArmOff_[i] = glm::slerp(kQuatIdentity, freeArmOff_[i].w < 0.0f ? -freeArmOff_[i] : freeArmOff_[i], keep);
+        }
+        if (pendingTransition_ > 0.0f) freeArmHl_ = pendingTransition_;
+    }
+    freeArmShown_.resize(freeArm_.size());
+    for (size_t i = 0; i < freeArm_.size(); ++i) freeArmShown_[i] = freeArm_[i].second = glm::normalize(freeArmOff_[i] * freeArm_[i].second);
     if (pendingTransition_ > 0.0f) {
         inertial_.Transition(prevPose_, prevPrevPose_, anim, dt, pendingTransition_);
         pendingTransition_ = 0.0f;

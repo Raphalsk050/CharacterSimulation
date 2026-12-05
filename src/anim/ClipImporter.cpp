@@ -2,6 +2,8 @@
 
 #include "anim/IK.h"
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <filesystem>
 #include <mutex>
@@ -114,6 +116,133 @@ void CleanRuns(std::vector<uint8_t>& v, int minLen) {
 }
 
 }  // namespace
+
+bool AppendClip(Clip& c, const Clip& next, const Skeleton& sk, const ClipImportSettings& settings, float obstacle) {
+    if (!c.Valid() || !next.Valid() || c.boneCount != next.boneCount || c.posBones != next.posBones || std::abs(c.sampleRate - next.sampleRate) > 1e-3f) return false;
+    const size_t nb = static_cast<size_t>(c.boneCount), np = c.posBones.size();
+    const int    hips = sk.Map().hips;
+    // The hips at the seam, on each clip's ground: c's last frame, next's first.
+    Pose               pose;
+    std::vector<Xform> g;
+    auto               hipsAt = [&](const Clip& k, int f) {
+        PoseAtFrame(k, sk, f, pose);
+        ComputeGlobals(sk, pose, g);
+        return RootXform(k.motion[static_cast<size_t>(f)]) * g[static_cast<size_t>(hips)];
+    };
+    auto        yawOf = [&](const glm::quat& q) { return YawOf(Flatten((q * glm::conjugate(sk[hips].bindGlobal.rot)) * kFwd)); };
+    const Xform end   = hipsAt(c, c.frames - 1);
+    const Xform start = hipsAt(next, 0);
+    // Turned so the hips face on as they did, unless the parts keep the facing they were saved
+    // with (rootYaw off): the pack's climbs end with the hips 24 deg round, and its second part,
+    // made to face straight ahead, turned with them walked off at 24 deg to the wall. There the
+    // hips' difference fades out over the seam like any other bone's.
+    const float turn  = settings.rootYaw ? AngleDiff(yawOf(end.rot), yawOf(start.rot)) : 0.0f;
+    const Xform place{Flatten(end.pos - YawQuat(turn) * start.pos), YawQuat(turn)};
+    // The seam: a second part made to follow climbs of other heights starts a little off where
+    // this one ends (the pack's run exit: the hips 2 cm, a foot 23 cm). What is off, each bone's
+    // turn and the body's place, fades out over a fifth of a second of the second part.
+    // (Made on a ledge of another height, it is raised or lowered as a whole: its higher foot onto
+    // the higher foot of this one's last frame, the top both stand on.)
+    std::vector<glm::quat> rot = next.rot;
+    std::vector<glm::vec3> pos = next.pos;
+    {
+        const auto& map  = sk.Map();
+        auto        topFoot = [&](const Clip& k, int f) {
+            PoseAtFrame(k, sk, f, pose);
+            ComputeGlobals(sk, pose, g);
+            return std::max(g[static_cast<size_t>(map.foot[0])].pos.y, g[static_cast<size_t>(map.foot[1])].pos.y);
+        };
+        // (Both carried by the hips, in their parent's frame: a root bone that rises is read by
+        // the climbs as the capsule rising, CharacterTraverse.)
+        int carrier = -1;
+        for (size_t k = 0; k < np && carrier < 0; ++k)
+            if (c.posBones[k] == hips) carrier = static_cast<int>(k);
+        for (size_t k = 0; k < np && carrier < 0; ++k)
+            if (c.posBones[k] == sk.Root()) carrier = static_cast<int>(k);
+        const int parent  = carrier >= 0 ? sk[c.posBones[static_cast<size_t>(carrier)]].parent : -1;
+        auto      toLocal = [&](int f, const glm::vec3& d) {
+            if (parent < 0) return d;
+            PoseAtFrame(next, sk, f, pose);
+            ComputeGlobals(sk, pose, g);
+            return glm::conjugate(g[static_cast<size_t>(parent)].rot) * d;
+        };
+        // Better, for a climb whose top is known: next stood on it by the highest foot standing
+        // still in its first quarter second. The pack's exit starts with one heel 8 cm up as it
+        // settles, and the higher foot put it 12 cm under the top. (Stood on the floor instead
+        // where c ends with the hips back down: a vault come down the far side.)
+        float raise = carrier >= 0 ? topFoot(c, c.frames - 1) - topFoot(next, 0) : 0.0f;
+        if (carrier >= 0 && obstacle > 0.0f) {
+            const int window = std::max(2, static_cast<int>(0.25f * next.sampleRate));
+            const int hold   = std::max(2, static_cast<int>(0.08f * next.sampleRate));
+            std::vector<std::array<glm::vec3, 2>> feet(static_cast<size_t>(std::min(next.frames, window + hold + 1)));
+            for (int f = 0; f < static_cast<int>(feet.size()); ++f) {
+                PoseAtFrame(next, sk, f, pose);
+                ComputeGlobals(sk, pose, g);
+                for (int s = 0; s < 2; ++s) feet[static_cast<size_t>(f)][static_cast<size_t>(s)] = RootXform(next.motion[static_cast<size_t>(f)]).Apply(g[static_cast<size_t>(map.foot[s])].pos);
+            }
+            float best = -1e9f;
+            int   side = -1;
+            for (int f = 0; f + hold < static_cast<int>(feet.size()) && f < window; ++f) {
+                for (int s = 0; s < 2; ++s) {
+                    bool still = true;
+                    for (int k = f; k < f + hold && still; ++k) still = glm::distance(feet[static_cast<size_t>(k)][static_cast<size_t>(s)], feet[static_cast<size_t>(k + 1)][static_cast<size_t>(s)]) * next.sampleRate < 0.4f;
+                    if (still && feet[static_cast<size_t>(f)][static_cast<size_t>(s)].y > best) best = feet[static_cast<size_t>(f)][static_cast<size_t>(s)].y, side = s;
+                }
+            }
+            const float level = end.pos.y - obstacle > 0.3f ? obstacle : 0.0f;
+            if (side >= 0) {
+                raise = level + sk.AnkleHeight(static_cast<Side>(side)) - best;
+            } else {
+                // Running on: no foot is still that long. The lowest sole of its first half
+                // second is on the ground (the higher foot, in the air, put it 10 cm under).
+                float lowest = 1e9f;
+                for (int f = 0; f < std::min(next.frames, static_cast<int>(0.5f * next.sampleRate)); ++f) {
+                    PoseAtFrame(next, sk, f, pose);
+                    ComputeGlobals(sk, pose, g);
+                    for (int s = 0; s < 2; ++s) lowest = std::min(lowest, g[static_cast<size_t>(map.foot[s])].pos.y - sk.AnkleHeight(static_cast<Side>(s)));
+                }
+                raise = level - lowest;
+            }
+        }
+        for (int f = 0; f < next.frames && std::abs(raise) > 1e-4f; ++f) pos[static_cast<size_t>(f) * np + static_cast<size_t>(carrier)] += toLocal(f, glm::vec3(0.0f, raise, 0.0f));
+        Pose last, first;
+        PoseAtFrame(c, sk, c.frames - 1, last);
+        PoseAtFrame(next, sk, 0, first);
+        const glm::vec3 off  = end.pos - (place.Apply(start.pos) + glm::vec3(0.0f, raise, 0.0f));
+        const int       fade = std::max(1, static_cast<int>(0.2f * next.sampleRate));
+        for (int f = 0; f < std::min(fade, next.frames); ++f) {
+            const float  k  = 1.0f - SmoothStep01(static_cast<float>(f) / static_cast<float>(fade));
+            const size_t fr = static_cast<size_t>(f);
+            for (size_t b = 0; b < nb; ++b) {
+                const glm::quat d = glm::normalize(last.local[b].rot * glm::conjugate(first.local[b].rot));
+                rot[fr * nb + b]  = glm::normalize(glm::slerp(kQuatIdentity, d, k) * rot[fr * nb + b]);
+            }
+            if (carrier >= 0) {
+                const Xform m = place * RootXform(next.motion[fr]);
+                pos[fr * np + static_cast<size_t>(carrier)] += k * toLocal(f, glm::conjugate(m.rot) * off);
+            }
+        }
+    }
+    // Next's first frame takes the place of c's last (the same instant).
+    const size_t keep = static_cast<size_t>(c.frames - 1);
+    c.rot.resize(keep * nb);
+    c.rot.insert(c.rot.end(), rot.begin(), rot.end());
+    c.pos.resize(keep * np);
+    c.pos.insert(c.pos.end(), pos.begin(), pos.end());
+    if (!c.socket.empty() && !next.socket.empty()) {
+        c.socket.resize(keep);
+        c.socket.insert(c.socket.end(), next.socket.begin(), next.socket.end());
+    } else {
+        c.socket.clear();
+    }
+    c.motion.resize(keep);
+    for (const RootSample& r : next.motion) c.motion.push_back(RootSample{Flatten(place.Apply(r.pos)), turn + r.yaw});
+    c.frames   = static_cast<int>(keep) + next.frames;
+    c.duration = static_cast<float>(c.frames - 1) / c.sampleRate;
+    c.loop     = false;
+    AnalyzeClip(c, sk, settings);
+    return true;
+}
 
 void AnalyzeClip(Clip& c, const Skeleton& sk, const ClipImportSettings& settings) {
     const int   n   = c.frames;
@@ -1018,7 +1147,24 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
         auto it = byName.find(NormalizeBoneName(CleanName(ancestors[i]->mName.C_Str())));
         if (it != byName.end()) ancestorChan[i] = it->second;
     }
-    const glm::mat4 sceneToChar = sk.SourceToChar();
+    glm::mat4 sceneToChar = sk.SourceToChar();
+    bool      foreignAxes = false;
+    // The same rig saved on another up axis (Blender writes Y up, Unreal Z up): the file's root
+    // rests turned by the swap of axes, and its scene maps onto ours through that rest, not the
+    // model's. (A file whose root rests as the model's keeps the model's map unchanged.)
+    if (!retarget && rootNode) {
+        glm::mat4 fileBind;
+        if (NodeGlobalBind(sk[root].name, fileBind)) {
+            const glm::mat3& mb = glm::mat3(sk.SourceRootBind());
+            const glm::mat3  fb = glm::mat3(fileBind);
+            float            off = 0.0f;
+            for (int a = 0; a < 3; ++a) off = std::max(off, glm::length(glm::normalize(mb[a]) - glm::normalize(fb[a])));
+            if (off > 0.05f) {
+                sceneToChar = sk.SourceToChar() * sk.SourceRootBind() * glm::inverse(fileBind);
+                foreignAxes = true;
+            }
+        }
+    }
 
     if (retarget) {
         const aiScene* rigScene = nullptr;
@@ -1126,6 +1272,43 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
         }
     }
 
+    if (settings.liftToFloor > 0 && !sk.BodySkin().empty()) {
+        Pose               pose;
+        std::vector<Xform> g;
+        int                lowBone = -1;
+        auto               lowest = [&](int f) {
+            PoseAtFrame(c, sk, f, pose);
+            ComputeGlobals(sk, pose, g);
+            float low = 1e9f;
+            for (const SkinVertex& v : sk.BodySkin()) {
+                const float y = sk.Skinned(v, g).y;
+                if (y >= low) continue;
+                low     = y;
+                lowBone = v.bone[0];
+                for (int k = 1; k < 4; ++k)
+                    if (v.bone[k] >= 0 && (lowBone < 0 || v.weight[k] > v.weight[0])) lowBone = v.bone[k];
+            }
+            return low;
+        };
+        const float first = std::max(0.0f, -lowest(0));
+        if (lowBone >= 0) rep.liftedBone = sk[lowBone].name;
+        if (first > 0.01f) {
+            rep.lifted = first;
+            for (int f = 0; f < c.frames; ++f) c.pos[static_cast<size_t>(f) * np].y += first;
+        }
+        if (settings.liftToFloor == 2) {
+            // Then each frame on its own: no lower than the floor (the lifts found first, then
+            // applied, as each frame's own pose is read from the clip). The first frame's lift
+            // above keeps the bounce of a step; only frames still under the floor move.
+            std::vector<float> lift(static_cast<size_t>(c.frames), 0.0f);
+            for (int f = 0; f < c.frames; ++f) lift[static_cast<size_t>(f)] = std::max(0.0f, -0.01f - lowest(f));
+            for (int f = 0; f < c.frames; ++f) {
+                c.pos[static_cast<size_t>(f) * np].y += lift[static_cast<size_t>(f)];
+                rep.lifted = std::max(rep.lifted, (first > 0.01f ? first : 0.0f) + lift[static_cast<size_t>(f)]);
+            }
+        }
+    }
+
     // --- Root motion ----------------------------------------------------------------------
     std::vector<glm::vec3> hipsXZ(c.frames);
     std::vector<float>     facing(c.frames);
@@ -1147,15 +1330,42 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
         }
     }
 
+    // A loop saved with its first frame put again at the end, place and all: the body walks its
+    // stride and is snapped back where it began on the last frame (the pack's run_fwd_90_loop:
+    // 5.4 m back in one frame, and a clip that travels nowhere). That frame goes one step on.
+    if (c.loop && c.frames >= 6) {
+        const int          n = c.frames;
+        std::vector<float> steps;
+        for (int f = 1; f < n - 1; ++f) steps.push_back(glm::length(hipsXZ[f] - hipsXZ[f - 1]));
+        std::nth_element(steps.begin(), steps.begin() + steps.size() / 2, steps.end());
+        const float     typical = steps[steps.size() / 2];
+        const glm::vec3 on      = hipsXZ[n - 2] + (hipsXZ[n - 2] - hipsXZ[n - 3]);
+        if (glm::length(hipsXZ[n - 1] - hipsXZ[n - 2]) > 8.0f * typical + 0.05f) {
+            const glm::vec3 d = on - hipsXZ[n - 1];
+            c.pos[static_cast<size_t>(n - 1) * np] += d;
+            hipsXZ[n - 1] = on;
+            rep.loopSnapped = true;
+        }
+    }
+
     RootMotionMode mode = settings.rootMotion;
     if (mode == RootMotionMode::Auto) mode = c.loop ? RootMotionMode::Linear : RootMotionMode::Smooth;
+    // A take whose body faces the other way at its first frame (the new pack's idles were saved
+    // turned half round, its walks not): the root is turned onto the body, whatever the mode, as
+    // Smooth does below. Else the body is drawn backwards on its root, and a blend from a clip that
+    // faces ahead swings it half round through itself (the hips thrown 0.4 m in a tick, the body
+    // sunk 24 cm into the floor on the way).
+    // (Or as the set says: "about".)
+    auto        turned = [&](float yaw0) { return settings.turnAbout >= 0 ? settings.turnAbout == 1 : std::abs(WrapAngle(yaw0)) > Radians(135.0f); };
+    const float about  = turned(facing[0]) ? kPi : 0.0f;
+    rep.turnedAbout    = about != 0.0f;
     std::vector<RootSample> raw(c.frames);
     if (mode == RootMotionMode::Linear) {
         // Cyclic gaits: constant velocity, facing fixed to the file's forward axis. The hips keep
         // their sway and twist; the capsule moves in a straight line.
         // A loop cut out of a longer take travels wherever the actor happened to be heading: its
         // own (mean) facing becomes the forward axis. Authored loops already face the file's.
-        float heading = 0.0f;
+        float heading = about;
         if (settings.autoReference) {
             for (int f = 0; f < c.frames; ++f) heading += facing[f];
             heading /= static_cast<float>(c.frames);
@@ -1172,17 +1382,33 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
     } else if (mode == RootMotionMode::Smooth) {
         auto sp = Smooth(hipsXZ, 0.20f * c.sampleRate);
         auto sy = Smooth(facing, 0.20f * c.sampleRate);
+        // That smoothing rounds a sharp change of way off: in a strafe going left then right the
+        // root turned back 0.24 m short of the hips, and the body was drawn that far off its
+        // capsule and back (the hips thrown 17 cm in 0.1 s each press of A and D). The hips are
+        // kept within a stride's sway of the root, and the root smoothed again lightly.
+        constexpr float kHipsOff = 0.10f;
+        bool            pulled   = false;
+        for (int f = 0; f < c.frames; ++f) {
+            const glm::vec3 d = hipsXZ[static_cast<size_t>(f)] - sp[static_cast<size_t>(f)];
+            const float     l = glm::length(d);
+            if (l <= kHipsOff) continue;
+            sp[static_cast<size_t>(f)] += d * ((l - kHipsOff) / l);
+            rep.rootPulled = std::max(rep.rootPulled, l - kHipsOff);
+            pulled         = true;
+        }
+        if (pulled) sp = Smooth(sp, 0.05f * c.sampleRate);
         // The root starts facing the file's forward axis, as a clip authored for a game does. A take
         // that starts with the actor facing the other way (turns about recorded going back down the
         // room: the walking and sprinting turn_*_180 clips) gets a root that faces the actor: else
         // root and body are half a turn apart and the body is drawn backwards wherever the root goes.
-        const float about = std::abs(WrapAngle(sy[0])) > Radians(135.0f) ? kPi : 0.0f;
+        const float aboutS = turned(sy[0]) ? kPi : 0.0f;
+        rep.turnedAbout    = aboutS != 0.0f;
         for (int f = 0; f < c.frames; ++f) {
             raw[f].pos = sp[f];
-            raw[f].yaw = settings.rootYaw ? sy[f] - sy[0] + about : about;
+            raw[f].yaw = settings.rootYaw ? sy[f] - sy[0] + aboutS : aboutS;
         }
     } else {
-        for (int f = 0; f < c.frames; ++f) raw[f] = RootSample{};
+        for (int f = 0; f < c.frames; ++f) raw[f] = RootSample{{0.0f, 0.0f, 0.0f}, about};
     }
 
     // Store the pose relative to the root, and the root relative to its first frame.
@@ -1191,12 +1417,40 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
     for (int f = 0; f < c.frames; ++f) {
         Xform m     = RootXform(raw[f]);
         Xform rootL = {c.pos[static_cast<size_t>(f) * np], c.rot[static_cast<size_t>(f) * nb + root]};
-        Xform rel   = mode == RootMotionMode::None ? rootL : m.Inverse() * rootL;
+        Xform rel   = mode == RootMotionMode::None && about == 0.0f ? rootL : m.Inverse() * rootL;
         c.pos[static_cast<size_t>(f) * np]        = rel.pos;
         c.rot[static_cast<size_t>(f) * nb + root] = rel.rot;
         Xform n         = origin * m;
         c.motion[f].pos = Flatten(n.pos);
         c.motion[f].yaw = raw[f].yaw - raw[0].yaw;
+    }
+
+    // A file saved on other axes splits the body between the root and its children otherwise:
+    // its root rests turned a quarter round and stays where the take began, and the hips carry the
+    // travel (7 m of it at a sprint's end), where a clip made on the model's axes keeps its root at
+    // rest under the body. Each clip alone stands right; blended or inertialized bone by bone with
+    // the other kind, the root swung half round and the hips were thrown 5 m. The root is put at
+    // rest on the clip's own root, and its children carried over, where they are.
+    if (foreignAxes) {
+        const Xform      rest{glm::vec3(0.0f), sk[root].bindLocal.rot};
+        const Xform      restInv = rest.Inverse();
+        std::vector<int> kids;
+        for (int b = 0; b < nb; ++b)
+            if (sk[b].parent == root) kids.push_back(b);
+        for (int f = 0; f < c.frames; ++f) {
+            const size_t fr = static_cast<size_t>(f);
+            const Xform  R{c.pos[fr * np], c.rot[fr * nb + root]};
+            for (int kid : kids) {
+                size_t k = 0;
+                while (k < np && c.posBones[k] != kid) ++k;
+                const glm::vec3 lp = k < np ? c.pos[fr * np + k] : sk[kid].bindLocal.pos;
+                const Xform     L2 = restInv * (R * Xform{lp, c.rot[fr * nb + kid]});
+                c.rot[fr * nb + kid] = L2.rot;
+                if (k < np) c.pos[fr * np + k] = L2.pos;
+            }
+            c.rot[fr * nb + root] = rest.rot;
+            c.pos[fr * np]        = rest.pos;
+        }
     }
 
     Xform held;

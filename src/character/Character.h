@@ -131,13 +131,18 @@ struct CharacterTuning {
     // where the capsule is about to go, from the pose playing now, is looked up and played. The
     // capsule still answers the stick on its spring; the clips only pose the body. Standing only
     // (crouched: the blend).
-    bool  motionMatching = false;
+    bool  motionMatching = true;
     float mmSearchEvery  = 0.1f;   // s between two searches (sooner when the stick swings)
     float mmBlend        = 0.1f;   // s: halflife of the inertialized switch to another frame
     // ... and to the idle: stopping from a jog the feet are a stride apart and the idle has them
     // together; at mmBlend the legs snapped in (1100 rad/s2 at every stop of a key tapped).
     float mmStopBlend    = 0.18f;
     float mmKeep         = 0.1f;   // the frame playing is left only for one this much nearer (scaled units)
+    // A stop is played by the way left to where the capsule comes to rest (distance matching), at
+    // no more than mmStopPace times the clip's own pace, the pace eased with this halflife (s).
+    // (Swept 1.5 to 3 and 0.02 to 0.12 over twelve stops: planted feet slid 0.08 m on average
+    // whatever the two; at 3 and 0.02 the ankles went at 551 m/s^2, here at 397, the blend's 410.)
+    float mmStopPace = 2.5f, mmStopEase = 0.06f;
     float mmHold         = 0.2f;   // s a frame switched to is played at least (unless it runs out)
     // Matched and moving freely, the body faces the way the clip's root turns, pulled towards the
     // facing's spring (turnHalflife) with this halflife and never further from it than mmFacingMax
@@ -154,6 +159,9 @@ struct CharacterTuning {
     // A turning clip costs this much more than a gait (scaled units): it is played for a turn the
     // way ahead plainly asks for, not for a curve a bent gait runs as well.
     float mmTurnBias = 0.5f;
+    // Of the same turn off either foot, the one whose feet are nearer is begun unless it costs this
+    // much more over all (scaled units).
+    float mmFootChoice = 0.5f;
     // ... and is looked at only when the way asked for is this far (degrees) from the way the body
     // faces: a key swapped, the stick swung. A camera going round, a stick swept to and fro, keeps
     // the way asked for within a few tens of degrees of the facing, and a gait bent runs that; the
@@ -215,6 +223,10 @@ struct CharacterTuning {
     // Endless rounds (the player's, F4): a shot takes nothing from the magazine, so it never runs
     // dry and never needs a reload.
     bool  endlessAmmo = false;
+    // A launcher's round (grenade, the test gun's props) goes out straight along the aim, at the
+    // weapon's speed: the arc is the shooter's to make, by tilting the weapon up. With this on
+    // (NPCs) it is thrown up by as much as it takes to come down on what the crosshair is on.
+    bool  lobAssist = false;
     float healRate = 25.0f, healDelay = 3.0f;  // hp/s, after s without a hit (immortal only)
 };
 
@@ -242,6 +254,8 @@ struct TraverseStatus {
     glm::vec3    edge{0.0f}, normal{0.0f};   // world: top of the face in front of the character, out of the face
     int          started = 0, refused = 0;   // counts
     std::string  why;                        // why the last request did not start one
+    std::string  fit;                        // each clip of the kind, and why it did not fit (the last refusal)
+    std::string  fitNear;                    // the same, over every try of one request, but where the distance was right
 };
 
 // Numbers that say whether the motion is believable. Collected every tick; the e2e tests
@@ -329,6 +343,9 @@ struct CharacterDebug {
     // Motion matching (tuning.motionMatching): what was asked for and what plays.
     struct Match {
         bool        on = false;                  // played this tick
+        bool        standing = false;            // the stick let go and the capsule at rest: the idle, nothing looked for
+        bool        stopping = false;            // a stop played by the way left to where the capsule rests
+        bool        sideStep = false;            // keys swapped to and fro: side-stepping, the facing held
         std::string clip;                        // the clip playing
         float       time = 0.0f, rate = 1.0f;    // its time (s) and the pace it plays at
         int         entry = -1, frames = 0;      // which database entry; frames in the database
@@ -562,6 +579,8 @@ class Character {
         std::vector<float> lift;
     };
     const std::vector<TraverseMove>& TraverseMoves() const { return travMoves_; }
+    // The set's trav_ slots that could not be read as a move, and why (each is never played).
+    const std::vector<std::pair<std::string, std::string>>& TraverseRejects() const { return travRejects_; }
     // Where a holstered weapon rides (the rifle on the back, the pistol on the thigh), in the world.
     Xform HolsterPlace(bool rifle) const { return HolsterWorld(rifle); }
 
@@ -636,6 +655,9 @@ class Character {
     // with the way asked for and the facing's goal turning on as they turn now (in order of time).
     void  PredictPath(int n, const float* times, glm::vec3* pos, float* yaw) const;
     void  PredictCapsule(float ahead, glm::vec3& pos, float& yaw) const { PredictPath(1, &ahead, &pos, &yaw); }
+    glm::vec3 Heading() const;  // the way it goes (moving), else the way it faces
+    // Where the capsule comes to rest with the stick let go (world), on its spring.
+    glm::vec3 StopPoint() const;
     void EvaluateUpper(const CharacterInput& in, float dt, Pose& pose);
     void ApplyProcedural(const CharacterInput& in, float dt);
     void SolveFeet(float dt);
@@ -766,6 +788,11 @@ class Character {
     float        followT_ = 0.0f;
     glm::vec3    followVel_{0.0f};
     bool         moveHeld_ = false;  // the stick or the keys pushed this tick
+    bool         carried_  = false;  // carried on a step out of a climb this tick (followT_), the stick let go
+    glm::vec3    ditherDir_{0.0f};   // the way last asked for; s since it last swapped about; quick swaps running
+    float        ditherSince_ = 1e9f;
+    int          ditherFast_  = 0;
+    bool         mmDither_    = false;  // keys swapped to and fro: side-stepping, the facing held
     float        contact_[2] = {1.0f, 1.0f};
 
     // Upper body
@@ -781,6 +808,9 @@ class Character {
     // The gun arm as it would move with nothing raised (local, by bone index), and which bones
     // are that arm (fingers stay on the grip).
     std::vector<std::pair<int, glm::quat>> freeArm_;
+    glm::vec3                              handWall_[2]{};  // how far each empty hand is held back out of a wall (character space, eased)
+    std::vector<glm::quat>                 freeArmOff_, freeArmShown_;  // eased over a switch of clips: what is left to ease, what was shown
+    float                                  freeArmHl_ = 0.1f;
     float      wrap_[2][5][3]{};    // how much more (or less) each finger joint bends to rest on the weapon
     glm::vec3  thumbWrap_[2]{};     // the same for the support thumb's two bones (axis * angle)
     float      supportW_ = 0.0f;    // how much the left hand is on the weapon this tick
@@ -1028,6 +1058,7 @@ class Character {
 
     // Climbing and vaulting
     std::vector<TraverseMove> travMoves_;
+    std::vector<std::pair<std::string, std::string>> travRejects_;
     std::vector<TurnClip>     turns_;
     BodyModel                 legBody_;  // the legs as capsules, for a swinging leg to go round the planted one
     glm::vec3                 legRound_[2]{}, legRoundVel_[2]{};  // how far each swinging foot is out of its way (character space)
@@ -1063,6 +1094,12 @@ class Character {
     size_t                    mmTurnsSeen_ = 0;
     bool                      mmCommit_    = false;    // playing a turn round, to face mmCommitYaw_ (world)
     bool                      mmFree_      = false;    // matched and moving freely this tick (the body faces the clip's way)
+    bool                      mmFaceView_  = false;    // the facing turns with the view (strafing, or the stick held)
+    bool                      mmFaceHeld_  = false;    // the facing is held while it moves another way (a step back from a face): the strafing clips
+    bool                      mmStop_      = false;    // playing a stop by the way left to where the capsule rests
+    float                     mmStopPace_  = 1.0f;     // ... at this many times its own pace
+    float                     mmStride_    = 1.0f;     // the stride's length against the clip's own (stride warping), eased
+    float                     mmBlockT_    = 0.0f;     // s held by a wall without a break (0: not held)
     // The body's turning speed from the clip (rad/s) last tick, and what is left of the one before
     // a switch: carried over and eased off, so the body's turning does not jump with the clip.
     float                     mmYawRateWas_ = 0.0f, mmYawOff_ = 0.0f;

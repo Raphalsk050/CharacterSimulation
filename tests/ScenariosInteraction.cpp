@@ -603,6 +603,7 @@ void ShootPrecision(Simulation& sim, Report& r) {
 void GrenadeLauncher(Simulation& sim, Report& r) {
     const PropDef launcher = PropLibrary::Weapon(WeaponModel::GrenadeLauncher);
     r.True("the launcher is a weapon of its own, fed 6 rounds", launcher.weapon.model == WeaponModel::GrenadeLauncher && launcher.weapon.magazine == 6 && launcher.weapon.launchSpeed > 0.0f);
+    // (All of it with the arc worked out to land on the crosshair, as NPCs fire it.)
     // Fires one round at `spot` and waits for it to burst: where, and after how long (-1: it did not).
     auto fireAt = [&](const glm::vec3& spot, float wait, glm::vec3& where) {
         float at = -1.0f, pulled = -1.0f;
@@ -634,6 +635,7 @@ void GrenadeLauncher(Simulation& sim, Report& r) {
         sim.TeleportPlayerTo("track");
         Run(sim, 0.4f, nullptr);
         sim.GiveWeapon(sim.Player(), WeaponModel::GrenadeLauncher, true);
+        sim.Player().tuning.lobAssist = true;  // (the arc worked out: the player's own way is straight, prop_gun)
         Run(sim, 0.8f, nullptr);
         Character&      p    = sim.Player();
         const glm::vec3 spot = p.Position() + p.Forward() * far_ + kUp * 0.02f;
@@ -663,6 +665,7 @@ void GrenadeLauncher(Simulation& sim, Report& r) {
     r.True("someone down the range", npc != nullptr);
     if (npc) {
         sim.GiveWeapon(sim.Player(), WeaponModel::GrenadeLauncher, true);
+        sim.Player().tuning.lobAssist = true;  // (the arc worked out: the player's own way is straight, prop_gun)
         Run(sim, 1.4f, nullptr);  // (the weapon up and still in both hands before it is fired)
         const glm::vec3 stood = npc->Position();
         const int       crate = sim.AddProp(PropLibrary::Crate(), {stood + glm::vec3(1.3f, 0.25f, 0.0f), kQuatIdentity});
@@ -694,6 +697,7 @@ void GrenadeLauncher(Simulation& sim, Report& r) {
         sim.TeleportPlayer(glm::vec3(mid.x, wall->stand.y, mid.z) + wall->normal * 2.5f, YawOf(-wall->normal));
         Run(sim, 0.4f, nullptr);
         sim.GiveWeapon(sim.Player(), WeaponModel::GrenadeLauncher, true);
+        sim.Player().tuning.lobAssist = true;  // (the arc worked out: the player's own way is straight, prop_gun)
         Run(sim, 0.8f, nullptr);
         glm::vec3   where(0.0f);
         const float took = fireAt(glm::vec3(mid.x, wall->stand.y + 1.3f, mid.z), 3.5f, where);
@@ -713,12 +717,217 @@ void GrenadeLauncher(Simulation& sim, Report& r) {
             sim.TeleportPlayer(glm::vec3(mid.x, wall->stand.y, mid.z) + wall->normal * (2.2f + 0.15f * static_cast<float>(k % 4)) + side, YawOf(-wall->normal));
             Run(sim, 0.4f, nullptr);
             sim.GiveWeapon(sim.Player(), WeaponModel::GrenadeLauncher, true);
+        sim.Player().tuning.lobAssist = true;  // (the arc worked out: the player's own way is straight, prop_gun)
             Run(sim, 0.8f, nullptr);
             glm::vec3 at(0.0f);
             if (fireAt(glm::vec3(mid.x, wall->stand.y + 0.9f + 0.1f * static_cast<float>(k), mid.z) + side, 3.5f, at) >= 0.0f) ++bursts, lowest = std::min(lowest, at.y - wall->stand.y);
         }
         r.Near("ten more rounds at the wall: bursts", static_cast<float>(bursts), 10.0f, 0.0f);
         r.Min("... the lowest of them, over the ground", lowest, -0.05f, "m");
+    }
+    r.prefix.clear();
+}
+
+// The test gun: each load flies along the arc to what the crosshair is on, clears the one who
+// fired, lands on the level and stays there; what the wheel picked is what comes out; past
+// kMaxFired the oldest of its props is taken back, so a long session does not fill the level.
+void PropGun(Simulation& sim, Report& r) {
+    const PropDef gun   = PropLibrary::Weapon(WeaponModel::PropGun);
+    const auto&   loads = PropLibrary::GunLoads();
+    r.True("the test gun is a weapon of its own that fires props", gun.weapon.model == WeaponModel::PropGun && gun.weapon.firesProps && gun.weapon.launchSpeed > 0.0f);
+    r.Near("six loads: ball, brick, small box, crate, heavy box, barrel", static_cast<float>(loads.size()), 6.0f, 0.0f);
+
+    // Out with the gun at a marker, the load picked through the controls (as the mouse wheel does);
+    // `assist`: the arc worked out to land on the crosshair (else straight along the aim).
+    auto ready = [&](const char* marker, int load, bool assist) {
+        sim.Reset();
+        sim.TeleportPlayerTo(marker);
+        Run(sim, 0.4f, nullptr);
+        sim.Player().tuning.lobAssist = assist;
+        sim.GiveWeapon(sim.Player(), WeaponModel::PropGun, true);
+        Run(sim, 0.1f, [&](float) {
+            PlayerControls c;
+            c.gunLoad = load;
+            return c;
+        });
+        Run(sim, 1.3f, nullptr);
+    };
+    // One pull of the trigger at `spot`: the prop it made (-1: none); `each` every tick after.
+    auto fireAt = [&](const glm::vec3& spot, float wait, const std::function<void(int, float)>& each, bool walk) {
+        const size_t before = sim.FiredProps().size();
+        int          prop   = -1;
+        Run(sim, wait, [&](float t) {
+            LookAt(sim, spot);
+            PlayerControls c;
+            c.aim  = true;
+            c.fire = t > 0.3f && t < 0.45f;
+            if (walk) c.move = {0.0f, 1.0f}, c.walk = true;
+            return c;
+        }, nullptr, [&](float t) {
+            if (prop < 0 && sim.FiredProps().size() > before) prop = sim.FiredProps().back();
+            if (prop >= 0 && each) each(prop, t);
+        });
+        return prop;
+    };
+    auto posOf = [&](int prop) { return sim.Physics().GetPose(sim.Props()[static_cast<size_t>(prop)].body).pos; };
+
+    // 1. Each load at a spot on the track 12 m ahead (the arc worked out).
+    for (int i = 0; i < static_cast<int>(loads.size()); ++i) {
+        ready("track", i, true);
+        Character&      p      = sim.Player();
+        const glm::vec3 stood  = p.Position();
+        const glm::vec3 spot   = stood + p.Forward() * 12.0f + kUp * 0.02f;
+        const int       weapon = p.WeaponProp(WeaponKind::Rifle);
+        const int       ammo   = weapon >= 0 ? sim.Props()[static_cast<size_t>(weapon)].ammo : 0;
+        const size_t    props  = sim.Props().size();
+        float           far_ = 0.0f, nearSpot = 1e9f, lowest = 1e9f, speed = 0.0f;
+        const int       prop = fireAt(spot, 7.0f, [&](int q, float) {
+            const glm::vec3 at = posOf(q);
+            far_     = std::max(far_, glm::length(Flatten(at - stood)));
+            nearSpot = std::min(nearSpot, glm::distance(at, spot));
+            lowest   = std::min(lowest, at.y - stood.y);
+            speed    = glm::length(sim.Physics().LinearVelocity(sim.Props()[static_cast<size_t>(q)].body));
+        }, false);
+        const PropDef& def  = loads[static_cast<size_t>(i)].def;
+        const float    half = def.shape.type == ShapeDesc::Sphere ? def.shape.radius : std::max(def.shape.half.x, std::max(def.shape.half.y, def.shape.half.z));
+        r.prefix            = loads[static_cast<size_t>(i)].label;
+        r.True("a round comes out", prop >= 0);
+        if (prop < 0) continue;
+        r.True("... of the load picked", sim.Props()[static_cast<size_t>(prop)].def.name == def.name);
+        r.Near("... one prop more in the level", static_cast<float>(sim.Props().size() - props), 1.0f, 0.0f);
+        r.Near("... one round gone", static_cast<float>(ammo - sim.Props()[static_cast<size_t>(weapon)].ammo), 1.0f, 0.0f);
+        r.Max("its path passes this near what the crosshair was on", nearSpot, 0.5f + half, "m");
+        r.Min("it went at least this far out", far_, 9.0f, "m");
+        r.Min("its middle never under the ground", lowest, 0.0f, "m");
+        if (def.shape.type == ShapeDesc::Box) r.Max("at rest 7 s later", speed, 0.2f, "m/s");
+        else r.Info("speed 7 s later (it rolls)", speed, "m/s");
+        r.Near("the one who fired is unhurt", p.Health(), 100.0f, 0.01f);
+        r.True("... on their feet", p.State() == BodyState::Locomotion);
+        r.Max("... and not pushed by it", glm::length(Flatten(p.Position() - stood)), 0.15f, "m");
+    }
+    r.prefix.clear();
+
+    // 2. The wheel's choice wraps round both ways.
+    sim.SetPropGunLoad(-1);
+    r.Near("before the first load: the last", static_cast<float>(sim.PropGunLoad()), static_cast<float>(loads.size() - 1), 0.0f);
+    sim.SetPropGunLoad(static_cast<int>(loads.size()));
+    r.Near("after the last: the first", static_cast<float>(sim.PropGunLoad()), 0.0f, 0.0f);
+
+    // 3. Fired on and on: never more than kMaxFired of its props; the oldest is the one taken back.
+    r.prefix = "ring";
+    ready("track", 1, true);
+    {
+        Character& p          = sim.Player();
+        p.tuning.endlessAmmo  = true;
+        const size_t     props = sim.Props().size();
+        const glm::vec3  spot  = p.Position() + p.Forward() * 10.0f;
+        const int        more  = 4;
+        std::vector<int> full;
+        int              shots = 0;
+        Run(sim, 0.5f * static_cast<float>(Simulation::kMaxFired + more) + 1.0f, [&](float t) {
+            LookAt(sim, spot);
+            PlayerControls c;
+            c.aim  = true;
+            c.fire = std::fmod(t, 0.5f) < 0.1f;
+            return c;
+        }, nullptr, [&](float) {
+            shots += CountEvents(sim, SimEvent::Shot, 0);
+            if (full.empty() && static_cast<int>(sim.FiredProps().size()) == Simulation::kMaxFired) full = sim.FiredProps();
+        });
+        const auto& now = sim.FiredProps();
+        r.Min("rounds fired", static_cast<float>(shots), static_cast<float>(Simulation::kMaxFired + more), "");
+        r.Near("props it keeps", static_cast<float>(now.size()), static_cast<float>(Simulation::kMaxFired), 0.0f);
+        r.Near("props added to the level, all told", static_cast<float>(sim.Props().size() - props), static_cast<float>(Simulation::kMaxFired), 0.0f);
+        // Each round past kMaxFired took back the oldest: the last of them are the first ones, in order.
+        const int reused      = std::min(shots - Simulation::kMaxFired, Simulation::kMaxFired);
+        bool      oldestFirst = full.size() == now.size() && reused > 0;
+        for (int k = 0; k < reused && oldestFirst; ++k) oldestFirst = now[now.size() - static_cast<size_t>(reused - k)] == full[static_cast<size_t>(k)];
+        r.True("the oldest ones were taken back, in order", oldestFirst);
+        float lowest = 1e9f;
+        for (int q : now) lowest = std::min(lowest, posOf(q).y - p.Position().y);
+        r.Min("none of them under the ground", lowest, 0.0f, "m");
+    }
+
+    // 4. A barrel at someone down the range.
+    r.prefix = "at a person";
+    ready("range", static_cast<int>(loads.size()) - 1, true);
+    Character* npc = nullptr;
+    for (size_t i = 1; i < sim.Characters().size() && !npc; ++i) {
+        if (glm::distance(sim.Characters()[i]->Position(), sim.GetLevel().FindMarker("range_npc")->pos) < 0.5f) npc = sim.Characters()[i].get();
+    }
+    r.True("someone down the range", npc != nullptr);
+    if (npc) {
+        bool      hit  = false;
+        const int prop = fireAt(npc->ChestWorld(), 3.0f, [&](int, float) { hit = hit || npc->GetRagdoll().Simulated() || npc->Health() < 99.0f; }, false);
+        r.True("a barrel comes out", prop >= 0);
+        r.True("it knocks them down or hurts them", hit);
+        r.Near("the one who fired is unhurt", sim.Player().Health(), 100.0f, 0.01f);
+    }
+
+    // 5. Fired walking: it does not meet the one who fired, and goes on ahead of them.
+    r.prefix = "walking";
+    ready("track", 2, true);
+    {
+        Character&      p     = sim.Player();
+        const glm::vec3 spot  = p.Position() + p.Forward() * 14.0f;
+        float           ahead = 0.0f;
+        const int       prop  = fireAt(spot, 2.0f, [&](int q, float) { ahead = std::max(ahead, glm::dot(Flatten(posOf(q) - p.Position()), p.Forward())); }, true);
+        r.True("a round comes out", prop >= 0);
+        r.Min("it gets this far ahead of the one who fired", ahead, 3.0f, "m");
+        r.Near("the one who fired is unhurt", p.Health(), 100.0f, 0.01f);
+        r.True("... on their feet", p.State() == BodyState::Locomotion);
+    }
+
+    // 6. Straight along the aim (the player's own way): it leaves along the line to what the
+    // crosshair is on; aimed level it comes down short of a spot 12 m off, tilted up it goes further.
+    r.prefix = "straight";
+    {
+        float land[2] = {-1.0f, -1.0f};
+        for (int up = 0; up < 2; ++up) {
+            ready("track", 1, false);
+            Character&      p     = sim.Player();
+            const glm::vec3 stood = p.Position();
+            const glm::vec3 spot  = stood + p.Forward() * 12.0f + kUp * (up ? 7.5f : 1.45f);
+            glm::vec3       first(0.0f), firstVel(0.0f), aimed(0.0f);
+            bool            seen = false;
+            const int       prop = fireAt(spot, 4.0f, [&](int q, float) {
+                const glm::vec3 at = posOf(q);
+                if (!seen) seen = true, first = at, firstVel = sim.Physics().LinearVelocity(sim.Props()[static_cast<size_t>(q)].body), aimed = sim.AimPoint();
+                if (land[up] < 0.0f && at.y - stood.y < 0.2f) land[up] = glm::length(Flatten(at - stood));
+            }, false);
+            r.True(up ? "tilted up: a round comes out" : "level: a round comes out", prop >= 0);
+            const float off = Degrees(std::acos(std::clamp(glm::dot(SafeNormalize(firstVel, kFwd), SafeNormalize(aimed - first, kFwd)), -1.0f, 1.0f)));
+            r.Max(up ? "tilted up: it leaves along the aim" : "level: it leaves along the aim", off, 2.0f, "deg");
+        }
+        r.Min("level: it comes down on the ground", land[0], 3.0f, "m");
+        r.Max("... short of the spot aimed at, 12 m off", land[0], 11.0f, "m");
+        r.Min("tilted up: it comes down further than level by", land[1] - land[0], 5.0f, "m");
+    }
+
+    // 7. A heavy box at a wall 1.2 m off: it starts on this side of the wall and stays there.
+    r.prefix = "a wall 1.2 m off";
+    sim.Reset();
+    const ClimbEdge* wall = nullptr;
+    for (const ClimbEdge& e : sim.ClimbEdges()) {
+        const glm::vec3 m = 0.5f * (e.a + e.b);
+        if (m.x > 30.0f && m.x < 44.5f && m.z > 10.5f && m.z < 26.5f && e.height > 2.0f && glm::distance(e.a, e.b) > 1.6f) wall = &e;
+    }
+    r.True("a tall wall", wall != nullptr);
+    if (wall) {
+        const glm::vec3 mid  = 0.5f * (wall->a + wall->b);
+        const glm::vec3 base(mid.x, wall->stand.y, mid.z);
+        sim.TeleportPlayer(base + wall->normal * 1.2f, YawOf(-wall->normal));
+        Run(sim, 0.4f, nullptr);
+        sim.GiveWeapon(sim.Player(), WeaponModel::PropGun, true);
+        sim.SetPropGunLoad(4);
+        Run(sim, 1.3f, nullptr);
+        float     behind = 1e9f;
+        const int prop   = fireAt(base + kUp * 1.3f, 3.0f, [&](int q, float) { behind = std::min(behind, glm::dot(Flatten(posOf(q) - base), wall->normal)); }, false);
+        if (prop < 0) {
+            r.Info("no round: the muzzle is too near the wall to fire", 0.0f, "");
+        } else {
+            r.Min("its middle never past the face of the wall", behind, 0.0f, "m");
+        }
     }
     r.prefix.clear();
 }
@@ -847,6 +1056,7 @@ std::vector<kit::Scenario> InteractionScenarios() {
         {"shoot_up_close", ShootUpClose},
         {"shoot_precision", ShootPrecision},
         {"grenade_launcher", GrenadeLauncher},
+        {"prop_gun", PropGun},
         {"god_mode", GodMode},
         {"endless_ammo", EndlessAmmo},
         {"pickup_heights", PickupHeights},

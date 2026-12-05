@@ -1908,6 +1908,32 @@ void RenderWorld::Sync(Simulation& sim) {
     se::Application::Get().GetRenderer().GetSceneRenderer().SetShadingTime(static_cast<float>(sim.Time()));
     fxData_.clear();
     fx_.Fill(fxData_);
+    // The water thrown up (Simulation::Spray): each handful as the drops it is broken into, drawn
+    // long along the way it flies (what a shutter open a sixtieth of a second has of it), white with
+    // the light the drops turn back; the mist round a splash faint and soft.
+    if (const WaterSpray* spray = sim.Spray()) {
+        for (const WaterSpray::Drop& d : spray->Drops()) {
+            if (d.age < 0.0f) continue;
+            se::SceneRenderer::ParticleData p;
+            const float t = std::clamp(d.age / std::max(d.life, 1e-3f), 0.0f, 1.0f);
+            p.Position = d.pos;
+            p.Velocity = d.vel;
+            p.Seed     = d.seed;
+            p.Age      = t;
+            p.Rotation = d.seed * 6.2832f;
+            if (d.mist) {
+                p.Kind  = static_cast<float>(se::SceneRenderer::kParticleSmoke);
+                p.Size  = d.size * (1.0f + 1.5f * t);
+                p.Color = glm::vec4(0.86f, 0.9f, 0.92f, 0.22f * (1.0f - t) * (1.0f - t));
+            } else {
+                p.Kind   = static_cast<float>(se::SceneRenderer::kParticleDrop);
+                p.Size   = d.size;
+                p.Color  = glm::vec4(0.8f, 0.86f, 0.88f, 0.8f);
+                p.Streak = 1.0f / 60.0f;
+            }
+            fxData_.push_back(p);
+        }
+    }
     se::Application::Get().GetRenderer().GetSceneRenderer().SetParticles(fxData_);
     {
         // The level's clouds (the nearest, where it has more than one).

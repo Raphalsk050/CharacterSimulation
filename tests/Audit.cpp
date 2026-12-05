@@ -112,10 +112,11 @@ int RunAudit(int argc, char** argv) {
 int RunClipAudit(int argc, char** argv) {
     std::string filter, poseSlot;
     float       poseTime = 0.0f;
-    bool        verbose  = false;
+    bool        verbose  = false, shape = false;
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "-v") verbose = true;
+        else if (a == "-shape") shape = true;
         else if (a == "-pose" && i + 2 < argc) {
             poseSlot = argv[++i];
             poseTime = static_cast<float>(std::atof(argv[++i]));
@@ -153,8 +154,15 @@ int RunClipAudit(int argc, char** argv) {
                 clip->Sample(t, pose, sk);
                 ComputeGlobals(sk, pose, g);
                 Xform rm = clip->RootDelta(0.0f, t);
-                std::printf("#C %5.2f  hips %6.3f  feet %6.3f %6.3f  root %6.3f %6.3f\n", t, g[m.hips].pos.y, g[m.foot[0]].pos.y, g[m.foot[1]].pos.y, rm.pos.x,
-                            rm.pos.z);
+                // The hips on the clip's root (where they sit off the capsule) and the way the chest
+                // faces, the shoulders' line turned to forward (+Z), degrees towards +X.
+                const glm::vec3 lr    = g[m.clavicle[kLeft]].pos - g[m.clavicle[kRight]].pos;
+                const float     chest = Degrees(std::atan2(-lr.z, lr.x));
+                // The hands on the clip's root (x to the left, y up, z ahead): an aim holds the right
+                // one out ahead at the shoulder; a clip turned the wrong way has it behind.
+                const glm::vec3 hr = g[m.hand[kRight]].pos, hl = g[m.hand[kLeft]].pos;
+                std::printf("#C %5.2f  hips %6.3f  feet %6.3f %6.3f  root %6.3f %6.3f  on root %6.3f %6.3f  chest %5.0f  hand R %5.2f %5.2f %5.2f  L %5.2f %5.2f %5.2f\n", t,
+                            g[m.hips].pos.y, g[m.foot[0]].pos.y, g[m.foot[1]].pos.y, rm.pos.x, rm.pos.z, g[m.hips].pos.x, g[m.hips].pos.z, chest, hr.x, hr.y, hr.z, hl.x, hl.y, hl.z);
             }
             return 0;
         }
@@ -209,6 +217,41 @@ int RunClipAudit(int argc, char** argv) {
         if (slot.report.matchedBones < sk.Count() * 3 / 4) {
             std::snprintf(buf, sizeof(buf), "only %d/%d bones matched; ", slot.report.matchedBones, sk.Count());
             notes += buf;
+        }
+        if (shape) {
+            // How the body stands over the clip, for sets read wholesale: the trunk's lean from
+            // upright at the first frame (a clip on the wrong up axis lies at 90), the lowest bone
+            // over the clip (under the floor) and at its highest (floating), the hips at the start.
+            const auto& m    = sk.Map();
+            float       tilt = 0.0f, lowMin = 1e9f, lowMax = -1e9f, hips0 = 0.0f;
+            for (int i = 0; i <= 16; ++i) {
+                c.Sample(c.duration * static_cast<float>(i) / 16.0f, pose, sk);
+                ComputeGlobals(sk, pose, g);
+                float low = 1e9f;
+                for (int b = 0; b < sk.Count(); ++b)
+                    if (sk[b].name.rfind("ik_", 0) != 0 && sk[b].name.rfind("weapon_", 0) != 0 && sk[b].name != "attach" && sk[b].parent >= 0)
+                        low = std::min(low, g[b].pos.y);
+                lowMin = std::min(lowMin, low);
+                lowMax = std::max(lowMax, low);
+                if (i == 0) {
+                    const glm::vec3 up = glm::normalize(g[m.head].pos - g[m.hips].pos);
+                    tilt               = Degrees(std::acos(std::clamp(up.y, -1.0f, 1.0f)));
+                    hips0              = g[m.hips].pos.y;
+                }
+            }
+            if (slot.report.turnedAbout) notes += "turned about; ";
+            if (slot.report.loopSnapped) notes += "last frame snapped back; ";
+            if (slot.report.rootPulled > 0.0f) {
+                std::snprintf(buf, sizeof(buf), "root drawn %.3f to the hips; ", slot.report.rootPulled);
+                notes += buf;
+            }
+            if (slot.report.lifted > 0.0f) {
+                std::snprintf(buf, sizeof(buf), "lifted %.3f (%s); ", slot.report.lifted, slot.report.liftedBone.c_str());
+                notes += buf;
+            }
+            std::printf("#S %s|%.2f|%.2f|%.0f|%.3f|%.3f|%.3f|%d|%s\n", slot.name.c_str(), c.duration, c.speed, tilt, lowMin, lowMax, hips0, slot.report.matchedBones,
+                        notes.c_str());
+            continue;
         }
         if (notes.empty() && !verbose) continue;
         ++listed;

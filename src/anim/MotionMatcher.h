@@ -82,6 +82,16 @@ class MotionDatabase {
     // Where the root of `entry` is `ahead` game seconds after clip time `t`, in the root's frame at
     // `t` (a clip that ends goes on as it ended).
     Xform Future(int entry, float t, float ahead) const;
+    // What is left of a clip that ends, from clip time `t`: where its root comes to rest and how far
+    // it turns till then, in the root's frame at `t`. Distance matching: a stop is played by the way
+    // left to where the capsule comes to rest, not by the clock.
+    Xform Rest(int entry, float t) const;
+    // The frame of a stop (entries tagged with any of `mask` and with kStop, turning less than
+    // `maxTurn` radians from there on) whose feet are nearest to those of `pose` (features as they
+    // are, not scaled; the groups in `use`), with about `left` still to go (root's frame, metres)
+    // at about `speed` (m/s). `miss`: how far its way left is from the one asked for (m).
+    Result SearchStop(const glm::vec3& left, float speed, const float pose[kDims], uint32_t mask, uint32_t use, float maxTurn, float* miss = nullptr) const;
+
     // Scaled: what the search compares (each group divided by its spread, times its weight).
     void Normalize(const float raw[kDims], float out[kDims]) const;
     void SetWeights(const float w[kGroups]);

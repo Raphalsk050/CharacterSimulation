@@ -1535,16 +1535,26 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
     if ((state_ == BodyState::Locomotion || state_ == BodyState::Land) && WeaponProp(equipped_) < 0 && drawHandW_ <= 0.005f && drawLeaveW_ <= 0.005f && drawTakeUse_ <= 0.005f && drawLeaveUse_ <= 0.005f && reachWeight_ < 0.01f && carryAlpha_ < 0.01f) {
         auto& phys = host_->Physics();
         for (int s = 0; s < 2; ++s) {
-            if (itemAlpha_[s] > 0.01f) continue;
+            if (itemAlpha_[s] > 0.01f) {
+                handWall_[s] = glm::vec3(0.0f);
+                continue;
+            }
             const glm::vec3 palm = (globals_[m.hand[s]] * gripInHand_[s]).pos;
             const glm::vec3 sh   = W.Apply(globals_[m.upperArm[s]].pos);
             const glm::vec3 tips = W.Apply(palm + (palm - globals_[m.hand[s]].pos) * 0.8f);
             const float     len  = glm::length(tips - sh);
             RayHit          hit;
-            if (len < 1e-3f || !phys.SweepSphere(sh, tips, 0.04f, hit, Layer::Static, mover_.BodyId()) || std::abs(hit.normal.y) > 0.5f) continue;
-            const glm::vec3 back = (tips - sh) / len * ((1.0f - hit.fraction) * len + 0.01f);
-            reach(static_cast<Side>(s), palm - yawInv * back, 1.0f);
+            glm::vec3       back(0.0f);
+            if (len >= 1e-3f && phys.SweepSphere(sh, tips, 0.04f, hit, Layer::Static, mover_.BodyId()) && std::abs(hit.normal.y) <= 0.5f)
+                back = yawInv * ((tips - sh) / len * ((1.0f - hit.fraction) * len + 0.01f));
+            // Eased, in within a couple of ticks and out a little slower: taken back whole in the
+            // tick the swing first met the wall, and let go whole in the tick it left, the arm of a
+            // sprint's start beside a wall went at 6700 rad/s^2.
+            handWall_[s] += (back - handWall_[s]) * Damp(glm::length(back) > glm::length(handWall_[s]) ? 40.0f : 15.0f, dt);
+            if (glm::length(handWall_[s]) > 1e-3f) reach(static_cast<Side>(s), palm - handWall_[s], 1.0f);
         }
+    } else {
+        handWall_[0] = handWall_[1] = glm::vec3(0.0f);
     }
 
     // --- Reaching for something to pick up -----------------------------------------------------

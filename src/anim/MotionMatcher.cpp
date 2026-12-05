@@ -210,6 +210,49 @@ MotionDatabase::Result MotionDatabase::Search(const float query[kDims], uint32_t
     return best;
 }
 
+Xform MotionDatabase::Rest(int entry, float t) const {
+    const Clip& c = *entries_[static_cast<size_t>(entry)].clip;
+    return c.RootDelta(std::min(t, c.duration), c.duration);
+}
+
+MotionDatabase::Result MotionDatabase::SearchStop(const glm::vec3& left, float speed, const float pose[kDims], uint32_t mask, uint32_t use, float maxTurn, float* miss) const {
+    Result best;
+    float  bestMiss = 0.0f;
+    auto   sq       = [](float x) { return x * x; };
+    for (size_t i = 0; i < entries_.size(); ++i) {
+        const Entry& e = entries_[i];
+        if (!(e.tags & mask) || !(e.tags & kStop) || e.clip->loop) continue;
+        for (int f = e.first; f < e.first + e.count; ++f) {
+            const float t    = frames_[static_cast<size_t>(f)].time;
+            const Xform rest = Rest(static_cast<int>(i), t);
+            if (std::abs(YawOfQuat(rest.rot)) > maxTurn) continue;
+            // The step the body is on comes first: each foot to 8 cm and to 1 m/s. The way left
+            // only to 20 cm, and the pace to 2 m/s: played by the way left, a stop begun a little
+            // early or late is played a little faster or slower, and nothing shows; a stop begun
+            // on the other foot draws a foot back half a stride.
+            const float  off = glm::length(Flatten(rest.pos - left));
+            // (Within 35 cm at all: past that the pace could not make it up. Left to the cost, the
+            // nearest feet were now and then a frame a metre out, no stop was taken that tick, a
+            // walking step was, and the stop the tick after: two changes, the arms thrown.)
+            if (off > 0.35f) continue;
+            // (And not short of it by more than a hand: a stop with further to go than the capsule
+            // is played faster, and nothing shows; one with less waits at a third of its pace while
+            // the capsule goes on over its planted feet, 0.36 m out of a vault at a walk.)
+            if (glm::length(Flatten(left)) - glm::length(Flatten(rest.pos)) > 0.12f) continue;
+            const float* raw = &raw_[static_cast<size_t>(f) * kDims];
+            const float  pace = glm::length(glm::vec2(raw[kGroupStart[kTrajPos]], raw[kGroupStart[kTrajPos] + 1])) / kTrajTimes[0];
+            float        cost = sq(off / 0.2f) + sq((pace - speed) / 2.0f);
+            if (use & (1u << kFootPos))
+                for (int d = kGroupStart[kFootPos]; d < kGroupStart[kFootPos + 1] && cost < best.cost; ++d) cost += sq((raw[d] - pose[d]) / 0.08f);
+            if (use & (1u << kFootVel))
+                for (int d = kGroupStart[kFootVel]; d < kGroupStart[kFootVel + 1] && cost < best.cost; ++d) cost += sq(raw[d] - pose[d]);
+            if (cost < best.cost) best.cost = cost, best.frame = f, bestMiss = off;
+        }
+    }
+    if (miss) *miss = bestMiss;
+    return best;
+}
+
 MotionDatabase::Result MotionDatabase::Cost(const float raw[kDims], const float query[kDims], uint32_t use, int entry) const {
     float x[kDims];
     Normalize(raw, x);
@@ -234,6 +277,11 @@ std::shared_ptr<MotionDatabase> MotionDatabase::Shared(const std::string& key) {
     static std::mutex                                            lock;
     static std::map<std::string, std::shared_ptr<MotionDatabase>> all;
     std::lock_guard<std::mutex>                                  hold(lock);
+    // (Those of another set of clips, the key's first two parts, that no character holds any more
+    // are let go: their clips may be gone with their level. This set's own stay, a weapon put away
+    // and drawn again finds its database built.)
+    const std::string set = key.substr(0, key.find('/', key.find('/') + 1));
+    for (auto it = all.begin(); it != all.end();) it = it->second.use_count() == 1 && it->first.compare(0, set.size(), set) != 0 ? all.erase(it) : std::next(it);
     auto&                                                        db = all[key];
     if (!db) db = std::make_shared<MotionDatabase>();
     return db;

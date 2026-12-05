@@ -158,6 +158,12 @@ PropDef BigCrate() {
     return d;
 }
 
+const std::vector<GunLoad>& GunLoads() {
+    static const std::vector<GunLoad> all = {{"Bola", Ball()},     {"Tijolo", Brick()},        {"Caixa pequena", SmallBox()},
+                                             {"Caixa", Crate()},   {"Caixa pesada", BigCrate()}, {"Barril", Barrel()}};
+    return all;
+}
+
 PropDef Barrel() {
     PropDef d;
     d.name      = "barrel";

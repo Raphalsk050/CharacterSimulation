@@ -372,7 +372,7 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                     case WeaponModel::Shotgun: shot = Cue::ShotShotgun, tail = Cue::TailShotgun, mech = Cue::MechShotgun; break;
                     default: break;
                 }
-                if (model == WeaponModel::GrenadeLauncher) {
+                if (model == WeaponModel::GrenadeLauncher || model == WeaponModel::PropGun) {
                     say(Cue::LauncherThump, e.a, 1.0f, who);
                     say(Cue::MechShotgun, e.a, 0.8f, who, 1.0f, 0.12f);
                 } else {

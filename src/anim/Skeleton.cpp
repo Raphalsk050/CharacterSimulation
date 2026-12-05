@@ -188,7 +188,8 @@ bool Skeleton::Build(const se::SkinnedModelData& data, float targetHeight) {
     glm::mat4 sceneBind = data.Bones[root].LocalTransform;
     if (auto file = AnimFile::Open(data.SourcePath)) file->NodeGlobalBind(bones_[root].name, sceneBind);
     glm::mat4 X = toChar * meshBind[root] * glm::inverse(sceneBind);
-    sourceToChar_  = X;
+    sourceToChar_   = X;
+    sourceRootBind_ = sceneBind;
     Xform tmp;
     float s;
     DecomposeSimilarity(X, tmp, s);
@@ -204,6 +205,27 @@ bool Skeleton::Build(const se::SkinnedModelData& data, float targetHeight) {
     // body, not the forearm, the neck or the head.
     bindInverse_.resize(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) bindInverse_[i] = bones_[i].bindGlobal.Inverse();
+    bodySkin_.clear();
+    {
+        size_t total = 0;
+        for (const auto& sub : data.SubMeshes) total += sub.Vertices.size();
+        const size_t every = std::max<size_t>(1, total / 2000);
+        size_t       k     = 0;
+        for (const auto& sub : data.SubMeshes) {
+            for (const auto& v : sub.Vertices) {
+                if (k++ % every != 0) continue;
+                SkinVertex sv;
+                sv.bind = glm::vec3(toChar * glm::vec4(v.Position, 1.0f));
+                for (int j = 0; j < 4; ++j) {
+                    const int b = v.BoneIds[j];
+                    if (b < 0 || b >= n || v.BoneWeights[j] <= 0.0f) continue;
+                    sv.bone[j]   = b;
+                    sv.weight[j] = v.BoneWeights[j];
+                }
+                if (sv.bone[0] >= 0 || sv.bone[1] >= 0 || sv.bone[2] >= 0 || sv.bone[3] >= 0) bodySkin_.push_back(sv);
+            }
+        }
+    }
     for (int sd = 0; sd < 2; ++sd) {
         SkinPatch& patch = shoulderSkin_[sd];
         patch        = {};
