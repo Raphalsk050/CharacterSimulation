@@ -365,7 +365,7 @@ bool GameLayer::ContinueLoading() {
         const std::string asked    = Env("LOCO_AUDIO");
         if (asked == "1" || (asked != "0" && !scripted)) {
             SE_LOAD_SCOPE("audio: init");
-            audio_.Init(std::string(LOCO_ASSETS_DIR) + "/sounds");
+            audio_.Init(AssetPath("sounds"));
             if (const std::string volume = Env("LOCO_VOLUME"); !volume.empty()) audio_.SetVolume(ParseFloat(volume, 0.8f));
         }
     }
@@ -3705,7 +3705,9 @@ void GameLayer::DrawDebug() {
     if (!dev_.hud) return;
     auto&       dbg = se::DebugRenderer::Get();
     const auto& d   = state_.draw;
-    if (d.labels) {
+    // (Not under the weapon wheel: the 3D text is drawn over the HUD.)
+    static const bool wheelShown = !Env("LOCO_SHOW_WHEEL").empty();
+    if (d.labels && !wheel_.open && !wheelShown) {
         glm::vec3 eye = sim_.Camera().Position();
         for (const auto& l : sim_.GetLevel().labels) {
             if (glm::distance(l.pos, eye) < 45.0f) dbg.DrawText3D(l.pos, l.text, {1.0f, 0.92f, 0.6f}, 1.0f);
@@ -4234,6 +4236,10 @@ void GameLayer::DrawWeaponWheel(ImDrawList* dl, const glm::vec2& centre) {
         const ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(size, 1e6f, 0.0f, s);
         OutlinedText(dl, ImVec2(x - ext.x * 0.5f, y), size, col, s, alpha);
     };
+    // A dark round backing under the whole wheel, out past the rounds and keys of the slot at the
+    // bottom, so the pictograms read over a bright sky or a lit wall.
+    dl->AddCircleFilled(c, ring + 75.0f, IM_COL32(0, 0, 0, 150), 96);
+    dl->AddCircle(c, ring + 75.0f, IM_COL32(0, 0, 0, 200), 96, 2.0f);
     char buf[64];
     for (int i = 0; i < kWheelSlices; ++i) {
         const WeaponModel model = WheelModel(i);

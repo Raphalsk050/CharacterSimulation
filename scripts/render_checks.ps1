@@ -127,7 +127,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_RECORD"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_RECORD"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -454,6 +454,25 @@ if (Wanted "bounce") {
     $t = Changed $ton $toff $whole 4
     Check "a room lit by a tube: brighter nowhere much (the tube's light is not taken from the screen as well)" ($t[1] * $pct) "<=" 1.0 "%"
     Cost "bounce" $on $off
+}
+if (Wanted "ssgi") {
+    "## --- SSGI: the same bounce, out to 8 m (it takes the place of the 2 m one)"
+    $on = Shot "lab_spheres" @{ LOCO_SSGI = "1" }; $off = Shot "lab_spheres" @{ LOCO_BOUNCE = "0" }
+    $d = Changed $on $off $whole 4
+    Check "balls in the open (nothing baked): brighter where they face each other and the steps" ($d[1] * $pct) ">=" 3.0 "%"
+    Check "... and nothing darker" ($d[0] * $pct) "<=" 0.3 "%"
+    $ron = Shot "bake_noise" @{ LOCO_SSGI = "1" }; $roff = Shot "bake_noise" @{ LOCO_BOUNCE = "0" }
+    $r = Changed $ron $roff $whole 4
+    Check "a baked room: unchanged (its bounce is not counted twice)" (($r[0] + $r[1]) * $pct) "<=" 0.3 "%"
+    $ton = Shot "bake_mirror" @{ LOCO_SSGI = "1" }; $toff = Shot "bake_mirror" @{ LOCO_BOUNCE = "0" }
+    $t = Changed $ton $toff $whole 4
+    Check "a room lit by a tube: brighter nowhere much" ($t[1] * $pct) "<=" 1.0 "%"
+    # The pass it replaced lit every surface it met by the sun, shadow or not, and divided by the
+    # rays that met something: the stairs came out washed and blotched, ghosts on the floor.
+    $gon = Shot "gym_spawn" @{ LOCO_SSGI = "1" }; $goff = Shot "gym_spawn"
+    $g = Changed $gon $goff $whole 10
+    Check "the test level (baked): pixels changed by more than 10 of 255" (($g[0] + $g[1]) * $pct) "<=" 1.0 "%"
+    Cost "ssgi" $on (Shot "lab_spheres")
 }
 if (Wanted "blur") {
     "## --- reflections blurred by roughness"

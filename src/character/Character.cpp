@@ -236,7 +236,7 @@ void Character::TakeWeapon(int prop, bool equip) {
     if (kind == WeaponKind::Pistol) pistolProp_ = prop;
     else rifleProp_ = prop;
     p.heldBy     = id_;
-    if (kind == WeaponKind::Rifle && sling_.For() != sk_) sling_.Setup(*sk_);
+    if (kind == WeaponKind::Rifle) SetupSling();
     if (kind == WeaponKind::Pistol && holster_.For() != sk_) SetupHolster();
     p.attachFrom = HolsterWorld(kind == WeaponKind::Rifle);
     p.attachT    = 1.0f;
@@ -263,6 +263,43 @@ void Character::WeaponChanged(int prop) {
 
 bool Character::Holds(int prop) const {
     return prop >= 0 && (prop == pistolProp_ || prop == rifleProp_ || prop == item_[0] || prop == item_[1] || prop == twoHand_);
+}
+
+// The hand-over from the push to the flight. The capsule leaves at the launch speed in a tick
+// (6.8 m/s) while the push had the hips going up at 1.4 to 5.5, and the flight's pose is not the
+// push's (off the ground, no leg reaching down for it pulls the hips): the body as shown is carried
+// from where the push would have had it this tick (height, speed, speeding up) onto the flight's
+// by an offset that fades out over a quarter second, matched to the push's acceleration (a
+// quintic, as an inertializer's). (Followed by a spring from the push's hips, the hips took
+// 165 m/s^2 in the tick the flight took over: the spring started from a pose the inertializer and
+// the leg reach then moved again.)
+void Character::JumpHandOver(float dt) {
+    constexpr float kT = 0.25f;
+    const auto      hips = static_cast<size_t>(sk_->Map().hips);
+    if (jumpHandOver_) {
+        jumpHandOver_ = false;
+        const float a   = std::clamp(jumpHipsAy_, -150.0f, 150.0f);
+        const float v   = jumpHipsVy_ + a * dt;
+        const float raw = World().pos.y + (World().rot * globals_[hips].pos).y;
+        jumpOff0_  = jumpHipsY_ + v * dt - raw;
+        jumpOffV0_ = v - mover_.VerticalSpeed();
+        jumpOffA0_ = a - mover_.Config().gravity;
+        jumpOffT_  = 0.0f;
+    }
+    if (jumpOffT_ < 0.0f) return;
+    if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead || jumpOffT_ >= kT) {
+        jumpOffT_ = -1.0f;
+        return;
+    }
+    const float x0 = jumpOff0_, v0 = jumpOffV0_, a0 = jumpOffA0_, T = kT, t = jumpOffT_;
+    const float A = -(a0 * T * T + 6.0f * v0 * T + 12.0f * x0) / (2.0f * T * T * T * T * T);
+    const float B = (3.0f * a0 * T * T + 16.0f * v0 * T + 30.0f * x0) / (2.0f * T * T * T * T);
+    const float C = -(3.0f * a0 * T * T + 12.0f * v0 * T + 20.0f * x0) / (2.0f * T * T * T);
+    const float off = (((((A * t + B) * t + C) * t + 0.5f * a0) * t + v0) * t) + x0;
+    const glm::vec3 up = glm::conjugate(World().rot) * glm::vec3(0.0f, off, 0.0f);
+    for (Xform& g : globals_) g.pos += up;
+    pose_.local[static_cast<size_t>(sk_->Root())].pos += up;
+    jumpOffT_ += dt;
 }
 
 void Character::SetState(BodyState s) {
@@ -930,6 +967,7 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
                 // the one in the air goes on swinging (a jump off a run is off one leg).
                 jumpContact_[0] = contact_[0] > 0.5f, jumpContact_[1] = contact_[1] > 0.5f;
                 if (glm::length(simVel_) < 1.0f) jumpContact_[0] = jumpContact_[1] = true;  // standing: off both
+                jumpHipsSeen_ = 0;
                 SetState(BodyState::JumpStart);
                 TransitionNow(0.085f);
             }
@@ -1104,10 +1142,21 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
                 yawVel_ *= std::exp(-dt * 12.0f);
             }
             mover_.Move(simVel_, dt);
+            if (state_ == BodyState::JumpStart && dt > 1e-5f) {
+                // The hips as shown last tick through the push (the clip blended in from the gait,
+                // slower than the clip's own), for the hand-over to the capsule's flight.
+                const float hy = BoneWorld(sk_->Map().hips).pos.y;
+                const float vy = jumpHipsSeen_ > 0 ? (hy - jumpHipsY_) / dt : 0.0f;
+                jumpHipsAy_    = jumpHipsSeen_ > 1 ? (vy - jumpHipsVy_) / dt : 0.0f;
+                jumpHipsVy_ = vy, jumpHipsY_ = hy, ++jumpHipsSeen_;
+            }
             if (state_ == BodyState::JumpStart && stateTime_ >= tuning.jumpDelay) {
                 mover_.Jump(tuning.jumpHeight);
-                airVel_   = simVel_;
-                fromJump_ = true;
+                airVel_      = simVel_;
+                fromJump_    = true;
+                // The body as shown goes on from where the push left it (laid at the end of the pose).
+                jumpHandOver_ = jumpHipsSeen_ > 0;
+                jumpOffT_     = -1.0f;
                 airPeakY_ = mover_.Feet().y;
                 SetState(BodyState::Air);
             } else if (state_ != BodyState::JumpStart && !mover_.Grounded() && mover_.AirTime() > 0.14f) {
@@ -1797,6 +1846,7 @@ void Character::Update(const CharacterInput& inRaw, float dt) {
 
     pose_ = anim;
     ApplyProcedural(in, dt);
+    JumpHandOver(dt);
     ragdoll_.DriveKinematic(World(), globals_, dt);
     UpdateAttachments(dt);
     UpdateMetrics(dt);

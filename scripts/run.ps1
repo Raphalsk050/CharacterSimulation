@@ -23,7 +23,7 @@ param(
     [string]$Only = "",       # gallery: only the stages whose name contains one of these (comma separated)
     [int]$Scale = 0,          # capture downscale (1 = full size)
     [switch]$NoUi,            # hide the debug panels
-    [string]$AnimSet = ""     # another animation set, e.g. animsets/ual.json (the default is animsets/uefn.json)
+    [string]$AnimSet = ""     # another animation set, e.g. animsets/uefn.json (the default is animsets/novo.json)
 )
 if (-not $NoBuild) {
     & "$PSScriptRoot\build.ps1" -Config $Config -Target loco_lab -BuildDir $BuildDir

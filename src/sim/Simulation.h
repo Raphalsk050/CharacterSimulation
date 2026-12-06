@@ -135,7 +135,9 @@ struct SimTimes {
 };
 
 struct SimOptions {
-    std::string animset = "animsets/uefn.json";  // relative to the assets folder (the former default: animsets/ual.json)
+    // Relative to the assets folder. The new pack (animacoes_fbx) over the Epic set since
+    // 2026-12-05; before, animsets/uefn.json (and before that animsets/ual.json).
+    std::string animset = "animsets/novo.json";
     bool        flatLevel = false;
     bool        spawnNpcs = true;
     bool        spawnProps = true;

@@ -2,6 +2,7 @@
 // warp, lean, hit springs, aim IK, hand IK, foot placement and locking, look-at, attachments,
 // and the quality metrics.
 #include "character/Character.h"
+#include "world/WeaponBake.h"
 
 namespace loco {
 
@@ -73,6 +74,25 @@ Xform Character::HolsterWorld(bool rifle) const {
 // quick back to its lie and losing a swing at once.
 // (Carried by the hips, the thigh going out under it in a dodge knocked it past its stop, the
 // stop put it back into the thigh, and it shook 60 degrees a tick.)
+void Character::SetupSling() {
+    const WeaponModel model = host_ && rifleProp_ >= 0 && rifleProp_ < static_cast<int>(host_->Props().size()) ? host_->Props()[rifleProp_].def.weapon.model : WeaponModel::None;
+    if (sling_.For() == sk_ && slingModel_ == model) return;
+    slingModel_ = model;
+    std::vector<glm::vec3> shape;
+    if (model != WeaponModel::None) {
+        const WeaponBake& bake = WeaponBakes::Get(model);
+        shape = bake.Corners({WeaponPiece::Body, WeaponPiece::Slide, WeaponPiece::Charger, WeaponPiece::Magazine, WeaponPiece::Trigger});
+    }
+    std::vector<Xform> standing;
+    if (const Clip* idle = anims_ ? anims_->Get("idle") : nullptr) {
+        Pose pose;
+        pose.SetBind(*sk_);
+        idle->Sample(0.0f, pose, *sk_);
+        ComputeGlobals(*sk_, pose, standing);
+    }
+    sling_.Setup(*sk_, shape, standing);
+}
+
 void Character::SetupHolster() {
     const auto& m = sk_->Map();
     if (m.thigh[kRight] < 0) return;
@@ -1248,7 +1268,7 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
         }
         take  = drawTakeUse_ > 0.005f ? drawTakeUse_ : 0.0f;
         leave = drawLeaveUse_ > 0.005f ? drawLeaveUse_ : 0.0f;
-        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f), holsterPoleWas_ = pistolPoleWas_ = false, drawRateAhead_ = drawTurnAhead_ = 0.0f;
+        if (take + leave <= 0.005f) drawOffsetPrev_ = glm::vec3(0.0f), headGapPrev_ = -1.0f, headPush_ = glm::vec3(0.0f), holsterPoleWas_ = pistolPoleWas_ = drawRollWas_ = false, drawRateAhead_ = drawTurnAhead_ = 0.0f;
         debug_.drawTake = take, debug_.drawLeave = leave, debug_.foreShare = 0.0f, debug_.overShoulder = debug_.headPush = debug_.headWant = debug_.headGap = 0.0f;
         drawAway_ = 0.0f;
         if (take + leave > 0.005f) {
@@ -1524,6 +1544,29 @@ void Character::SolveHands(const CharacterInput& in, float dt) {
             } else {
                 headGapPrev_ = -1.0f;
                 headPush_    = glm::vec3(0.0f);
+            }
+            // The upper arm rolls about itself no faster than people roll it (12 to 15 degrees a
+            // tick in a run's turn or a mantle): what it would roll past that is left in the elbow,
+            // the forearm where the reach put it, so the hand does not move. (Jogging, the pose's
+            // swing and the reach coming in rolled it 13.2 degrees in a tick as the rifle came off
+            // the back.)
+            {
+                constexpr float kRoll = 11.5f;  // rad/s, 11 degrees a tick
+                const int       ua = m.upperArm[kRight], fa = m.lowerArm[kRight];
+                const auto      local = [&]() { return glm::conjugate(globals_[(*sk_)[ua].parent].rot) * globals_[ua].rot; };
+                if (drawRollWas_) {
+                    const glm::vec3 along = glm::conjugate((*sk_)[ua].bindGlobal.rot) * SafeNormalize((*sk_)[fa].bindGlobal.pos - (*sk_)[ua].bindGlobal.pos, glm::vec3(1.0f, 0.0f, 0.0f));
+                    glm::quat       d     = glm::normalize(glm::conjugate(drawRoll_) * local());
+                    if (d.w < 0.0f) d = -d;
+                    const float roll = 2.0f * std::atan2(glm::dot(glm::vec3(d.x, d.y, d.z), along), d.w), most = kRoll * dt;
+                    if (std::abs(roll) > most) {
+                        const glm::vec3 axis = globals_[ua].rot * along;
+                        const float     back = roll - std::copysign(most, roll);
+                        RotateGlobal(*sk_, pose_, globals_, ua, glm::angleAxis(-back, axis));
+                        RotateGlobal(*sk_, pose_, globals_, fa, glm::angleAxis(back, axis));
+                    }
+                }
+                drawRoll_ = local(), drawRollWas_ = true;
             }
         }
     }
@@ -2432,7 +2475,7 @@ void Character::UpdateAttachments(float dt) {
         // On its strap: it swings on the back (held still at its lie while a hand goes for it or
         // has just let it go); the strap is held at the gun wherever it is, on the body while the
         // gun is on the back and settled there.
-        if (sling_.For() != sk_) sling_.Setup(*sk_);
+        SetupSling();
         const bool onBack = equipped_ != WeaponKind::Rifle;
         if (slingJoint_ >= 0) {
             // Down: the gun is a body on its joint (SlingPhysics), the strap held at it as it lies,

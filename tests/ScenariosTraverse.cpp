@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "TestKit.h"
@@ -254,6 +255,7 @@ void TraverseExitFeet(Simulation& sim, Report& r) {
             glm::vec3   p1[2], p2[2];
             float       back[2] = {0.0f, 0.0f}, worst = 0.0f, slide = 0.0f, acc = 0.0f, since = -1.0f;
             int         n = 0;
+            char        accAt[96] = "";  // the worst: which foot, when, in what
             for (float t = 0.0f; t < 6.0f && since < 1.5f; t += kDt) {
                 sim.Step(PlayerControls{}, kDt);
                 if (!c.Traversal().active) since = since < 0.0f ? 0.0f : since + kDt;
@@ -264,7 +266,11 @@ void TraverseExitFeet(Simulation& sim, Report& r) {
                         const float along = glm::dot(p - p1[s], c.Forward());
                         back[s]           = along < -0.002f ? back[s] - along : 0.0f;
                         worst             = std::max(worst, back[s]);
-                        acc               = std::max(acc, glm::length(p - 2.0f * p1[s] + p2[s]) / (kDt * kDt));
+                        const float a     = glm::length(p - 2.0f * p1[s] + p2[s]) / (kDt * kDt);
+                        if (a > acc) {
+                            acc = a;
+                            std::snprintf(accAt, sizeof accAt, "%s %.2fs after, %s", s ? "right" : "left", since, c.Debug().clipName.c_str());
+                        }
                         if (c.Debug().contact[s] > 0.5f && since > 0.0f) slide += glm::length(Flatten(p - p1[s]));
                     }
                     p2[s] = p1[s];
@@ -277,8 +283,8 @@ void TraverseExitFeet(Simulation& sim, Report& r) {
             r.Max("a foot drawn back", worst, c.tuning.motionMatching ? 0.55f : 0.10f, "m");
             r.Max("planted feet slid", slide, 0.10f, "m");
             r.Max("ankle acceleration", acc, 200.0f, "m/s2");
-            char line[160];
-            std::snprintf(line, sizeof line, "back %.3f m | slide %.3f m | ankle %.0f m/s2", worst, slide, acc);
+            char line[240];
+            std::snprintf(line, sizeof line, "back %.3f m | slide %.3f m | ankle %.0f m/s2 (%s)", worst, slide, acc, accAt);
             r.Summary(line);
         }
     }
@@ -318,7 +324,8 @@ void TraverseBounds(Simulation& sim, Report& r) {
             const float press  = g == Jog ? 2.4f : 3.6f;
             bool        pressed = false;
             float       lowest = 10.0f, furthest = -10.0f;
-            std::string seen;
+            std::string seen, trail;  // trail: every change of state, printed if it went wrong
+            BodyState   was = c.State();
             for (float t = 0.0f; t < 5.0f; t += kDt) {
                 PlayerControls in;
                 if (g != Stand) in = Move(1.0f);
@@ -327,6 +334,12 @@ void TraverseBounds(Simulation& sim, Report& r) {
                 if (!pressed && (g == Stand ? t > 0.25f : toFace <= press)) in.jump = pressed = true;
                 sim.Step(in, kDt);
                 float past = glm::dot(c.Position() - s.start, fwd) - s.face;
+                if (c.State() != was) {
+                    char buf[96];
+                    std::snprintf(buf, sizeof buf, " > %s %.2fs y %.2f past %.2f", ToString(c.State()), t, c.Position().y, past);
+                    trail += buf;
+                    was = c.State();
+                }
                 if ((c.Position().y < lowest || past > furthest) && (c.Position().y < -0.05f || past > 0.0f)) {
                     char buf[160];
                     std::snprintf(buf, sizeof buf, " | t %.2f %s y %.2f past %.2f", t, ToString(c.State()), c.Position().y, past);
@@ -339,6 +352,7 @@ void TraverseBounds(Simulation& sim, Report& r) {
             r.Max("never past the face", furthest, 0.0f, "m");
             r.Min("never below the floor", lowest, -0.05f, "m");
             r.Summary((std::string(c.Traversal().started == before ? "refused: " : "STARTED: ") + c.Traversal().why + seen).c_str());
+            if (furthest > 0.0f || lowest < -0.05f) r.Summary(("states:" + trail).c_str());
         }
     }
     r.prefix.clear();
@@ -348,7 +362,7 @@ struct Outcome {
     bool           started = false, finished = false, jumped = false;
     TraverseStatus st;
     float          handErr = 0.0f, handTicks = 0.0f;
-    float          bodyIn = 0.0f;
+    float          bodyIn = 0.0f, bodyInT = 0.0f;
     std::string    bodyInPart;
     float          headVy = 0.0f, time = 0.0f;
     glm::vec3      end{0.0f}, later{0.0f};
@@ -356,7 +370,24 @@ struct Outcome {
     bool           laterGrounded = false;
     Recorder       rec;
     float          ownAccel = 0.0f;  // the move's clip on its own, at the pace it was played: pose accel p99
+    float          ownHeadVy = 0.0f; // and the fastest its head goes up or down
 };
+
+// The fastest the head goes up or down in a clip on its own, played at `rate`.
+float ClipHeadVy(const Clip& c, const Skeleton& sk, float rate) {
+    Pose               pose;
+    std::vector<Xform> g;
+    float              most = 0.0f, prev = 0.0f;
+    const float        dt   = 1.0f / 60.0f;
+    for (float t = 0.0f; t <= c.duration; t += dt) {
+        c.Sample(t, pose, sk);
+        ComputeGlobals(sk, pose, g);
+        const float y = g[static_cast<size_t>(sk.Map().head)].pos.y + c.RootAt(t).pos.y;
+        if (t > 0.0f) most = std::max(most, std::abs(y - prev) / dt);
+        prev = y;
+    }
+    return most * rate;
+}
 
 Outcome RunLane(Simulation& sim, const LaneSpec& L, Gait g) {
     Outcome o;
@@ -397,7 +428,16 @@ Outcome RunLane(Simulation& sim, const LaneSpec& L, Gait g) {
         if (st.started > startedBefore && !o.started) {
             o.started = true;
             o.st      = st;
-            if (const Clip* own = sim.Anims().Get(st.slot)) o.ownAccel = ClipAccel(*own, sim.Skel(), st.rate).Pct(0.99f);
+            if (const Clip* own = sim.Anims().Get(st.slot)) {
+                o.ownAccel  = ClipAccel(*own, sim.Skel(), st.rate).Pct(0.99f);
+                o.ownHeadVy = ClipHeadVy(*own, sim.Skel(), std::max(st.rate, 1.0f));
+                // Over a higher wall than the clip's the drop behind is longer, and a fall's speed
+                // goes as the root of its height.
+                for (const auto& mv : c.TraverseMoves()) {
+                    if (mv.slot == st.slot && st.kind == TraverseKind::Hurdle && mv.info.height > 0.1f)
+                        o.ownHeadVy *= std::sqrt(std::max(1.0f, st.height / mv.info.height));
+                }
+            }
         }
         if (c.State() == BodyState::Air || c.State() == BodyState::JumpStart) o.jumped |= !st.active;
         if (st.active) {
@@ -417,6 +457,7 @@ Outcome RunLane(Simulation& sim, const LaneSpec& L, Gait g) {
                     if (d > o.bodyIn) {
                         o.bodyIn     = d;
                         o.bodyInPart = p.name;
+                        o.bodyInT    = o.time;
                     }
                 }
             }
@@ -475,10 +516,13 @@ void Check(Report& r, const LaneSpec& L, Gait g, const Outcome& o) {
     // mantle drives the knee up at over 2900 on its own.)
     r.Max("pose accel p99", o.rec.poseAccel.Pct(0.99f), std::max(3000.0f, 1.1f * o.ownAccel), "rad/s2");
     if (o.rec.poseAccel.Pct(0.99f) > 3000.0f) r.Info("... the clip's own p99", o.ownAccel, "rad/s2");
-    r.Max("head vertical speed max", o.headVy, 6.0f, "m/s");  // a 10 cm pop in one tick is 6 m/s
+    // A 10 cm pop in one tick is 6 m/s; a clip whose own jump is faster than that (the pack's
+    // 2.95 m climb springs up at 6.4 m/s) may go 10 % past its own.
+    r.Max("head vertical speed max", o.headVy, std::max(6.0f, 1.1f * o.ownHeadVy), "m/s");
+    if (o.headVy > 6.0f) r.Info("... the clip's own", o.ownHeadVy, "m/s");
     r.True("no NaN in pose", o.rec.nanFrames == 0);
-    std::snprintf(line, sizeof line, "%-6s %-20s h %.2f d %.2f off %+.2f x%.2f | hands %.3f (%.2fs) | in %.3f %-7s | end y %+.3f z %+.2f | head %.1f m/s | %.2fs",
-                  ToString(o.st.kind), o.st.slot.c_str(), o.st.height, o.st.dist, o.st.residual, o.st.rate, o.handErr, o.handTicks, o.bodyIn, o.bodyInPart.c_str(),
+    std::snprintf(line, sizeof line, "%-6s %-20s h %.2f d %.2f off %+.2f x%.2f | hands %.3f (%.2fs) | in %.3f %-7s at %.2fs | end y %+.3f z %+.2f | head %.1f m/s | %.2fs",
+                  ToString(o.st.kind), o.st.slot.c_str(), o.st.height, o.st.dist, o.st.residual, o.st.rate, o.handErr, o.handTicks, o.bodyIn, o.bodyInPart.c_str(), o.bodyInT,
                   o.end.y - top, past, o.headVy, o.time);
     r.Summary(line);
 }
@@ -503,7 +547,19 @@ void TraverseMatrix(Simulation& sim, Report& r) {
         for (const auto& mv : sim.Player().TraverseMoves()) n += mv.info.kind == kind ? 1 : 0;
         r.Min((std::string("moves to ") + ToString(kind)).c_str(), static_cast<float>(n), 1.0f);
     }
+    // LOCO_TRAV_LANES=climb2_9,hurdle1 runs only those lanes (to look at one closely).
+    const char* only = std::getenv("LOCO_TRAV_LANES");
     for (const LaneSpec& L : kLanes) {
+        if (only && *only) {
+            bool listed = false;
+            for (const char* p = only; *p;) {
+                const char* e = std::strchr(p, ',');
+                size_t      n = e ? static_cast<size_t>(e - p) : std::strlen(p);
+                listed |= std::string(p, n) == L.lane;
+                p += n + (e ? 1 : 0);
+            }
+            if (!listed) continue;
+        }
         for (Gait g : {Stand, Walk, Jog, Sprint}) {
             Outcome  o    = RunLane(sim, L, g);
             LaneSpec spec = L;
@@ -705,7 +761,12 @@ void ClimbEdges(Simulation& sim, Report& r) {
         if (finished) {
             if (e.kind == static_cast<int>(TraverseKind::Hurdle)) {
                 r.Min("over it: past the face", past, 0.3f, "m");
-                r.Near("on the floor behind (feet)", end.y, feet.y, 0.15f, "m");
+                // On what is behind, which need not be the floor in front: over a sofa's back
+                // a vault may come down on its seat (0.44 m) or carry on past it to the floor.
+                RayHit      g;
+                const float under = sim.Physics().Raycast(end + kUp * 0.5f, end - kUp * 1.0f, g, Layer::Static) ? g.point.y : -1e3f;
+                r.Near("on what is behind it (feet on the solid under them)", end.y, under, 0.15f, "m");
+                r.Max("... below its top", end.y - m.y, -0.25f, "m");
             } else {
                 r.Min("on top: past the face", past, 0.15f, "m");
                 // The solid floor under it, not the body: on stairs the body rides the invisible
@@ -753,7 +814,12 @@ void TraverseGlued(Simulation& sim, Report& r) {
         sim.Reset();
         Character&      c     = sim.Player();
         const glm::vec3 along = SafeNormalize(e.b - e.a, glm::vec3(1.0f, 0.0f, 0.0f));
-        sim.TeleportPlayer(e.stand + along * glm::dot(m - e.stand, along), YawOf(-e.normal) + Radians(35.0f) * static_cast<float>(side));
+        // Met at an angle the body slides along the face the way it faces, so it starts towards
+        // the other end (from the middle, a quick start slid 2.3 m, off the end of a 4 m face).
+        const float yaw   = YawOf(-e.normal) + Radians(35.0f) * static_cast<float>(side);
+        const float back  = side != 0 ? std::max(0.0f, 0.5f * glm::distance(e.a, e.b) - 0.6f) : 0.0f;
+        const float shift = glm::dot(DirFromYaw(yaw), along) > 0.0f ? -back : back;
+        sim.TeleportPlayer(e.stand + along * (glm::dot(m - e.stand, along) + shift), yaw);
         Run(sim, 0.4f, nullptr);
         // Into the wall, then hands off.
         // (Not for long: met at an angle the body slides along the wall, and off its end.)
