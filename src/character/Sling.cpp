@@ -15,7 +15,7 @@ constexpr float kHalfWidth = 0.028f;  // the gun's half thickness (off the back,
 
 }  // namespace
 
-void Sling::Setup(const Skeleton& sk) {
+void Sling::Setup(const Skeleton& sk, const std::vector<glm::vec3>& shape, const std::vector<Xform>& standing) {
     sk_    = &sk;
     ready_ = false;
     rope_  = se::Rope{};
@@ -94,12 +94,15 @@ void Sling::Setup(const Skeleton& sk) {
         // off the back (the strap runs across it). Gun on cloth: most of a swing gone in one.
         // Off the back, the strap from the front swivel round the hip goes tight within some 17
         // degrees: a body setting off at a run (8 m/s2) swung it 0.42 rad out with 0.55 allowed.
-        d.lieHz      = 1.6f;
+        // The last 0.12 rad of it the strap goes tight by degrees (a hard stop there knocked the gun
+        // back 4 to 6 degrees in a tick at a sprint).
+        d.lieHz      = 2.0f;
         d.outMax     = 0.30f;
+        d.outSoft    = 0.12f;
         // (To the side: at 2 Hz a sprint's sway, at 1.5 Hz, was near enough to swing it to its stops.)
         d.sideHz     = 2.8f;
         d.gravity    = 0.35f;
-        d.damping    = 5.0f;
+        d.damping    = 6.0f;
         d.turnFollow = 0.97f;
         // (The swivel's give was at its 2 cm stop at every step of a walk: stiffer, it bounces a
         // few millimetres walking, a centimetre or so running.)
@@ -109,7 +112,25 @@ void Sling::Setup(const Skeleton& sk) {
         // The right thigh and the hips, swinging back as the body walks, knock its lower half.
         d.knock     = {onBone(m.thigh[kRight], pos(m.thigh[kRight]), pos(m.calf[kRight]), 0.075f * scale), across(m.hips, pelC, pelW, pelR)};
         d.knockAt   = {glm::vec3(0.0f, 0.02f, 0.40f), glm::vec3(0.0f, 0.0f, 0.15f)};
+        // On the skin of the back and the hips as skinned, its side (+x) to them. Its lie is
+        // fitted to it standing: laid by the ragdoll's capsules alone, it was 3 cm into a thicker
+        // body. (Fitted at the bind pose, 3 cm off the back of one that stands with its lower
+        // back further forward.)
+        d.shape     = shape;
+        d.shapeIn   = glm::vec3(1.0f, 0.0f, 0.0f);
+        d.skinBones = {m.hips, m.chest};
+        d.skinBones.insert(d.skinBones.end(), m.spineChain.begin(), m.spineChain.end());
+        for (int s = 0; s < 2; ++s)
+            if (m.clavicle[s] >= 0) d.skinBones.push_back(m.clavicle[s]);
+        d.fitPose   = standing;
         swing_.Setup(sk, d);
+        if (swing_.RestInto() > -1.0f) {
+            // (4 mm more: breathing standing still, the back touched it and swung it out.)
+            const float out = std::clamp(swing_.RestInto() + 0.004f, -0.02f, 0.08f);
+            restBind_.pos -= restBind_.rot * glm::vec3(out, 0.0f, 0.0f);
+            d.restBind = restBind_;
+            swing_.Setup(sk, d);
+        }
     }
 
     // The strap worn: from the stock up across the back, over the left shoulder, down across the
@@ -129,6 +150,9 @@ void Sling::Setup(const Skeleton& sk) {
              glm::vec3(-(0.5f * pelW + t), pelC.y + 0.03f * scale, pelC.z),
              glm::vec3(-0.14f * scale, pelC.y, pelC.z - pelR - t),
              sf};
+    // Where the strap comes onto the body from the stock, and where it leaves it for the front
+    // swivel (behind the right of the pelvis): between those and the swivels it goes straight.
+    const glm::vec3 ontoBody = path_[1], offBody = path_[path_.size() - 2];
     // Laid on the body as it is: the path taken at short even steps, each step put out of the
     // trunk's capsules (the strap's thickness off them). (Drawn point to point, its chords cut
     // through the shoulder and the strap there was held in it by its leash: a piece 21% over its
@@ -159,12 +183,28 @@ void Sling::Setup(const Skeleton& sk) {
             dense.push_back(p);
         }
         path_ = dense;
+        rearLeave_ = frontLeave_ = 0;
+        for (size_t i = 1; i + 1 < path_.size(); ++i) {
+            if (glm::distance(path_[i], ontoBody) < glm::distance(path_[rearLeave_], ontoBody)) rearLeave_ = i;
+            if (glm::distance(path_[i], offBody) < glm::distance(path_[frontLeave_], offBody)) frontLeave_ = i;
+        }
+        if (frontLeave_ <= rearLeave_) rearLeave_ = 1, frontLeave_ = path_.size() - 2;
     }
     // Each point of the path carried by the chest, like the gun. (Carried by the bone of what it
     // lies on, the bit by the front swivel went with the pelvis and parted from the gun hanging
     // from the chest: crouched, a piece there was four times its length.)
     pathBone_.assign(path_.size(), m.chest);
     pathLocal_.assign(path_.size(), glm::vec3(0.0f));
+    // ... and round the hips by the hips, eased from the one to the other up the spine: held to
+    // the chest's frame there, the pelvis twisting under it as the body jogs pushed the strap off
+    // its place against its leash, 41% over its length.
+    hipsBone_ = m.hips;
+    pathHips_.assign(path_.size(), glm::vec3(0.0f));
+    pathHipsW_.assign(path_.size(), 0.0f);
+    for (size_t i = 0; i < path_.size(); ++i) {
+        pathHips_[i]  = sk[m.hips].bindGlobal.Inverse().Apply(path_[i]);
+        pathHipsW_[i] = SmoothStep01((spiC.y - path_[i].y) / std::max(spiC.y - pelC.y, 1e-3f));
+    }
     pathAt_.assign(path_.size(), 0.0f);
     for (size_t i = 0; i < path_.size(); ++i) {
         pathLocal_[i] = sk[pathBone_[i]].bindGlobal.Inverse().Apply(path_[i]);
@@ -209,7 +249,10 @@ void Sling::Strap(float dt, const Xform& world, const std::vector<Xform>& global
     // A point of the strap's path on the body as it is now.
     auto onBody = [&](size_t i) {
         const int b = pathBone_[i];
-        return b >= 0 && b < static_cast<int>(globals.size()) ? (world * globals[static_cast<size_t>(b)]).Apply(pathLocal_[i]) : F.Apply(path_[i]);
+        if (b < 0 || b >= static_cast<int>(globals.size())) return F.Apply(path_[i]);
+        const glm::vec3 byChest = (world * globals[static_cast<size_t>(b)]).Apply(pathLocal_[i]);
+        if (i >= pathHipsW_.size() || pathHipsW_[i] <= 0.0f || hipsBone_ < 0 || hipsBone_ >= static_cast<int>(globals.size())) return byChest;
+        return glm::mix(byChest, (world * globals[static_cast<size_t>(hipsBone_)]).Apply(pathHips_[i]), pathHipsW_[i]);
     };
     if (!rope_.Ready()) {
         se::RopeSettings s;
@@ -242,6 +285,48 @@ void Sling::Strap(float dt, const Xform& world, const std::vector<Xform>& global
     const float on = SmoothStep01(worn_);
     const int       n   = rope_.Count();
     const glm::vec3 top = shoulderBone_ >= 0 && shoulderBone_ < static_cast<int>(globals.size()) ? (world * globals[static_cast<size_t>(shoulderBone_)]).Apply(shoulderTop_) : F.pos;
+    rope_.Pin(0, r0);
+    rope_.Pin(n - 1, f0);
+    // Worn: leashed to its path on the body, and straight off it to the gun. Off the body it
+    // is let go at once: leashed while the gun went from the back to the hands, the strap's end
+    // went with the gun and the rest stayed, stretched to three times its length.
+    // The gun in the hands, the strap stays over the shoulder (it is what holds it there) and the
+    // rest slides free. (Let go everywhere, it slid off the shoulder and hung to the knees.)
+    // Off the body, between where it leaves it and the swivels, the strap goes straight to the gun
+    // as it is now, and its points are leashed along the whole way at even steps. (Leashed to the
+    // path worn at rest, which goes round the back of the pelvis to the front swivel, the strap
+    // there was longer than the way to the gun swung in, and hung below both in a loop to the
+    // thigh; let loose there over 0.3 m, it hung so standing as much as running.)
+    rope_.ClearTethers();
+    places_.assign(static_cast<size_t>(n), glm::vec3(0.0f));
+    route_ = 0.0f;
+    {
+        if (worn && on > 0.01f) {
+            std::vector<glm::vec3> way{r0};
+            for (size_t k = rearLeave_; k <= frontLeave_; ++k) way.push_back(onBody(k));
+            way.push_back(f0);
+            std::vector<float> at(way.size(), 0.0f);
+            for (size_t k = 1; k < way.size(); ++k) at[k] = at[k - 1] + glm::distance(way[k - 1], way[k]);
+            route_            = at.back();
+            const float onto  = at[1], off = at[way.size() - 2];  // where on the way the body begins and ends
+            size_t      k     = 1;
+            for (int i = 1; i + 1 < n; ++i) {
+                const float want = route_ * static_cast<float>(i) / static_cast<float>(n - 1);
+                while (k + 1 < way.size() && at[k] < want) ++k;
+                const float     span  = at[k] - at[k - 1];
+                const glm::vec3 place = glm::mix(way[k - 1], way[k], span > 1e-6f ? std::clamp((want - at[k - 1]) / span, 0.0f, 1.0f) : 0.0f);
+                places_[static_cast<size_t>(i)] = place;
+                // (Off the body, a little looser: nothing under it there.)
+                const float leash = want < onto || want > off ? 0.05f : 0.035f;
+                rope_.Tether(i, place, glm::mix(0.6f, leash, on));
+            }
+        }
+        // Over the shoulder wherever along it the strap is, sliding through (a hook on the rope).
+        // (Held there by one of its own points, the bit from the stock to the shoulder could not
+        // reach the gun brought round in front: it was stretched to 1.6 times its length.)
+        rope_.ClearHooks();
+        if (!worn) rope_.Hook(top, 0.03f);
+    }
     // The gun in the hands, the strap is taken in (a sling's quick adjuster) to what goes from the
     // stock over the shoulder to the front swivel, with some slack; on the back it is let out
     // again, quicker. (Let out its whole length in the hands, its loop hung to the knees.)
@@ -250,50 +335,30 @@ void Sling::Strap(float dt, const Xform& world, const std::vector<Xform>& global
         // length: the gun goes round the long way, over the shoulder, the strap round the body
         // 1.6 to 1.7 m against its 1.33. (Let out only as it was pulled, it was a tick late and
         // stretched 41% for three ticks.)
-        const float want = worn ? wornLength_ : onTheWay ? wornLength_ * 1.2f : std::clamp((glm::distance(r0, top) + glm::distance(top, f0)) * 1.15f, 0.6f, wornLength_);
-        const float rate = want > length_ ? 3.0f : 0.8f;  // m/s: let out freely, taken in by a hand
+        // Worn, it is snug whatever the gun does: as long as the way from the stock round the body
+        // to the front swivel, the gun's swing taking it out and in. (Kept to its worn length, let
+        // out as the swing pulled it and taken in slower, it had 6 to 24% slack running, and that
+        // hung in a loop by the front swivel, to the thigh.)
+        // (With the little give a strap has: it rests on the body a few centimetres off the places
+        // it is leashed to. Kept to the way itself, it was stretched 6% by that alone.)
+        const float route = route_ > 0.0f ? route_ : wornLength_;
+        const float want  = worn ? std::clamp(route * 1.02f, 0.6f, wornLength_ * 1.35f)
+                           : onTheWay ? wornLength_ * 1.2f
+                                      : std::clamp((glm::distance(r0, top) + glm::distance(top, f0)) * 1.15f, 0.6f, wornLength_);
+        const float rate   = want > length_ || worn ? 3.0f : 0.8f;  // m/s: let out freely, taken in by a hand (or by the gun's weight)
+        const float before = length_;                                 // what the strap was last stepped at
         length_ += std::clamp(want - length_, -rate * dt, rate * dt);
         // Pulled tight, the strap slips through its adjuster: the gun is moved by the animation and
         // cannot be held back by it. (Kept to its length, the stretch went into a few pieces: 55%
         // going round the trunk as the gun was put back, 15% at a jump's landing.) Up to a third
         // over its worn length (what a sling's adjuster lets out), taken back in at the rate above
         // once the pull is gone.
+        // (Against what it was stepped at, not what it is taken in to now: taken in 5 cm in a tick,
+        // the strap lying at its old length read as pulled 3%, and was let straight back out: worn,
+        // it stayed 30% over its length.)
         const float pulled = rope_.Length();
-        if (pulled > length_ * 1.02f) length_ = std::min(pulled, wornLength_ * 1.35f);
+        if (pulled > before * 1.02f) length_ = std::max(length_, std::min(pulled, wornLength_ * 1.35f));
         rope_.SetLength(length_);
-    }
-    rope_.Pin(0, r0);
-    rope_.Pin(n - 1, f0);
-    // Worn: leashed to its path on the body (loosely near the gun, which swings). Off the body it
-    // is let go at once: leashed while the gun went from the back to the hands, the strap's end
-    // went with the gun and the rest stayed, stretched to three times its length.
-    // The gun in the hands, the strap stays over the shoulder (it is what holds it there) and the
-    // rest slides free. (Let go everywhere, it slid off the shoulder and hung to the knees.)
-    // Near the front swivel the leash is looser over more of the strap than at the stock: that
-    // end goes round the flank and lifts off it as the gun swings out (loose over five pieces,
-    // then eight, the first leashed piece was stretched 17% at a sprint).
-    rope_.ClearTethers();
-    {
-        const std::vector<float>& at = pathAt_;
-        size_t                    k  = 1;
-        for (int i = 1; i + 1 < n && worn && on > 0.01f; ++i) {
-            const float along = static_cast<float>(i) / static_cast<float>(n - 1);
-            const float want  = at.back() * along;
-            while (k + 1 < path_.size() && at[k] < want) ++k;
-            const float     span  = at[k] - at[k - 1];
-            const float     u     = span > 1e-6f ? std::clamp((want - at[k - 1]) / span, 0.0f, 1.0f) : 0.0f;
-            const glm::vec3 place = glm::mix(onBody(k - 1), onBody(k), u);
-            {
-                const float rear  = 0.25f * std::max(0.0f, 1.0f - static_cast<float>(i) / 5.0f);
-                const float front = 0.35f * std::max(0.0f, 1.0f - static_cast<float>(n - 1 - i) / 12.0f);
-                rope_.Tether(i, place, glm::mix(0.6f, 0.035f + std::max(rear, front), on));
-            }
-        }
-        // Over the shoulder wherever along it the strap is, sliding through (a hook on the rope).
-        // (Held there by one of its own points, the bit from the stock to the shoulder could not
-        // reach the gun brought round in front: it was stretched to 1.6 times its length.)
-        rope_.ClearHooks();
-        if (!worn) rope_.Hook(top, 0.03f);
     }
     rope_.SetFloor(floorY);
     // The arms keep the strap off them only with the gun held still in the hands: on its way the
@@ -305,6 +370,11 @@ void Sling::Strap(float dt, const Xform& world, const std::vector<Xform>& global
     body_   = Capsules(world, globals, armsOn_);
     rope_.Step(dt, body_);
     strapOn_ = true;
+    // How far the worn strap is off its path on the body (what shows as a loop hanging off it).
+    offPath_ = 0.0f, offPathAt_ = -1;
+    if (worn && on > 0.99f)
+        for (int i = 1; i + 1 < n; ++i)
+            if (const float d = glm::distance(rope_.Points()[static_cast<size_t>(i)], places_[static_cast<size_t>(i)]); d > offPath_) offPath_ = d, offPathAt_ = i;
 }
 
 }  // namespace loco
