@@ -1319,9 +1319,26 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
         for (int f = 0; f < c.frames; ++f) {
             PoseAtFrame(c, sk, f, pose);
             ComputeGlobals(sk, pose, g);
-            hipsXZ[f]     = Flatten(g[hips].pos);
-            glm::vec3 fwd = Flatten((g[hips].rot * glm::conjugate(sk[hips].bindGlobal.rot)) * kFwd);
-            float     yaw = glm::length(fwd) > 0.3f ? YawOf(fwd) : prevYaw;
+            hipsXZ[f]          = Flatten(g[hips].pos);
+            const glm::quat turn = g[hips].rot * glm::conjugate(sk[hips].bindGlobal.rot);
+            glm::vec3       fwd  = Flatten(turn * kFwd);
+            // Lying (face down, on the back), the hips' forward axis points at the floor or the
+            // sky, and what is left of it on the level turns every way: the new pack's face-down
+            // get-up had a root that swung 178 deg round while the actor did not turn, and the
+            // character's facing (and the camera that follows it) spun about the still body. The
+            // left-right axis stays level there: past 37 deg of pitch the facing comes from it,
+            // all of it past 60 deg. Standing clips keep the forward axis as it was.
+            // (On a side it is the left-right axis that stands up: it counts only as far as it is
+            // level, and where neither is the facing stays as it was.)
+            const glm::vec3 side = Flatten(turn * -kRightDir);
+            const float     lean = SmoothStep01((glm::length(fwd) - 0.5f) / 0.3f);
+            if (lean < 1.0f) {
+                const float     level    = SmoothStep01((glm::length(side) - 0.3f) / 0.4f);
+                const glm::vec3 fromSide = level > 0.0f ? glm::normalize(glm::vec3(-side.z, 0.0f, side.x)) : glm::vec3(0.0f);
+                const glm::vec3 own      = glm::length(fwd) > 1e-4f ? glm::normalize(fwd) : glm::vec3(0.0f);
+                fwd                      = own * lean + fromSide * ((1.0f - lean) * level);
+            }
+            float yaw = glm::length(fwd) > 0.3f ? YawOf(fwd) : prevYaw;
             if (f > 0) yaw = prevYaw + AngleDiff(yaw, prevYaw);  // unwrap
             facing[f] = yaw;
             prevYaw   = yaw;
