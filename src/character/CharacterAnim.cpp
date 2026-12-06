@@ -295,18 +295,30 @@ void Character::EvaluateBase(float dt, Pose& out) {
             const Clip* loop  = anims_->Get("jump_loop");
             float       t     = jumpTakeoff_ + stateTime_;
             if (start && t < start->duration - 0.05f) {
+                // The rise is the capsule's: the clip's own goes out of the pose by the hips, held
+                // at their height at the take-off, so the legs tuck and trail about them. (Put on
+                // the lowest foot instead, the whole body followed each leg in turn: the hips
+                // jerked at 525 m/s^2 just after leaving the ground.)
+                start->Sample(jumpTakeoff_, out, *sk_);
+                std::vector<Xform> g;
+                ComputeGlobals(*sk_, out, g);
+                const float hips0 = g[static_cast<size_t>(sk_->Map().hips)].pos.y;
                 start->Sample(t, out, *sk_);
+                ComputeGlobals(*sk_, out, g);
+                out.local[static_cast<size_t>(sk_->Root())].pos.y -= g[static_cast<size_t>(sk_->Map().hips)].pos.y - hips0;
                 debug_.clipName = start->name;
                 airLoop_        = false;
-            } else if (loop) {
-                if (!airLoop_ && start) TransitionNow(0.12f);
-                airLoop_ = true;
-                loop->Sample(stateTime_, out, *sk_);
-                debug_.clipName = loop->name;
             } else {
-                out.SetBind(*sk_);
+                if (loop) {
+                    if (!airLoop_ && start) TransitionNow(0.12f);
+                    airLoop_ = true;
+                    loop->Sample(stateTime_, out, *sk_);
+                    debug_.clipName = loop->name;
+                } else {
+                    out.SetBind(*sk_);
+                }
+                RemoveVerticalRootMotion(*sk_, out);
             }
-            RemoveVerticalRootMotion(*sk_, out);
             contact_[0] = contact_[1] = 0.0f;
             return;
         }

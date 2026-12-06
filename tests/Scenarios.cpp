@@ -1,6 +1,7 @@
 // Scenarios - end-to-end checks of the character on the animation test level.
 // Every scenario drives the real Simulation with scripted controls and asserts on numbers.
 #include <chrono>
+#include <cstdlib>
 
 #include "TestKit.h"
 
@@ -461,15 +462,49 @@ void Jump(Simulation& sim, Report& r) {
     float    apex = 0.0f, air = 0.0f;
     bool     landed = false;
     Recorder rec;
+    // The hips in the world through the take-off: the push is the clip's, the flight the
+    // capsule's, and the hand-over between them must not jolt them (the pose once pinned the
+    // lowest foot to the ground in the air: 525 m/s^2 just after leaving it). A jolt is the
+    // hips thrown and caught again within a tick or two (the pose blinks): their acceleration
+    // turning over in a tick. The push itself builds up over three or four ticks, to 127 m/s^2
+    // in the default clips and 148 in the new pack's; the hand-over once threw the hips up at
+    // 164 and back at 136 the tick after.
+    glm::vec3 hipsPos{0.0f}, hipsVel{0.0f}, hipsAcc{0.0f};
+    int       hipsTicks = 0;
+    float     takeoffJolt = 0.0f, takeoffTurn = 0.0f, airTime = -1.0f;
+    char      joltAt[200] = "", turnAt[200] = "";
     Run(sim, 2.2f, [](float t) {
         PlayerControls c = Move(1.0f);
         c.jump           = t < kDt * 0.5f;
         return c;
     }, &rec, [&](float) {
-        apex = std::max(apex, sim.Player().Position().y);
-        if (!sim.Player().Mover().Grounded()) air += kDt;
-        if (sim.Player().State() == BodyState::Land) landed = true;
+        Character& p = sim.Player();
+        apex = std::max(apex, p.Position().y);
+        if (!p.Mover().Grounded()) air += kDt;
+        if (p.State() == BodyState::Land) landed = true;
+        if (p.State() == BodyState::Air && airTime < 0.0f) airTime = 0.0f;
+        const glm::vec3 h = p.BoneWorld(p.Skel().Map().hips).pos;
+        const glm::vec3 v = (h - hipsPos) / kDt;
+        const glm::vec3 a = (v - hipsVel) / kDt;
+        if (hipsTicks >= 2 && (p.State() == BodyState::JumpStart || (airTime >= 0.0f && airTime < 0.3f))) {
+            if (glm::length(a) > takeoffJolt) {
+                takeoffJolt = glm::length(a);
+                std::snprintf(joltAt, sizeof joltAt, "%s %.2fs in the air: hips (%.2f %.2f %.2f) m/s, were (%.2f %.2f %.2f); feet %.2f m/s up", ToString(p.State()), airTime, v.x, v.y, v.z,
+                              hipsVel.x, hipsVel.y, hipsVel.z, p.Mover().VerticalSpeed());
+            }
+            if (hipsTicks >= 3 && glm::length(a - hipsAcc) > takeoffTurn) {
+                takeoffTurn = glm::length(a - hipsAcc);
+                std::snprintf(turnAt, sizeof turnAt, "%s %.2fs in the air: hips speeding up (%.0f %.0f %.0f) m/s2, were (%.0f %.0f %.0f)", ToString(p.State()), airTime, a.x, a.y, a.z, hipsAcc.x,
+                              hipsAcc.y, hipsAcc.z);
+            }
+        }
+        if (airTime >= 0.0f) airTime += kDt;
+        hipsPos = h, hipsVel = v, hipsAcc = a, ++hipsTicks;
     });
+    r.Max("hips thrown and caught through the take-off (acceleration turned in a tick)", takeoffTurn, 150.0f, "m/s2");
+    r.Summary(turnAt);
+    r.Max("hips acceleration through the take-off (world)", takeoffJolt, 160.0f, "m/s2");
+    r.Summary(joltAt);
     r.Near("apex height", apex, sim.Player().tuning.jumpHeight, 0.12f, "m");
     r.Near("air time", air, 0.62f, 0.14f, "s");
     r.True("went through Land", landed);
@@ -566,6 +601,7 @@ std::vector<kit::Scenario> PaceScenarios();
 std::vector<kit::Scenario> RippleScenarios();
 std::vector<kit::Scenario> LoadScenarios();
 std::vector<kit::Scenario> AnimBatteryScenarios();
+std::vector<kit::Scenario> ShotScenarios();
 std::vector<kit::Scenario> CoverScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
@@ -601,6 +637,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : SlingScenarios()) all.push_back(sc);
     for (auto& sc : LoadScenarios()) all.push_back(sc);
     for (auto& sc : AnimBatteryScenarios()) all.push_back(sc);
+    for (auto& sc : ShotScenarios()) all.push_back(sc);
     for (auto& sc : CoverScenarios()) all.push_back(sc);
     return all;
 }

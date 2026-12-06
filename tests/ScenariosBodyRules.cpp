@@ -2,6 +2,7 @@
 // muscles start from, what it does with what is in its way, how it gives up and gets back up.
 // Every check here was added with the change that made it pass; each would fail without it.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -429,6 +430,38 @@ void GetsUpAsItLies(Simulation& sim, Report& r) {
         for (size_t i = 6; i < hy.size(); ++i)
             if (hy[i - 6] > 0.9f) actorRise = std::max(actorRise, (hy[i] - hy[i - 6]) / 0.1f);
     }
+    // Which way the pelvis faces (radians), from whichever of its axes is level: face down or on the
+    // back the left-right one (a quarter turn from it; the front points at the floor or the sky),
+    // on a side the front (left-right points up), standing both.
+    const auto& map       = sim.Skel().Map();
+    auto        pelvisYaw = [&](const std::vector<Xform>& g, const glm::quat& rot) {
+        const glm::vec3 left  = SafeNormalize(rot * (g[static_cast<size_t>(map.thigh[0])].pos - g[static_cast<size_t>(map.thigh[1])].pos), kFwd);
+        const glm::vec3 up    = SafeNormalize(rot * (g[static_cast<size_t>(map.chest)].pos - g[static_cast<size_t>(map.hips)].pos), kUp);
+        const glm::vec3 front = Flatten(glm::cross(left, up));
+        const glm::vec3 side(-left.z, 0.0f, left.x);
+        return YawOf(side * glm::length(side) + front * glm::length(front));
+    };
+    // Each get-up's root (the character's facing as it plays) against the pelvis it carries. Read
+    // from the hips' forward axis, the face-down get-up of the new pack had a root that swung 178 deg
+    // round while the actor did not turn: the facing, and the camera that follows it, spun round
+    // the still body. The two never agree exactly (the root is read from the hips bone, this from
+    // the hip joints and the spine: 20 deg apart in the side get-up's stance), so what is checked
+    // is how far apart they drift over the clip; the root, smoothed, may lag a quick turn a little.
+    for (const AnimSlot& slot : sim.Anims().Slots()) {
+        if (!slot.clip || (slot.name != "getup" && slot.name.rfind("getup_", 0) != 0)) continue;
+        const Clip&        c = *slot.clip;
+        Pose               pose;
+        std::vector<Xform> g;
+        float              first = 0.0f, lo = 0.0f, hi = 0.0f;
+        for (float t = 0.0f; t <= c.duration + 1e-3f; t += 1.0f / 30.0f) {
+            c.Sample(std::min(t, c.duration), pose, sim.Skel());
+            ComputeGlobals(sim.Skel(), pose, g);
+            const float off = pelvisYaw(g, kQuatIdentity);  // (the pose is on its root: the root faces +z)
+            if (t == 0.0f) first = off;
+            lo = std::min(lo, AngleDiff(off, first)), hi = std::max(hi, AngleDiff(off, first));
+        }
+        r.Max((slot.name + ": its facing and its pelvis's drift apart by").c_str(), glm::degrees(hi - lo), 50.0f, "deg");
+    }
     for (int back = 1; back >= 0; --back) {
         r.prefix = back ? "on its back" : "face down";
         sim.Reset();
@@ -436,7 +469,7 @@ void GetsUpAsItLies(Simulation& sim, Report& r) {
         Run(sim, 0.6f, nullptr);
         Character& p = sim.Player();
         p.Push(Ragdoll::Torso, p.Forward() * (back ? -1.0f : 1.0f) * PastSaving(p), p.ChestWorld());
-        float             faceUp = 0.0f, rose = -1.0f, stood = -1.0f, rising = 0.0f;
+        float             faceUp = 0.0f, rose = -1.0f, stood = -1.0f, rising = 0.0f, offFirst = 9.0f, offLo = 0.0f, offHi = 0.0f;
         std::deque<float> heads;  // the head's height over the last 0.1 s (character space), once the clip is over
         Run(sim, 12.0f, nullptr, nullptr, [&](float t) {
             if (p.State() == BodyState::Ragdoll) {
@@ -448,6 +481,12 @@ void GetsUpAsItLies(Simulation& sim, Report& r) {
                 faceUp              = SafeNormalize(glm::cross(lft, up), kUp).y;
             }
             if (rose < 0.0f && p.State() == BodyState::GetUp) rose = t;
+            // The character's facing against the body's while it gets up.
+            if (p.State() == BodyState::GetUp) {
+                const float off = AngleDiff(p.Yaw(), pelvisYaw(p.Globals(), p.World().rot));
+                if (offFirst > 8.0f) offFirst = off;
+                offLo = std::min(offLo, AngleDiff(off, offFirst)), offHi = std::max(offHi, AngleDiff(off, offFirst));
+            }
             if (rose >= 0.0f && stood < 0.0f && p.State() == BodyState::Locomotion) stood = t;
             if (stood >= 0.0f && t < stood + 2.0f) {
                 heads.push_back(p.Globals()[static_cast<size_t>(head)].pos.y);
@@ -460,7 +499,12 @@ void GetsUpAsItLies(Simulation& sim, Report& r) {
         r.Info("chest facing up (1) or down (-1) as it began to get up", faceUp);
         r.True("lay as it was knocked", back ? faceUp > 0.5f : faceUp < -0.5f);
         r.True("began to get up", rose >= 0.0f);
-        r.True("the get-up for how it lies", clip.find(faceUp > 0.0f ? "Back" : "Front") != std::string::npos);
+        // (The ALS clips are named "..._Back", "..._Front"; the new pack's "back", "front".)
+        std::string lower = clip;
+        for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        r.True("the get-up for how it lies", lower.find(faceUp > 0.0f ? "back" : "front") != std::string::npos);
+        // (The facing swung 178 deg round the still body in the new pack's face-down get-up.)
+        r.Max("its facing and its pelvis's drift apart while it gets up by", glm::degrees(offHi - offLo), 50.0f, "deg");
         // (The limbs are taken to the clip's first pose physically before it plays; what is left
         // is how differently a body lies from how the actor lay.)
         r.Max("the clip's first pose from the body's, laid over it (rms)", p.Debug().getUpFit, 0.25f, "m");

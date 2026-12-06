@@ -262,7 +262,14 @@ void Particles::Tracer(const glm::vec3& from, const glm::vec3& to, float speed, 
     t.color = tracer ? glm::vec3(1.0f, 0.30f, 0.09f) : glm::vec3(1.0f, 0.84f, 0.60f);
     t.glow  = tracer ? 30.0f : 9.0f;
     t.size  = tracer ? 0.034f : 0.022f;
-    if (!tracer) return;
+    if (tracer) TracerSmoke(from, to);
+}
+
+void Particles::TracerSmoke(const glm::vec3& from, const glm::vec3& to) {
+    const glm::vec3 d    = to - from;
+    const float     dist = glm::length(d);
+    if (dist < kTraceStarts + 0.3f) return;
+    const glm::vec3 dir = d / dist;
     // The thread of smoke a tracer leaves: thin, grey, gone in half a second.
     const int puffs = std::min(static_cast<int>((dist - kTraceStarts) / 3.5f), 10);
     for (int i = 0; i < puffs; ++i) {

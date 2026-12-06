@@ -720,10 +720,12 @@ class Character {
     glm::vec3 StopPoint() const;
     void EvaluateUpper(const CharacterInput& in, float dt, Pose& pose);
     void ApplyProcedural(const CharacterInput& in, float dt);
+    void JumpHandOver(float dt);
     void SolveFeet(float dt);
     void SolveHands(const CharacterInput& in, float dt);
     void UpdateAttachments(float dt);
     void SetupHolster();  // the pistol in its holster on the belt (Pendulum)
+    void SetupSling();    // the long gun on its strap, for the body and the gun on it
     void SlingPhysics(bool on);  // the slung gun made a body of its own (down) or put back on the strap (up)
     void UpdateMetrics(float dt);
     // Weapon in the eye line and the shoulder (CharacterProcedural.cpp).
@@ -773,6 +775,7 @@ class Character {
     ICharacterHost*    host_ = nullptr;
     const Skeleton*    sk_   = nullptr;
     Sling              sling_;  // the long gun on its strap (mutable state: swing, strap)
+    WeaponModel        slingModel_ = WeaponModel::None;  // the gun it was laid out for
     Pendulum           holster_;  // the pistol in its holster, swinging on the belt
     int                slingJoint_ = -1;  // while the body is down: the slung gun is a body of its own on a joint to the chest
     const AnimSet*     anims_ = nullptr;
@@ -993,6 +996,13 @@ class Character {
     glm::quat supportRotNow_ = kQuatIdentity;
     float     jumpTakeoff_ = 0.25f, landContact_ = 0.0f, reachDuration_ = 0.7f, reachWeight_ = 0.0f, footIKWeight_ = 0.0f;
     bool      fromJump_ = false, airLoop_ = false, shotQueued_ = false;
+    // The push before a jump: the hips as shown (world): height, speed, speeding up (ticks seen).
+    // Then the hand-over to the flight: the body as shown carried from where the push left it onto
+    // the capsule's flight by an offset that fades (JumpHandOver).
+    float     jumpHipsY_ = 0.0f, jumpHipsVy_ = 0.0f, jumpHipsAy_ = 0.0f;
+    int       jumpHipsSeen_ = 0;
+    bool      jumpHandOver_ = false;  // to be laid at the end of this tick's pose
+    float     jumpOffT_ = -1.0f, jumpOff0_ = 0.0f, jumpOffV0_ = 0.0f, jumpOffA0_ = 0.0f;
     bool      blindFire_ = false;  // this tick's input asks for it (CharacterInput::blindFire)
     float     shock_ = 0.0f;       // bullets taken lately, N s (tuning.bulletShock)
     bool      jumpContact_[2] = {true, true};  // which feet were on the ground when the jump was asked for
@@ -1037,6 +1047,8 @@ class Character {
     float       drawAway_ = 0.0f;   // m the reaches to the holsters have the weapon hand off where the pose has it
     glm::vec3   pistolPole_{0.0f};  // ... and for the pistol's reach to the hip
     bool        pistolPoleWas_ = false;
+    glm::quat   drawRoll_{1.0f, 0.0f, 0.0f, 0.0f};  // the weapon arm's upper arm last tick, in its parent
+    bool        drawRollWas_ = false;
     // Obstacle in front of the muzzle: pull the weapon in.
     glm::vec3   lastAimPoint_{0.0f, 1.5f, 50.0f};
     float       prePelvis_ = 0.0f;

@@ -1233,6 +1233,7 @@ void RenderWorld::Shutdown() {
     characters_.clear();
     props_.clear();
     debris_.clear();
+    shards_.clear(), shardsVersion_ = -1, shardGlass_.reset();
     weaponMeshes_.clear();
     weaponMaterials_.clear();
     levelEntities_.clear();
@@ -1743,7 +1744,7 @@ void RenderWorld::SyncLights(Simulation& sim) {
     }
 }
 
-void RenderWorld::AddBulletHole(const glm::vec3& point, const glm::vec3& normal) { marks_.AddBulletHole(point, normal); }
+void RenderWorld::AddBulletHole(const glm::vec3& point, const glm::vec3& normal, float depth, float size) { marks_.AddBulletHole(point, normal, depth, size); }
 
 // What a round that went through a body throws on the wall behind it: one spatter where its line
 // meets the wall, larger and fainter the further the wall is (the spray has spread, and thinned).
@@ -1754,20 +1755,29 @@ void RenderWorld::AddBloodSpatter(Simulation& sim, const glm::vec3& from, const 
     marks_.AddBlood(hit.point, hit.normal, 0.09f + 0.07f * far_);
 }
 
-// The marks on the scenery (world/Marks.h): the tyres' skids laid as the cars slide, then the two
-// dozen nearest the eye given to the renderer. LOCO_DECALS=0: none drawn.
+// The marks on the scenery (world/Marks.h): the tyres' skids laid as the cars slide, then the ones
+// in sight given to the renderer. LOCO_DECALS=0: none drawn.
 void RenderWorld::SyncMarks(Simulation& sim) {
     marks_.UpdateSkids(sim.Cars());
     static const bool off = [] {
         const char* v = std::getenv("LOCO_DECALS");
         return v && v[0] == '0';
     }();
+    auto& scene = se::Application::Get().GetRenderer().GetSceneRenderer();
+    // (From the eye the picture is drawn from. From the player's own camera, a picture taken from
+    // anywhere else had the marks near the player and none near itself: they went with the player
+    // as the player went.) The frustum is the last frame's: widened by a little for a camera
+    // turning fast.
+    MarkView view;
+    view.eye      = eyeSet_ ? eye_ : sim.Camera().Position();
+    view.viewProj = scene.GetViewProjection();
+    // (A perspective's last row is the eye's way, a unit vector; before the first frame it is nothing.)
+    view.frustum  = glm::length(glm::vec3(view.viewProj[0][3], view.viewProj[1][3], view.viewProj[2][3])) > 0.5f;
+    view.margin   = 0.15f;
+    marks_.SetView(view, sim.Time());
     std::vector<se::SceneRenderer::Decal> shown;
     if (!off) {
-        // (From the eye the picture is drawn from. From the player's own camera, a picture taken
-        // from anywhere else had the marks near the player and none near itself: they went with
-        // the player as the player went.)
-        for (const Mark& m : marks_.Nearest(sim.GetLevel(), eyeSet_ ? eye_ : sim.Camera().Position(), se::SceneRenderer::kMaxDecals)) {
+        for (const Mark& m : marks_.Shown(sim.GetLevel(), view, se::SceneRenderer::kMaxDecals)) {
             se::SceneRenderer::Decal d;
             d.Position  = m.pos;
             d.Rotation  = m.rot;
@@ -1778,11 +1788,13 @@ void RenderWorld::SyncMarks(Simulation& sim) {
             shown.push_back(d);
         }
     }
-    se::Application::Get().GetRenderer().GetSceneRenderer().SetDecals(shown);
+    decalsShown_ = static_cast<int>(shown.size());
+    scene.SetDecals(shown);
 }
 
 void RenderWorld::UpdateFx(Simulation& sim, float dt) {
     fx_.Update(dt, sim.Physics());
+    trails_.Update(dt);
     if (dt <= 0.0f) return;
     // Blood where its drops fell: one drop in two leaves a mark, each its own size.
     for (const Particles::Landed& l : fx_.Landings()) {
@@ -1908,6 +1920,7 @@ void RenderWorld::Sync(Simulation& sim) {
     se::Application::Get().GetRenderer().GetSceneRenderer().SetShadingTime(static_cast<float>(sim.Time()));
     fxData_.clear();
     fx_.Fill(fxData_);
+    trails_.Fill(fxData_);
     // The water thrown up (Simulation::Spray): each handful as the drops it is broken into, drawn
     // long along the way it flies (what a shutter open a sixtieth of a second has of it), white with
     // the light the drops turn back; the mist round a splash faint and soft.
@@ -2013,6 +2026,7 @@ void RenderWorld::Sync(Simulation& sim) {
     for (size_t i = 0; i < props_.size() && !propsChanged; ++i) propsChanged = props_[i].name != sim.Props()[i].def.name;
     if (propsChanged) RebuildProps(sim);
     SyncDebris(sim);
+    SyncBreakables(sim);
     SyncBlasts(sim);
     SelectCarLods(sim);
     bool carsChanged = cars_.size() != sim.Cars().size();

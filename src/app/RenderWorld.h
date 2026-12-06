@@ -16,6 +16,7 @@
 #include "sim/Simulation.h"
 #include "world/LightBake.h"
 #include "world/Marks.h"
+#include "world/Tracers.h"
 #include "world/Weapons.h"
 #include "world/Particles.h"
 
@@ -97,8 +98,10 @@ class RenderWorld {
     const Lightmap&    BakedLightmap() const { return lightmap_; }
     const std::vector<ProbeVolume>& BakedProbes() const { return probes_; }
     // A bullet's hole where it struck the scenery. The marks (these, tyres' skids, the level's
-    // stains) are kept here; the two dozen nearest the eye are drawn (SceneRenderer::SetDecals).
-    void AddBulletHole(const glm::vec3& point, const glm::vec3& normal);
+    // stains) are kept here; those in sight are drawn (SceneRenderer::SetDecals).
+    void AddBulletHole(const glm::vec3& point, const glm::vec3& normal, float depth = 0.03f, float size = 0.045f);
+    MarkLayer& Marks() { return marks_; }
+    int        DecalsShown() const { return decalsShown_; }  // marks given to the renderer last frame
     void AddBloodSpatter(Simulation& sim, const glm::vec3& from, const glm::vec3& dir);
     // The eye the picture is drawn from (the marks nearest it are the ones drawn).
     void SetEye(const glm::vec3& eye) { eye_ = eye, eyeSet_ = true; }
@@ -107,6 +110,9 @@ class RenderWorld {
     // Smoke, fire, sparks, chips, blood, glass (Particles.h): effects are added from the events,
     // and the ones a car keeps up (tyre smoke, exhaust, a hit engine) here, each step.
     Particles& Fx() { return fx_; }
+    // The lines rounds leave along their whole way (world/Tracers.h): added from the shots, faded here.
+    Tracers&   Trails() { return trails_; }
+    int        ShardsDrawn() const { return static_cast<int>(shards_.size()); }  // pieces of panes and boards drawn
     void       UpdateFx(Simulation& sim, float dt);
     // Props and characters are recreated (after Simulation::Reset or when counts change).
     void Rebuild(Simulation& sim);
@@ -178,6 +184,17 @@ class RenderWorld {
     };
     std::vector<DebrisVisual> debris_;
     void                      SyncDebris(Simulation& sim);
+    // The pieces of panes, boards and panels (world/Breakables.h), each its own mesh, made when a
+    // piece is made (app/RenderBreakables.cpp); the marks on what came away taken off with it.
+    struct ShardVisual {
+        int        serial = -1, index = -1;
+        se::Entity entity;
+    };
+    std::vector<ShardVisual> shards_;
+    int                      shardsVersion_ = -1, breaksSeen_ = 0;
+    std::shared_ptr<se::TextureMaterial> shardGlass_;
+    void                     SyncBreakables(Simulation& sim);
+    Tracers                  trails_;
     // Grenades in the air, and each burst: a ball of fire that swells and goes, smoke that rises
     // after it (SyncLights adds its flash to the lamps).
     void                      SyncBlasts(Simulation& sim);
@@ -220,6 +237,7 @@ class RenderWorld {
     std::string                           bakeFile_;
     void SyncMarks(Simulation& sim);
     MarkLayer marks_;
+    int       decalsShown_ = 0;
     glm::vec3 eye_{0.0f};
     bool      eyeSet_ = false;
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it

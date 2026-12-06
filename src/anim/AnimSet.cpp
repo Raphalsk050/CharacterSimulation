@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <iterator>
 #include <fstream>
 
@@ -29,10 +30,14 @@ const char* RootName(RootMotionMode m) {
 }  // namespace
 
 std::string AssetPath(const std::string& relative) {
+    static const std::string root = [] {
+        const char* dir = std::getenv("LOCO_ASSETS_DIR");
+        return std::string(dir && *dir ? dir : LOCO_ASSETS_DIR);
+    }();
     if (relative.empty()) return relative;
     std::filesystem::path p(relative);
     if (p.is_absolute()) return relative;
-    return (std::filesystem::path(LOCO_ASSETS_DIR) / p).generic_string();
+    return (std::filesystem::path(root) / p).generic_string();
 }
 
 bool AnimSet::ReadCharacter(const std::string& jsonPath, std::string& modelPath, float& height, std::string* error) {

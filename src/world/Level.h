@@ -169,6 +169,22 @@ struct LevelDecal {
     glm::vec3 along{0.0f, 0.0f, 1.0f};
 };
 
+// A flat thing that breaks where it is struck (world/Breakables.h): a pane of glass, a board, a
+// panel. Its own x is its width, y its height, z its thickness; the edges its frame holds keep the
+// pieces that still touch them (through the others) in place.
+enum class PanelKind { Glass, Wood, Board };  // Board: a sheet of plywood or chipboard
+struct LevelPanel {
+    glm::vec3 center{0.0f};
+    glm::quat rot{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec2 size{1.0f, 1.0f};   // m: width (x), height (y)
+    float     thickness = 0.006f; // m (z)
+    PanelKind kind = PanelKind::Glass;
+    glm::vec3 color{0.45f, 0.32f, 0.2f};  // wood and board (glass is clear)
+    int       held = 0xF;         // the edges held: 1 left (-x), 2 right (+x), 4 bottom (-y), 8 top (+y)
+    float     strength = 0.0f;    // J it takes in all before it breaks (below 0: the kind's own)
+    std::string name;
+};
+
 struct LevelLabel {
     glm::vec3   pos{0.0f};
     std::string text;
@@ -277,6 +293,7 @@ struct Level {
     std::vector<LevelZone>   zones;
     std::vector<LevelFixture> fixtures;
     std::vector<LevelDecal>   decals;
+    std::vector<LevelPanel>   panels;  // what breaks where it is struck (world/Breakables.h)
     const LevelZone*         ZoneAt(const glm::vec3& p) const {
         for (const auto& z : zones) {
             if (z.Contains(p)) return &z;
@@ -325,6 +342,9 @@ Level BuildForestLevel();
 // a flat by the sea on a 10th floor, by day, and a container yard by night, entered through a
 // drain pipe, seen through night vision.
 constexpr float kApartmentX = -140.0f, kApartmentFloor = 30.0f, kNightYardX = -320.0f, kNightYardZ = -80.0f;
+// The shooting lab (SimOptions::level = "range", world/RangeLevel.cpp): what a round goes through,
+// what breaks, the trails rounds leave, a wall to fill with holes.
+Level BuildRangeLevel();
 // The validation lab (Level.cpp, AddPbrLab): scenes that show what the renderer does with light
 // and materials, each built to be checked. Its stations stand in a row along x from here; the
 // white furnace is a zone of its own beside it.

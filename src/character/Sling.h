@@ -38,8 +38,10 @@ class Sling {
     static glm::vec3 FrontSwivel() { return {-0.024f, 0.0f, 0.26f}; }
     static glm::vec3 CentreOfMass() { return {0.0f, -0.02f, -0.06f}; }
 
-    // Laid out for a body: the gun's lie and the strap's path from the bind pose.
-    void Setup(const Skeleton& sk);
+    // Laid out for a body: the gun's lie and the strap's path from the bind pose. `shape`: the
+    // gun's triangles (its frame): it lies on the skin as skinned, its lie fitted to the skin of
+    // the body standing (`standing`: its bones, character space; the bind pose if none).
+    void Setup(const Skeleton& sk, const std::vector<glm::vec3>& shape = {}, const std::vector<Xform>& standing = {});
     bool Ready() const { return ready_; }
     const Skeleton* For() const { return sk_; }
 
@@ -64,6 +66,15 @@ class Sling {
     const se::Rope& Rope() const { return rope_; }
     bool            StrapShown() const { return strapOn_ && rope_.Ready(); }
     float           Worn() const { return worn_; }
+    // Worn: how far the strap is off its path on the body at the most (m), and at which point
+    // (counted from the stock; -1: not worn).
+    float           OffPath() const { return offPath_; }
+    int             OffPathAt() const { return offPathAt_; }
+    const std::vector<glm::vec3>& Places() const { return places_; }  // where each point is leashed (world), last tick
+    // How long the strap is let out now, against its length worn snug (1: snug).
+    float           LetOut() const { return wornLength_ > 0.0f ? length_ / wornLength_ : 1.0f; }
+    // Worn: how long the strap is let out against the way it is leashed along (1: no slack).
+    float           Slack() const { return route_ > 0.0f ? length_ / route_ : 1.0f; }
     // The trunk's capsules in the world (what the strap lies on), as last used.
     const std::vector<se::RopeCapsule>& Body() const { return body_; }
 
@@ -88,7 +99,11 @@ class Sling {
     std::vector<glm::vec3>   path_;          // the strap worn, in the bind pose: rear swivel .. front swivel
     std::vector<int>         pathBone_;      // ... each point carried by the bone it lies on
     std::vector<glm::vec3>   pathLocal_;     // ... in that bone's frame
+    int                      hipsBone_ = -1;
+    std::vector<glm::vec3>   pathHips_;      // ... in the hips' frame
+    std::vector<float>       pathHipsW_;     // ... how much the hips carry it (0 the chest, 1 the hips)
     std::vector<float>       pathAt_;        // ... how far along it each point is (m, bind pose)
+    size_t                   rearLeave_ = 0, frontLeave_ = 0;  // where on it the strap comes onto the body and leaves it
     float           wornLength_ = 1.3f;
     int             shoulderBone_ = -1;
     glm::vec3       shoulderTop_{0.0f};  // the top of the left shoulder, where the strap goes over (that bone's frame)
@@ -103,6 +118,10 @@ class Sling {
     float                        worn_ = 1.0f;
     float                        armsOn_ = 0.0f;  // how much the arms keep the strap off them (0..1)
     std::vector<se::RopeCapsule> body_;
+    std::vector<glm::vec3>       places_;  // where each point of the strap is leashed to, last tick
+    float                        route_ = 0.0f;  // the way it is leashed along, worn (m), last tick
+    float                        offPath_   = 0.0f;
+    int                          offPathAt_ = -1;
 };
 
 }  // namespace loco

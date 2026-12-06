@@ -40,6 +40,8 @@ struct AnimSlot {
     ClipImportReport      report;  // what the importer measured (conversion audit included)
 };
 
+// A path under the assets folder: the project's, or LOCO_ASSETS_DIR when set (a copy of the game
+// taken to another computer, scripts/pack_test.ps1). Absolute paths are left as they are.
 std::string AssetPath(const std::string& relative);
 
 class AnimSet {

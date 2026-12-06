@@ -223,6 +223,15 @@ bool Character::ProbeAt(PhysicsWorld& pw, int self, const glm::vec3& feet, const
         }
         known = z;
     }
+    // Between the last mark it went on past and the first it did not, to 2 cm: a 1.6 m tread
+    // read as 2.0 m let a walk carry on into the riser of the next.
+    for (int i = 0; i < 4 && o.depth < 3.0f; ++i) {
+        const float z    = 0.5f * (known + o.depth);
+        glm::vec3   b    = base + in * (o.dist + z + 0.01f) + kUp * (o.height + 0.4f);
+        bool        same = !pw.Raycast(base + in * (o.dist + 0.12f) + kUp * (o.height + 0.4f), b, hit, kTraverseMask, self) &&
+                    pw.Raycast(b, b - kUp * 0.55f, hit, kTraverseMask, self) && std::abs(hit.point.y - top) < 0.12f;
+        (same ? known : o.depth) = z;
+    }
     // The back face, seen from behind: how thick the thing is where it ends.
     o.thick = o.depth;
     if (o.depth < 1.0f) {
@@ -272,9 +281,14 @@ bool Character::TryTraverse(bool fromJump) {
     if (kindI < 0) return refuse(why);
     const TraverseKind kind = static_cast<TraverseKind>(kindI);
     const float speed = glm::length(Flatten(simVel_));
-    // Met at an angle, or off to the side: square up to the face on the way in first.
+    // Met at an angle, or off to the side: square up to the face on the way in first. Up to 25
+    // degrees off and square to within 30 cm, a clip that fits now is taken instead and its
+    // run-up turns the rest (TraverseRoot): a jog at a wall 20 degrees off squared up so late it
+    // was then too close for any clip.
     const float lateral = glm::length(o.lateral);
-    if (lateral > 0.3f || glm::dot(Heading(), -o.normal) < 0.97f) {
+    const float facing  = glm::dot(Heading(), -o.normal);
+    const bool  askew   = lateral > 0.3f || facing < 0.97f;
+    auto        squareUp = [&]() {
         if (speed > 0.8f && (fromJump || travWant_ > 0.0f)) {
             if (fromJump) travWant_ = 0.8f;
             travSteer_    = true;
@@ -282,6 +296,10 @@ bool Character::TryTraverse(bool fromJump) {
             travStatus_.why = "squaring up to the face";
             return true;
         }
+        return false;
+    };
+    if (askew && (lateral > 0.3f || facing < 0.906f)) {
+        if (squareUp()) return true;
         if (lateral > 0.6f) return refuse("too far to the side");
     }
 
@@ -301,9 +319,28 @@ bool Character::TryTraverse(bool fromJump) {
         // Kept across the tries of one request: what stopped a clip once the distance was right.
         if (std::strncmp(why, "off by", 6) != 0 && travStatus_.fitNear.size() < 600) travStatus_.fitNear += buf;
     };
+    // Per gait, the clips made for the nearest height come first; one made for another height only
+    // if none of those can be played at all. (Run at a 2.5 m wall, the 1.8 m climb fitted the
+    // distance a few frames before the 2.2 m one and was taken: stretched up by 0.7 m, the head
+    // shot up at 9 m/s.) Still too far for the right one: wait for it.
+    // A running clip takes a runner coming in faster than it (the new pack's running climbs
+    // start at the first step onto the wall, at 1.6 m/s): the step into the wall is where a run
+    // is stopped. A walking one takes a jog as well (the new pack's walks up onto a step go at
+    // 1.4 m/s, and its running one cannot stop on a short top). Anything else wants about its
+    // own speed.
+    auto paceOk = [](int gait, float v, float vc) {
+        return gait == 2 ? v >= vc - 2.4f : gait == 1 ? (v - vc <= 3.5f && vc - v <= 2.4f) : std::abs(v - vc) <= 2.4f;
+    };
+    float nearest[3] = {1e9f, 1e9f, 1e9f};
+    for (const TraverseMove& mv : travMoves_) {
+        if (mv.info.kind == kind) nearest[mv.gait] = std::min(nearest[mv.gait], std::abs(o.height - mv.info.height));
+    }
+    bool rightOneAhead = false;
+    for (int pass = 0; pass < 2 && bestI < 0 && !rightOneAhead; ++pass)
     for (int i = 0; i < static_cast<int>(travMoves_.size()); ++i) {
         const TraverseMove& mv = travMoves_[static_cast<size_t>(i)];
         if (mv.info.kind != kind) continue;
+        if ((std::abs(o.height - mv.info.height) > nearest[mv.gait] + 0.1f) != (pass == 1)) continue;
         const Clip&         c = *mv.clip;
         const TraverseClip& a = mv.info;
         float               tMax = std::max(0.0f, a.align - 0.15f);
@@ -313,6 +350,10 @@ bool Character::TryTraverse(bool fromJump) {
         float residual = o.dist - a.FaceDistance(c, t);
         float lo = -0.3f, hi = mv.gait == 0 ? 0.45f : 0.5f;
         if (residual < lo || residual > hi) {
+            if (pass == 0 && residual > hi && residual < hi + 1.0f && speed > 1.0f && (fromJump || travWant_ > 0.0f)) {
+                const float vc0 = glm::length(Flatten(c.RootAt(0.2f).pos - c.RootAt(0.0f).pos)) / 0.2f;
+                rightOneAhead |= paceOk(mv.gait, speed, vc0);
+            }
             miss(mv, "off by", residual);
             continue;
         }
@@ -320,13 +361,25 @@ bool Character::TryTraverse(bool fromJump) {
         // locomotion takes over early, once both feet are up, before the end of the top.
         float exitT = a.exit;
         if (kind != TraverseKind::Hurdle && o.depth < 3.0f) {
-            float te = a.land;
-            while (te < a.exit && c.RootAt(te).pos.z - a.face < o.depth - 0.45f) te += 1.0f / 60.0f;
+            // The body as far as the middle of a shallow top (a 0.5 m box ended 0.05 m past
+            // its face, on the lip), and no toe over the back.
+            const float rootTo = o.depth >= 0.4f ? std::max(o.depth - 0.45f, 0.5f * o.depth) : o.depth - 0.45f;
+            float       te     = a.land;
+            while (te < a.exit && c.RootAt(te).pos.z - a.face < rootTo && a.ToesAt(te) - a.face < o.depth - 0.05f) te += 1.0f / 60.0f;
             if (te < a.land + 0.15f) {
                 miss(mv, "top too short", o.depth);
                 continue;
             }
             exitT = std::min(a.exit, te);
+            // Coming off it at a run, the body needs about a third of a second's worth of the
+            // speed to stop: a sprint up onto a step with a wall 1.6 m behind ran into the wall.
+            const float d0 = std::max(exitT - 0.05f, 0.0f), d1 = std::min(exitT + 0.05f, c.duration);
+            const float vOut = d1 > d0 ? glm::length(Flatten(c.RootAt(d1).pos - c.RootAt(d0).pos)) / (d1 - d0) : 0.0f;
+            const float room = o.depth - (c.RootAt(exitT).pos.z - a.face) - 0.3f;
+            if (vOut > 3.0f && vOut * 0.35f > room) {
+                miss(mv, "no room to stop on it, m/s", vOut);
+                continue;
+            }
         }
         // Where locomotion takes over must be clear: standing room on the top (or the floor behind
         // a wall), and nothing in the way there at chest height.
@@ -349,12 +402,21 @@ bool Character::TryTraverse(bool fromJump) {
         }
         float vc = glm::length(Flatten(c.RootAt(std::min(t + 0.1f, c.duration)).pos - c.RootAt(std::max(t - 0.1f, 0.0f)).pos)) /
                    (std::min(t + 0.1f, c.duration) - std::max(t - 0.1f, 0.0f));
-        // A running clip takes a runner coming in faster than it (the new pack's running climbs
-        // start at the first step onto the wall, at 1.6 m/s): the step into the wall is where
-        // a run is stopped. Anything else wants about its own speed.
-        if (mv.gait == 2 ? speed < vc - 2.4f : std::abs(speed - vc) > 2.4f) {
+        if (!paceOk(mv.gait, speed, vc)) {
             miss(mv, "speed", vc);
             continue;
+        }
+        // Nor out of it much faster than it went in. (Walked up to a 1 m wall, the running climb
+        // took the body over and out at 5.4 m/s, its trailing foot still kicked up 0.6 m behind,
+        // and the stop locomotion then played dragged that foot down at 9 m/s.)
+        {
+            const float rate = mv.gait == 0 ? 1.0f : std::clamp(speed / std::max(vc, 0.5f), 0.85f, 1.2f);
+            const float d0 = std::max(exitT - 0.05f, 0.0f), d1 = std::min(exitT + 0.05f, c.duration);
+            const float out = d1 > d0 ? glm::length(Flatten(c.RootAt(d1).pos - c.RootAt(d0).pos)) / (d1 - d0) * rate : 0.0f;
+            if (out > speed + 2.5f) {
+                miss(mv, "out faster than in, m/s", out);
+                continue;
+            }
         }
         c.Sample(t, pose, *sk_);
         ComputeGlobals(*sk_, pose, g);
@@ -373,13 +435,15 @@ bool Character::TryTraverse(bool fromJump) {
         }
     }
     if (bestI < 0) {
+        // A few degrees off and nothing fits yet: square up on the way in after all.
+        if (askew && squareUp()) return true;
         // Running up to it from further than any clip that suits the speed starts: wait a moment
         // for the distance to come right. Otherwise nothing will fit: a plain jump.
-        bool tooFar = false;
+        bool tooFar = rightOneAhead;
         for (const TraverseMove& mv : travMoves_) {
             if (mv.info.kind != kind) continue;
             float vc0 = glm::length(Flatten(mv.clip->RootAt(0.2f).pos - mv.clip->RootAt(0.0f).pos)) / 0.2f;
-            const bool pace = mv.gait == 2 ? speed >= vc0 - 2.4f : std::abs(speed - vc0) <= 2.4f;
+            const bool pace = paceOk(mv.gait, speed, vc0);
             if (pace && o.dist > mv.info.FaceDistance(*mv.clip, 0.0f) + 0.5f) tooFar = true;
         }
         if (fromJump && speed > 1.0f && tooFar) {
@@ -484,16 +548,19 @@ Xform Character::TraverseRoot(float t) const {
     float up;
     if (a.kind == TraverseKind::Hurdle) {
         float fall = ramp(t, a.apex, a.land);
-        up         = travDh_ * (ramp(t, w0, a.apex) - fall) + travLandDy_ * fall;
+        up         = travDh_ * (ramp(t, w0, std::max(a.rise, w0 + 0.15f)) - fall) + travLandDy_ * fall;
     } else {
         float early = 0.0f, hand = 1e9f;
         for (const TraverseHand& h : a.hand) {
             if (h.t0 >= 0.0f && h.t0 < a.lastOff + 0.1f) hand = std::min(hand, h.t0);
         }
-        if (travDh_ < 0.0f && hand < 1e8f) early = std::max(travDh_, -0.3f);
+        // (Up to 0.15 m: 0.3, a walking mantle onto a top 0.3 m lower than its own took the body
+        // down that far in a quarter second with both feet still on the floor, and the knees
+        // folded at 6000 rad/s^2.)
+        if (travDh_ < 0.0f && hand < 1e8f) early = std::max(travDh_, -0.15f);
         // Higher: done by 75 % of the way, so the knee driving up onto the top clears the edge.
         float w1 = travDh_ > 0.0f ? w0 + 0.75f * (a.rise - w0) : a.rise;
-        up       = early * ramp(t, std::max(t0, hand - 0.25f), hand) + (travDh_ - early) * ramp(t, w0, w1);
+        up       = early * ramp(t, std::max(t0, hand - 0.35f), hand) + (travDh_ - early) * ramp(t, w0, w1);
     }
     pos.y = travY0_ + up + TraverseLift(t);
     return {pos, YawQuat(travYaw_ + rs.yaw + travYawCorr_ * (1.0f - s))};
@@ -501,6 +568,9 @@ Xform Character::TraverseRoot(float t) const {
 
 void Character::UpdateTraverse(float dt) {
     const TraverseMove& mv = travMoves_[static_cast<size_t>(travMove_)];
+    // Played faster or slower to meet the run-up's speed, then at its own pace once off the
+    // floor: sped up, the drop off a vault fell at 1.4 g (the head at 7 m/s).
+    actionRate_ = glm::mix(travStatus_.rate, 1.0f, SmoothStep01(Saturate((actionTime_ - mv.info.lastOff) / 0.3f)));
     actionTime_ += dt * actionRate_;
     float t    = std::min(actionTime_, mv.clip->duration);
     Xform root = TraverseRoot(t);
@@ -606,10 +676,30 @@ void Character::TraverseFeet() {
         float     past  = glm::dot(ankle - travStatus_.edge, in);
         float     floor = past < -0.04f ? y0 : past <= span + 0.04f ? top : (mv.info.kind == TraverseKind::Hurdle ? y0 + travStatus_.behind : top);
         float     least = floor + sk_->AnkleHeight(static_cast<Side>(s)) - 0.005f;
-        if (ankle.y >= least) continue;
-        glm::vec3 target = W.Inverse().Apply(ankle + kUp * (least - ankle.y));
+        float     lift  = least - ankle.y;
+        // The ball of the foot as well, over the top with the heel still in front of the face (a
+        // vault that steps up onto the edge put the toes 6 cm into it).
+        if (m.toe[s] >= 0) {
+            glm::vec3 toe     = W.Apply(globals_[static_cast<size_t>(m.toe[s])].pos);
+            float     toePast = glm::dot(toe - travStatus_.edge, in);
+            if (toePast >= -0.02f && toePast <= span + 0.02f) lift = std::max(lift, top + 0.02f - toe.y);
+        }
+        if (lift <= 0.0f) continue;
+        glm::vec3 target = W.Inverse().Apply(ankle + kUp * lift);
         glm::vec3 pole   = CurrentPole(globals_, m.thigh[s], m.calf[s], m.foot[s], kFwd);
         SolveTwoBone(*sk_, pose_, globals_, m.thigh[s], m.calf[s], m.foot[s], target, pole, 1.0f);
+    }
+    // Nor an elbow: a forearm resting on the top sank 2 cm into it (the pack's tall climbs). The
+    // upper arm swings up about the shoulder.
+    for (int s = 0; s < 2; ++s) {
+        glm::vec3 elbow = W.Apply(globals_[static_cast<size_t>(m.lowerArm[s])].pos);
+        float     past  = glm::dot(elbow - travStatus_.edge, in);
+        float     least = top + 0.01f;
+        if (past < -0.03f || past > span + 0.03f || elbow.y >= least || elbow.y < top - 0.4f) continue;
+        const glm::vec3 shoulder = globals_[static_cast<size_t>(m.upperArm[s])].pos;
+        const glm::vec3 from     = globals_[static_cast<size_t>(m.lowerArm[s])].pos - shoulder;
+        const glm::vec3 to       = W.Inverse().Apply(elbow + kUp * (least - elbow.y)) - shoulder;
+        RotateGlobal(*sk_, pose_, globals_, m.upperArm[s], FromTo(from, to));
     }
     // Nor a hand inside it: a clip made for a lower top swings the hands through the edge of a
     // higher one. They brush over it instead.

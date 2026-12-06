@@ -127,21 +127,23 @@ REPLACE = {
     # The pack saves these facing away from its forward: turned about, every one goes ahead.
 }
 STAND_UP, WALK_ON, RUN_ON = V + "standclimbup_exit.fbx", V + "standclimbup_exit_walk.fbx", V + "run_climbup_exit_l.fbx"
+CLAMBER_STAND, CLAMBER_WALK, CLAMBER_RUN = V + "clamberpose_stand.fbx", V + "clamberpose_walk.fbx", V + "clamberpose_run.fbx"
 TRAV_ADD = {}  # the other heights: slots uefn.json does not have
 TRAV = [
     # slot,                  file,                           obstacle, then
     ("trav_hurdle_stand",    V + "standvault_80.fbx",        0.8,  [V + "standvault_exit.fbx", F + "low_land_stand.fbx"]),
+    ("trav_hurdle_run",      V + "runclimbup_80_low.fbx",    0.8,  [V + "standvault_exit.fbx", F + "low_land_run.fbx"]),
     ("trav_mantle_stand",    V + "standclimbup_80_low.fbx",  0.8,  [WALK_ON]),
-    ("trav_mantle_stand_140", V + "standclimbup_140_low.fbx", 1.4, [WALK_ON]),
-    ("trav_mantle_walk",     V + "walkclimbup_80.fbx",       0.8,  [WALK_ON]),
-    ("trav_mantle_walk_140", V + "walkclimbup_140_low.fbx",  1.4,  [WALK_ON]),
+    ("trav_mantle_stand_140", V + "standclimbup_140_low.fbx", 1.4, [CLAMBER_STAND]),
+    ("trav_mantle_walk",     V + "walkclimbup_80.fbx",       0.8,  [CLAMBER_WALK]),
+    ("trav_mantle_walk_140", V + "walkclimbup_140_low.fbx",  1.4,  [CLAMBER_WALK]),
     ("trav_mantle_run",      V + "runclimbup_80_low.fbx",    0.8,  [RUN_ON]),
-    ("trav_climb_stand_180", V + "standclimbup_180_low.fbx", 1.8,  [WALK_ON]),
-    ("trav_climb_stand",     V + "standclimbup_220_high.fbx", 2.2, [WALK_ON]),
-    ("trav_climb_stand_295", V + "standclimbup_295_low.fbx", 2.95, [WALK_ON]),
-    ("trav_climb_run_180",   V + "runclimbup_180_low.fbx",   1.8,  [STAND_UP]),
-    ("trav_climb_run",       V + "runclimbup_220_high.fbx",  2.2,  [STAND_UP]),
-    ("trav_climb_run_295",   V + "runclimbup_295_low.fbx",   2.95, [STAND_UP]),
+    ("trav_climb_stand_180", V + "standclimbup_180_low.fbx", 1.8,  [CLAMBER_WALK]),
+    ("trav_climb_stand",     V + "standclimbup_220_high.fbx", 2.2, [CLAMBER_STAND]),
+    ("trav_climb_stand_295", V + "standclimbup_295_low.fbx", 2.95, [CLAMBER_STAND]),
+    ("trav_climb_run_180",   V + "runclimbup_180_low.fbx",   1.8,  [CLAMBER_RUN]),
+    ("trav_climb_run",       V + "runclimbup_220_high.fbx",  2.2,  [CLAMBER_RUN]),
+    ("trav_climb_run_295",   V + "runclimbup_295_low.fbx",   2.95, [CLAMBER_RUN]),
 ]
 for slot, f, h, then in TRAV:
     # Both lead feet get the same clip ("trav_mantle_stand_l", "trav_mantle_stand_l_140").
