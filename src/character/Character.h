@@ -28,6 +28,7 @@
 #include "character/ActiveBody.h"
 #include "character/Sling.h"
 #include "physics/Ragdoll.h"
+#include "world/BagWear.h"
 #include "world/Props.h"
 #include "world/Weapons.h"
 
@@ -139,6 +140,9 @@ struct CharacterTuning {
     // capsule still answers the stick on its spring; the clips only pose the body. Standing only
     // (crouched: the blend).
     bool  motionMatching = true;
+    // Getting into cars and out of them with the pack's clips ("car_<kind>_..." in the animset);
+    // off, or without the clips, the body is walked through it by IK as before.
+    bool  carClips = true;
     float mmSearchEvery  = 0.1f;   // s between two searches (sooner when the stick swings)
     float mmBlend        = 0.1f;   // s: halflife of the inertialized switch to another frame
     // ... and to the idle: stopping from a jog the feet are a stride apart and the idle has them
@@ -490,6 +494,12 @@ class Character {
     float                     SinceHurt() const { return sinceHurt_; }  // s since health was last taken
     float                     Shock() const { return shock_; }          // N s of bullets taken lately (tuning.bulletShock)
     bool                      Crouched() const { return crouched_; }
+    // The pack's clips getting into or out of a car: which kind ("" none: by IK), the hand working
+    // the door and how much it is on it, the clip's mark by the door (car space).
+    std::string               CarClipKind() const { return carClipsOn_ ? carClips_.kind : std::string(); }
+    Side                      CarHand() const { return carHand_; }
+    float                     CarHandOn() const { return handOnDoor_ * carHandReach_; }  // how much the hand holds the door handle (0..1)
+    Xform                     CarStandMark() const { return carStand_; }
     float                     CarStepIn() const { return stepIn_; }
     glm::vec3                 CarStepFoot(int side) const { return stepFeet_[side]; }
     bool                      Aiming() const { return aimAlpha_ > 0.5f; }
@@ -569,6 +579,22 @@ class Character {
     bool                      StartSip();
     bool                      Sipping() const { return sipT_ >= 0.0f; }
     int                       WornBag() const { return wornBag_; }  // the bag on the back (a prop), or -1
+    void                      RefreshWornBag();  // the worn bag and strap laid again where the body is now (time stopped)
+    // Put a bag on the back straight away (the Bag fit editor's button): false when it is no bag
+    // or one is worn already.
+    bool                      WearBag(int prop);
+    // The trunk the worn bag is kept off, laid out for this body: capsules on its bones.
+    struct BagRig {
+        const Skeleton*          sk = nullptr;
+        glm::vec3                half{0.0f};
+        std::vector<BoneCapsule> body;
+    };
+    const BagRig&             BagLayout() const { return bagRig_; }
+    // Where a bone takes the bind pose round it now (the world): a worn thing's frame.
+    Xform                     WearFrame(WearBone bone) const;
+    int                       WearBoneIndex(WearBone bone) const;
+    // How a bag of this box is worn when nobody has set it by hand (CharacterBag.cpp).
+    BagWear                   DefaultWear(const glm::vec3& half) const;
     const CharacterMetrics&   Metrics() const { return metrics_; }
     const CharacterDebug&     Debug() const { return debug_; }
     // Turning on the move (turn_* slots): what each clip does, read off its root and its steps.
@@ -744,6 +770,39 @@ class Character {
     void           UpdateVehicle(const CharacterInput& in, float dt);
     void           LeaveCar(bool keepMoving);
     void           SetCarPhase(CarPhase p);
+    // Getting in and out with the pack's clips (animset "car_<kind>_<d|p>_<step>"), saved in the
+    // car's own space: which kind fits the seat, and where its seat, door handle and the hands that
+    // work the door are in that space.
+    struct CarHandSweep {
+        int       hand = 0;
+        float     t0 = 0.0f, t1 = 0.0f;  // s into the clip the hand goes across the car
+        glm::vec3 p0{0.0f}, p1{0.0f};    // where the hand is at both ends (clip space)
+    };
+    struct CarClipSet {
+        std::string  kind;
+        const Clip  *open = nullptr, *in = nullptr, *closeIn = nullptr, *sit = nullptr, *out = nullptr, *closeOut = nullptr;
+        const Clip  *jumpOut = nullptr, *jack = nullptr, *jacked = nullptr, *steerL = nullptr, *steerR = nullptr;
+        glm::vec3    seat{0.0f};       // the hips seated (the end of `in`), clip space
+        float        inX = 0.0f;       // how far out the hips stand at the start of `in` (|x|, clip space)
+        glm::vec3    openHips{0.0f};   // the hips at the start of `open` (clip space)
+        float        outX = 0.0f;      // ... and at the end of `out`
+        glm::vec3    sitHips{0.0f};    // the hips in `sit` (clip space)
+        glm::vec3    outHips{0.0f};    // the hips at the start of `out` (clip space)
+        CarHandSweep pull, shutIn, shutOut, push;  // the door pulled open, pulled shut from the seat, pushed shut from outside, shoved open getting out
+        bool         Ok() const { return open && in && closeIn && sit && out && closeOut; }
+    };
+    bool         FindCarClips(const Car& car, int seat, CarClipSet& out);
+    // The longest stretch of a clip over which a hand goes across the car (in, or out), of `onlyHand`
+    // if given (-1: either), up to `until` s into it.
+    CarHandSweep FindHandSweep(const Clip& c, bool inward, int onlyHand = -1, float until = 1e9f);
+    int          SeatForDoor(const Car& car, int door) const;
+    Xform        ClipGround(const Pose& pose);           // under the hips of a clip pose, facing as its chest does (clip space)
+    // Clip space to car space: held on the door handle (0) or with `clipSeat` (the clip's hips) on the seat (1).
+    Xform        CarClipAnchor(const Car& car, float seatWeight, const glm::vec3& clipSeat) const;
+    // One tick of getting in or out with the clips: the pose, and the hand's work on the door. False:
+    // the body is out of the car (on its feet again).
+    bool         CarClipStep(Car& car, const CharacterInput& in, float dt, Pose& anim, glm::vec3& handGoal, float& handWant, bool& wheelHands);
+    void         CarClipFeet(Car& car, float dt);
     // Climbing and vaulting (CharacterTraverse.cpp)
     struct ObstacleProbe;
     void  BuildTraverseMoves();
@@ -777,6 +836,14 @@ class Character {
     Sling              sling_;  // the long gun on its strap (mutable state: swing, strap)
     WeaponModel        slingModel_ = WeaponModel::None;  // the gun it was laid out for
     Pendulum           holster_;  // the pistol in its holster, swinging on the belt
+    BagRig             bagRig_;
+    Xform              bagFrameWas_;          // the trunk frame last tick (what the worn bag rides)
+    bool               bagFrameSeen_ = false;
+    float              bagOn_        = 0.0f;  // seconds since the bag was put on
+    void               SetupBagRig(const glm::vec3& half);
+    void               StepWornBag(float dt, const Xform& world);
+    Xform              WearFrame(const Xform& world, WearBone bone) const;
+    std::vector<se::RopeCapsule> BagBody(const Xform& world) const;  // the trunk's capsules now (the world)
     int                slingJoint_ = -1;  // while the body is down: the slung gun is a body of its own on a joint to the chest
     const AnimSet*     anims_ = nullptr;
     int                animVersion_ = -1;
@@ -804,10 +871,23 @@ class Character {
     CarPhase carPhase_ = CarPhase::None;
     int      car_ = -1, carDoor_ = -1, carSeat_ = -1;
     float    carT_ = 0.0f, handOnDoor_ = 0.0f, wheelGrip_ = 0.0f;
+    float    carHandReach_ = 1.0f;  // 0: the handle is out of the arm's reach
     Xform    carRoot_, carFrom_;   // the body's root in the car's space, now and at the start of the phase
     Xform    carWorld_;            // the same in the world (what World() returns while carWorldOn_)
     bool     carWorldOn_ = false;
     Side     carHand_    = kLeft;
+    // The pack's clips for the seat being got into or out of (none: done by IK, the old way).
+    CarClipSet carClips_;
+    bool       carClipsOn_ = false;
+    int        carClipsSeat_ = -1;       // the seat they were looked up for
+    float      carSeatW_   = 0.0f;       // 0: the clip held on the door handle .. 1: on the seat
+    Xform      carEase_;                 // what is left of a step from one mark onto the next (eased out)
+    Xform      carPrevRoot_;             // the root as the last step ended
+    bool       carEaseNew_ = false;      // a step just began: measure what is left of it
+    float      carFloor_   = 0.0f;       // the clip's floor (car space)
+    Xform      carStand_;                // the clip's mark by the door (car space)
+    glm::vec3  carLock_[2]{};            // a foot planted on the ground while it gets in or out (car space)
+    float      carLockW_[2] = {0.0f, 0.0f};
 
     // Clips in use
     const Clip* actionClip_ = nullptr;

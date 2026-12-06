@@ -72,7 +72,8 @@ file(GLOB_RECURSE LOCO_TEST_SOURCES CONFIGURE_DEPENDS
 )
 # (meshoptimizer comes with the engine: car_bake decimates car meshes with it, `loco_tests
 # mannequin` the generated body, and the engine's MeshLod builds the levels of detail.)
-add_executable(loco_tests ${LOCO_TEST_SOURCES} "${CMAKE_SOURCE_DIR}/src/app/Audio.cpp")  # (the loudspeaker, for sound_device_*)
+add_executable(loco_tests ${LOCO_TEST_SOURCES} "${CMAKE_SOURCE_DIR}/src/app/Audio.cpp"  # (the loudspeaker, for sound_device_*)
+        "${CMAKE_SOURCE_DIR}/src/app/BagFitEditor.cpp")  # (its picking, for bag_*)
 loco_common(loco_tests)
 target_link_libraries(loco_tests PRIVATE loco_core)
 se_copy_audio_runtime(loco_tests)  # (the sound_device tests mix into memory through it)

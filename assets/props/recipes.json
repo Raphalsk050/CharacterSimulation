@@ -1,0 +1,12 @@
+{
+  "props": [
+    {
+      "id": "duffel_heavy_black",
+      "source": "money_duffel_back_heavy_black.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_heavy_black.fbx), its own textures.",
+      "offset": [0.0, 0.11, 0.128],
+      "strapBeyond": [0.22, 0.17],
+      "roughness": 0.85
+    }
+  ]
+}

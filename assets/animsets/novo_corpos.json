@@ -1,0 +1,8 @@
+// Test set: novo.json with the body-carrying clips (corpos.json). Written by
+// scripts/animset_corpos.py. LOCO_ANIMSET=animsets/novo_corpos.json
+{
+  "model": "packs/uefn/SKM_UEFN_Mannequin.glb",
+  "hinges": "clean",
+  "speeds": {"walk": 1.73, "jog": 4.7, "sprint": 7.0, "crouch": 1.15, "crouchRun": 2.5},
+  "include": ["novo.json", "cover.json", "corpos.json"]
+}

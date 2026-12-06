@@ -1,0 +1,38 @@
+// The body-carrying clips (animacoes_fbx/carregar_corpos), added to a set by "include".
+// Written by scripts/animset_corpos.py: edit that, not this.
+{
+  "clips": {
+    "body_carry_back_a_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_carry_on_back/carry_on_back_a_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_carry_back_a_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_carry_on_back/carry_on_back_a_carried.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_carry_back_b_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_carry_on_back/carry_on_back_b_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_carry_back_b_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_carry_on_back/carry_on_back_b_carried.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_drag_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/drag_body_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_drag_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/drag_body_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_back_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_back_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_back_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_back_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_front_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_front_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_front_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_front_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_left_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_left_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_left_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_left_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_right_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_right_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_pickup_right_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/pickup_body_right_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_putdown_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/putdown_body_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_putdown_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_drag_and_pickup/putdown_body_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_lift_ally_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_lift_ally/lift_ally_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_lift_ally_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_lift_ally/lift_ally_lifted.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_lift_ground_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_lift_up_from_ground/lift_up_from_ground_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_lift_ground_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_lift_up_from_ground/lift_up_from_ground_victim.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_fireman_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_fireman_carry_carrier/fireman_carry_shoulder_carrier.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_fireman_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_fireman_carry_victim/fireman_carry_shoulder_body.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_search_carrier": { "file": "source/animacoes_fbx/carregar_corpos/body_search_and_collapse/character_search.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_search_victim": { "file": "source/animacoes_fbx/carregar_corpos/body_search_and_collapse/body_search.fbx", "hinges": false, "loop": false, "root": "none", "about": "keep" },
+    "body_approach_back_a": { "file": "source/animacoes_fbx/carregar_corpos/body_pickup_approach/pickup_approach_back_a.fbx", "hinges": false, "loop": false },
+    "body_approach_back_b": { "file": "source/animacoes_fbx/carregar_corpos/body_pickup_approach/pickup_approach_back_b.fbx", "hinges": false, "loop": false },
+    "body_approach_front": { "file": "source/animacoes_fbx/carregar_corpos/body_pickup_approach/pickup_approach_front.fbx", "hinges": false, "loop": false },
+    "body_approach_left": { "file": "source/animacoes_fbx/carregar_corpos/body_pickup_approach/pickup_approach_left.fbx", "hinges": false, "loop": false },
+    "body_approach_right": { "file": "source/animacoes_fbx/carregar_corpos/body_pickup_approach/pickup_approach_right.fbx", "hinges": false, "loop": false },
+    "body_floor_drag": { "file": "source/animacoes_fbx/carregar_corpos/body_floor_drag/floor_drag_body.fbx", "hinges": false, "loop": false, "floor": "keep" },
+    "body_dead_a": { "file": "source/animacoes_fbx/carregar_corpos/body_dead_ground_pose_a/dead_body_ground_idle.fbx", "hinges": false, "loop": false, "root": "none" },
+    "body_dead_b": { "file": "source/animacoes_fbx/carregar_corpos/body_dead_ground_pose_b/dead_body_pose.fbx", "hinges": false, "loop": false, "root": "none", "floor": "lift" }
+  }
+}

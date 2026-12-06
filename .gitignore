@@ -14,16 +14,30 @@ __pycache__/
 # Videos: large, and remade by the tour (scripts\run.ps1 -Tour -Record)
 /videos/
 /docs/video/
+/captures/
+/gta.zip
 
 # Third-party assets whose licences do not allow putting the files in a repository
 # (see "Repositório" in the README for what each one is and where it comes from)
 /assets/packs/
 /assets/characters/
 /assets/vehicles/*/car.bin
-# Weapons baked from the models in armas_fbx/ (scripts\bake-weapons.ps1): meshes, bones, textures
+/assets/vehicles/*/*.png
+# Props baked from the models in assets/source/mochilas_fbx/ (scripts\bake-props.ps1); the recipes
+# and the wear layouts are ours
+/assets/props/*.wmesh
+/assets/props/*/
+/assets/props/*.json
+!/assets/props/recipes.json
+!/assets/props/*.wear.json
+# Weapons baked from the models in assets/source/armas_fbx/ (scripts\bake-weapons.ps1): meshes, bones, textures
 /assets/weapons/*.wmesh
 /assets/weapons/*.json
 /assets/weapons/*/
 
 # Recordings from the sound packs (scripts\sounds.ps1 puts them there): other people's files
 /assets/sounds/
+
+# The raw packs as they came (FBX, PNG, WAV): other people's files, large; the game reads what is
+# baked from them and the animation sets point into them
+/assets/source/

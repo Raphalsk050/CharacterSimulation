@@ -23,6 +23,7 @@
 #include "app/Surfaces.h"
 #include "world/Islands.h"
 #include "world/Nature.h"
+#include "world/BagWear.h"
 #include "world/WeaponBake.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
@@ -369,15 +370,49 @@ std::shared_ptr<se::TextureMaterial> RenderWorld::WeaponMaterial(WeaponMat mat) 
     return weaponMaterials_[std::min(static_cast<size_t>(mat), weaponMaterials_.size() - 1)];
 }
 
-std::shared_ptr<se::Texture> RenderWorld::WeaponTexture(const std::string& file) {
-    if (file.empty()) return nullptr;
-    auto it = weaponTextures_.find(file);
+std::shared_ptr<se::Texture> RenderWorld::WeaponTexture(const std::string& path) {
+    if (path.empty()) return nullptr;
+    auto it = weaponTextures_.find(path);
     if (it != weaponTextures_.end()) return it->second;
-    const std::string path = WeaponBakes::Texture(file);
     std::shared_ptr<se::Texture> tex;
     if (std::filesystem::exists(path)) tex = se::Texture::Create(path);
     else SE_LOG_WARN("[weapons] no texture {}", path);
-    return weaponTextures_.emplace(file, tex).first->second;
+    return weaponTextures_.emplace(path, tex).first->second;
+}
+
+std::vector<RenderWorld::WeaponMesh> RenderWorld::BakedMeshes(const WeaponBake& bake, std::string (*texture)(const std::string&)) {
+    std::vector<WeaponMesh>                           out;
+    std::vector<std::shared_ptr<se::TextureMaterial>> looks;
+    for (const WeaponBakeMaterial& m : bake.materials) {
+        auto look             = std::make_shared<se::TextureMaterial>();
+        look->Albedo          = WeaponTexture(texture(m.albedo));
+        look->Normal          = WeaponTexture(texture(m.normal));
+        look->Packed          = WeaponTexture(texture(m.arm));
+        look->BaseColor       = m.color;
+        look->MetallicFactor  = m.metallic;
+        look->RoughnessFactor = m.roughness;
+        look->AlphaCutoff     = m.cutoff;
+        looks.push_back(look);
+    }
+    for (const WeaponBakeChunk& c : bake.chunks) {
+        MeshBuilder mb;
+        mb.AppendTextured(c.vertices.data(), c.vertices.size() / 8, c.indices.data(), c.indices.size());
+        if (!mb.Empty()) out.push_back({c.piece, looks[static_cast<size_t>(c.material)], mb.Build()});
+    }
+    return out;
+}
+
+const std::vector<RenderWorld::WeaponMesh>& RenderWorld::PropModelMeshes(const std::string& model) {
+    auto it = propModelMeshes_.find(model);
+    if (it != propModelMeshes_.end()) return it->second;
+    const WeaponBake& bake = PropBakes::Get(model);
+    if (bake.status == WeaponBake::Fresh) {
+        SE_LOG_INFO("[props] {}: {}, {} triangles, {} materials", model, bake.source, bake.Triangles(), bake.materials.size());
+        return propModelMeshes_.emplace(model, BakedMeshes(bake, PropBakes::Texture)).first->second;
+    }
+    // (Drawn as its shape by the caller, plain to see as not what it should be.)
+    SE_LOG_WARN("[props] {}: bake {} ({}): drawn as its shape; run scripts\\bake-props.ps1", model, WeaponBakes::StatusName(bake.status), PropBakes::Path(model));
+    return propModelMeshes_.emplace(model, std::vector<WeaponMesh>{}).first->second;
 }
 
 const std::vector<RenderWorld::WeaponMesh>& RenderWorld::WeaponMeshes(WeaponModel model) {
@@ -386,23 +421,7 @@ const std::vector<RenderWorld::WeaponMesh>& RenderWorld::WeaponMeshes(WeaponMode
     if (!out.empty()) return out;
     const WeaponBake& bake = WeaponBakes::Get(model);
     if (bake.status == WeaponBake::Fresh || bake.status == WeaponBake::Stale) {
-        std::vector<std::shared_ptr<se::TextureMaterial>> looks;
-        for (const WeaponBakeMaterial& m : bake.materials) {
-            auto look             = std::make_shared<se::TextureMaterial>();
-            look->Albedo          = WeaponTexture(m.albedo);
-            look->Normal          = WeaponTexture(m.normal);
-            look->Packed          = WeaponTexture(m.arm);
-            look->BaseColor       = m.color;
-            look->MetallicFactor  = m.metallic;
-            look->RoughnessFactor = m.roughness;
-            look->AlphaCutoff     = m.cutoff;
-            looks.push_back(look);
-        }
-        for (const WeaponBakeChunk& c : bake.chunks) {
-            MeshBuilder mb;
-            mb.AppendTextured(c.vertices.data(), c.vertices.size() / 8, c.indices.data(), c.indices.size());
-            if (!mb.Empty()) out.push_back({c.piece, looks[static_cast<size_t>(c.material)], mb.Build()});
-        }
+        out = BakedMeshes(bake, WeaponBakes::Texture);
         SE_LOG_INFO("[weapons] {}: {} ({}), {} triangles, {} materials", Weapons::Id(model), bake.source, WeaponBakes::StatusName(bake.status), bake.Triangles(), bake.materials.size());
         return out;
     }
@@ -1043,6 +1062,10 @@ void RenderWorld::RebuildProps(Simulation& sim) {
         for (auto& piece : v.pieces) {
             if (piece.entity.IsValid()) scene_->DestroyEntity(piece.entity);
         }
+        for (auto& soft : v.soft) {
+            if (soft.entity.IsValid()) scene_->DestroyEntity(soft.entity);
+        }
+        if (v.strap.entity.IsValid()) scene_->DestroyEntity(v.strap.entity);
     }
     props_.clear();
     std::unordered_map<std::string, std::shared_ptr<se::VertexArray>> meshes;
@@ -1051,8 +1074,38 @@ void RenderWorld::RebuildProps(Simulation& sim) {
         PropVisual      v;
         v.name                 = p.def.name;
         const std::string name = "prop_" + p.def.name + "_" + std::to_string(i++);
+        const std::vector<WeaponMesh>* model = p.def.model.empty() ? nullptr : &PropModelMeshes(p.def.model);
         if (p.def.carry == CarryKind::Weapon && p.def.weapon.model != WeaponModel::None) {
             for (const WeaponMesh& wm : WeaponMeshes(p.def.weapon.model)) v.pieces.push_back({Spawn(name, wm.mesh, wm.look), wm.piece});
+        } else if (model && !model->empty() && p.soft) {
+            // A soft bag: its body drawn through its lattice (its own strap left out: the rope is drawn).
+            const WeaponBake& bake = PropBakes::Get(p.def.model);
+            size_t            k    = 0;
+            for (const WeaponBakeChunk& c : bake.chunks) {
+                const WeaponMesh& wm = (*model)[std::min(k++, model->size() - 1)];
+                if (c.piece != WeaponPiece::Body || c.vertices.empty()) continue;
+                SoftVisual sv;
+                sv.rest  = c.vertices;
+                sv.verts = c.vertices;
+                sv.vb    = std::make_shared<se::VertexBuffer>(static_cast<uint32_t>(sv.verts.size() * sizeof(float)));
+                sv.vb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"}}));
+                sv.vb->SetData(sv.verts.data(), static_cast<uint32_t>(sv.verts.size() * sizeof(float)));
+                auto ib = std::make_shared<se::IndexBuffer>(c.indices.data(), static_cast<uint32_t>(c.indices.size()));
+                auto va = std::make_shared<se::VertexArray>();
+                va->AddVertexBuffer(sv.vb);
+                va->SetIndexBuffer(ib);
+                // (Culled by its rest box, a hand wider: it sags and swings past it.)
+                glm::vec3 lo(1e9f), hi(-1e9f);
+                for (size_t i = 0; i + 2 < c.vertices.size(); i += 8) {
+                    const glm::vec3 q(c.vertices[i], c.vertices[i + 1], c.vertices[i + 2]);
+                    lo = glm::min(lo, q), hi = glm::max(hi, q);
+                }
+                va->SetLocalBounds(lo - glm::vec3(0.1f), hi + glm::vec3(0.1f));
+                sv.entity = Spawn(name, va, wm.look);
+                v.soft.push_back(std::move(sv));
+            }
+        } else if (model && !model->empty()) {
+            for (const WeaponMesh& wm : *model) v.pieces.push_back({Spawn(name, wm.mesh, wm.look), WeaponPiece::Body});
         } else {
             auto& mesh = meshes[p.def.name];
             if (!mesh) mesh = PropMesh(p.def);
@@ -1066,7 +1119,7 @@ void RenderWorld::RebuildProps(Simulation& sim) {
 void RenderWorld::Rebuild(Simulation& sim) {
     for (auto& c : characters_) {
         if (c.entity.IsValid()) scene_->DestroyEntity(c.entity);
-        if (c.strap.IsValid()) scene_->DestroyEntity(c.strap);
+        if (c.strap.entity.IsValid()) scene_->DestroyEntity(c.strap.entity);
     }
     characters_.clear();
     RebuildProps(sim);
@@ -1849,20 +1902,23 @@ void RenderWorld::UpdateFx(Simulation& sim, float dt) {
 // the way it lay at the point before (no twist of its own). Both faces are drawn.
 void RenderWorld::SyncStrap(CharacterVisual& v, const Character& c) {
     const Sling& sling = c.GunSling();
-    const bool   shown = sling.StrapShown();
-    if (!shown) {
-        if (v.strap.IsValid()) v.strap.GetComponent<se::MeshRenderComponent>().IsVisible = false;
+    static const std::vector<glm::vec3> kNone;
+    DrawRibbon(v.strap, sling.StrapShown() ? sling.Rope().Points() : kNone, sling.Body(), {0.13f, 0.12f, 0.09f}, 0.019f, 0.0015f, "gun_strap");
+}
+
+void RenderWorld::DrawRibbon(Ribbon& v, const std::vector<glm::vec3>& pts, const std::vector<se::RopeCapsule>& body, const glm::vec3& colour, float halfWidth,
+                             float halfThick, const char* name, const std::vector<float>& twist) {
+    const int n = static_cast<int>(pts.size());
+    if (n < 2) {
+        if (v.entity.IsValid()) v.entity.GetComponent<se::MeshRenderComponent>().IsVisible = false;
         return;
     }
-    const std::vector<glm::vec3>& pts = sling.Rope().Points();
-    const int                     n   = static_cast<int>(pts.size());
-    if (n < 2) return;
-    if (!v.strap.IsValid() || v.strapPoints != n) {
-        if (v.strap.IsValid()) scene_->DestroyEntity(v.strap);
-        v.strapPoints = n;
-        v.strapVerts.assign(static_cast<size_t>(n) * 4 * 8, 0.0f);
-        v.strapVb = std::make_shared<se::VertexBuffer>(static_cast<uint32_t>(v.strapVerts.size() * sizeof(float)));
-        v.strapVb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"}}));
+    if (!v.entity.IsValid() || v.points != n) {
+        if (v.entity.IsValid()) scene_->DestroyEntity(v.entity);
+        v.points = n;
+        v.verts.assign(static_cast<size_t>(n) * 4 * 8, 0.0f);
+        v.vb = std::make_shared<se::VertexBuffer>(static_cast<uint32_t>(v.verts.size() * sizeof(float)));
+        v.vb->SetLayout(se::BufferLayout({{se::ShaderDataType::Float3, "a_Position"}, {se::ShaderDataType::Float3, "a_Normal"}, {se::ShaderDataType::Float2, "a_TexCoord"}}));
         std::vector<uint32_t> idx;
         for (int i = 0; i + 1 < n; ++i) {
             const uint32_t a = static_cast<uint32_t>(i * 4), b = static_cast<uint32_t>((i + 1) * 4);
@@ -1871,18 +1927,16 @@ void RenderWorld::SyncStrap(CharacterVisual& v, const Character& c) {
         }
         auto ib = std::make_shared<se::IndexBuffer>(idx.data(), static_cast<uint32_t>(idx.size()));
         auto va = std::make_shared<se::VertexArray>();
-        va->AddVertexBuffer(v.strapVb);
+        va->AddVertexBuffer(v.vb);
         va->SetIndexBuffer(ib);
-        v.strap = Spawn("gun_strap", va, Material({0.13f, 0.12f, 0.09f}, 0.0f, 0.88f));
+        v.entity = Spawn(name, va, Material(colour, 0.0f, 0.88f));
     }
-    v.strap.GetComponent<se::MeshRenderComponent>().IsVisible = true;
+    v.entity.GetComponent<se::MeshRenderComponent>().IsVisible = true;
     glm::vec3 mid(0.0f);
     for (const glm::vec3& p : pts) mid += p;
     mid /= static_cast<float>(n);
-    const std::vector<se::RopeCapsule>& body = sling.Body();
-    constexpr float kHalfWidth = 0.019f, kHalfThick = 0.0015f;
-    glm::vec3       face(0.0f);
-    float           along = 0.0f;
+    glm::vec3 face(0.0f);
+    float     along = 0.0f;
     for (int i = 0; i < n; ++i) {
         const glm::vec3 t = SafeNormalize(pts[static_cast<size_t>(std::min(i + 1, n - 1))] - pts[static_cast<size_t>(std::max(i - 1, 0))], kUp);
         // Out of the nearest capsule it lies on (within 3 cm of it), else as it lay before.
@@ -1899,20 +1953,21 @@ void RenderWorld::SyncStrap(CharacterVisual& v, const Character& c) {
         if (glm::length(out) < 0.5f) out = glm::length(face) > 0.5f ? face : SafeNormalize(glm::cross(t, kUp), kFwd);
         out  = SafeNormalize(out - t * glm::dot(out, t), SafeNormalize(glm::cross(t, kUp), kFwd));
         face = out;
-        const glm::vec3 w = glm::cross(t, out) * kHalfWidth;
+        if (static_cast<int>(twist.size()) == n && twist[static_cast<size_t>(i)] != 0.0f) out = glm::angleAxis(Radians(twist[static_cast<size_t>(i)]), t) * out;
+        const glm::vec3 w = glm::cross(t, out) * halfWidth;
         if (i > 0) along += glm::distance(pts[static_cast<size_t>(i)], pts[static_cast<size_t>(i - 1)]);
         const glm::vec3 p = pts[static_cast<size_t>(i)] - mid;
         auto put = [&](int k, const glm::vec3& at, const glm::vec3& nrm, float u) {
-            float* f = &v.strapVerts[(static_cast<size_t>(i) * 4 + static_cast<size_t>(k)) * 8];
+            float* f = &v.verts[(static_cast<size_t>(i) * 4 + static_cast<size_t>(k)) * 8];
             f[0] = at.x, f[1] = at.y, f[2] = at.z, f[3] = nrm.x, f[4] = nrm.y, f[5] = nrm.z, f[6] = along * 8.0f, f[7] = u;
         };
-        put(0, p + w + out * kHalfThick, out, 0.0f);
-        put(1, p - w + out * kHalfThick, out, 1.0f);
-        put(2, p + w - out * kHalfThick, -out, 0.0f);
-        put(3, p - w - out * kHalfThick, -out, 1.0f);
+        put(0, p + w + out * halfThick, out, 0.0f);
+        put(1, p - w + out * halfThick, out, 1.0f);
+        put(2, p + w - out * halfThick, -out, 0.0f);
+        put(3, p - w - out * halfThick, -out, 1.0f);
     }
-    v.strapVb->SetData(v.strapVerts.data(), static_cast<uint32_t>(v.strapVerts.size() * sizeof(float)));
-    SetWorld(v.strap, glm::translate(glm::mat4(1.0f), mid));
+    v.vb->SetData(v.verts.data(), static_cast<uint32_t>(v.verts.size() * sizeof(float)));
+    SetWorld(v.entity, glm::translate(glm::mat4(1.0f), mid));
 }
 
 void RenderWorld::Sync(Simulation& sim) {
@@ -2064,6 +2119,38 @@ void RenderWorld::Sync(Simulation& sim) {
             SetWorld(piece.entity, m);
             if (piece.entity.IsValid()) piece.entity.GetComponent<se::MeshRenderComponent>().IsVisible = visible;
         }
+    }
+
+    // Soft bags: the body through its lattice, the strap along its line (worn) or its rope.
+    for (size_t i = 0; i < props_.size() && i < sim.Props().size(); ++i) {
+        const Prop& p = sim.Props()[i];
+        if (!p.soft || !p.soft->Ready() || props_[i].soft.empty()) continue;
+        const SoftBag& bag   = *p.soft;
+        const Xform    fit   = bag.Pose();
+        const Xform    toFit = fit.Inverse();
+        const bool     shown = !p.inBag;
+        for (SoftVisual& sv : props_[i].soft) {
+            for (size_t k = 0; k + 7 < sv.rest.size(); k += 8) {
+                const glm::vec3 q = toFit.Apply(bag.Deformed({sv.rest[k], sv.rest[k + 1], sv.rest[k + 2]}));
+                sv.verts[k] = q.x, sv.verts[k + 1] = q.y, sv.verts[k + 2] = q.z;
+            }
+            sv.vb->SetData(sv.verts.data(), static_cast<uint32_t>(sv.verts.size() * sizeof(float)));
+            SetWorld(sv.entity, fit.ToMat4());
+            sv.entity.GetComponent<se::MeshRenderComponent>().IsVisible = shown;
+        }
+        static const std::vector<glm::vec3> kNone;
+        std::vector<se::RopeCapsule>        on;
+        if (p.heldBy >= 0 && p.heldBy < static_cast<int>(sim.Characters().size())) {
+            const Character& who = *sim.Characters()[static_cast<size_t>(p.heldBy)];
+            for (const BoneCapsule& c : who.BagLayout().body) {
+                const Xform b = who.World() * who.Globals()[static_cast<size_t>(c.bone)];
+                on.push_back({b.Apply(c.a), b.Apply(c.b), c.radius});
+            }
+        }
+        // (As wide and thick as its wear layout has it: world/BagWear.h.)
+        float halfWidth = 0.02f, halfThick = 0.002f;
+        if (const BagWears::Entry& wear = BagWears::Get(p.def.model); wear.has) halfWidth = 0.5f * wear.wear.width, halfThick = 0.5f * wear.wear.thickness;
+        DrawRibbon(props_[i].strap, shown ? bag.StrapLine() : kNone, on, {0.035f, 0.035f, 0.037f}, halfWidth, halfThick, "bag_strap", bag.StrapTwist());
     }
 
     se::anim::Pose enginePose;

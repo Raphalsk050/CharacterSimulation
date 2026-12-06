@@ -13,7 +13,7 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "assets", "animsets", "uefn.json")
 OUT = os.path.join(ROOT, "assets", "animsets", "novo.json")
-PACK = "../animacoes_fbx/"
+PACK = "source/animacoes_fbx/"
 G = PACK + "movimentacao/locomotion_generic/"
 C = PACK + "movimentacao/locomotion_crouch/"
 F = PACK + "jump/fall/"
@@ -220,6 +220,47 @@ def strafe_moves():
 
 ADD.update(strafe_moves())
 ADD.update(TRAV_ADD)
+
+# Getting into a car and out of it (CharacterVehicle.cpp): the pack's clips for three kinds of car,
+# each side. They are all saved in the car's own space (the car's middle on the ground, its front
+# towards -Z, the driver's side -X): played as saved, no root taken out, no floor fix; the game
+# turns that space onto the car and puts the clip's seat on the car's seat. A car takes the kind
+# whose seat height is nearest its own ("car_<kind>_<d|p>_<step>").
+CAR = '"root": "none", "about": "keep", "floor": "none"'
+VEH = PACK + "veiculos/"
+CAR_KINDS = {"std": "car_standard", "sports": "car_sports", "van": "van"}
+CAR_STEPS = {
+    "open": "enter_exit/d_open_out", "in": "enter_exit/get_in", "close_in": "enter_exit/d_close_in",
+    "out": "enter_exit/get_out", "close_out": "enter_exit/d_close_out", "jump_out": "enter_exit/jump_out",
+    "jack": "enter_exit/jack_base_attacker", "jacked": "enter_exit/jack_base_victim", "sit": "sit_drive/sit",
+}
+for kind, folder in CAR_KINDS.items():
+    for side, who in (("d", "driver"), ("p", "passenger")):
+        for step, f in CAR_STEPS.items():
+            sub, name = f.split("/")
+            ADD["car_%s_%s_%s" % (kind, side, step)] = (VEH + "%s_%s_%s/%s.fbx" % (folder, who, sub, name), step == "sit", CAR)
+        # The driver leaning with the wheel, either way (mixed in by how far it is turned).
+        if side == "d":
+            ADD["car_%s_d_steer_l" % kind] = (VEH + "%s_driver_sit_drive/steer_lean_left.fbx" % folder, True, CAR)
+            ADD["car_%s_d_steer_r" % kind] = (VEH + "%s_driver_sit_drive/steer_lean_right.fbx" % folder, True, CAR)
+
+# Swimming (the character in water deeper than it stands in): treading water, the slow stroke, the
+# crawl and its sprint; under water after a dive. Saved facing back the way they swim: turned about.
+# Wading, waist deep: the walk and the stand of someone pushing through water.
+SWIM = '"about": "turn", "floor": "none"'
+N = PACK + "nadar/"
+ADD.update({
+    "swim_idle": (N + "swim_base/idle.fbx", True, SWIM),
+    "swim_walk": (N + "swim_surface_and_dive/walk.fbx", True, SWIM),
+    "swim_run": (N + "swim_surface_and_dive/run.fbx", True, SWIM),
+    "swim_sprint": (N + "swim_surface_and_dive/sprint.fbx", True, SWIM),
+    "swim_dive_idle": (N + "swim_surface_and_dive/dive_idle.fbx", True, SWIM),
+    "swim_dive_run": (N + "swim_surface_and_dive/dive_run.fbx", True, SWIM),
+    "swim_fall_in": (N + "swim_surface_and_dive/fall_to_dive_idle.fbx", False, SWIM),
+    "swim_surfacing": (N + "swim_surface_and_dive/dive_surfacing.fbx", False, SWIM),
+    "wade_idle": (N + "water_wading/idle.fbx", True, SWIM),
+    "wade_walk": (N + "water_wading/walk.fbx", True, SWIM),
+})
 
 HEADER = """// The new pack (animacoes_fbx, the UEFN skeleton, saved from Blender with Y up) played wherever
 // it has the motion; the rest as in uefn.json. Written by scripts/animset_novo.py: edit that, not

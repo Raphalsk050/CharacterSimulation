@@ -43,7 +43,8 @@ const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D
                             se::Key::C,    se::Key::E,   se::Key::G,  se::Key::Q,  se::Key::R,     se::Key::X,         se::Key::K,           se::Key::H,
                             se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F3, se::Key::F4, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
                             se::Key::D3,   se::Key::F,   se::Key::D4, se::Key::D5, se::Key::D6,    se::Key::D7,        se::Key::D8,        se::Key::D9,
-                            se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7, se::Key::D0};
+                            se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7, se::Key::D0,
+                            se::Key::F8,   se::Key::Z,   se::Key::Y};
 constexpr int kWheelSlices = 10;  // unarmed and the nine models (the last on key 0)
 
 WeaponModel WheelModel(int slice) {
@@ -761,7 +762,9 @@ PlayerControls GameLayer::TourControls(float t) {
         {30.0f, "look:19.5,2.2,2.5,25.5,1.1,7", "Quebra onde acerta: vidro duas vezes, tabua presa nas pontas, compensado"},
         {22.0f, "look:56.5,2.1,3.5,60,1.5,30", "Rastro do tiro: da boca do cano ate onde parou, some aos poucos"},
         {30.0f, "", "Marcas: 600 furos na parede; a camera gira e anda, os furos na tela ficam"},
-        // Cover (segment 91; cover_ scenarios): the cover row, a high wall with the rifle, a low one
+        {24.0f, "", "Bolsa pesada (duffel): pegar no banco, nas costas parado, andando, trotando, correndo, tirar"},
+        {52.0f, "", "Carros novos: seda, cupe, SUV grande, picape grande. Ir ate a porta, abrir, entrar, fechar, sair"},
+        // Cover (segment 93; cover_ scenarios): the cover row, a high wall with the rifle, a low one
         // (up over it, blind, over it), then the pistol at another high one.
         {39.0f, "", "Cobertura (Q)"},
     };
@@ -806,7 +809,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
         };
         if (index == 9) sim_.TeleportPlayer({kProvingGroundX + 6.5f, 0.0f, -10.5f}, Radians(60.0f));
-        if (index == 91) sim_.GiveWeapon(*p, WeaponModel::Rifle, true);
+        if (index == 93) sim_.GiveWeapon(*p, WeaponModel::Rifle, true);
         if (index == 10) seat("sports", "strip");
         if (index == 11) seat("pickup", "skidpad");
         if (index == 12) seat("hatchback", "crashwall");
@@ -1848,7 +1851,7 @@ PlayerControls GameLayer::TourControls(float t) {
             }
             break;
         }
-        case 91: {  // cover: Q at the cover row's walls
+        case 93: {  // cover: Q at the cover row's walls
             struct Beat {
                 float       from;
                 const char* what;
@@ -3304,6 +3307,69 @@ PlayerControls GameLayer::TourControls(float t) {
             }
             break;
         }
+        case 91: {  // the heavy duffel (loot_bag): put on at the bench, seen from behind, then walked, jogged and run on the track
+            const glm::vec3 O{kApartmentX, kApartmentFloor, 0.0f};
+            auto            look = [&](const glm::vec3& eye, const glm::vec3& target) {
+                char cam[160];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+                dev_.camera = cam;
+            };
+            if (lt < 3.0f) {  // on the bench; the key puts it on
+                if (at(0.0f)) sim_.TeleportPlayer(O + glm::vec3(0.95f, 0.0f, 5.25f), YawOf(Flatten(glm::vec3(0.20f, 0.69f, 5.25f) - glm::vec3(0.95f, 0.0f, 5.25f))));
+                look(O + glm::vec3(2.4f, 1.6f, 6.3f), O + glm::vec3(0.4f, 0.9f, 5.25f));
+                c.interact = at(0.6f);
+            } else if (lt < 7.0f) {  // on the back, standing: seen from behind, then from the side
+                const glm::vec3 back = p->Position() - p->Forward() * 1.6f + glm::vec3(0.0f, 1.55f, 0.0f);
+                const glm::vec3 side = p->Position() + glm::cross(p->Forward(), kUp) * 1.5f - p->Forward() * 0.4f + glm::vec3(0.0f, 1.4f, 0.0f);
+                look(lt < 5.0f ? back : side, p->Position() + glm::vec3(0.0f, 1.15f, 0.0f));
+            } else if (lt < 21.5f) {  // on the track: walk, jog, run (the camera behind, close)
+                if (at(7.0f)) sim_.TeleportPlayerTo("track");
+                dev_.camera = "back34";
+                if (lt > 7.5f && lt < 20.5f) {
+                    c.move   = {0.0f, 1.0f};
+                    c.walk   = lt < 11.5f;
+                    c.sprint = lt > 16.0f;
+                }
+            } else {  // taken off: it lies on the ground
+                dev_.camera = "front34";
+                c.drop      = at(21.8f);
+            }
+            if (at(6.9f) || at(23.9f)) {
+                const int bag = p->WornBag();
+                std::printf("## duffel at %.1f s: worn %d, wore %d, dropped %d\n", lt, bag, sim_.Happened("wore", "loot_bag"), sim_.Happened("dropped_bag"));
+                std::fflush(stdout);
+            }
+            break;
+        }
+        case 92: {  // the four cars of the vehicle pack, each: walked up to, got in, door shut, got out
+            static const char* kNew[] = {"sedan", "coupe", "suv_large", "pickup_large"};
+            constexpr float    kEach  = 13.0f;
+            const int          n      = std::min(static_cast<int>(lt / kEach), 3);
+            const float        pt     = lt - static_cast<float>(n) * kEach;
+            Car*               it     = nullptr;
+            if (const auto* m = sim_.GetLevel().FindMarker(std::string("car_") + kNew[n])) {
+                float d = 6.0f;
+                for (auto& k : sim_.Cars()) {
+                    const float dist = glm::length(Flatten(k->vehicle.Origin().pos - m->pos));
+                    if (dist < d) d = dist, it = k.get();
+                }
+            }
+            if (!it) break;
+            if (at(static_cast<float>(n) * kEach)) {
+                const glm::vec3 start = it->vehicle.ToWorld({it->model->wheelCentre[0].x + 1.3f, 0.0f, -2.5f});
+                sim_.TeleportPlayer({start.x, 0.0f, start.z}, 0.0f);
+            }
+            char            cam[160];
+            const glm::vec3 eye = it->vehicle.ToWorld({3.4f, 1.8f, 2.8f}), target = it->vehicle.ToWorld({0.9f, 1.0f, -0.3f});
+            std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, target.x, target.y, target.z);
+            dev_.camera = cam;
+            c.vehicle   = at(static_cast<float>(n) * kEach + 0.5f) || at(static_cast<float>(n) * kEach + 8.0f);
+            if (at(static_cast<float>(n) * kEach + 7.9f) || at(static_cast<float>(n) * kEach + 12.9f)) {
+                std::printf("## new car %s at %.1f s: phase %d, driving %d\n", kNew[n], pt, static_cast<int>(p->VehiclePhase()), p->Driving() ? 1 : 0);
+                std::fflush(stdout);
+            }
+            break;
+        }
         default:  // knocked down, and up again
             c.ragdoll = at(1.0f);
             break;
@@ -3725,13 +3791,44 @@ void GameLayer::OnUpdate(float ts) {
     // the frame before it is known to be under the mouse) took the mouse away from the very panel
     // being worked in. With the panels up, only a tap of Tab gives the mouse back to the game.
     const bool overPanels = ImGui::GetCurrentContext() && (ImGui::GetIO().WantCaptureMouse || ImGui::IsAnyItemActive() || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
-    if (!state_.mouseCaptured && MousePressed(se::Mouse::ButtonLeft) && !overPanels && !state_.showUI && !dev_.demo) {
+    if (!state_.mouseCaptured && MousePressed(se::Mouse::ButtonLeft) && !overPanels && !state_.showUI && !dev_.demo && !bagFit_.Open()) {
         state_.mouseCaptured = true;
         input.SetCursorMode(se::CursorMode::Locked);
         mousePrev_[se::Mouse::ButtonLeft] = true;
     }
     if (Pressed(se::Key::F1)) state_.showUI = !state_.showUI;
     if (Pressed(se::Key::F2)) state_.draw.skeleton = !state_.draw.skeleton;
+    // F8: the Bag fit editor (app/BagFitEditor.h): the mouse free, the player still, a free camera.
+    // (LOCO_BAGFIT=1: opened once the level is up with the nearest bag on, for a check run.)
+    static bool bagFitAtStart = Env("LOCO_BAGFIT") == "1";
+    const bool  openBagFit    = bagFitAtStart && ready_ && !bagFit_.Open();
+    if (openBagFit) bagFitAtStart = false;
+    if ((Pressed(se::Key::F8) || openBagFit) && ready_ && !dev_.demo) {
+        if (openBagFit && sim_.Player().WornBag() < 0) bagFit_.PutOnNearest(sim_);
+        bagFit_.Toggle(sim_, camera_.GetPosition(), camera_.GetFront());
+        state_.mouseCaptured = !bagFit_.Open();
+        input.SetCursorMode(state_.mouseCaptured ? se::CursorMode::Locked : se::CursorMode::Normal);
+    }
+    if (bagFit_.Open()) {
+        BagFitEditor::Input in;
+        const glm::vec2     mp = glm::vec2(input.GetMousePosition());
+        in.mouse               = mp;
+        in.mouseDelta          = glm::vec2(input.GetMouseDelta());
+        in.scroll              = input.GetScrollDelta();
+        in.left                = mouseDown_[se::Mouse::ButtonLeft];
+        in.right               = mouseDown_[se::Mouse::ButtonRight];
+        in.middle              = mouseDown_[se::Mouse::ButtonMiddle];
+        in.w = keyDown_[se::Key::W], in.a = keyDown_[se::Key::A], in.s = keyDown_[se::Key::S], in.d = keyDown_[se::Key::D];
+        in.q = keyDown_[se::Key::Q], in.e = keyDown_[se::Key::E];
+        in.wPressed = Pressed(se::Key::W), in.ePressed = Pressed(se::Key::E), in.fPressed = Pressed(se::Key::F);
+        in.zPressed = Pressed(se::Key::Z), in.yPressed = Pressed(se::Key::Y), in.sPressed = Pressed(se::Key::S);
+        in.shift = keyDown_[se::Key::LeftShift], in.ctrl = keyDown_[se::Key::LeftControl], in.alt = keyDown_[se::Key::LeftAlt];
+        if (ImGui::GetCurrentContext()) {
+            in.uiWantsMouse = ImGui::GetIO().WantCaptureMouse;
+            in.uiWantsKeys  = ImGui::GetIO().WantTextInput;
+        }
+        bagFit_.Update(realDt, in, sim_);
+    }
     // Motion matching is how the player moves when played (LOCO_MM=0: the blend instead); F7
     // switches between them, and the choice outlives a reset (F5). F6 shows it, LOCO_MM_DEBUG=1 from
     // the start. (Scripted runs set it themselves: the tour, segment by segment.)
@@ -3745,7 +3842,8 @@ void GameLayer::OnUpdate(float ts) {
     if (Pressed(se::Key::H)) state_.showHelp = !state_.showHelp;
     const bool onPad = !dev_.demo && se::GamepadManager::Get().GetFirstConnectedId() >= 0;
     if (Pressed(se::Key::N) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Back))) render_.ToggleNightVision();
-    if (Pressed(se::Key::P) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Start))) state_.paused = !state_.paused;
+    if (bagFit_.Open() && Pressed(se::Key::P) && !ImGui::GetIO().WantTextInput) bagFit_.TogglePause();
+    else if (Pressed(se::Key::P) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Start))) state_.paused = !state_.paused;
     if (Pressed(se::Key::F5)) state_.resetRequested = true;
     if (Pressed(se::Key::V)) fly_ = !fly_;
     if (Pressed(se::Key::M)) audio_.SetMuted(!audio_.Muted());
@@ -3766,7 +3864,7 @@ void GameLayer::OnUpdate(float ts) {
         render_.Rebuild(sim_);
     }
 
-    float dt = state_.paused ? 0.0f : realDt * state_.timeScale;
+    float dt = state_.paused || bagFit_.PausesBody() ? 0.0f : realDt * state_.timeScale;
     if (state_.stepOnce) {
         dt              = 1.0f / 60.0f;
         state_.stepOnce = false;
@@ -3777,6 +3875,12 @@ void GameLayer::OnUpdate(float ts) {
                               : dev_.demoKind == 3 ? GalleryControls(realDt)
                               : dev_.demoKind == 2 ? ShowcaseControls(static_cast<float>(realTime_))
                                                    : DemoControls(static_cast<float>(realTime_));
+    if (bagFit_.Open()) {
+        // Fitting the bag: the player stands still (only what the editor asks of it).
+        PlayerControls still;
+        still.drop = bagFit_.TakeDrop();
+        controls   = still;
+    }
 
     // LOCO_REBAKE_AT=<s>: the light is baked again then, as the bake window's button does (draft: a
     // few seconds), for a run that checks it without anybody at the mouse.
@@ -3846,6 +3950,7 @@ void GameLayer::OnUpdate(float ts) {
         }
     }
     auto t0 = std::chrono::steady_clock::now();
+    if (dt <= 0.0f && bagFit_.Open() && ready_) sim_.Player().RefreshWornBag();  // the body stopped: the bag still follows the fitting
     if (dt > 0.0f) {
         sim_.Step(controls, dt);
         // A pad to another level: the game starts again there, and this one closes. (Not on a
@@ -3931,6 +4036,11 @@ void GameLayer::OnUpdate(float ts) {
             }
         }
         f   = glm::normalize(target - eye);
+        fov = 50.0f;
+    }
+    if (bagFit_.CameraActive()) {
+        eye = bagFit_.Eye();
+        f   = bagFit_.Forward();
         fov = 50.0f;
     }
     lastEye_ = eye, lastLook_ = eye + f * 4.0f;
@@ -4910,6 +5020,21 @@ void GameLayer::DrawHud() {
 void GameLayer::DrawUi() {
     DrawHud();
     if (ready_ && state_.showUI) ui_->Draw(sim_, render_, state_);
+    if (ready_ && bagFit_.Open()) {
+        // The projection the scene was drawn with (se::Scene::OnRender: the framebuffer's sides),
+        // not ImGui's display size: with the two apart, every marker and the gizmo were drawn off
+        // what they stand for (user report 2026-12-06).
+        const se::Window& window = se::Application::Get().GetWindow();
+        const float       aspect = window.GetHeight() > 0 ? static_cast<float>(window.GetWidth()) / static_cast<float>(window.GetHeight()) : 1.0f;
+        const ImVec2      ui     = ImGui::GetIO().DisplaySize;
+        if (!bagFitSizeSaid_) {
+            std::printf("## bag fit view: framebuffer %ux%u (aspect %.4f), ImGui %.0fx%.0f (aspect %.4f)\n", window.GetWidth(), window.GetHeight(), aspect, ui.x, ui.y,
+                        ui.y > 0.0f ? ui.x / ui.y : 0.0f);
+            std::fflush(stdout);
+            bagFitSizeSaid_ = true;
+        }
+        bagFit_.Draw(sim_, camera_.getViewMatrix(), camera_.getProjectionMatrix(aspect));
+    }
 }
 
 void GameLayer::OnRender() {

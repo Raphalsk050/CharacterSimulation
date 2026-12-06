@@ -33,7 +33,150 @@ Xform StandFrame(const Car& car, int door) {
     return {pos, YawQuat(YawOf(to))};
 }
 
+// The pack's car clips are saved with the car's front towards -Z and its middle at the origin, on
+// the ground; the game's cars face +Z: half a turn about the vertical takes one onto the other.
+const glm::quat kClipTurn = glm::angleAxis(kPi, glm::vec3(0.0f, 1.0f, 0.0f));
+// The kinds of car the pack has clips for (animset "car_<kind>_<d|p>_<step>").
+const char* const kCarKinds[] = {"std", "sports", "van"};
+// A foot of a clip lower than this over the clip's floor is standing on it (an ankle on a flat foot
+// is 9 cm up; a heel lifted, toes still down, about 14).
+constexpr float kPlanted = 0.14f;
+
 }  // namespace
+
+// The seat a door leads to: the driver's if it is one of them (someone in it gets pulled out), else
+// a free one.
+int Character::SeatForDoor(const Car& car, int door) const {
+    int pick = -1;
+    for (int s = 0; s < car.SeatCount(); ++s) {
+        const CarSeat& seat = car.model->seats[static_cast<size_t>(s)];
+        if (seat.door != door) continue;
+        if (seat.driver) return s;
+        if (car.occupant[s] < 0 && pick < 0) pick = s;
+    }
+    return pick;
+}
+
+// Under the hips of a pose, on the floor of its space, facing as the chest does.
+Xform Character::ClipGround(const Pose& pose) {
+    const HumanoidMap& hm = sk_->Map();
+    ComputeGlobals(*sk_, pose, warpGlobals_);
+    const glm::vec3 hips = warpGlobals_[static_cast<size_t>(hm.hips)].pos;
+    const glm::vec3 lr   = warpGlobals_[static_cast<size_t>(hm.clavicle[kLeft])].pos - warpGlobals_[static_cast<size_t>(hm.clavicle[kRight])].pos;
+    return {glm::vec3(hips.x, 0.0f, hips.z), YawQuat(YawOf(glm::vec3(-lr.z, 0.0f, lr.x)))};
+}
+
+// The stretch of a clip over which a hand goes furthest across the car, in towards its middle or
+// out from it: the hand that pulls a door open, or pulls it shut, or pushes it shut.
+Character::CarHandSweep Character::FindHandSweep(const Clip& c, bool inward, int onlyHand, float until) {
+    const HumanoidMap& hm = sk_->Map();
+    const int          n  = std::max(2, static_cast<int>(std::ceil(c.duration * 30.0f)));
+    std::vector<glm::vec3> at[2];
+    Pose                   p;
+    for (int i = 0; i <= n; ++i) {
+        c.Sample(c.duration * static_cast<float>(i) / static_cast<float>(n), p, *sk_);
+        ComputeGlobals(*sk_, p, warpGlobals_);
+        for (int s = 0; s < 2; ++s) at[s].push_back(warpGlobals_[static_cast<size_t>(hm.hand[s])].pos);
+    }
+    CarHandSweep best;
+    float        most = -1.0f;
+    for (int s = 0; s < 2; ++s) {
+        if (onlyHand >= 0 && s != onlyHand) continue;
+        float run = 0.0f;
+        int   from = 0;
+        for (int i = 1; i <= n && c.duration * static_cast<float>(i) / static_cast<float>(n) <= until; ++i) {
+            float d = std::abs(at[s][static_cast<size_t>(i - 1)].x) - std::abs(at[s][static_cast<size_t>(i)].x);
+            if (!inward) d = -d;
+            if (run <= 0.0f) run = 0.0f, from = i - 1;
+            run += d;
+            if (run > most) {
+                most = run;
+                best = {s, c.duration * static_cast<float>(from) / static_cast<float>(n), c.duration * static_cast<float>(i) / static_cast<float>(n),
+                        at[s][static_cast<size_t>(from)], at[s][static_cast<size_t>(i)]};
+            }
+        }
+    }
+    return best;
+}
+
+// The clips for getting into that seat: the kind whose seat is nearest its height, on the same side.
+bool Character::FindCarClips(const Car& car, int seat, CarClipSet& out) {
+    out = CarClipSet{};
+    if (!car.model || seat < 0 || seat >= car.SeatCount()) return false;
+    const CarSeat&     st   = car.model->seats[static_cast<size_t>(seat)];
+    const HumanoidMap& hm   = sk_->Map();
+    const char         side = st.driver ? 'd' : 'p';
+    const float        floor = car.def.spec.groundClearance + 0.08f + sk_->AnkleHeight(kLeft);  // the ankles on this car's floor
+    float              best = 1e9f;
+    Pose               p;
+    for (const char* kind : kCarKinds) {
+        auto get = [&](const char* step) { return anims_->Get(std::string("car_") + kind + "_" + side + "_" + step); };
+        CarClipSet s;
+        s.kind     = kind;
+        s.open     = get("open");
+        s.in       = get("in");
+        s.closeIn  = get("close_in");
+        s.sit      = get("sit");
+        s.out      = get("out");
+        s.closeOut = get("close_out");
+        s.jumpOut  = get("jump_out");
+        s.jack     = get("jack");
+        s.jacked   = get("jacked");
+        s.steerL   = get("steer_l");
+        s.steerR   = get("steer_r");
+        if (!s.Ok()) continue;
+        s.in->Sample(s.in->duration, p, *sk_);
+        ComputeGlobals(*sk_, p, warpGlobals_);
+        s.seat = warpGlobals_[static_cast<size_t>(hm.hips)].pos;
+        // (Its seat on the same side of the car as this one, once turned onto the car.)
+        if (-s.seat.x * st.hip.x <= 0.0f) continue;
+        // The nearest in the seat's height and the floor's together: an SUV's seat is nearer a van's,
+        // but its floor is a car's (0.40 m; the van clip's is 0.63), and one gets in as into a car.
+        const float clipFloor = std::min(warpGlobals_[static_cast<size_t>(hm.foot[kLeft])].pos.y, warpGlobals_[static_cast<size_t>(hm.foot[kRight])].pos.y);
+        const float off       = std::abs(s.seat.y - st.hip.y) + std::abs(clipFloor - floor);
+        if (off >= best) continue;
+        best = off;
+        out  = s;
+    }
+    if (!out.Ok()) return false;
+    out.sit->Sample(0.0f, p, *sk_);
+    ComputeGlobals(*sk_, p, warpGlobals_);
+    out.sitHips = warpGlobals_[static_cast<size_t>(hm.hips)].pos;
+    out.out->Sample(0.0f, p, *sk_);
+    ComputeGlobals(*sk_, p, warpGlobals_);
+    out.outHips = warpGlobals_[static_cast<size_t>(hm.hips)].pos;
+    out.open->Sample(0.0f, p, *sk_);
+    ComputeGlobals(*sk_, p, warpGlobals_);
+    out.openHips = warpGlobals_[static_cast<size_t>(hm.hips)].pos;
+    out.in->Sample(0.0f, p, *sk_);
+    ComputeGlobals(*sk_, p, warpGlobals_);
+    out.inX = std::abs(warpGlobals_[static_cast<size_t>(hm.hips)].pos.x);
+    out.out->Sample(out.out->duration, p, *sk_);
+    ComputeGlobals(*sk_, p, warpGlobals_);
+    out.outX    = std::abs(warpGlobals_[static_cast<size_t>(hm.hips)].pos.x);
+    out.pull    = FindHandSweep(*out.open, false);
+    out.shutIn  = FindHandSweep(*out.closeIn, true);
+    out.shutOut = FindHandSweep(*out.closeOut, true);
+    // Getting out, the hand on the door's side (the one further out as it sits) opens it and
+    // shoves it out, in the first half of the clip.
+    out.out->Sample(0.0f, p, *sk_);
+    ComputeGlobals(*sk_, p, warpGlobals_);
+    const int doorHand = std::abs(warpGlobals_[static_cast<size_t>(hm.hand[kLeft])].pos.x) > std::abs(warpGlobals_[static_cast<size_t>(hm.hand[kRight])].pos.x) ? kLeft : kRight;
+    out.push           = FindHandSweep(*out.out, false, doorHand, 0.5f * out.out->duration);
+    return true;
+}
+
+// The clip's space laid onto the car's: turned half round, then moved so that the clip's door handle
+// (where its hand takes it) is on this car's, the clip's floor on the ground (0), or so that its
+// seat is on this car's seat (1), or part of the way between.
+Xform Character::CarClipAnchor(const Car& car, float seatWeight, const glm::vec3& clipSeat) const {
+    const CarSeat&     seat   = car.model->seats[static_cast<size_t>(carClipsSeat_)];
+    const CarDoorInfo& door   = car.model->doors[static_cast<size_t>(carDoor_)];
+    const glm::vec3    grip   = kClipTurn * carClips_.pull.p0;
+    const glm::vec3    atDoor = {door.handleOut.x - grip.x, 0.0f, door.handleOut.z - grip.z};
+    const glm::vec3    atSeat = seat.hip - kClipTurn * clipSeat;
+    return {glm::mix(atDoor, atSeat, seatWeight), kClipTurn};
+}
 
 const char* ToString(CarPhase p) {
     switch (p) {
@@ -61,6 +204,8 @@ void Character::SetCarPhase(CarPhase p) {
     carPhase_ = p;
     carT_     = 0.0f;
     TransitionNow(0.10f);
+    carPrevRoot_ = carRoot_;
+    carEaseNew_  = true;
 }
 
 // Looks for a car to get into and starts walking to its door. False when there is none in reach.
@@ -94,6 +239,15 @@ bool Character::StartEnterCar(float reach, int only) {
     carSeat_  = -1;
     carPhase_ = CarPhase::Approach;
     carT_     = 0.0f;
+    // With the pack's clips the walk ends where the door's clip begins.
+    const Car& car = *host_->GetCar(car_);
+    carClipsSeat_  = SeatForDoor(car, carDoor_);
+    carClipsOn_    = tuning.carClips && FindCarClips(car, carClipsSeat_, carClips_);
+    if (carClipsOn_) {
+        Pose p;
+        carClips_.open->Sample(0.0f, p, *sk_);
+        carStand_ = CarClipAnchor(car, 0.0f, carClips_.seat) * ClipGround(p);
+    }
     return true;
 }
 
@@ -112,7 +266,15 @@ CharacterInput Character::ApproachCar(const CharacterInput& in, float dt) {
         car_      = -1;
         return in;
     }
-    Xform     stand = StandFrame(*car, carDoor_);
+    Xform     stand = carClipsOn_ ? carStand_ : StandFrame(*car, carDoor_);
+    if (carClipsOn_) {
+        // The clip's mark is closer to the door than the capsule can stand (a person leans in to a
+        // handle): the walk ends a body's width out from it, and the clip's first moments take the
+        // body the rest of the way (carEase_).
+        const glm::vec3& handle = car->model->doors[static_cast<size_t>(carDoor_)].handleOut;
+        const float      side   = handle.x > 0.0f ? 1.0f : -1.0f;
+        stand.pos.x             = side * std::max(stand.pos.x * side, std::abs(handle.x) + Mover().Config().radius + 0.06f);
+    }
     glm::vec3 goal  = car->vehicle.ToWorld(stand.pos);
     glm::vec3 to    = Flatten(goal - Position());
     float     dist  = glm::length(to);
@@ -174,19 +336,19 @@ void Character::BeginCarSequence() {
     mover_.SetEnabled(false);
     SetState(BodyState::Vehicle);
     // Which seat: the driver's if this door leads to it, else a free one.
-    carSeat_ = -1;
-    for (int s = 0; s < car->SeatCount(); ++s) {
-        const CarSeat& seat = car->model->seats[static_cast<size_t>(s)];
-        if (seat.door != carDoor_) continue;
-        if (seat.driver) {
-            carSeat_ = s;
-            break;
-        }
-        if (car->occupant[s] < 0 && carSeat_ < 0) carSeat_ = s;
+    carSeat_ = SeatForDoor(*car, carDoor_);
+    if (carClipsOn_ && carSeat_ != carClipsSeat_) {
+        carClipsSeat_ = carSeat_;
+        carClipsOn_   = tuning.carClips && FindCarClips(*car, carSeat_, carClips_);
     }
-    // The hand nearer the handle does the work.
+    // The hand nearer the handle does the work (with the clips, the one the clip pulls with).
     glm::vec3 handle = World().Inverse().Apply(car->HandleWorld(carDoor_));
     carHand_         = handle.x > 0.0f ? kLeft : kRight;
+    if (carClipsOn_) {
+        carHand_  = static_cast<Side>(carClips_.pull.hand);
+        carSeatW_ = 0.0f;
+        carLockW_[0] = carLockW_[1] = 0.0f;
+    }
     SetCarPhase(CarPhase::OpenDoor);
 }
 
@@ -207,9 +369,322 @@ void Character::EnterCarNow(int carIndex, int seat) {
     seatFeet_           = 1.0f;
     carRoot_            = Xform{};
     carFrom_            = carRoot_;
+    carClipsSeat_       = seat;
+    carClipsOn_         = tuning.carClips && FindCarClips(*car, seat, carClips_);
+    carSeatW_           = 1.0f;
+    carEase_            = Xform{};
+    carEaseNew_         = false;
+    carLockW_[0] = carLockW_[1] = 0.0f;
     if (car->model->seats[static_cast<size_t>(seat)].driver) {
         car->vehicle.SetEngine(true);
         car->vehicle.SetParked(false);
+    }
+}
+
+// The door's angle at which its handle (outside or inside) comes nearest a point, seen from above
+// (car space), and how near that is.
+static float DoorAngleNear(const Car& car, int door, const glm::vec3& p, bool inside, float& gap) {
+    const CarDoorInfo& d  = car.model->doors[static_cast<size_t>(door)];
+    const CarPart&     mp = car.model->parts[static_cast<size_t>(d.part)];
+    const glm::vec3    h0 = inside ? d.handleIn : d.handleOut;
+    float              best = 0.0f;
+    gap                     = 1e9f;
+    for (int i = 0; i <= 40; ++i) {
+        const float     a = mp.openAngle * static_cast<float>(i) / 40.0f;
+        const glm::vec3 h = mp.pivot + glm::angleAxis(a, mp.axis) * (h0 - mp.pivot);
+        const float     g = glm::length(Flatten(h - p));
+        if (g < gap) gap = g, best = a;
+    }
+    return best;
+}
+
+// Getting in and out with the pack's clips. Each step is the clip played as saved, in the car's space:
+// held on the door handle while the door is worked from outside, on the seat once in, and slid from
+// one to the other as the hips go across (`carSeatW_`), so that a car wider or narrower, higher or
+// lower than the clip's has the hand on its handle and the hips on its seat. The door follows the
+// hand that works it while that hand is on the handle's way.
+bool Character::CarClipStep(Car& car, const CharacterInput& in, float dt, Pose& anim, glm::vec3& handGoal, float& handWant, bool& wheelHands) {
+    const CarClipSet&  k         = carClips_;
+    const CarDoorInfo& door      = car.model->doors[static_cast<size_t>(carDoor_)];
+    const int          doorPart  = door.part;
+    const CarPart&     doorModel = car.model->parts[static_cast<size_t>(doorPart)];
+    LivePart&          doorLive  = car.body.Parts()[static_cast<size_t>(doorPart)];
+    const bool         doorThere = doorLive.latch != LatchState::Detached;
+    const bool         driver    = carSeat_ >= 0 && car.model->seats[static_cast<size_t>(carSeat_)].driver;
+    const float        open      = doorModel.openAngle;
+    const float        t         = carT_;
+    // How much a hand is on the door over a stretch of a clip: in over `ease` before it starts,
+    // out over `ease` after it ends.
+    auto hold = [](float at, float t0, float t1, float ease) { return Saturate((at - (t0 - ease)) / ease) * (1.0f - Saturate((at - t1) / ease)); };
+    const Clip* clip   = nullptr;
+    float       ct     = t;
+    glm::vec3   seat   = k.seat;  // the clip's hips on the car's seat, for this step
+    int         doorGo = 0;       // the door follows the hand: +1 opening it, -1 shutting it
+    bool        inside = false;   // ... by its inside handle
+    float       go0 = 0.0f, go1 = 0.0f;  // ... over this stretch of the clip
+    switch (carPhase_) {
+        case CarPhase::OpenDoor: {
+            clip      = k.open;
+            carSeatW_ = 0.0f;
+            carHand_  = static_cast<Side>(k.pull.hand);
+            handGoal  = car.HandleWorld(carDoor_);
+            // The hand takes the handle and pulls it out; then lets the door swing on.
+            handWant = hold(t, k.pull.t0, k.pull.t0 + 0.6f * (k.pull.t1 - k.pull.t0), 0.15f);
+            doorGo = 1, go0 = k.pull.t0 - 0.05f, go1 = k.pull.t1 + 0.1f;
+            if (doorThere && doorLive.jammed && doorLive.latch == LatchState::Latched && t > k.pull.t0 + 0.5f) {
+                // Bent shut: a tug, and it gives up.
+                carWorld_ = car.vehicle.Origin() * carRoot_;
+                LeaveCar(false);
+                return false;
+            }
+            if (t >= clip->duration) {
+                const int who = carSeat_ >= 0 ? car.occupant[carSeat_] : -1;
+                if (carSeat_ < 0) {
+                    carWorld_ = car.vehicle.Origin() * carRoot_;
+                    LeaveCar(false);
+                    return false;
+                }
+                if (who >= 0 && who != id_) {
+                    if (Character* other = host_->GetCharacter(who)) {
+                        glm::vec3 out = car.vehicle.Origin().rot * glm::vec3(carStand_.pos.x > 0.0f ? 1.0f : -1.0f, 0.3f, -0.4f);
+                        other->EjectFromCar(out * 190.0f);
+                    }
+                    car.occupant[carSeat_] = -1;
+                    SetCarPhase(CarPhase::PullOut);
+                } else {
+                    SetCarPhase(CarPhase::GetIn);
+                }
+                return CarClipStep(car, in, 0.0f, anim, handGoal, handWant, wheelHands);
+            }
+            break;
+        }
+        case CarPhase::PullOut: {
+            // The follow-through of dragging someone out: a beat before climbing in, the reach after them.
+            clip     = k.open;
+            ct       = clip->duration;
+            handGoal = car.vehicle.ToWorld(car.model->seats[static_cast<size_t>(carSeat_)].hip + glm::vec3(carStand_.pos.x > 0.0f ? 0.25f : -0.25f, 0.25f, 0.0f));
+            handWant = std::sin(Saturate(t / kPullTime) * kPi);
+            if (t >= kPullTime) {
+                SetCarPhase(CarPhase::GetIn);
+                return CarClipStep(car, in, 0.0f, anim, handGoal, handWant, wheelHands);
+            }
+            break;
+        }
+        case CarPhase::GetIn: {
+            clip = k.in;
+            if (t <= dt * 1.5f) {
+                // Where the feet stood as it began (for whoever checks how they went in).
+                const HumanoidMap& hm = sk_->Map();
+                for (int f = 0; f < 2; ++f) stepFeet_[f] = carLockW_[f] > 0.5f ? carLock_[f] : carRoot_.Apply(globals_[static_cast<size_t>(hm.foot[f])].pos);
+            }
+            // A door the hand let go of swings on open; the body going in pushes it if it has not.
+            if (doorThere && doorLive.angle < 0.75f * open) car.body.Drive(doorPart, open, 2.5f);
+            else if (doorThere) car.body.Release(doorPart);
+            if (t >= clip->duration) {
+                car.occupant[carSeat_] = id_;
+                if (driver) {
+                    car.vehicle.SetEngine(true);
+                    car.vehicle.SetParked(false);
+                }
+                if (doorThere) car.body.Release(doorPart);
+                SetCarPhase(doorThere && doorLive.latch != LatchState::Latched ? CarPhase::ShutIn : CarPhase::Seated);
+                return CarClipStep(car, in, 0.0f, anim, handGoal, handWant, wheelHands);
+            }
+            break;
+        }
+        case CarPhase::ShutIn: {
+            clip      = k.closeIn;
+            carSeatW_ = 1.0f;
+            carHand_  = static_cast<Side>(k.shutIn.hand);
+            handGoal  = car.HandleWorld(carDoor_, true);
+            handWant  = hold(t, k.shutIn.t0, k.shutIn.t0 + 0.7f * (k.shutIn.t1 - k.shutIn.t0), 0.15f);
+            doorGo = -1, inside = true, go0 = k.shutIn.t0 - 0.1f, go1 = k.shutIn.t1;
+            wheelHands = driver && t > k.shutIn.t1;
+            if (t >= clip->duration) {
+                if (doorThere) car.body.Release(doorPart);
+                SetCarPhase(CarPhase::Seated);
+                return CarClipStep(car, in, 0.0f, anim, handGoal, handWant, wheelHands);
+            }
+            break;
+        }
+        case CarPhase::Seated:
+        case CarPhase::OpenOut: {
+            clip       = k.sit;
+            ct         = upperTime_;
+            seat       = k.sitHips;
+            carSeatW_  = 1.0f;
+            wheelHands = driver;
+            if (in.vehicle && t > 0.3f) {
+                const float speed = glm::length(car.vehicle.Velocity());
+                if (speed > kBailSpeed) {
+                    // Out of a moving car: open the door and go, rag doll and all.
+                    if (doorThere) car.body.Unlatch(doorPart);
+                    if (doorThere) doorLive.velocity = 4.0f;
+                    glm::vec3 side = car.vehicle.Origin().rot * glm::vec3(car.model->seats[static_cast<size_t>(carSeat_)].hip.x > 0.0f ? 1.0f : -1.0f, 0.25f, 0.0f);
+                    EjectFromCar(side * 130.0f);
+                    return false;
+                }
+                if (driver) car.vehicle.SetInput({});
+                // (The clip opens the door itself on the way out.)
+                SetCarPhase(CarPhase::GetOut);
+                return CarClipStep(car, in, 0.0f, anim, handGoal, handWant, wheelHands);
+            }
+            break;
+        }
+        case CarPhase::GetOut: {
+            clip          = k.out;
+            seat          = k.outHips;
+            const float d = clip->duration;
+            // The hand on the door's side shoves it open from inside as the body turns out.
+            carHand_ = static_cast<Side>(k.push.hand);
+            handGoal = car.HandleWorld(carDoor_, true);
+            handWant = hold(t, k.push.t0, k.push.t1, 0.12f);
+            doorGo = 1, inside = true, go0 = k.push.t0 - 0.05f, go1 = k.push.t1 + 0.1f;
+            if (doorThere && doorLive.jammed && doorLive.latch == LatchState::Latched && t > k.push.t0) {
+                // Jammed from a crash: shoulder it open. It will not latch again.
+                doorLive.jammed = false;
+                doorLive.damage = std::max(doorLive.damage, car.def.spec.crush.partLoose);
+            }
+            if (car.occupant[carSeat_] == id_ && t > 0.3f * d) {
+                car.occupant[carSeat_] = -1;
+                if (driver) {
+                    car.vehicle.SetEngine(false);
+                    car.vehicle.SetParked(true);
+                }
+            }
+            if (t >= d) {
+                if (doorThere) car.body.Release(doorPart);
+                // Walking off right away leaves the door open, as people in a hurry do.
+                const bool hurry = glm::length(in.move) > 0.5f;
+                if (!doorThere || doorLive.latch == LatchState::Latched || hurry || doorLive.damage >= car.def.spec.crush.partLoose) {
+                    carWorld_ = car.vehicle.Origin() * carRoot_;
+                    LeaveCar(false);
+                    return false;
+                }
+                SetCarPhase(CarPhase::ShutOut);
+                return CarClipStep(car, in, 0.0f, anim, handGoal, handWant, wheelHands);
+            }
+            break;
+        }
+        case CarPhase::ShutOut: {
+            clip      = k.closeOut;
+            carSeatW_ = 0.0f;
+            carHand_  = static_cast<Side>(k.shutOut.hand);
+            handGoal  = car.HandleWorld(carDoor_);
+            // Shutting it from outside is a push near the end of its swing.
+            handWant = hold(t, k.shutOut.t0, k.shutOut.t1, 0.15f);
+            doorGo = -1, go0 = k.shutOut.t0 - 0.1f, go1 = k.shutOut.t1 + 0.1f;
+            if (t >= clip->duration) {
+                if (doorThere) car.body.Release(doorPart);
+                carWorld_ = car.vehicle.Origin() * carRoot_;
+                LeaveCar(false);
+                return false;
+            }
+            break;
+        }
+        default: clip = k.sit; break;
+    }
+
+    clip->Sample(clip->loop ? ct : std::min(ct, clip->duration), anim, *sk_);
+    // At the wheel: leaning with it as it is turned.
+    if (clip == k.sit && driver && k.steerL && k.steerR) {
+        const float a = std::clamp(car.steeringWheelAngle / Radians(430.0f), -1.0f, 1.0f);
+        if (std::abs(a) > 0.01f) {
+            const Clip* lean = a > 0.0f ? k.steerL : k.steerR;
+            lean->Sample(upperTime_, scratch2_, *sk_);
+            BlendPose(anim, anim, scratch2_, std::abs(a));
+        }
+    }
+    const Xform ground = ClipGround(anim);  // (and the clip's globals in warpGlobals_)
+    if (carPhase_ == CarPhase::GetIn) carSeatW_ = SmoothStep01(Saturate((k.inX - std::abs(ground.pos.x)) / std::max(k.inX - std::abs(k.seat.x), 0.05f)));
+    if (carPhase_ == CarPhase::GetOut) carSeatW_ = 1.0f - SmoothStep01(Saturate((std::abs(ground.pos.x) - std::abs(k.outHips.x)) / std::max(k.outX - std::abs(k.outHips.x), 0.05f)));
+    const Xform anchor = CarClipAnchor(car, carSeatW_, seat);
+    carFloor_          = anchor.pos.y;
+    carRoot_ = anchor * ground;
+    // A step from one clip's mark onto the next (the walk's end onto the first clip's; one clip's seat
+    // onto another's), eased out over a moment rather than jumped.
+    if (carEaseNew_) {
+        carEase_    = carRoot_.Inverse() * carPrevRoot_;
+        carEaseNew_ = false;
+    }
+    carRoot_ = carRoot_ * XformLerp(carEase_, Xform{}, Ease(Saturate(t / 0.35f)));
+    // On the way out, the body ends where the walk to the door started from: clear of the car's side
+    // by the capsule's width, as it goes on from there on foot. (Left where the clip's car had its
+    // side, it stood with the capsule in this one's.)
+    if (carPhase_ == CarPhase::GetOut || carPhase_ == CarPhase::ShutOut) {
+        const float side  = door.handleOut.x > 0.0f ? 1.0f : -1.0f;
+        const float clear = std::abs(door.handleOut.x) + Mover().Config().radius + 0.06f;
+        const float w     = carPhase_ == CarPhase::GetOut ? 1.0f - carSeatW_ : 1.0f;
+        carRoot_.pos.x    = side * std::max(carRoot_.pos.x * side, Lerp(carRoot_.pos.x * side, clear, w));
+    }
+
+    // The door goes with the hand that works it while that hand is on its handle's way (within a
+    // hand's breadth of it): opened, never shut, by a hand that pulls it open, and the other way
+    // round. Where the clip's hand is off its way (the clip's car is not this one), it is driven over
+    // the same stretch.
+    // The clip's own hand, its grip a palm's length past the wrist (car space).
+    const HumanoidMap& hm   = sk_->Map();
+    const glm::vec3    clipWrist = warpGlobals_[static_cast<size_t>(hm.hand[carHand_])].pos;
+    const glm::vec3    clipGrip  = clipWrist + SafeNormalize(clipWrist - warpGlobals_[static_cast<size_t>(hm.lowerArm[carHand_])].pos, kFwd) * 0.08f;
+    const glm::vec3    hand      = (carRoot_ * ground.Inverse()).Apply(clipGrip);
+    if (doorGo != 0 && doorThere && !(doorLive.jammed && doorLive.latch == LatchState::Latched)) {
+        float           gap  = 1e9f;
+        const float     a    = DoorAngleNear(car, carDoor_, hand, inside, gap);
+        const bool      on   = t >= go0 && t <= go1 && gap < 0.25f;
+        if (on) car.body.Drive(doorPart, doorGo > 0 ? std::max(doorLive.angle, a) : std::min(doorLive.angle, a), 6.0f);
+        else if (t > go0 && doorGo > 0) car.body.Drive(doorPart, open, open / std::max(0.3f, 1.5f * (go1 - go0)));
+        else if (t > go0 + 0.1f && doorGo < 0) car.body.Drive(doorPart, 0.0f, open / std::max(0.2f, go1 - go0));
+    }
+
+    // The door moves after the bodies each tick: the hand goes where the handle will be at the end
+    // of this one, not where it was (at 6 rad/s, 9 cm a tick a metre out from the hinge).
+    if (doorThere && handWant > 0.0f && carPhase_ != CarPhase::PullOut) {
+        float next = doorLive.latch == LatchState::Latched ? 0.0f : doorLive.angle;
+        if (doorLive.driven && doorLive.latch != LatchState::Latched) next += std::clamp(doorLive.target - next, -doorLive.driveSpeed * dt, doorLive.driveSpeed * dt);
+        const glm::vec3 h0 = inside ? door.handleIn : door.handleOut;
+        handGoal           = car.vehicle.ToWorld(doorModel.pivot + glm::angleAxis(next, doorModel.axis) * (h0 - doorModel.pivot));
+    }
+    // The hand takes hold where the clip brings it near the handle (within 30 cm: all of it; from
+    // 55 cm: none), so that what the arm does is the clip's but for the last of the reach. (This
+    // car's handle is not where the clip's car had it: from the seat, 20-40 cm off.)
+    if (handWant > 0.0f && carPhase_ != CarPhase::PullOut) handWant *= 1.0f - SmoothStep01(Saturate((glm::distance(hand, car.vehicle.ToCar(handGoal)) - 0.30f) / 0.25f));
+    // The pose on that root instead of the clip's floor. The root bone itself stays as every other
+    // clip has it (at rest under the body): its children carry the clip's placement. (Left where the
+    // clip has it, at the car's middle, the root was 1.3 m from the hips and turned with the clip;
+    // easing from a walk into it, the inertializer eased root and hips apart and the body slid half a
+    // metre off the door and back.)
+    const int   root  = sk_->Root();
+    const Xform rest  = (*sk_)[root].bindLocal;
+    const Xform delta = rest.Inverse() * ground.Inverse() * anim.local[static_cast<size_t>(root)];
+    for (int b = 0; b < sk_->Count(); ++b) {
+        if ((*sk_)[b].parent == root) anim.local[static_cast<size_t>(b)] = delta * anim.local[static_cast<size_t>(b)];
+    }
+    anim.local[static_cast<size_t>(root)] = rest;
+    return true;
+}
+
+// Getting in and out with the clips: a foot that the clip has standing on its floor stands on the
+// ground, where it was put down, while the clip slides from the door to the seat around it.
+void Character::CarClipFeet(Car& car, float dt) {
+    const HumanoidMap& hm = sk_->Map();
+    const bool working = carPhase_ == CarPhase::OpenDoor || carPhase_ == CarPhase::PullOut || carPhase_ == CarPhase::GetIn || carPhase_ == CarPhase::GetOut ||
+                         carPhase_ == CarPhase::ShutOut;
+    const float floor = carFloor_;  // the clip's floor, car space
+    const Xform toBody = carRoot_.Inverse();
+    for (int f = 0; f < 2; ++f) {
+        const glm::vec3 inCar   = carRoot_.Apply(globals_[static_cast<size_t>(hm.foot[f])].pos);
+        const float     h       = inCar.y - floor;
+        const bool      planted = working && h < kPlanted;
+        // On at once where it is put down; let go of over a moment as it lifts. (Put down on the
+        // clip's floor where that is not the ground, a car higher or lower than the clip's, it
+        // goes on down or up to the ground at a foot's pace.)
+        if (planted && carLockW_[f] <= 0.0f) carLock_[f] = inCar;
+        carLockW_[f] = planted ? 1.0f : std::max(0.0f, carLockW_[f] - 8.0f * dt);
+        if (planted) carLock_[f].y += std::clamp(h - carLock_[f].y, -1.2f * dt, 1.2f * dt);
+        if (carLockW_[f] <= 0.001f) continue;
+        const glm::vec3 target = toBody.Apply(carLock_[f]);
+        const glm::vec3 pole   = CurrentPole(globals_, hm.thigh[f], hm.calf[f], hm.foot[f], kFwd);
+        SolveTwoBone(*sk_, pose_, globals_, hm.thigh[f], hm.calf[f], hm.foot[f], target, pole, carLockW_[f]);
     }
 }
 
@@ -314,7 +789,9 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
     float     handWant = 0.0f;  // 0..1: how much the working hand is on the door
     bool      wheelHands = false;
 
-    switch (carPhase_) {
+    if (carClipsOn_) {
+        if (!CarClipStep(*car, in, dt, anim, handGoal, handWant, wheelHands)) return;
+    } else switch (carPhase_) {
         case CarPhase::OpenDoor: {
             // Settle onto the mark, reach for the handle, pull the door open.
             float t  = carT_ / kOpenTime;
@@ -603,9 +1080,24 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
             float gap = glm::distance(globals_[static_cast<size_t>(hm.upperArm[s])].pos, target) - arm - 0.06f;
             reach     = 1.0f - Saturate(gap / 0.12f);
         }
-        // The grip point sits a palm's length past the wrist.
-        glm::vec3 wrist = target - SafeNormalize(target - globals_[static_cast<size_t>(hm.lowerArm[s])].pos, kFwd) * 0.08f;
+        carHandReach_ = reach;
+        // The grip point sits a palm's length past the wrist, along the forearm as it will be: the
+        // arm solved once to find where the elbow goes, then for real. (Along the forearm as the
+        // clip had it, an arm turned far from the clip's missed the handle by up to 16 cm.)
         glm::vec3 pole  = CurrentPole(globals_, hm.upperArm[s], hm.lowerArm[s], hm.hand[s], glm::vec3(s == kLeft ? 1.0f : -1.0f, -0.4f, -0.5f));
+        glm::vec3 wrist = target - SafeNormalize(target - globals_[static_cast<size_t>(hm.lowerArm[s])].pos, kFwd) * 0.08f;
+        if (carClipsOn_) {
+            const int        bones[3] = {hm.upperArm[s], hm.lowerArm[s], hm.hand[s]};
+            Xform            keepLocal[3];
+            for (int i = 0; i < 3; ++i) keepLocal[i] = pose_.local[static_cast<size_t>(bones[i])];
+            const std::vector<Xform> keepGlobals = globals_;
+            for (int pass = 0; pass < 2; ++pass) {
+                SolveTwoBone(*sk_, pose_, globals_, hm.upperArm[s], hm.lowerArm[s], hm.hand[s], wrist, pole, 1.0f);
+                wrist = target - SafeNormalize(target - globals_[static_cast<size_t>(hm.lowerArm[s])].pos, kFwd) * 0.08f;
+                for (int i = 0; i < 3; ++i) pose_.local[static_cast<size_t>(bones[i])] = keepLocal[i];
+                globals_ = keepGlobals;
+            }
+        }
         SolveTwoBone(*sk_, pose_, globals_, hm.upperArm[s], hm.lowerArm[s], hm.hand[s], wrist, pole, handOnDoor_ * reach);
         // Judged only once the hand has arrived (the weight eases in over a fifth of a second).
         if (handWant > 0.95f && handOnDoor_ > 0.97f && reach > 0.99f) metrics_.carHandError = glm::distance(globals_[static_cast<size_t>(hm.hand[s])].pos, wrist);
@@ -657,7 +1149,9 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
                                 glm::distance(sk_->operator[](hm.lowerArm[s]).bindGlobal.pos, sk_->operator[](hm.hand[s]).bindGlobal.pos);
                     shortBy   = std::max(shortBy, glm::distance(globals_[static_cast<size_t>(hm.upperArm[s])].pos, target[s]) - arm * 0.95f);
                 }
-                float lean = std::min(shortBy * 2.2f * wheelGrip_, 0.7f - leant);
+                // (Not while a hand holds the door: turning the trunk after the wheel took that hand off
+                // the handle, 5 cm and more, as a driver let go of the wheel to get out.)
+                float lean = std::min(shortBy * 2.2f * wheelGrip_ * (1.0f - Saturate(handOnDoor_ * 1.25f)), 0.7f - leant);
                 if (lean < 0.004f) break;
                 turnChain(hm.spineChain, lean);
                 turnChain(hm.neckChain, -lean * 0.8f);
@@ -682,8 +1176,11 @@ void Character::UpdateVehicle(const CharacterInput& in, float dt) {
     // Getting in and out: the feet. One at a time, each lifted over the sill in an arc, the other
     // one where it stands (on the ground outside, or on the car's floor) meanwhile; and the trunk
     // ducked under the roof while the body goes through the door.
-    const bool stepping = (carPhase_ == CarPhase::GetIn || carPhase_ == CarPhase::GetOut) && carSeat_ >= 0;
+    const bool stepping = (carPhase_ == CarPhase::GetIn || carPhase_ == CarPhase::GetOut) && carSeat_ >= 0 && !carClipsOn_;
     stepIn_             = carPhase_ == CarPhase::GetIn ? Saturate(carT_ / kInTime) : carPhase_ == CarPhase::GetOut ? 1.0f - Saturate(carT_ / kOutTime) : seatFeet_;
+    if (carClipsOn_ && (carPhase_ == CarPhase::GetIn || carPhase_ == CarPhase::GetOut)) stepIn_ = carSeatW_;
+    // With the clips the feet are the clip's; those it stands on, on the ground.
+    if (carClipsOn_) CarClipFeet(*car, dt);
     if (stepping) {
         const float     u    = stepIn_;  // 0 outside .. 1 seated
         const CarSeat&  seat = car->model->seats[static_cast<size_t>(carSeat_)];

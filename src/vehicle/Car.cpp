@@ -16,7 +16,11 @@ CarDef Pickup() { return {VehicleLibrary::Pickup(), "pickup", {0.10f, 0.22f, 0.4
 CarDef Sports() { return {VehicleLibrary::Sports(), "sports", {0.62f, 0.03f, 0.04f}, {0.03f, 0.03f, 0.035f}}; }
 CarDef Suv() { return {VehicleLibrary::Suv(), "suv", {0.06f, 0.07f, 0.08f}, {0.05f, 0.05f, 0.05f}}; }
 CarDef Truck() { return {VehicleLibrary::Truck(), "truck", {0.82f, 0.82f, 0.80f}, {0.05f, 0.05f, 0.05f}}; }
-std::vector<CarDef> All() { return {Hatchback(), Pickup(), Sports(), Suv(), Truck()}; }
+CarDef Sedan() { return {VehicleLibrary::Sedan(), "sedan", {0.20f, 0.22f, 0.25f}, {0.05f, 0.05f, 0.05f}}; }
+CarDef Coupe() { return {VehicleLibrary::Coupe(), "coupe", {0.85f, 0.62f, 0.08f}, {0.03f, 0.03f, 0.035f}}; }
+CarDef SuvLarge() { return {VehicleLibrary::SuvLarge(), "suv_large", {0.03f, 0.03f, 0.035f}, {0.05f, 0.05f, 0.05f}}; }
+CarDef PickupLarge() { return {VehicleLibrary::PickupLarge(), "pickup_large", {0.55f, 0.08f, 0.06f}, {0.05f, 0.05f, 0.05f}}; }
+std::vector<CarDef> All() { return {Hatchback(), Pickup(), Sports(), Suv(), Truck(), Sedan(), Coupe(), SuvLarge(), PickupLarge()}; }
 }  // namespace CarLibrary
 
 std::shared_ptr<const VehicleModel> LoadVehicleModel(const std::string& name, std::string* error) {

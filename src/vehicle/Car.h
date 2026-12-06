@@ -87,6 +87,10 @@ CarDef              Pickup();
 CarDef              Sports();
 CarDef              Suv();
 CarDef              Truck();
+CarDef              Sedan();
+CarDef              Coupe();
+CarDef              SuvLarge();
+CarDef              PickupLarge();
 std::vector<CarDef> All();
 }  // namespace CarLibrary
 std::shared_ptr<const VehicleModel> LoadVehicleModel(const std::string& name, std::string* error = nullptr);

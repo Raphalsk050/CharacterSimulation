@@ -2457,8 +2457,8 @@ void Character::UpdateAttachments(float dt) {
         return pose;
     };
 
-    // The bag on the back: between the shoulder blades, hanging a little below them.
-    if (wornBag_ >= 0) place(wornBag_, W * (globals_[m.chest] * Xform{glm::vec3(0.0f, -0.10f, -0.19f), kQuatIdentity}));
+    // The bag on the back, hung on its strap (CharacterBag.cpp).
+    if (wornBag_ >= 0) StepWornBag(dt, W);
 
     // Equipped weapon in the hand; the other one holstered on the body.
     auto holster = [&](int prop, bool rifle) {

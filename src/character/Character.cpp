@@ -593,6 +593,8 @@ void Character::GrabProp(int prop) {
         // A bag goes on the back, not in the hand.
         if (wornBag_ >= 0) return;
         wornBag_     = prop;
+        bagOn_       = 0.0f;
+        bagFrameSeen_ = false;
         p.heldBy     = id_;
         p.attachFrom = phys.GetPose(p.body);
         p.attachT    = 0.0f;
@@ -674,7 +676,12 @@ void Character::ReleaseProp(int prop, const glm::vec3& velocity, const glm::vec3
     p.ignoreBody     = mover_.BodyId();
     Xform pose       = phys.GetPose(p.body);
     phys.SetKinematic(p.body, false, p.def.mass);
-    phys.SetLayer(p.body, Layer::Prop, kPropCollisionMask);
+    if (prop == wornBag_) {
+        phys.SetLayer(p.body, Layer::Debris, Layer::Static | Layer::Vehicle);  // (Props.h: asideOf)
+        p.asideOf = id_;
+    } else {
+        phys.SetLayer(p.body, Layer::Prop, kPropCollisionMask);
+    }
     phys.IgnorePair(p.body, mover_.BodyId(), true);
     for (const auto& part : ragdoll_.Parts()) {
         if (part.body < 0) continue;
@@ -687,7 +694,8 @@ void Character::ReleaseProp(int prop, const glm::vec3& velocity, const glm::vec3
     if (prop == rifleProp_) rifleProp_ = -1;
     if (prop == twoHand_) twoHand_ = -1;
     if (prop == wornBag_) {
-        wornBag_ = -1;
+        wornBag_      = -1;
+        bagFrameSeen_ = false;
         host_->Note(id_, "dropped_bag", prop);
     }
     for (int s = 0; s < 2; ++s) {

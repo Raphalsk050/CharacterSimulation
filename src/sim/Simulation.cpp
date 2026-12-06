@@ -285,6 +285,14 @@ int Simulation::AddProp(const PropDef& def, const Xform& pose) {
         w.displaced = def.mass / 2600.0f;
         water_->SetBody(p.body, w);
     }
+    if (def.soft) {
+        // A soft bag: its lattice and strap (laid out for a wearer when it is put on).
+        SoftBagDesc d;
+        d.half = def.shape.half;
+        p.soft = std::make_shared<SoftBag>();
+        p.soft->Setup(d);
+        p.soft->Lay(pose);
+    }
     props_.push_back(p);
     propPrevVel_.push_back(glm::vec3(0.0f));
     propHitCooldown_.push_back(0.0f);
@@ -1758,17 +1766,51 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     ProcessContacts();
     ProcessFlying(dt);
 
-    // A thrown or dropped prop collides with characters again once it has left the hand.
+    // A thrown or dropped prop collides with characters again once it has left the hand, and only
+    // once it is clear of that body: a bag dropped on the back lay against the capsule and, let
+    // collide with it, pushed the one who dropped it over.
     for (auto& p : props_) {
         if (p.noCollideTimer > 0.0f) {
             p.noCollideTimer -= dt;
+            bool clear = true;
             if (p.noCollideTimer <= 0.0f && p.ignoreBody >= 0) {
+                clear = physics_->Overlap(p.body, p.ignoreBody, 0.02f) < -0.01f;
+                for (int b : p.ignoreMore) clear = clear && physics_->Overlap(p.body, b, 0.02f) < -0.01f;
+                if (!clear) p.noCollideTimer = 0.1f;  // looked at again in a moment
+            }
+            if (p.noCollideTimer <= 0.0f && p.ignoreBody >= 0 && clear) {
                 physics_->IgnorePair(p.body, p.ignoreBody, false);
                 p.ignoreBody = -1;
                 for (int b : p.ignoreMore) physics_->IgnorePair(p.body, b, false);
                 p.ignoreMore.clear();
             }
         }
+    }
+    // A bag taken off is out of its wearer's way until it is clear of the body (Props.h: asideOf).
+    for (auto& p : props_) {
+        if (p.asideOf < 0) continue;
+        if (p.heldBy >= 0 || p.asideOf >= static_cast<int>(characters_.size())) {
+            p.asideOf = -1;  // taken again: its layer is the hand's now
+            continue;
+        }
+        const Character& c     = *characters_[static_cast<size_t>(p.asideOf)];
+        bool             clear = physics_->Overlap(p.body, c.Mover().BodyId(), 0.05f) < -0.03f;
+        for (const auto& part : c.GetRagdoll().Parts()) {
+            if (clear && part.body >= 0) clear = physics_->Overlap(p.body, part.body, 0.05f) < -0.03f;
+        }
+        if (!clear) continue;
+        physics_->SetLayer(p.body, Layer::Prop, kPropCollisionMask);
+        p.asideOf = -1;
+    }
+    // Soft bags not worn: laid where their physics body is, the strap falling onto them.
+    for (auto& p : props_) {
+        if (!p.soft || p.heldBy >= 0 || p.inBag) continue;
+        const Xform pose = physics_->GetPose(p.body);
+        float       low  = 1e9f;
+        for (const glm::vec3& h : {glm::vec3(-1, -1, -1), glm::vec3(1, -1, -1), glm::vec3(-1, 1, -1), glm::vec3(1, 1, -1), glm::vec3(-1, -1, 1), glm::vec3(1, -1, 1),
+                                   glm::vec3(-1, 1, 1), glm::vec3(1, 1, 1)})
+            low = std::min(low, pose.Apply(h * p.def.shape.half).y);
+        p.soft->Lie(dt, pose, low);
     }
     UpdateFixtures(dt);
     UsePortals();

@@ -267,6 +267,14 @@ void AddProvingGround(Level& L, float ox) {
             b.Marker(std::string("car_") + names[i], {ox + 10.0f, 0.0f, z}, Radians(90.0f));
         }
         for (int k = 0; k <= 5; ++k) b.Line({ox + 10.0f, 0.0f, -15.0f + 6.0f * static_cast<float>(k)}, k >= 4 ? 4.2f : 3.2f, 0.06f, kWhite);
+        // A second row behind it: the cars of the user's pack.
+        const char* more[4] = {"sedan", "coupe", "suv_large", "pickup_large"};
+        for (int i = 0; i < 4; ++i) {
+            const float z = -9.0f + 6.0f * static_cast<float>(i);
+            L.cars.push_back({more[i], {ox + 20.0f, 0.0f, z}, Radians(90.0f)});
+            b.Marker(std::string("car_") + more[i], {ox + 20.0f, 0.0f, z}, Radians(90.0f));
+        }
+        for (int k = 0; k <= 4; ++k) b.Line({ox + 20.0f, 0.0f, -12.0f + 6.0f * static_cast<float>(k)}, 4.2f, 0.06f, kWhite);
         b.Marker("carpark", {ox + 4.0f, 0.0f, 0.0f}, Radians(90.0f));
     }
     // --- Drag strip: 400 m with a sign every 50 m and a braking box --------------------------
@@ -740,7 +748,7 @@ void AddApartment(Level& L, const glm::vec3& O) {
         coffee.givesAt = {0.53f, 0.935f + 0.05f, 3.875f};
         L.fixtures.push_back(coffee);
     }
-    b.Prop(PropLibrary::LootBag(), P(0.20f, 0.44f + 0.25f, 5.25f));                 // on the bench
+    b.Prop(PropLibrary::LootBag(), P(0.20f, 0.44f + 0.21f, 5.25f), glm::angleAxis(Radians(90.0f), glm::vec3(0, 1, 0)));  // on the bench, along it
     b.Prop(PropLibrary::GoldBar(), P(W - 0.24f, 0.83f + 0.03f, 1.12f));             // on the sideboard
     b.Prop(PropLibrary::CashStack(), coffee + glm::vec3(0.0f, 0.40f + 0.03f, 0.22f));  // on the low table
     b.Prop(PropLibrary::Watch(), P(2.25f, 0.92f + 0.012f, 3.45f));                  // on the island

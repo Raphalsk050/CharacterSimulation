@@ -8,6 +8,9 @@ using namespace kit;
 
 namespace {
 
+// Every car in the car park (Level.cpp): the first row and the four from the vehicle pack.
+const char* const kCarNames[] = {"hatchback", "pickup", "sports", "suv", "truck", "sedan", "coupe", "suv_large", "pickup_large"};
+
 // A flat pad with one car on it.
 struct Pad {
     PhysicsWorld world;
@@ -183,12 +186,26 @@ void Figures(Simulation&, Report& r) {
 // all. It must not come round on them (the angle between the nose and the way it is going, the
 // side slip, stays small), must settle after a swerve, and must still slide when the handbrake asks.
 void Handling(Simulation&, Report& r) {
-    const float kLimit[5][4] = {  // the most side slip allowed, degrees: flat out in a corner, swerve, braking in a corner, pulling away on full lock
-        {12.0f, 12.0f, 14.0f, 14.0f}, {14.0f, 14.0f, 16.0f, 16.0f}, {12.0f, 12.0f, 14.0f, 16.0f}, {14.0f, 14.0f, 16.0f, 16.0f}, {16.0f, 16.0f, 18.0f, 16.0f}};
+    // The most side slip allowed, degrees: flat out in a corner, swerve, braking in a corner, pulling
+    // away on full lock. (By name: a car with none fails, rather than reading past the table.)
+    struct Limit {
+        const char* name;
+        float       slip[4];
+    };
+    const Limit kLimits[] = {{"hatchback", {12.0f, 12.0f, 14.0f, 14.0f}}, {"pickup", {14.0f, 14.0f, 16.0f, 16.0f}}, {"sports", {12.0f, 12.0f, 14.0f, 16.0f}},
+                             {"suv", {14.0f, 14.0f, 16.0f, 16.0f}},       {"truck", {16.0f, 16.0f, 18.0f, 16.0f}},  {"sedan", {12.0f, 12.0f, 14.0f, 14.0f}},
+                             {"coupe", {12.0f, 12.0f, 14.0f, 16.0f}},     {"suv_large", {14.0f, 14.0f, 16.0f, 16.0f}}, {"pickup_large", {14.0f, 14.0f, 16.0f, 16.0f}}};
     auto specs = VehicleLibrary::All();
     for (size_t i = 0; i < specs.size(); ++i) {
         const VehicleSpec& spec = specs[i];
         r.prefix = spec.name;
+        const Limit* lim = nullptr;
+        for (const Limit& l : kLimits) if (spec.name == l.name) lim = &l;
+        if (!lim) {
+            r.True("side slip limits for this car", false);
+            continue;
+        }
+        const float(&kLimit)[4] = lim->slip;
         auto upTo = [](Pad& pad, float kmh) {
             pad.Run(1.0f, {});
             while (pad.Speed() < kmh / 3.6f && pad.time < 60.0f) pad.Step(Gas());
@@ -200,7 +217,7 @@ void Handling(Simulation&, Report& r) {
             upTo(pad, 80.0f);
             float worst = 0.0f, g = 0.0f;
             pad.Run(4.0f, Gas(1.0f, 1.0f), [&] { worst = std::max(worst, slip(pad)), g = std::max(g, std::abs(pad.car.Telemetry().lateralG)); });
-            r.Max("corner flat out from 80 km/h: side slip, the most", worst, kLimit[i][0], "deg");
+            r.Max("corner flat out from 80 km/h: side slip, the most", worst, kLimit[0], "deg");
             r.Min("... and it does turn (lateral g, the most)", g, 0.55f * spec.axle[0].grip, "g");
             r.Min("... still moving at the end", pad.Speed() * 3.6f, 30.0f, "km/h");
         }
@@ -212,7 +229,7 @@ void Handling(Simulation&, Report& r) {
             pad.Run(0.5f, Gas(0.6f, 1.0f), [&] { worst = std::max(worst, slip(pad)); });
             pad.Run(0.5f, Gas(0.6f, -1.0f), [&] { worst = std::max(worst, slip(pad)); });
             pad.Run(1.5f, Gas(0.6f, 0.0f), [&] { worst = std::max(worst, slip(pad)); });
-            r.Max("swerve at 100 km/h: side slip, the most", worst, kLimit[i][1], "deg");
+            r.Max("swerve at 100 km/h: side slip, the most", worst, kLimit[1], "deg");
             r.Max("... 1.5 s after it: side slip left", slip(pad), 3.0f, "deg");
             r.Max("... and turning rate left", std::abs(pad.car.Telemetry().yawRate), 0.15f, "rad/s");
         }
@@ -227,7 +244,7 @@ void Handling(Simulation&, Report& r) {
             pad.Run(1.5f, in, [&] {
                 if (pad.Speed() > 8.0f) worst = std::max(worst, slip(pad));  // (slower, on full lock, a car's middle goes sideways by the turn itself: no slide)
             });
-            r.Max("braking in a corner from 90 km/h: side slip, the most", worst, kLimit[i][2], "deg");
+            r.Max("braking in a corner from 90 km/h: side slip, the most", worst, kLimit[2], "deg");
         }
         {
             // Pulling away with the wheel all the way over and the pedal down.
@@ -237,7 +254,7 @@ void Handling(Simulation&, Report& r) {
             pad.Run(4.0f, Gas(1.0f, 1.0f), [&] {
                 if (pad.Speed() > 8.0f) worst = std::max(worst, slip(pad));  // (slower, on full lock, a car's middle goes sideways by the turn itself: no slide)
             });
-            r.Max("pulling away on full lock: side slip, the most", worst, kLimit[i][3], "deg");
+            r.Max("pulling away on full lock: side slip, the most", worst, kLimit[3], "deg");
         }
         {
             // The handbrake still brings the tail round: that is asked for.
@@ -571,7 +588,7 @@ bool FinitePose(const Character& c) {
 
 // Walk up, open the door, get in, shut it, drive, stop, get out, shut it.
 void EnterDriveExit(Simulation& sim, Report& r) {
-    for (const char* name : {"hatchback", "pickup", "sports", "suv", "truck"}) {
+    for (const char* name : kCarNames) {
         sim.Reset();
         r.prefix = name;
         Car* car = CarAt(sim, std::string("car_") + name);
@@ -598,7 +615,10 @@ void EnterDriveExit(Simulation& sim, Report& r) {
             if (p.Metrics().carHandError > 0.0f) hand.Add(p.Metrics().carHandError);
             if (door >= 0 && car->body.Parts()[static_cast<size_t>(door)].angle > 0.6f) opened = true;
             if (p.VehiclePhase() == CarPhase::Seated) tSeated = t;
-            if (p.VehiclePhase() == CarPhase::GetIn && p.CarStepIn() > 0.05f && p.CarStepIn() < 0.60f) {
+            // (Until the hips are in through the door, past the line of its handle: then the other leg
+            // goes in after them.)
+            const float hipsOut = std::abs(car->vehicle.ToCar(p.BoneWorld(p.Skel().Map().hips).pos).x) - std::abs(car->model->doors[0].handleOut.x);
+            if (p.VehiclePhase() == CarPhase::GetIn && p.CarStepIn() > 0.05f && p.CarStepIn() < 0.60f && hipsOut > 0.0f) {
                 for (int f = 0; f < 2; ++f) {
                     footOff[f] = std::max(footOff[f], glm::distance(p.BoneWorld(p.Skel().Map().foot[f]).pos, car->vehicle.ToWorld(p.CarStepFoot(f))));
                 }
@@ -612,8 +632,9 @@ void EnterDriveExit(Simulation& sim, Report& r) {
         // One leg in first, the other still standing on the ground while the body goes in (it was
         // the whole body slid to the seat with both legs hanging).
         r.Min("getting in: one foot goes into the car before the body (how far from where it stood)", std::max(footOff[0], footOff[1]), 0.30f, "m");
-        // (Up into a truck's cab the standing leg cannot stay on the ground: the seat is higher than the leg is long.)
-        if (car->model->seats[0].hip.y < 1.0f) r.Max("getting in: the other foot stays where it stood meanwhile", std::min(footOff[0], footOff[1]), 0.08f, "m");
+        // (Up into a truck's cab the standing leg cannot stay on the ground: the seat is higher than the leg is long.
+        // Nor with the van's clip, taken by a big SUV too: it climbs in, a step up with both feet.)
+        if (car->model->seats[0].hip.y < 1.0f && p.CarClipKind() != "van") r.Max("getting in: the other foot stays where it stood meanwhile", std::min(footOff[0], footOff[1]), 0.08f, "m");
         else r.Info("getting in (a high cab): the other foot leaves the ground by", std::min(footOff[0], footOff[1]), "m");
         r.True("the door is shut again", door >= 0 && car->body.Parts()[static_cast<size_t>(door)].latch == LatchState::Latched);
         r.True("pose finite all the way", finite);
@@ -735,20 +756,30 @@ void Stations(Simulation& sim, Report& r) {
         const auto* m = sim.GetLevel().FindMarker(marker);
         return m ? sim.PutPlayerInCar(name, m->pos, m->yaw) : nullptr;
     };
-    for (const char* name : {"hatchback", "pickup", "sports", "suv", "truck"}) {
+    for (const char* name : kCarNames) {
         r.prefix = name;
         // Hill: drive up the 20 degree ramp, stop half way and let go of everything.
         if (Car* car = at("hill20", name)) {
+            // (Past half way: the foot brake until it stands, then the handbrake. On the handbrake
+            // alone at speed the big pickup ran over the top and down the far side.)
             float top = 0.0f;
-            Run(sim, 6.0f, [&](float) { return car->vehicle.Origin().pos.y < 1.2f ? Pedals(0.7f) : Pedals(0.0f, 0.0f, true); }, nullptr,
-                [&](float) { top = std::max(top, car->vehicle.Origin().pos.y); });
+            bool  stopping = false;
+            Run(sim, 6.0f,
+                [&](float) {
+                    stopping = stopping || car->vehicle.Origin().pos.y >= 1.2f;
+                    if (!stopping) return Pedals(0.7f);
+                    return car->vehicle.Telemetry().speed > 0.3f ? Pedals(-1.0f) : Pedals(0.0f, 0.0f, true);
+                },
+                nullptr, [&](float) { top = std::max(top, car->vehicle.Origin().pos.y); });
             r.Min("hill 20 deg: climbs", top, 1.0f, "m");
+            r.Info("hill 20 deg: highest", top, "m");
             // (the brake pedal held at a standstill is "reverse": stopping on a hill is the handbrake)
             Run(sim, 1.5f, [](float) { return Pedals(0.0f, 0.0f, true); });
             glm::vec3 held = car->vehicle.Origin().pos;
             Run(sim, 4.0f, nullptr);
             r.Max("hill 20 deg: stopped car creeps", glm::distance(held, car->vehicle.Origin().pos), 0.05f, "m");
             r.Min("hill 20 deg: still on the slope", car->vehicle.Origin().pos.y, 0.5f, "m");
+            r.Info("hill 20 deg: held at", held.y, "m");
         }
         // Ice against tarmac: the same stop takes several times the road.
         float stop[2] = {0.0f, 0.0f};
@@ -1138,11 +1169,97 @@ void CameraGetInOut(Simulation& sim, Report& r) {
     r.Max("backed up to a wall, getting out: the camera's speed (most)", wallOut.Max(), 6.0f, "m/s");
 }
 
+// Getting in and out with the pack's clips, every car: which kind of clip it takes, the hand on the
+// handle while it works the door, the door's swing, the outside foot, the seat. LOCO_CAR_TRACE=1
+// prints the way through it, a line a tenth of a second.
+void CarClips(Simulation& sim, Report& r) {
+    const bool trace = std::getenv("LOCO_CAR_TRACE") != nullptr;
+    for (const char* name : kCarNames) {
+        sim.Reset();
+        r.prefix = name;
+        Car* car = CarAt(sim, std::string("car_") + name);
+        if (!car) {
+            r.True("car is in the car park", false);
+            continue;
+        }
+        Character& p = sim.Player();
+        glm::vec3  start = car->vehicle.ToWorld({car->model->wheelCentre[0].x + 1.3f, 0.0f, -2.5f});
+        sim.TeleportPlayer({start.x, 0.0f, start.z}, 0.0f);
+        Run(sim, 0.4f, nullptr);
+        const int door = car->DoorPart(0);
+        Stat      handOut, handIn;
+        float     opened = 0.0f, next = 0.0f, tSeated = -1.0f;
+        auto      watch = [&](float t, const char* way) {
+            const CarPhase ph   = p.VehiclePhase();
+            const auto&    hm   = p.Skel().Map();
+            const bool     outside = ph == CarPhase::OpenDoor || ph == CarPhase::ShutOut;
+            const bool     inside  = ph == CarPhase::ShutIn || ph == CarPhase::GetOut;
+            // The grip: a palm's length (8 cm) past the wrist, along the forearm, as the hand is aimed.
+            const glm::vec3 wrist = p.BoneWorld(hm.hand[p.CarHand()]).pos, elbow = p.BoneWorld(hm.lowerArm[p.CarHand()]).pos;
+            const glm::vec3 grip  = wrist + SafeNormalize(wrist - elbow, glm::vec3(0.0f, 0.0f, 1.0f)) * 0.08f;
+            const float    gap  = glm::distance(grip, car->HandleWorld(0, inside));
+            // (Once it has hold of it, as the game judges it: the weight eases in and out.)
+            if (p.CarHandOn() > 0.95f && outside) handOut.Add(gap);
+            if (p.CarHandOn() > 0.95f && inside) handIn.Add(gap);
+            if (door >= 0) opened = std::max(opened, car->body.Parts()[static_cast<size_t>(door)].angle);
+            if (trace && t >= next) {
+                next += 0.1f;
+                const glm::vec3 fl = car->vehicle.ToCar(p.BoneWorld(hm.foot[kLeft]).pos), fr = car->vehicle.ToCar(p.BoneWorld(hm.foot[kRight]).pos);
+                const glm::vec3 hips = car->vehicle.ToCar(p.BoneWorld(hm.hips).pos);
+                std::printf("#V %s %s %5.2f %-18s kind %-6s hand %d on %.2f gap %.3f wrist %.3f ik %.3f door %.2f in %.2f hips %5.2f %5.2f %5.2f feet %5.2f %5.2f %5.2f | %5.2f %5.2f %5.2f\n", name, way, t,
+                            ToString(ph), p.CarClipKind().c_str(), static_cast<int>(p.CarHand()), p.CarHandOn(), gap, glm::distance(p.BoneWorld(hm.hand[p.CarHand()]).pos, car->HandleWorld(0, inside)), p.Metrics().carHandError,
+                            door >= 0 ? car->body.Parts()[static_cast<size_t>(door)].angle : 0.0f, p.CarStepIn(), hips.x, hips.y, hips.z, fl.x, fl.y, fl.z, fr.x, fr.y, fr.z);
+            }
+        };
+        Run(sim, 10.0f, [&](float t) {
+            PlayerControls c;
+            c.vehicle = t < kDt * 0.5f;
+            return c;
+        }, nullptr, [&](float t) {
+            if (tSeated >= 0.0f) return;
+            watch(t, "in ");
+            if (p.VehiclePhase() == CarPhase::Seated) tSeated = t;
+        });
+        r.Info("kind of clip", p.CarClipKind() == "std" ? 1.0f : p.CarClipKind() == "sports" ? 2.0f : p.CarClipKind() == "van" ? 3.0f : 0.0f, "(1 std, 2 sports, 3 van)");
+        r.True("gets in with the pack's clips", !p.CarClipKind().empty());
+        r.True("ends up seated", p.VehiclePhase() == CarPhase::Seated);
+        r.Info("time from the key to seated", tSeated, "s");
+        r.Min("the door swung open (most)", Degrees(opened), 45.0f, "deg");
+        r.Min("the hand holds the outside handle (ticks)", static_cast<float>(handOut.v.size()), 5.0f, "");
+        r.Min("the hand holds the inside handle (ticks)", static_cast<float>(handIn.v.size()), 5.0f, "");
+        r.Max("hand off the outside handle while it holds it (most)", handOut.Max(), 0.08f, "m");
+        r.Max("hand off the inside handle while it holds it (most)", handIn.Max(), 0.08f, "m");
+        r.Max("hips off the seat", p.Metrics().carSeatError, 0.03f, "m");
+        // Out again.
+        handOut = handIn = Stat{};
+        next             = 0.0f;
+        float tOut       = -1.0f;
+        Run(sim, 8.0f, [&](float t) {
+            PlayerControls c;
+            c.vehicle = t < kDt * 0.5f;
+            return c;
+        }, nullptr, [&](float t) {
+            if (tOut >= 0.0f) return;
+            watch(t, "out");
+            if (!p.InVehicle()) tOut = t;
+        });
+        r.True("back on foot", !p.InVehicle());
+        r.Info("time to get out", tOut, "s");
+        r.Min("the hand holds the inside handle, out (ticks)", static_cast<float>(handIn.v.size()), 5.0f, "");
+        r.Min("the hand holds the outside handle, out (ticks)", static_cast<float>(handOut.v.size()), 5.0f, "");
+        r.Max("hand off the inside handle while it holds it, out (most)", handIn.Max(), 0.08f, "m");
+        r.Max("hand off the outside handle while it holds it, out (most)", handOut.Max(), 0.08f, "m");
+        r.True("the door is shut behind", door >= 0 && car->body.Parts()[static_cast<size_t>(door)].latch == LatchState::Latched);
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> VehicleScenarios() {
     return {
         {"vehicle_enter_drive_exit", EnterDriveExit},
+        {"vehicle_clips", CarClips},
         {"vehicle_carjack", Carjack},
         {"vehicle_bail_out", BailOut},
         {"vehicle_run_over", RunOver},

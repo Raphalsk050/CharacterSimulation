@@ -57,13 +57,17 @@ PropDef Mug() {
 PropDef LootBag() {
     PropDef d;
     d.name      = "loot_bag";
-    d.shape     = BoxShape(0.17f, 0.24f, 0.10f);
-    d.mass      = 1.4f;
+    // The heavy black duffel of the bag pack, lying across the back on its sling: its box is the
+    // body of it (the sling reaches past it toward the wearer).
+    d.model     = "duffel_heavy_black";
+    d.shape     = BoxShape(0.31f, 0.20f, 0.145f);
+    d.mass      = 2.0f;
     d.carry     = CarryKind::OneHand;
     d.color     = {0.10f, 0.13f, 0.10f};
     d.roughness = 0.9f;
     d.harm      = 0.0f;
     d.bag       = 8;
+    d.soft      = true;
     return d;
 }
 

@@ -30,7 +30,7 @@ Ficam fora do git (`.gitignore`), e é preciso copiá-los para a mesma pasta ant
 | `assets/packs/lafan1` | captura do Ubisoft LAFAN1 | CC BY-NC-ND 4.0: não comercial, sem derivados |
 | `assets/characters/ybot` | Y Bot e clipes do Mixamo | a Adobe não permite distribuir os arquivos |
 | `assets/vehicles/*/car.bin` | malhas dos carros | geradas do *Vehicle Variety Pack* da Epic (licença só para Unreal); refazer com `car_bake bake` a partir dos originais |
-| `assets/weapons/*.wmesh`, `*.json`, `<arma>/` | malhas, ossos e texturas das armas | geradas dos modelos em `armas_fbx/` (origem e licença não registradas); refazer com `scripts\bake-weapons.ps1` (Blender) |
+| `assets/weapons/*.wmesh`, `*.json`, `<arma>/` | malhas, ossos e texturas das armas | geradas dos modelos em `assets/source/armas_fbx/` (origem e licença não registradas); refazer com `scripts\bake-weapons.ps1` (Blender) |
 | `videos/`, `docs/video/` | vídeos de progresso | grandes; o tour regrava (`scripts\run.ps1 -Tour -Record`) |
 
 Os pacotes originais inteiros estão em `C:\dev\_assets`. O que entra: código, testes, scripts,

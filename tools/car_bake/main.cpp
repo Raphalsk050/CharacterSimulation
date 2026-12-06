@@ -2,6 +2,7 @@
 //
 //   car_bake list <model file>            print the node tree: names, triangles, bounds
 //   car_bake bake <recipe.json> <out dir> build car.json + car.bin (+ textures) from a recipe
+//   car_bake bones <model file>    triangles per bone they follow, with their bounds
 //   car_bake islands <model file> [top] [min triangles]
 //       a model that comes as one mesh (a skinned car with a bone per wheel): the separate
 //       shells it is made of, per material, with size, bounds and the bone they follow. This is
@@ -14,6 +15,9 @@
 // A model that is one mesh has no node per part. Its parts are picked out of the mesh instead, by
 // rules that have no "nodes" (all in the model's own units and axes, as `islands` prints them):
 //   "bone": "Wheel_Front_Left"   shells that follow that bone
+//   "follows": ["door_front_left", "window_front_left"]
+//                                triangles (not whole shells) that follow one of these bones: the
+//                                parts of a body welded into one shell but skinned a bone per part
 //   "material": "*Glass*"        shells of that material
 //   "box": [x0,y0,z0, x1,y1,z1]  shells that lie inside the box
 //   "minSize" / "maxSize"        shells whose longest side is in that range
@@ -233,6 +237,47 @@ int Islands(const std::string& path, size_t top, size_t least) {
     return 0;
 }
 
+// Triangles per bone they follow (two corners' bone), with bounds and materials: how a skinned car
+// whose body is one welded shell is cut into its parts.
+void ListBones(const aiScene* scene, const aiNode* node, const glm::mat4& parent, std::map<std::string, ShellRow>& rows) {
+    glm::mat4 world = parent * ToGlm(node->mTransformation);
+    for (unsigned i = 0; i < node->mNumMeshes; ++i) {
+        const aiMesh*    m    = scene->mMeshes[node->mMeshes[i]];
+        std::vector<int> bone = MainBone(m);
+        aiString         name;
+        scene->mMaterials[m->mMaterialIndex]->Get(AI_MATKEY_NAME, name);
+        for (unsigned f = 0; f < m->mNumFaces; ++f) {
+            const aiFace& face = m->mFaces[f];
+            if (face.mNumIndices != 3) continue;
+            int         b0 = bone[face.mIndices[0]], b1 = bone[face.mIndices[1]], b2 = bone[face.mIndices[2]];
+            int         b  = (b1 == b2) ? b1 : b0;
+            std::string bn = b >= 0 ? m->mBones[b]->mName.C_Str() : "-";
+            ShellRow&   r  = rows[bn];
+            r.bone         = bn;
+            ++r.tris;
+            if (r.material.find(name.C_Str()) == std::string::npos) r.material += std::string(r.material.empty() ? "" : ",") + name.C_Str();
+            for (int k = 0; k < 3; ++k) {
+                unsigned v = face.mIndices[k];
+                r.b.Add(glm::vec3(world * glm::vec4(m->mVertices[v].x, m->mVertices[v].y, m->mVertices[v].z, 1.0f)));
+            }
+        }
+    }
+    for (unsigned i = 0; i < node->mNumChildren; ++i) ListBones(scene, node->mChildren[i], world, rows);
+}
+
+int Bones(const std::string& path) {
+    Assimp::Importer importer;
+    const aiScene*   scene = LoadScene(importer, path);
+    if (!scene) return 1;
+    std::map<std::string, ShellRow> rows;
+    ListBones(scene, scene->mRootNode, glm::mat4(1.0f), rows);
+    for (const auto& [n, r] : rows) {
+        std::printf("%-26s %6zu  x %7.1f..%7.1f  y %6.1f..%6.1f  z %7.1f..%7.1f  %s\n", n.c_str(), r.tris, r.b.lo.x, r.b.hi.x, r.b.lo.y, r.b.hi.y, r.b.lo.z, r.b.hi.z,
+                    r.material.c_str());
+    }
+    return 0;
+}
+
 // ---- the recipe -------------------------------------------------------------------------------
 
 struct Rule {
@@ -249,13 +294,14 @@ struct Rule {
     bool                     hasPivotAt = false;
     // Picking triangles out of one mesh (source units and axes).
     std::string            bone, material, as;
+    std::vector<std::string> follows;  // per triangle: the bone it follows is one of these
     bool                   hasBox = false, hasPrism = false, hull = true;
     glm::vec3              boxLo{0.0f}, boxHi{0.0f};
     float                  minSize = -1.0f, maxSize = -1.0f, offAxis = -1.0f;
     int                    pa = 0, pb = 1, pc = 2;  // prism: the outline's two axes, and the one it runs along
     std::vector<glm::vec2> outline;
     float                  prismLo = 0.0f, prismHi = 0.0f;
-    bool Picks() const { return !bone.empty() || !material.empty() || hasBox || hasPrism || minSize > 0.0f || maxSize > 0.0f || offAxis >= 0.0f; }
+    bool Picks() const { return !bone.empty() || !follows.empty() || !material.empty() || hasBox || hasPrism || minSize > 0.0f || maxSize > 0.0f || offAxis >= 0.0f; }
 };
 
 // One shell of a mesh, as the picking rules see it.
@@ -578,14 +624,28 @@ struct Baker {
         for (size_t k = 0; k < pick.size(); ++k) {
             if (pick[k]->hasPrism) planes[k] = PrismPlanes(*pick[k]);
         }
+        // The bone a triangle follows: the one two of its corners follow (else its first corner's).
+        auto faceBone = [&](const aiFace& face) -> std::string {
+            int b0 = bone[face.mIndices[0]], b1 = bone[face.mIndices[1]], b2 = bone[face.mIndices[2]];
+            int b  = (b1 == b2) ? b1 : b0;
+            return b >= 0 ? src->mBones[b]->mName.C_Str() : "";
+        };
+        auto followed = [&](const Rule& r, const std::string& b) {
+            if (r.follows.empty()) return true;
+            for (const auto& pat : r.follows) {
+                if (Wild(pat, b)) return true;
+            }
+            return false;
+        };
         for (unsigned f = 0; f < src->mNumFaces; ++f) {
             const aiFace& face = src->mFaces[f];
             if (face.mNumIndices != 3) continue;
             ++sourceTris;
             const ShellInfo& s = info[static_cast<size_t>(shells.ofFace[f])];
+            const std::string fb = faceBone(face);
             std::vector<std::vector<CarVertex>> rest{{verts[face.mIndices[0]], verts[face.mIndices[1]], verts[face.mIndices[2]]}};
             for (size_t k = 0; k < pick.size() && !rest.empty(); ++k) {
-                if (!fits(*pick[k], s)) continue;
+                if (!fits(*pick[k], s) || !followed(*pick[k], fb)) continue;
                 if (!pick[k]->hasPrism) {
                     for (const auto& poly : rest) emit(k, poly);
                     rest.clear();
@@ -851,6 +911,11 @@ int Bake(const std::string& recipePath, const std::string& outDir) {
         r.hasPivotAt = j["pivotAt"].IsArray();
         r.pivotAt    = JsonV3(j["pivotAt"], glm::vec3(0.0f));
         r.bone       = j["bone"].Str();
+        if (j["follows"].IsArray()) {
+            for (const auto& n : j["follows"].Items()) r.follows.push_back(n.Str());
+        } else if (j.Has("follows")) {
+            r.follows.push_back(j["follows"].Str());
+        }
         r.material   = j["material"].Str();
         r.as         = j["as"].Str();
         r.hull       = j["hull"].Bool(true);
@@ -1059,9 +1124,22 @@ int Bake(const std::string& recipePath, const std::string& outDir) {
         info.handleIn  = {p.centre.x - side * p.half.x * 0.6f, p.centre.y, p.centre.z};
         info.stand     = {side * (std::abs(info.handleOut.x) + 0.55f), 0.0f, trailing - 0.10f};
     }
+    // A point given by a node of the model (a bone at the handle, a seat's bone at the hips), car
+    // space, moved by "<key>Offset" (car space, metres).
+    auto nodePoint = [&](const Json& j, const char* key, glm::vec3& out) {
+        const std::string name = j[key].Str();
+        if (name.empty()) return;
+        const aiNode* n = scene->mRootNode->FindNode(name.c_str());
+        if (!n) {
+            std::printf("WARNING: recipe names node '%s', which the model does not have\n", name.c_str());
+            return;
+        }
+        out = glm::vec3(b.fix * b.NodeWorld(n)[3]) + shift + JsonV3(j[(std::string(key) + "Offset").c_str()], glm::vec3(0.0f));
+    };
     const Json& doorsJ = recipe["doors"];
     for (size_t d = 0; d < doorsJ.Items().size() && d < 4; ++d) {
         const Json& j = doorsJ.Items()[d];
+        nodePoint(j, "handleNode", b.model.doors[d].handleOut);
         b.model.doors[d].handleOut = JsonV3(j["handleOut"], b.model.doors[d].handleOut);
         b.model.doors[d].handleIn  = JsonV3(j["handleIn"], b.model.doors[d].handleIn);
         glm::vec3 h = b.model.doors[d].handleOut;
@@ -1069,7 +1147,8 @@ int Bake(const std::string& recipePath, const std::string& outDir) {
     }
     for (const auto& j : recipe["seats"].Items()) {
         CarSeat s;
-        s.hip    = JsonV3(j["hip"], glm::vec3(0.0f));
+        nodePoint(j, "hipNode", s.hip);
+        s.hip    = JsonV3(j["hip"], s.hip);
         s.door   = j["door"].Int(-1);
         s.driver = j["driver"].Bool();
         s.recline = j["recline"].Float(0.0f);
@@ -1172,9 +1251,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 4 && std::string(argv[1]) == "bake") return Bake(argv[2], argv[3]);
+    if (argc >= 3 && std::string(argv[1]) == "bones") return Bones(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "islands") {
         return Islands(argv[2], argc > 3 ? static_cast<size_t>(std::atoi(argv[3])) : 60, argc > 4 ? static_cast<size_t>(std::atoi(argv[4])) : 40);
     }
-    std::printf("usage: car_bake list <model> | car_bake islands <model> [top] [min triangles] | car_bake bake <recipe.json> <out dir>\n");
+    std::printf("usage: car_bake list <model> | car_bake bones <model> | car_bake islands <model> [top] [min triangles] | car_bake bake <recipe.json> <out dir>\n");
     return 1;
 }

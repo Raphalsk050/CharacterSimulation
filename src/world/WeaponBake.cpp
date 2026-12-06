@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 
 #include "anim/AnimSet.h"
@@ -46,9 +47,11 @@ glm::vec3 Vec3(const Json& j) {
 }
 }  // namespace
 
-WeaponBake Load(WeaponModel model) {
+namespace {
+// The mesh and its materials from the two files; Fresh when both read, else Missing or Broken.
+WeaponBake ReadFiles(const std::string& path, const std::string& metaPath) {
     WeaponBake    bake;
-    std::ifstream in(Path(model), std::ios::binary);
+    std::ifstream in(path, std::ios::binary);
     if (!in) return bake;
     const std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     size_t                  at   = 0;
@@ -88,7 +91,7 @@ WeaponBake Load(WeaponModel model) {
     if (at != data.size()) return bake;
     Json        meta;
     std::string error;
-    if (!Json::ParseFile(MetaPath(model), meta, &error)) {
+    if (!Json::ParseFile(metaPath, meta, &error)) {
         bake.error = error;
         return bake;
     }
@@ -117,7 +120,14 @@ WeaponBake Load(WeaponModel model) {
             return bake;
         }
     }
-    bake.status = bake.hash == Weapons::RecipeHash(model) ? WeaponBake::Fresh : WeaponBake::Stale;
+    bake.status = WeaponBake::Fresh;
+    return bake;
+}
+}  // namespace
+
+WeaponBake Load(WeaponModel model) {
+    WeaponBake bake = ReadFiles(Path(model), MetaPath(model));
+    if (bake.status == WeaponBake::Fresh && bake.hash != Weapons::RecipeHash(model)) bake.status = WeaponBake::Stale;
     return bake;
 }
 
@@ -143,6 +153,25 @@ const char* StatusName(WeaponBake::Status status) {
     }
 }
 
+WeaponBake ReadProp(const std::string& path, const std::string& metaPath) { return ReadFiles(path, metaPath); }
+
 }  // namespace WeaponBakes
+
+namespace PropBakes {
+
+std::string Path(const std::string& model) { return AssetPath("props/" + model + ".wmesh"); }
+std::string Texture(const std::string& file) { return file.empty() ? file : AssetPath("props/" + file); }
+WeaponBake  Load(const std::string& model) { return WeaponBakes::ReadProp(Path(model), AssetPath("props/" + model + ".json")); }
+
+const WeaponBake& Get(const std::string& model) {
+    static std::map<std::string, WeaponBake> bakes;
+    static std::mutex                        lock;
+    std::lock_guard<std::mutex>              hold(lock);
+    auto                                     it = bakes.find(model);
+    if (it == bakes.end()) it = bakes.emplace(model, Load(model)).first;
+    return it->second;
+}
+
+}  // namespace PropBakes
 
 }  // namespace loco

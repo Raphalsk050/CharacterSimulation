@@ -1,0 +1,317 @@
+{
+  "name": "suv_large",
+  "source": "C:/dev/_assets/vehicles/veiculos_fbx/car_suv.fbx",
+  "credit": "From the user's vehicle pack (veiculos_fbx/car_suv.fbx). Split into parts by the bone each triangle follows; its own textures.",
+  "forward": "-z",
+  "up": "+y",
+  "scale": 0.01,
+  "simplify": {
+    "ratio": 0.5,
+    "error": 0.004
+  },
+  "maxEdge": 0.16,
+  "hullPoints": 56,
+  "hullHalfWidth": 1.086,
+  "hullFloor": 0.0,
+  "parts": [
+    {
+      "follows": [
+        "brakelight_center"
+      ],
+      "as": "taillight"
+    },
+    {
+      "follows": [
+        "headlight_left"
+      ],
+      "as": "headlight"
+    },
+    {
+      "follows": [
+        "headlight_right"
+      ],
+      "as": "headlight"
+    },
+    {
+      "follows": [
+        "taillight_left"
+      ],
+      "as": "taillight"
+    },
+    {
+      "follows": [
+        "taillight_right"
+      ],
+      "as": "taillight"
+    },
+    {
+      "follows": [
+        "turn_signal_front_left"
+      ],
+      "as": "headlight"
+    },
+    {
+      "follows": [
+        "turn_signal_front_right"
+      ],
+      "as": "headlight"
+    },
+    {
+      "follows": [
+        "turn_signal_rear_left"
+      ],
+      "as": "taillight"
+    },
+    {
+      "follows": [
+        "turn_signal_rear_right"
+      ],
+      "as": "taillight"
+    },
+    {
+      "part": "door_fl",
+      "follows": [
+        "door_front_left",
+        "window_front_left",
+        "door_light_front_left",
+        "handle_front_left"
+      ],
+      "open": 64,
+      "mass": 36,
+      "pivotAt": [
+        1.003,
+        1.096,
+        1.252
+      ]
+    },
+    {
+      "part": "door_fr",
+      "follows": [
+        "door_front_right",
+        "window_front_right",
+        "door_light_front_right",
+        "handle_front_right"
+      ],
+      "open": 64,
+      "mass": 36,
+      "pivotAt": [
+        -1.003,
+        1.096,
+        1.252
+      ]
+    },
+    {
+      "part": "door_rl",
+      "follows": [
+        "door_rear_left",
+        "window_rear_left",
+        "door_light_rear_left",
+        "handle_rear_left"
+      ],
+      "open": 64,
+      "mass": 30,
+      "pivotAt": [
+        0.999,
+        1.096,
+        -0.004
+      ]
+    },
+    {
+      "part": "door_rr",
+      "follows": [
+        "door_rear_right",
+        "window_rear_right",
+        "door_light_rear_right",
+        "handle_rear_right"
+      ],
+      "open": 64,
+      "mass": 30,
+      "pivotAt": [
+        -0.999,
+        1.096,
+        -0.004
+      ]
+    },
+    {
+      "part": "hood",
+      "follows": [
+        "hood"
+      ],
+      "open": 48,
+      "mass": 22
+    },
+    {
+      "part": "trunk",
+      "follows": [
+        "trunk"
+      ],
+      "open": 58,
+      "mass": 26
+    },
+    {
+      "part": "steering",
+      "follows": [
+        "steering_wheel"
+      ]
+    },
+    {
+      "part": "wheel_fl",
+      "follows": [
+        "wheel_front_left"
+      ]
+    },
+    {
+      "part": "hub_fl",
+      "follows": [
+        "hub_front_left"
+      ]
+    },
+    {
+      "part": "wheel_fr",
+      "follows": [
+        "wheel_front_right"
+      ]
+    },
+    {
+      "part": "hub_fr",
+      "follows": [
+        "hub_front_right"
+      ]
+    },
+    {
+      "part": "wheel_rl",
+      "follows": [
+        "wheel_rear_left"
+      ]
+    },
+    {
+      "part": "hub_rl",
+      "follows": [
+        "hub_rear_left"
+      ]
+    },
+    {
+      "part": "wheel_rr",
+      "follows": [
+        "wheel_rear_right"
+      ]
+    },
+    {
+      "part": "hub_rr",
+      "follows": [
+        "hub_rear_right"
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "match": "*paint_01",
+      "paint": true,
+      "color": [
+        0.5,
+        0.5,
+        0.52
+      ]
+    },
+    {
+      "match": "*glass*",
+      "glass": true,
+      "color": [
+        0.05,
+        0.07,
+        0.08
+      ],
+      "roughness": 0.05,
+      "metallic": 0.0
+    },
+    {
+      "match": "*trim*",
+      "roughness": 0.55
+    },
+    {
+      "match": "*interior*",
+      "roughness": 0.9
+    },
+    {
+      "match": "*tire*",
+      "roughness": 0.85
+    },
+    {
+      "match": "*badge*",
+      "metallic": 0.9,
+      "roughness": 0.2
+    },
+    {
+      "match": "*plate*",
+      "roughness": 0.5
+    },
+    {
+      "match": "*lights*",
+      "roughness": 0.2
+    },
+    {
+      "match": "headlight",
+      "color": [
+        0.82,
+        0.84,
+        0.86
+      ],
+      "metallic": 0.9,
+      "roughness": 0.12
+    },
+    {
+      "match": "taillight",
+      "color": [
+        0.3,
+        0.012,
+        0.012
+      ],
+      "roughness": 0.2,
+      "emissive": [
+        0.05,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "doors": [
+    {
+      "handleNode": "handle_front_left"
+    },
+    {
+      "handleNode": "handle_front_right"
+    },
+    {
+      "handleNode": "handle_rear_left"
+    },
+    {
+      "handleNode": "handle_rear_right"
+    }
+  ],
+  "seats": [
+    {
+      "hipNode": "seat_front_left",
+      "door": 0,
+      "driver": true,
+      "recline": 0.15
+    },
+    {
+      "hipNode": "seat_front_right",
+      "door": 1,
+      "driver": false,
+      "recline": 0.15
+    },
+    {
+      "hipNode": "seat_rear_left",
+      "door": 2,
+      "driver": false,
+      "recline": 0.15
+    },
+    {
+      "hipNode": "seat_rear_right",
+      "door": 3,
+      "driver": false,
+      "recline": 0.15
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# Bakes the weapon models (rigged FBX files under -Models, armas_fbx by default) into assets/weapons:
+# Bakes the weapon models (rigged FBX files under -Models, assets\source\armas_fbx by default) into assets/weapons:
 # the meshes per moving piece, the textures and the bones the game reads its grips and muzzle off.
 # Which file each weapon is drawn from is in src/world/Weapons.cpp (SpecOf). Run it after changing
 # that: the weapon_bakes test fails on a bake made for another recipe until it is redone.
@@ -12,7 +12,7 @@ param(
     [string]$BuildDir = "C:\dev\_build\gta-loco"
 )
 $root = Split-Path $PSScriptRoot -Parent
-if (-not $Models) { $Models = "$root\armas_fbx" }
+if (-not $Models) { $Models = "$root\assets\source\armas_fbx" }
 if (-not (Test-Path $Models)) { "No weapon models at $Models (pass -Models)"; exit 1 }
 if (-not (Test-Path $Blender)) { "Blender not found at $Blender (pass -Blender)"; exit 1 }
 if (-not $NoBuild) {

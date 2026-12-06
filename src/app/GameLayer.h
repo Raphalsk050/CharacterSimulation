@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "app/Audio.h"
+#include "app/BagFitEditor.h"
 #include "app/ProcessMemory.h"
 #include "app/RenderWorld.h"
 #include "engine/Camera.h"
@@ -125,7 +126,9 @@ class GameLayer : public se::Layer {
     RenderWorld                     render_;
     Camera                          camera_;
     std::unique_ptr<se::ImGuiLayer> ownImGui_;
+    bool                            bagFitSizeSaid_ = false;  // the editor's view sizes printed once
     std::unique_ptr<DebugUI>        ui_;
+    BagFitEditor                    bagFit_;  // F8: fitting the worn bag by hand
     GameState                       state_;
     DevOptions                      dev_;
     bool                            ready_ = false, crouchToggle_ = false;

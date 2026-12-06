@@ -775,7 +775,162 @@ VehicleSpec Truck() {
     return s;
 }
 
-std::vector<VehicleSpec> All() { return {Hatchback(), Pickup(), Sports(), Suv(), Truck()}; }
+// The cars of the user's pack (veiculos_fbx): wheel places, sizes and body size as the models have
+// them (car_bake prints them); the rest is what such a car weighs and pulls.
+
+// A full-size sedan: rear drive, a big six, soft springs.
+VehicleSpec Sedan() {
+    VehicleSpec s;
+    s.name  = "sedan";
+    s.mass  = 1680.0f;
+    s.size  = {1.93f, 1.43f, 4.98f};
+    s.com   = {0.0f, 0.55f, 0.12f};
+    s.frontWeight = 0.54f, s.comHeight = 0.55f;
+    s.groundClearance = 0.17f;
+    s.inertiaScale    = {1.0f, 1.0f, 1.05f};
+    s.drive = DriveLayout::Rear;
+    s.diffLock = 0.2f;
+    AxleSpec& f = s.axle[0];
+    f.z = 1.425f, f.halfTrack = 0.823f, f.radius = 0.353f, f.width = 0.259f, f.wheelMass = 20.0f;
+    f.frequency = 1.20f, f.dampingBump = 0.28f, f.dampingRebound = 0.52f, f.travelUp = 0.10f, f.travelDown = 0.12f, f.antiRoll = 0.36f;
+    f.maxSteer = Radians(34.0f), f.brakeTorque = 2700.0f, f.grip = 1.0f, f.peakSlipAngle = Radians(8.5f), f.slideGrip = 0.82f;
+    AxleSpec& r = s.axle[1];
+    r = f;
+    r.z = -1.425f, r.frequency = 1.35f, r.antiRoll = 0.20f, r.maxSteer = 0.0f, r.brakeTorque = 1500.0f, r.handbrake = true, r.grip = 1.0f;
+    s.engine.torque      = {{1000, 250}, {2500, 330}, {4200, 350}, {5600, 320}, {6400, 270}};
+    s.engine.redlineRpm  = 6400.0f;
+    s.engine.inertia     = 0.22f;
+    s.engine.launchRpm   = 2200.0f;
+    s.gearbox.ratios     = {3.8f, 2.2f, 1.45f, 1.0f, 0.78f, 0.64f};
+    s.gearbox.finalDrive = 3.3f;
+    s.gearbox.upRpm      = 5900.0f;
+    s.gearbox.downRpm    = 1900.0f;
+    s.gearbox.shiftTime  = 0.28f;
+    s.dragArea           = 0.70f;
+    s.steerSpeed         = 3.0f;
+    s.steerFade          = 26.0f;
+    s.tractionControl    = true;
+    return s;
+}
+
+// A two-seat coupe: engine in front, rear drive, wider at the back, stiff and low.
+VehicleSpec Coupe() {
+    VehicleSpec s;
+    s.name  = "coupe";
+    s.mass  = 1490.0f;
+    s.size  = {1.94f, 1.29f, 4.47f};
+    s.com   = {0.0f, 0.45f, 0.05f};
+    s.frontWeight = 0.52f, s.comHeight = 0.45f;
+    s.groundClearance = 0.12f;
+    s.inertiaScale    = {0.9f, 0.9f, 0.9f};
+    s.drive = DriveLayout::Rear;
+    s.diffLock = 0.5f;
+    AxleSpec& f = s.axle[0];
+    f.z = 1.179f, f.halfTrack = 0.727f, f.radius = 0.339f, f.width = 0.268f, f.wheelMass = 17.0f;
+    f.frequency = 1.95f, f.dampingBump = 0.34f, f.dampingRebound = 0.66f, f.travelUp = 0.075f, f.travelDown = 0.085f, f.antiRoll = 0.48f;
+    f.maxSteer = Radians(31.0f), f.brakeTorque = 3200.0f, f.grip = 1.2f, f.peakSlipAngle = Radians(6.5f), f.slideGrip = 0.78f;
+    AxleSpec& r = s.axle[1];
+    r = f;
+    r.z = -1.179f, r.halfTrack = 0.796f, r.width = 0.267f, r.frequency = 2.15f, r.antiRoll = 0.34f, r.maxSteer = 0.0f;
+    r.brakeTorque = 2200.0f, r.handbrake = true, r.grip = 1.24f;
+    s.engine.torque      = {{1200, 320}, {2800, 470}, {4500, 520}, {6200, 480}, {7200, 410}};
+    s.engine.idleRpm     = 850.0f;
+    s.engine.redlineRpm  = 7200.0f;
+    s.engine.inertia     = 0.16f;
+    s.engine.brakeTorque = 75.0f;
+    s.engine.launchRpm   = 3600.0f;
+    s.gearbox.ratios     = {3.0f, 2.0f, 1.45f, 1.12f, 0.9f, 0.74f};
+    s.gearbox.finalDrive = 3.55f;
+    s.gearbox.upRpm      = 6900.0f;
+    s.gearbox.downRpm    = 3000.0f;
+    s.gearbox.shiftTime  = 0.16f;
+    s.dragArea           = 0.64f;
+    s.liftArea           = 0.7f;
+    s.steerSpeed         = 4.0f;
+    s.steerFade          = 32.0f;
+    s.crush.depthPerMs   = 0.022f;
+    return s;
+}
+
+// A full-size SUV: body on frame, all-wheel drive, a big V8, tall and heavy.
+VehicleSpec SuvLarge() {
+    VehicleSpec s;
+    s.name  = "suv_large";
+    s.mass  = 2550.0f;
+    s.size  = {2.15f, 1.87f, 5.93f};
+    s.com   = {0.0f, 0.80f, 0.12f};
+    s.frontWeight = 0.53f, s.comHeight = 0.80f;
+    s.groundClearance = 0.24f;
+    s.inertiaScale    = {1.0f, 1.05f, 1.1f};
+    s.drive = DriveLayout::All;
+    s.frontShare = 0.4f, s.diffLock = 0.3f;
+    AxleSpec& f = s.axle[0];
+    f.z = 1.83f, f.halfTrack = 0.852f, f.radius = 0.443f, f.width = 0.30f, f.wheelMass = 34.0f;
+    f.frequency = 1.15f, f.dampingBump = 0.27f, f.dampingRebound = 0.50f, f.travelUp = 0.13f, f.travelDown = 0.16f, f.antiRoll = 0.30f;
+    f.maxSteer = Radians(35.0f), f.brakeTorque = 3600.0f, f.grip = 0.95f, f.peakSlipAngle = Radians(10.0f), f.slideGrip = 0.84f;
+    AxleSpec& r = s.axle[1];
+    r = f;
+    r.z = -1.83f, r.frequency = 1.32f, r.antiRoll = 0.16f, r.maxSteer = 0.0f, r.brakeTorque = 2200.0f, r.handbrake = true, r.grip = 0.94f;
+    s.engine.torque      = {{900, 380}, {2000, 540}, {4000, 570}, {5200, 520}, {5800, 450}};
+    s.engine.idleRpm     = 700.0f;
+    s.engine.redlineRpm  = 5800.0f;
+    s.engine.inertia     = 0.32f;
+    s.engine.brakeTorque = 100.0f;
+    s.engine.launchRpm   = 2000.0f;
+    s.gearbox.ratios     = {4.1f, 2.5f, 1.6f, 1.15f, 0.85f, 0.67f};
+    s.gearbox.finalDrive = 3.4f;
+    s.gearbox.upRpm      = 5300.0f;
+    s.gearbox.downRpm    = 1800.0f;
+    s.gearbox.shiftTime  = 0.32f;
+    s.dragArea           = 1.25f;
+    s.steerSpeed         = 2.6f;
+    s.steerFade          = 22.0f;
+    s.tractionControl    = true;
+    s.crush.depthPerMs   = 0.019f;  // (a body on a frame: at 0.017 the roof and the nose gave a hair under what a car's do)
+    s.crush.maxDepth     = 0.45f;
+    return s;
+}
+
+// A lifted crew-cab pickup on 0.94 m tyres (the pack draws it 1.25 times life size: baked at 0.8):
+// four-wheel drive, a big diesel, tall as a van.
+VehicleSpec PickupLarge() {
+    VehicleSpec s;
+    s.name  = "pickup_large";
+    s.mass  = 3000.0f;
+    s.size  = {1.95f, 2.02f, 5.54f};
+    s.com   = {0.0f, 0.92f, 0.20f};
+    s.frontWeight = 0.57f, s.comHeight = 0.92f;
+    s.groundClearance = 0.34f;
+    s.inertiaScale    = {1.0f, 1.0f, 1.1f};
+    s.drive = DriveLayout::All;
+    s.frontShare = 0.45f, s.diffLock = 0.5f;
+    AxleSpec& f = s.axle[0];
+    f.z = 1.754f, f.halfTrack = 0.877f, f.radius = 0.467f, f.width = 0.32f, f.wheelMass = 55.0f;
+    f.frequency = 1.05f, f.dampingBump = 0.26f, f.dampingRebound = 0.48f, f.travelUp = 0.18f, f.travelDown = 0.22f, f.antiRoll = 0.26f;
+    f.maxSteer = Radians(36.0f), f.brakeTorque = 6200.0f, f.grip = 0.92f, f.peakSlipAngle = Radians(11.0f), f.slideGrip = 0.86f;
+    AxleSpec& r = s.axle[1];
+    r = f;
+    r.z = -1.755f, r.frequency = 1.25f, r.antiRoll = 0.12f, r.maxSteer = 0.0f, r.brakeTorque = 4200.0f, r.handbrake = true, r.grip = 0.92f, r.slideGrip = 0.88f;
+    s.engine.torque      = {{700, 650}, {1600, 1100}, {2600, 1050}, {3300, 880}, {3600, 760}};
+    s.engine.idleRpm     = 650.0f;
+    s.engine.redlineRpm  = 3600.0f;
+    s.engine.inertia     = 0.7f;
+    s.engine.brakeTorque = 200.0f;
+    s.engine.launchRpm   = 1500.0f;
+    s.gearbox.ratios     = {4.7f, 2.9f, 1.85f, 1.3f, 1.0f, 0.75f};
+    s.gearbox.finalDrive = 4.3f;
+    s.gearbox.upRpm      = 3200.0f;
+    s.gearbox.downRpm    = 1300.0f;
+    s.gearbox.shiftTime  = 0.42f;
+    s.dragArea           = 2.1f;
+    s.steerSpeed         = 2.0f;
+    s.steerFade          = 20.0f;
+    s.crush.depthPerMs   = 0.014f;
+    s.crush.maxDepth     = 0.5f;
+    return s;
+}
+
+std::vector<VehicleSpec> All() { return {Hatchback(), Pickup(), Sports(), Suv(), Truck(), Sedan(), Coupe(), SuvLarge(), PickupLarge()}; }
 
 }  // namespace VehicleLibrary
 

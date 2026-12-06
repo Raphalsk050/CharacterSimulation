@@ -64,6 +64,17 @@ std::string       Texture(const std::string& file);  // a texture named by a mat
 WeaponBake        Load(WeaponModel model);      // read now, and checked against the current recipe
 const WeaponBake& Get(WeaponModel model);       // read once and kept
 const char*       StatusName(WeaponBake::Status status);
+WeaponBake        ReadProp(const std::string& path, const std::string& metaPath);  // (PropBakes)
 }  // namespace WeaponBakes
+
+// Props drawn from a model file (PropDef::model): the same two files and textures under
+// assets/props, one piece, in the prop's frame; baked by tools/blender/bake_props.py
+// (scripts/bake-props.ps1) from assets/props/recipes.json. No recipe hash: Fresh once read.
+namespace PropBakes {
+std::string       Path(const std::string& model);    // the .wmesh
+std::string       Texture(const std::string& file);  // a texture named by a material, on disk
+WeaponBake        Load(const std::string& model);
+const WeaponBake& Get(const std::string& model);     // read once and kept
+}  // namespace PropBakes
 
 }  // namespace loco

@@ -15,7 +15,7 @@
     "idle":        { "file": "packs/uefn/M_Relaxed_Stand_Idle_Loop.FBX" },
 
     // The new pack's walk (animacoes_fbx, in place: its pace is read off the feet) plays the walk.
-    "walk_f":      { "file": "../animacoes_fbx/movimentacao/locomotion_generic/walk.fbx", "hinges": false },
+    "walk_f":      { "file": "source/animacoes_fbx/movimentacao/locomotion_generic/walk.fbx", "hinges": false },
     // Epic's walk stays in the set only for the knee and elbow axes the ragdoll is built on.
     "walk_f_epic": { "file": "packs/uefn/M_Neutral_Walk_Loop_F.FBX" },
     "walk_b":      { "file": "packs/uefn/M_Neutral_Walk_Loop_B.FBX", "convert": "position" },

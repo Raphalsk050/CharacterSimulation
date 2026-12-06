@@ -17,6 +17,7 @@
 #include "world/LightBake.h"
 #include "world/Marks.h"
 #include "world/Tracers.h"
+#include "world/WeaponBake.h"
 #include "world/Weapons.h"
 #include "world/Particles.h"
 
@@ -134,16 +135,24 @@ class RenderWorld {
     int  LampsLit() const { return lampsLit_; }  // point lights sent to the renderer last frame
 
    private:
+    // A strap: a flat ribbon along a rope's points, its vertices written every frame.
+    struct Ribbon {
+        se::Entity                        entity;
+        std::shared_ptr<se::VertexBuffer> vb;
+        int                               points = 0;
+        std::vector<float>                verts;
+    };
     struct CharacterVisual {
         se::Entity                        entity;
         std::shared_ptr<se::SkinnedModel> model;
-        // The long gun's strap: a flat ribbon along the rope, its vertices written every frame.
-        se::Entity                        strap;
-        std::shared_ptr<se::VertexBuffer> strapVb;
-        int                               strapPoints = 0;
-        std::vector<float>                strapVerts;
+        Ribbon                            strap;  // the long gun's
     };
     void SyncStrap(CharacterVisual& v, const Character& c);
+    // The ribbon along `pts`, its flat side out of the nearest of `body` it lies on; hidden with
+    // fewer than two points.
+    void DrawRibbon(Ribbon& r, const std::vector<glm::vec3>& pts, const std::vector<se::RopeCapsule>& body, const glm::vec3& colour, float halfWidth, float halfThick,
+                    const char* name,
+                    const std::vector<float>& twist = {});
     std::shared_ptr<se::Texture>         Grid(const glm::vec3& color, float line, float checker);
     std::shared_ptr<se::TextureMaterial> Material(const glm::vec3& color, float metallic, float roughness, float gridLine = 0.0f, float checker = 0.0f,
                                                   const glm::vec3& emissive = glm::vec3(0.0f));
@@ -160,9 +169,18 @@ class RenderWorld {
         se::Entity  entity;
         WeaponPiece piece = WeaponPiece::Body;
     };
+    // A soft bag's body: drawn through its lattice, its vertices written every frame (in the
+    // frame of the lattice's best rigid fit, so its bounds stay the rest shape's).
+    struct SoftVisual {
+        se::Entity                        entity;
+        std::shared_ptr<se::VertexBuffer> vb;
+        std::vector<float>                rest, verts;  // 8 floats a vertex, the prop's frame
+    };
     struct PropVisual {
         std::string              name;
         std::vector<PieceVisual> pieces;
+        std::vector<SoftVisual>  soft;
+        Ribbon                   strap;  // a soft bag's
     };
     struct WeaponMesh {
         WeaponPiece                          piece;
@@ -170,10 +188,14 @@ class RenderWorld {
         std::shared_ptr<se::VertexArray>     mesh;
     };
     const std::vector<WeaponMesh>&       WeaponMeshes(WeaponModel model);
+    const std::vector<WeaponMesh>&       PropModelMeshes(const std::string& model);  // PropDef::model
+    // The meshes and looks of a bake; `texture` turns a material's texture file into its path.
+    std::vector<WeaponMesh>              BakedMeshes(const WeaponBake& bake, std::string (*texture)(const std::string&));
     std::shared_ptr<se::TextureMaterial> WeaponMaterial(WeaponMat mat);  // cases and shells
-    std::shared_ptr<se::Texture>         WeaponTexture(const std::string& file);
+    std::shared_ptr<se::Texture>         WeaponTexture(const std::string& path);
     void                                 RebuildProps(Simulation& sim);
     std::vector<std::vector<WeaponMesh>>                  weaponMeshes_;
+    std::unordered_map<std::string, std::vector<WeaponMesh>> propModelMeshes_;
     std::vector<std::shared_ptr<se::TextureMaterial>>     weaponMaterials_;
     std::unordered_map<std::string, std::shared_ptr<se::Texture>> weaponTextures_;
     std::vector<PropVisual>                               props_;

@@ -154,6 +154,10 @@ VehicleSpec Pickup();     // tall, long-travel suspension, rear-wheel drive: rol
 VehicleSpec Sports();     // low, stiff, powerful rear-wheel drive: sharp and easy to spin
 VehicleSpec Suv();        // heavy, tall, all-wheel drive: grips, leans, takes kerbs
 VehicleSpec Truck();      // box truck: slow, long, very heavy
+VehicleSpec Sedan();      // full-size sedan, rear drive (user's pack)
+VehicleSpec Coupe();      // two-seat coupe, front engine, rear drive (user's pack)
+VehicleSpec SuvLarge();   // full-size SUV, all-wheel drive (user's pack)
+VehicleSpec PickupLarge();  // lifted crew-cab pickup on big tyres, four-wheel drive (user's pack)
 std::vector<VehicleSpec> All();
 }  // namespace VehicleLibrary
 

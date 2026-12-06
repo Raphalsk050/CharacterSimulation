@@ -17,7 +17,7 @@ import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets", "animsets", "cover.json")
-P = "../animacoes_fbx/cobertura/"
+P = "source/animacoes_fbx/cobertura/"
 
 HOLDS = {"u": "core", "1h": "1h", "2h": "2h"}
 IDLES = {"u": "unarmed", "1h": "1h", "2h": "2h"}

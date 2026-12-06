@@ -3,10 +3,12 @@
  * Props - Things in the level the character can pick up, carry, throw, shoot or shoot with.
  */
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "physics/PhysicsWorld.h"
+#include "physics/SoftBag.h"
 
 namespace loco {
 
@@ -91,6 +93,9 @@ struct PropDef {
     int         sips  = 0;    // a drink: this many sips in it (the interact key, with it in the hand)
     int         value = 0;    // loot: what it is worth; taken with a bag on, it goes into the bag
     int         bag   = 0;    // a bag: worn on the back, not held; holds this many pieces of loot
+    bool        soft  = false;  // a bag that gives (physics/SoftBag.h): its body sags and swings, its strap hangs
+    // Drawn from a baked model (assets/props/<model>.wmesh, world/WeaponBake.h) instead of its shape.
+    std::string model;
 };
 
 // The moving parts of a weapon as they are now: written by whoever holds it, read by the renderer.
@@ -111,6 +116,10 @@ struct Prop {
     float     noCollideTimer = 0.0f;  // after a throw: ignore the thrower briefly
     int       ignoreBody     = -1;    // the thrower's capsule while the timer runs
     std::vector<int> ignoreMore;      // and the thrower's own hit volumes (an arm or the head is in the way of a throw)
+    // A bag taken off falls against its wearer's legs: until it is clear of that character's
+    // capsule and hit volumes it is on Layer::Debris (the level only), out of the way of the
+    // body's sweeps and foot probes, which stood the wearer on it.
+    int       asideOf = -1;           // that character's id
     Xform     attachFrom;             // where it was when a hand closed on it
     float     attachT        = 1.0f;  // seconds since then (it eases into the hand, never pops)
     Xform     attachRel;              // ... and where that was, seen from where it is going (worked out as the easing starts)
@@ -120,6 +129,7 @@ struct Prop {
     int       stowed  = 0, stowedValue = 0;  // a bag: pieces of loot in it and what they are worth together
     bool      inBag   = false;        // loot that went into a bag: out of the world
     WeaponAnim anim;
+    std::shared_ptr<SoftBag> soft;    // a soft bag's body and strap (PropDef::soft)
 };
 
 // What a free prop collides with.
