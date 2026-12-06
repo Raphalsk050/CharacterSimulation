@@ -74,12 +74,17 @@ struct GaitLatch {
 struct SimEvent {
     // Splash: a = where it went into the water (on the surface), value = m/s it went in at,
     // b = (m^2 of it that hit the surface, its kg, 1 for a bullet), character = who (-1: a thing).
-    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce, Splash } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
+    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce, Splash, Pass } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
     // Hit: a = where the bullet went in; b = where it came out of the body (a itself: it stayed in);
     // normal = the way it was going; value = the damage.
     glm::vec3 a{0.0f}, b{0.0f}, normal{0.0f, 1.0f, 0.0f};
     int       character = -1;
     float     value     = 0.0f;
+    // Pass: a round went on through what it struck (world/Ballistics.h): a = where it came out,
+    // b = where this leg of its way ends, normal = its way now, value = the share of its energy left.
+    // Impact and Pass: what was struck (Matter: 0 hard, 1 glass, 2 wood, 3 steel, 4 soft; -1 not known);
+    // side 1: the far face, where a round came out.
+    int       matter = -1, side = 0;
 };
 
 // A grenade on its way: a point that flies in an arc, bounces while it is not armed and bursts
@@ -134,6 +139,8 @@ struct SimTimes {
     int   npcSlowest = -1;
 };
 
+class Breakables;  // world/Breakables.h
+
 struct SimOptions {
     std::string animset = "animsets/uefn.json";  // relative to the assets folder (the former default: animsets/ual.json)
     bool        flatLevel = false;
@@ -160,10 +167,14 @@ struct SimOptions {
     // spawn stay as they are (its boxes do not: the climbable edges' marks are added at the end
     // of Init).
     std::function<void()> levelReady;
+    // Rounds go through glass, boards, sheet metal and cars' sides (world/Ballistics.h); false: every
+    // round stops at the first thing it meets, as before. LOCO_PENETRATION=0 turns it off.
+    bool        bulletsGoThrough = true;
 };
 
 class Simulation : public ICharacterHost {
    public:
+    Simulation();  // (out of line: Breakables is only declared here)
     ~Simulation() override;
     bool Init(const SimOptions& options, std::string* error = nullptr);
     const SimOptions& Options() const { return options_; }  // as last given to Init
@@ -191,6 +202,8 @@ class Simulation : public ICharacterHost {
     void                    SetPropGunLoad(int load);  // wraps round both ways
     const std::vector<int>& FiredProps() const { return firedProps_; }
     const std::vector<Debris>& DebrisList() const { return debris_; }
+    // The level's panes, boards and panels, broken where they were struck (world/Breakables.h).
+    Breakables&        Breaks();
     // Puts this weapon in the character's hand for its kind (the one of that kind it had goes),
     // magazine full and its spare rounds with it. Returns the prop.
     int                GiveWeapon(Character& c, WeaponModel model, bool equip = true);
@@ -370,6 +383,7 @@ class Simulation : public ICharacterHost {
     std::string                             modelPath_;
     std::vector<SimEvent>                   events_;
     std::vector<Debris>                     debris_;
+    std::unique_ptr<Breakables>             breakables_;
     int                                     debrisSerial_ = 0;
     void                                    UpdateDebris(float dt);
     std::vector<Grenade>                    grenades_;

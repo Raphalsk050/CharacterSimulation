@@ -61,6 +61,7 @@ struct ShapeDesc {
     float     radius = 0.5f;
     float     height = 1.0f;  // capsule: distance between the two sphere centres (along Y)
     std::vector<glm::vec3> points;  // hull: the convex hull of these body-local points
+    float     margin = 0.02f;       // hull: m Bullet keeps round it (a thin slab, a pane's piece, needs a thinner one)
     // Heightfield (static ground): columns x rows heights, x fastest, `spacing` m apart, the first
     // at the body's pose. Each square is split from (x, z+1) to (x+1, z), as Bullet splits it.
     // Shared, not copied: Bullet reads the heights where they are for as long as the body lives.

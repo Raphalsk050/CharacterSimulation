@@ -566,6 +566,7 @@ std::vector<kit::Scenario> PaceScenarios();
 std::vector<kit::Scenario> RippleScenarios();
 std::vector<kit::Scenario> LoadScenarios();
 std::vector<kit::Scenario> AnimBatteryScenarios();
+std::vector<kit::Scenario> ShotScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -600,6 +601,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : SlingScenarios()) all.push_back(sc);
     for (auto& sc : LoadScenarios()) all.push_back(sc);
     for (auto& sc : AnimBatteryScenarios()) all.push_back(sc);
+    for (auto& sc : ShotScenarios()) all.push_back(sc);
     return all;
 }
 

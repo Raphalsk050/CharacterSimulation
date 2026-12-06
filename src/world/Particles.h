@@ -27,6 +27,8 @@ class Particles {
     // the last one's ended. `tracer`: a tracer round (it burns: red, bright, a thread of smoke
     // behind it); otherwise the faint hot line of an ordinary one.
     void Tracer(const glm::vec3& from, const glm::vec3& to, float speed, bool tracer);
+    // The thread of smoke a tracer round leaves along its way (its light: world/Tracers.h).
+    void TracerSmoke(const glm::vec3& from, const glm::vec3& to);
     // A round that glances off something hard: what is left of it, off along the surface, tumbling.
     void Ricochet(const glm::vec3& at, const glm::vec3& normal, const glm::vec3& incoming, bool tracer);
     static constexpr float kShutter     = 1.0f / 60.0f;  // s of a bullet's path in one picture

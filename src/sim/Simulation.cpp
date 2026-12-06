@@ -9,6 +9,8 @@
 
 #include "engine/animation/SkinnedModelLoader.h"
 #include "engine/core/LoadProfile.h"
+#include "world/Ballistics.h"
+#include "world/Breakables.h"
 
 namespace loco {
 
@@ -17,13 +19,20 @@ constexpr int kPropMask      = Layer::Static | Layer::Prop | Layer::Character | 
 constexpr int kBulletMask    = Layer::Static | Layer::Prop | Layer::Ragdoll | Layer::Vehicle;
 }  // namespace
 
+Simulation::Simulation() = default;
 Simulation::~Simulation() { Shutdown(); }
+
+Breakables& Simulation::Breaks() {
+    if (!breakables_) breakables_ = std::make_unique<Breakables>();
+    return *breakables_;
+}
 
 bool Simulation::Init(const SimOptions& options, std::string* error) {
     Shutdown();
     options_ = options;
     // LOCO_ANIMSET=animsets/ual.json runs everything (game, tour, tests) on another animation set.
     if (const char* set = std::getenv("LOCO_ANIMSET"); set && *set) options_.animset = set;
+    if (const char* v = std::getenv("LOCO_PENETRATION"); v && v[0] == '0') options_.bulletsGoThrough = false;
     std::string json = AssetPath(options_.animset), modelRel;
     float       height = 0.0f;
     const auto opening = std::chrono::steady_clock::now();
@@ -58,7 +67,7 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     });
     // LOCO_LOAD_SERIAL=1: the animations first, then the level, as it was (what the overlap saves).
     if (const char* serial = std::getenv("LOCO_LOAD_SERIAL"); serial && serial[0] == '1') animations.wait();
-    level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.level == "forest" ? BuildForestLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.level == "forest" ? BuildForestLevel() : options.level == "range" ? BuildRangeLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     lap("level laid out");
     if (options_.levelReady) options_.levelReady();
     const bool animated = animations.get();
@@ -87,6 +96,7 @@ void Simulation::Shutdown() {
     props_.clear();
     firedProps_.clear();
     debris_.clear();
+    if (breakables_) breakables_->Clear();
     grenades_.clear(), blasts_.clear();
     for (auto& c : cars_) c->Shutdown();
     cars_.clear();
@@ -140,6 +150,8 @@ void Simulation::Reset() {
         box.body = physics_->AddBody(s, {box.center, box.rot}, 0.0f, box.walkway ? Layer::Walkway : Layer::Static, Layer::All, {BodyKind::World, -1, -1, !box.climbable},
                                      box.friction, 0.05f);
     }
+    // Panes, boards and panels that break where they are struck: each one piece, whole again.
+    Breaks().Build(level_.panels, *physics_);
     // Ground from height maps (the water lab's basin): all of it, it is small.
     for (const LevelHeightfield& f : level_.fields) {
         ShapeDesc s;
@@ -615,105 +627,224 @@ void Simulation::Fire(const BulletShot& shot) {
             if (d < 30.0f) Feel(brains_[i].who, brains_[i].how, Stimulus::NearMiss, 1.6f * (1.0f - d / 40.0f));
         }
     }
-    glm::vec3 start = shot.from;
-    float     range = shot.weapon.range;
-    RayHit    hit;
-    bool      found = false;
-    for (int i = 0; i < 6; ++i) {
-        if (!physics_->Raycast(start, start + shot.dir * range, hit, kBulletMask)) break;
-        // The shooter's own body is never in the way of their own muzzle.
-        if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner == shot.shooter) {
-            float travelled = glm::distance(start, hit.point) + 0.06f;
-            start += shot.dir * travelled;
-            range -= travelled;
-            continue;
-        }
-        // Nor is what anyone carries: in the hand, in a holster or on its strap it is on the layer
-        // bullets go through (Layer::Held), and on its strap with the body fallen (jointed to the
-        // ragdoll, on the props' layer to lie on the ground) it is the same gun. (A rifle on the
-        // back of a body fallen sitting, hunched over, took the round meant for the body.)
-        if (hit.tag.kind == BodyKind::Prop && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(props_.size()) && props_[static_cast<size_t>(hit.tag.owner)].heldBy >= 0) {
-            float travelled = glm::distance(start, hit.point) + 0.02f;
-            start += shot.dir * travelled;
-            range -= travelled;
-            continue;
-        }
-        found = true;
-        break;
-    }
-    glm::vec3 end = found ? hit.point : shot.from + shot.dir * shot.weapon.range;
-    // Into water: a splash where it goes in, and it is spent within a metre and a half (a round
-    // breaks up or tumbles and stops: water is 800 times as dense as air).
-    if (water_) {
-        constexpr float kReach = 1.5f;
-        const float     d0 = water_->Depth(start), d1 = water_->Depth(end);
-        if (d0 < 0.0f && d1 > 0.0f) {
-            float lo = 0.0f, hi = 1.0f;
-            for (int k = 0; k < 18; ++k) {
-                const float mid = 0.5f * (lo + hi);
-                (water_->Depth(glm::mix(start, end, mid)) > 0.0f ? hi : lo) = mid;
+    // The round's way (world/Ballistics.h): leg after leg, through what it can go through (glass,
+    // boards, sheet metal, a car's sides), losing energy and turned a little at each, until
+    // something stops it, it runs out of energy or out of range.
+    const float muzzle  = MuzzleEnergy(shot.weapon);
+    float       energy  = muzzle;
+    glm::vec3   start   = shot.from, dir = shot.dir;
+    float       range   = shot.weapon.range;
+    int         ignore  = -1;  // a car the round is inside of: its own shell is not in the way
+    // One leg of the way: the first from the muzzle (Shot), the rest from where it came out (Pass).
+    auto leg = [&](const glm::vec3& from, const glm::vec3& to, bool first, int matter) {
+        if (first) events_.push_back({SimEvent::Shot, shot.from, to, shot.dir, shot.shooter, 0.0f});
+        else events_.push_back({SimEvent::Pass, from, to, dir, shot.shooter, energy / muzzle, matter});
+    };
+    auto impact = [&](const glm::vec3& at, const glm::vec3& n, BodyKind kind, Matter m, int side) {
+        events_.push_back({SimEvent::Impact, at, at + n, n, -1, static_cast<float>(kind), static_cast<int>(m), side});
+    };
+    // (The same seed for the same place: a test fired twice sees the same turns.)
+    auto seedAt = [](const glm::vec3& p) {
+        return static_cast<uint32_t>(static_cast<int>(p.x * 1013.0f)) * 73856093u ^ static_cast<uint32_t>(static_cast<int>(p.y * 1013.0f)) * 19349663u ^
+               static_cast<uint32_t>(static_cast<int>(p.z * 1013.0f)) * 83492791u;
+    };
+    int lastMatter = -1;
+    for (int legs = 0; legs < 10 && range > 0.05f; ++legs) {
+        const bool first = legs == 0;
+        RayHit     hit;
+        bool       found = false;
+        for (int i = 0; i < 6; ++i) {
+            if (!physics_->Raycast(start, start + dir * range, hit, kBulletMask, ignore)) break;
+            // The shooter's own body is never in the way of their own muzzle.
+            if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner == shot.shooter) {
+                float travelled = glm::distance(start, hit.point) + 0.06f;
+                start += dir * travelled;
+                range -= travelled;
+                continue;
             }
-            const glm::vec3 in = glm::mix(start, end, hi);
-            events_.push_back({SimEvent::Splash, in, glm::vec3(0.002f, 0.01f, 1.0f), shot.dir, shot.shooter, 300.0f});
-            RippleSplash(events_.back());
-            if (glm::distance(in, end) > kReach) end = in + shot.dir * kReach, found = false;
-        } else if (d0 > 0.0f && glm::distance(start, end) > kReach) {
-            end = start + shot.dir * kReach, found = false;
+            // Nor is what anyone carries: in the hand, in a holster or on its strap it is on the layer
+            // bullets go through (Layer::Held), and on its strap with the body fallen (jointed to the
+            // ragdoll, on the props' layer to lie on the ground) it is the same gun. (A rifle on the
+            // back of a body fallen sitting, hunched over, took the round meant for the body.)
+            if (hit.tag.kind == BodyKind::Prop && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(props_.size()) && props_[static_cast<size_t>(hit.tag.owner)].heldBy >= 0) {
+                float travelled = glm::distance(start, hit.point) + 0.02f;
+                start += dir * travelled;
+                range -= travelled;
+                continue;
+            }
+            found = true;
+            break;
         }
-    }
-    // Tyres are not physics bodies (wheels are rays): test them by hand, in front of whatever
-    // else the bullet would reach.
-    for (auto& c : cars_) {
-        float t = 1.0f;
-        int   w = c->RayWheel(start, end, &t);
-        if (w < 0) continue;
-        end = start + (end - start) * t;
-        WheelState& ws = c->vehicle.Wheel(w);
-        ws.burst       = true;
-        ws.radiusScale = 0.86f;
-        events_.push_back({SimEvent::Shot, shot.from, end, shot.dir, shot.shooter, 0.0f});
-        events_.push_back({SimEvent::Impact, end, end + kUp, kUp, -1, static_cast<float>(BodyKind::Vehicle)});
-        return;
-    }
-    events_.push_back({SimEvent::Shot, shot.from, end, shot.dir, shot.shooter, 0.0f});
-    if (!found) return;
-    events_.push_back({SimEvent::Impact, hit.point, hit.point + hit.normal, hit.normal, -1, static_cast<float>(hit.tag.kind)});
-    if (hit.tag.kind == BodyKind::Prop || hit.tag.kind == BodyKind::VehiclePart) {
-        physics_->ApplyImpulse(hit.body, shot.dir * shot.weapon.impulse, hit.point);
-    } else if (hit.tag.kind == BodyKind::Vehicle && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(cars_.size())) {
-        cars_[static_cast<size_t>(hit.tag.owner)]->OnBullet(hit.point, shot.dir);
-        physics_->ApplyImpulse(hit.body, shot.dir * shot.weapon.impulse, hit.point);
-    } else if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(characters_.size())) {
-        HitInfo h;
-        h.part    = hit.tag.part;
-        h.point   = hit.point;
-        h.dir     = shot.dir;
-        h.impulse = shot.weapon.impulse;
-        // A bullet in the head kills; in a limb it hurts less than in the trunk.
-        h.damage  = shot.weapon.damage * (hit.tag.part == Ragdoll::Head ? 5.0f : (Ragdoll::IsArm(hit.tag.part) || Ragdoll::IsLeg(hit.tag.part)) ? 0.7f : 1.0f);
-        h.bullet  = true;
-        // Where it comes out: the body's far side on the bullet's line, found by looking back
-        // along it from beyond. Through as much of a body as the round has the force for (a
-        // rifle's through a trunk, a pistol's through most of one, a pellet's through an arm).
-        glm::vec3 exit = hit.point;
-        {
-            glm::vec3 from = hit.point + shot.dir * 0.8f;
-            for (int i = 0; i < 4; ++i) {
-                RayHit back;
-                if (!physics_->Raycast(from, hit.point, back, kBulletMask)) break;
-                if (back.tag.kind == BodyKind::RagdollBone && back.tag.owner == hit.tag.owner) {
-                    const float through = glm::dot(back.point - hit.point, shot.dir);
-                    if (through > 0.02f && through <= 0.10f + 0.008f * shot.weapon.damage) exit = back.point;
-                    break;
+        glm::vec3 end = found ? hit.point : start + dir * range;
+        // Into water: a splash where it goes in, and it is spent within a metre and a half (a round
+        // breaks up or tumbles and stops: water is 800 times as dense as air).
+        if (water_) {
+            constexpr float kReach = 1.5f;
+            const float     d0 = water_->Depth(start), d1 = water_->Depth(end);
+            if (d0 < 0.0f && d1 > 0.0f) {
+                float lo = 0.0f, hi = 1.0f;
+                for (int k = 0; k < 18; ++k) {
+                    const float mid = 0.5f * (lo + hi);
+                    (water_->Depth(glm::mix(start, end, mid)) > 0.0f ? hi : lo) = mid;
                 }
-                from = back.point - shot.dir * 0.03f;  // (something else stands behind them: past it)
-                if (glm::dot(from - hit.point, shot.dir) <= 0.03f) break;
+                const glm::vec3 in = glm::mix(start, end, hi);
+                events_.push_back({SimEvent::Splash, in, glm::vec3(0.002f, 0.01f, 1.0f), dir, shot.shooter, 300.0f});
+                RippleSplash(events_.back());
+                if (glm::distance(in, end) > kReach) end = in + dir * kReach, found = false;
+            } else if (d0 > 0.0f && glm::distance(start, end) > kReach) {
+                end = start + dir * kReach, found = false;
             }
         }
-        characters_[hit.tag.owner]->OnHit(h);
-        events_.push_back({SimEvent::Hit, hit.point, exit, shot.dir, hit.tag.owner, h.damage});
-        if (police_ && hit.tag.owner == 0 && shot.shooter > 0) police_->Struck(shot.shooter);
-        if (hit.tag.owner > 0) brains_[hit.tag.owner - 1].alarm = 5.0f;
+        // Tyres are not physics bodies (wheels are rays): test them by hand, in front of whatever
+        // else the bullet would reach.
+        for (auto& c : cars_) {
+            float t = 1.0f;
+            int   w = c->RayWheel(start, end, &t);
+            if (w < 0) continue;
+            end = start + (end - start) * t;
+            WheelState& ws = c->vehicle.Wheel(w);
+            ws.burst       = true;
+            ws.radiusScale = 0.86f;
+            leg(start, end, first, lastMatter);
+            events_.push_back({SimEvent::Impact, end, end + kUp, kUp, -1, static_cast<float>(BodyKind::Vehicle), static_cast<int>(Matter::Soft)});
+            return;
+        }
+        leg(start, end, first, lastMatter);
+        if (!found) return;
+        const float share = EnergyShare(energy, muzzle);
+        // What it met, what it is made of and how much of it lies on the round's line.
+        Matter      matter = Matter::Hard;
+        float       path   = 0.0f;
+        glm::vec3   exit = hit.point, exitNormal = -hit.normal;
+        bool        slab = false;  // it has a far face the round can come out of
+        const int   piece = Breaks().PieceOfBody(hit.body);
+        if (piece >= 0) {
+            // A pane, a board, a panel (in place or a piece of one lying about): the panel's slab.
+            const Breakables::Piece& pc    = Breaks().Pieces()[static_cast<size_t>(piece)];
+            const LevelPanel&        panel = Breaks().Panels()[static_cast<size_t>(pc.panel)];
+            const Xform              pose  = Breaks().PoseOf(pc, *physics_);
+            matter = MatterOf(panel.kind);
+            const glm::vec3 face = pose.rot * glm::vec3(0.0f, 0.0f, 1.0f);
+            const float     dz   = glm::dot(dir, face);
+            if (std::abs(dz) > 1e-3f) {
+                const float far_ = glm::dot(pose.pos - hit.point, face) + (dz > 0.0f ? 0.5f : -0.5f) * panel.thickness;
+                exit       = hit.point + dir * std::max(far_ / dz, 0.0f);
+                exitNormal = dz > 0.0f ? face : -face;
+                path       = glm::distance(hit.point, exit);
+                slab       = true;
+            }
+        } else if (hit.tag.kind == BodyKind::World) {
+            for (const LevelBox& box : level_.boxes) {
+                if (box.body != hit.body) continue;
+                matter = MatterOf(box);
+                slab   = matter != Matter::Hard && ExitBox(box.center, box.rot, box.half, start, dir, exit, exitNormal, &path);
+                break;
+            }
+        } else if (hit.tag.kind == BodyKind::Vehicle || hit.tag.kind == BodyKind::VehiclePart) {
+            matter = Matter::Steel;
+            path   = kCarSkin / std::max(-glm::dot(dir, hit.normal), 0.2f);
+        }
+        impact(hit.point, hit.normal, hit.tag.kind, matter, 0);
+        Crossing cross;
+        if (options_.bulletsGoThrough && (slab || hit.tag.kind == BodyKind::Vehicle || hit.tag.kind == BodyKind::VehiclePart))
+            cross = Cross(matter, hit.normal, dir, path, energy, seedAt(hit.point));
+        else
+            cross.spent = energy;
+        // What the round does to what it met.
+        if (piece >= 0) {
+            if (!Breaks().Pieces()[static_cast<size_t>(piece)].loose) Breaks().Strike(hit.body, hit.point, dir, cross.spent, *physics_);
+            else physics_->ApplyImpulse(hit.body, dir * shot.weapon.impulse * share * 0.3f, hit.point);
+        } else if (hit.tag.kind == BodyKind::Prop || hit.tag.kind == BodyKind::VehiclePart) {
+            physics_->ApplyImpulse(hit.body, dir * shot.weapon.impulse * share, hit.point);
+        } else if (hit.tag.kind == BodyKind::Vehicle && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(cars_.size())) {
+            cars_[static_cast<size_t>(hit.tag.owner)]->OnBullet(hit.point, dir);
+            physics_->ApplyImpulse(hit.body, dir * shot.weapon.impulse * share, hit.point);
+        } else if (hit.tag.kind == BodyKind::RagdollBone && hit.tag.owner >= 0 && hit.tag.owner < static_cast<int>(characters_.size())) {
+            HitInfo h;
+            h.part    = hit.tag.part;
+            h.point   = hit.point;
+            h.dir     = dir;
+            // (What it went through on the way took its share of the round's force.)
+            h.impulse = shot.weapon.impulse * share;
+            // A bullet in the head kills; in a limb it hurts less than in the trunk.
+            h.damage  = shot.weapon.damage * share * (hit.tag.part == Ragdoll::Head ? 5.0f : (Ragdoll::IsArm(hit.tag.part) || Ragdoll::IsLeg(hit.tag.part)) ? 0.7f : 1.0f);
+            h.bullet  = true;
+            // Where it comes out: the body's far side on the bullet's line, found by looking back
+            // along it from beyond. Through as much of a body as the round has the force for (a
+            // rifle's through a trunk, a pistol's through most of one, a pellet's through an arm).
+            glm::vec3 out = hit.point;
+            {
+                glm::vec3 from = hit.point + dir * 0.8f;
+                for (int i = 0; i < 4; ++i) {
+                    RayHit back;
+                    if (!physics_->Raycast(from, hit.point, back, kBulletMask)) break;
+                    if (back.tag.kind == BodyKind::RagdollBone && back.tag.owner == hit.tag.owner) {
+                        const float through = glm::dot(back.point - hit.point, dir);
+                        if (through > 0.02f && through <= (0.10f + 0.008f * shot.weapon.damage) * share) out = back.point;
+                        break;
+                    }
+                    from = back.point - dir * 0.03f;  // (something else stands behind them: past it)
+                    if (glm::dot(from - hit.point, dir) <= 0.03f) break;
+                }
+            }
+            characters_[hit.tag.owner]->OnHit(h);
+            events_.push_back({SimEvent::Hit, hit.point, out, dir, hit.tag.owner, h.damage});
+            if (police_ && hit.tag.owner == 0 && shot.shooter > 0) police_->Struck(shot.shooter);
+            if (hit.tag.owner > 0) brains_[hit.tag.owner - 1].alarm = 5.0f;
+            return;
+        }
+        if (cross.result != Crossing::Through) return;
+        energy     = cross.left;
+        lastMatter = static_cast<int>(matter);
+        if (hit.tag.kind == BodyKind::Vehicle) {
+            // Into the car: the far side, found by looking back along the way from beyond it; on
+            // the way there, whoever sits inside. Through the far side as through the near one.
+            const int car = hit.body;
+            glm::vec3 inside = hit.point + cross.dir * 0.01f;
+            dir              = cross.dir;
+            RayHit    far_;
+            bool      farFound = false;
+            {
+                glm::vec3 from = inside + dir * 8.0f;
+                for (int i = 0; i < 6; ++i) {
+                    RayHit back;
+                    if (!physics_->Raycast(from, inside, back, Layer::Vehicle)) break;
+                    if (back.body == car) {
+                        far_ = back, farFound = true;
+                        break;
+                    }
+                    from = back.point - dir * 0.01f;
+                }
+            }
+            if (!farFound) return;
+            RayHit who;
+            if (physics_->Raycast(inside, far_.point - dir * 0.01f, who, kBulletMask & ~Layer::Vehicle)) {
+                // Someone (something) inside: the next leg goes to it, past the car's own shell.
+                range -= glm::distance(start, inside);
+                start  = inside;
+                ignore = car;
+                continue;
+            }
+            // (The far side's normal faces out, the way the round goes: from inside it is met square on
+            // where the two agree.)
+            const float    skin = kCarSkin / std::max(glm::dot(dir, far_.normal), 0.2f);
+            const Crossing out_ = Cross(Matter::Steel, -far_.normal, dir, skin, energy, seedAt(far_.point));
+            events_.push_back({SimEvent::Pass, inside, far_.point, dir, shot.shooter, energy / muzzle, static_cast<int>(Matter::Steel)});
+            if (out_.result != Crossing::Through) return;
+            impact(far_.point, far_.normal, BodyKind::Vehicle, Matter::Steel, 1);
+            energy = out_.left;
+            dir    = out_.dir;
+            range -= glm::distance(start, far_.point);
+            start  = far_.point + dir * 0.01f;
+            ignore = car;
+            continue;
+        }
+        // Out of the far face: a hole there too, and on it goes, turned.
+        impact(exit, exitNormal, hit.tag.kind, matter, 1);
+        dir    = cross.dir;
+        range -= glm::distance(start, exit);
+        start  = exit + dir * 0.002f;
+        ignore = -1;
     }
 }
 
@@ -1583,6 +1714,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     UpdateWater(dt);
     UpdateRipples(dt);
     UpdateDebris(dt);
+    Breaks().Update(dt, *physics_);
     UpdateGrenades(dt);
     const auto t5 = Clock::now();
     // The cars have moved: whoever rides in one moves with it, not a tick behind.

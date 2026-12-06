@@ -403,7 +403,9 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
             case SimEvent::Impact: {
                 const auto kind = static_cast<BodyKind>(static_cast<int>(e.value + 0.5f));
                 if (kind == BodyKind::Character || kind == BodyKind::RagdollBone) break;  // (the Hit says it)
-                if (kind == BodyKind::Vehicle || kind == BodyKind::VehiclePart || kind == BodyKind::Debris) {
+                if (e.matter == 1) {  // glass (world/Ballistics.h): the crack and what falls
+                    say(Cue::GlassDebris, e.a, 1.0f, -1, 1.1f);
+                } else if (kind == BodyKind::Vehicle || kind == BodyKind::VehiclePart || kind == BodyKind::Debris) {
                     say(Cue::ImpactThud, e.a, 1.0f, -1, 1.25f);
                     if (Rand() < 0.35f) say(Cue::GlassDebris, e.a, 0.7f, -1, 1.0f, 0.05f);
                 } else if (kind == BodyKind::Prop) {
@@ -461,6 +463,7 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                 ++blasts;
                 break;
             }
+            default: break;
         }
     }
 

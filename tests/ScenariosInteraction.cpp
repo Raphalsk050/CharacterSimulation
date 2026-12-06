@@ -1035,7 +1035,7 @@ void MarksFromShots(Simulation& sim, Report& r) {
     r.Info("rounds that struck something else", static_cast<float>(elsewhere));
 
     // Room for MarkLayer::kKept; the nearest two dozen are asked for, nearest first.
-    for (int i = 0; i < 1000; ++i) marks.AddBulletHole(spot + glm::vec3(0.02f * static_cast<float>(i), 0.0f, 0.0f), kUp);
+    for (int i = 0; i < MarkLayer::kKept + 500; ++i) marks.AddBulletHole(spot + glm::vec3(0.02f * static_cast<float>(i), 0.0f, 0.0f), kUp);
     r.Near("marks kept at most", static_cast<float>(marks.Kept().size()), static_cast<float>(MarkLayer::kKept), 0.0f);
     const glm::vec3   eye   = spot + glm::vec3(19.0f, 1.6f, 0.0f);
     std::vector<Mark> shown = marks.Nearest(sim.GetLevel(), eye, 24);

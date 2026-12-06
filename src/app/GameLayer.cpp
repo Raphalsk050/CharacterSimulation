@@ -602,6 +602,12 @@ PlayerControls GameLayer::ShowcaseControls(float t) {
 // each from a fresh level. Made to be recorded (LOCO_RECORD), so that the motion can be judged
 // by eye without anybody at the keyboard.
 // ------------------------------------------------------------------------------------------
+// The point the shooting lab's segments (87 to 90) turn the player's aim to, for the log to say how
+// far each of the player's rounds passed from it.
+static glm::vec3 gTourAim{0.0f};
+static bool      gTourAiming = false;
+static int       gTourShots  = 0;  // the player's rounds seen while the lab's segments aim
+
 PlayerControls GameLayer::TourControls(float t) {
     struct Segment {
         float       length;
@@ -747,6 +753,13 @@ PlayerControls GameLayer::TourControls(float t) {
         {29.0f, "", "Lança-objetos: a roda do mouse troca o projétil; sai reto pela mira, a parábola vem da inclinação da arma"},
         // Each weapon model in the hand, aimed and fired (segment 86; weapon_grips). LOCO_TOUR_WEAPON=<id>: that one alone.
         {80.0f, "grip", "Armas"},
+        // The shooting lab (segments 87 to 90): LOCO_LEVEL=range. What a round goes through (87;
+        // shots_through), what breaks where it is struck (88; shots_break), the trail along a
+        // round's whole way (89; shots_trails), holes that stay drawn however many (90; shots_marks).
+        {36.0f, "look:-4.5,2.6,2,0,1.2,8", "Tiros atravessam: tabuas, vidro, tabua de lado, oito tabuas, um carro"},
+        {30.0f, "look:19.5,2.2,2.5,25.5,1.1,7", "Quebra onde acerta: vidro duas vezes, tabua presa nas pontas, compensado"},
+        {22.0f, "look:56.5,2.1,3.5,60,1.5,30", "Rastro do tiro: da boca do cano ate onde parou, some aos poucos"},
+        {30.0f, "", "Marcas: 600 furos na parede; a camera gira e anda, os furos na tela ficam"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -776,6 +789,8 @@ PlayerControls GameLayer::TourControls(float t) {
         arrowUntil_          = -1.0f;
         state_.draw.feet     = false;  // a clean picture: only the aim line stays
         state_.draw.velocity = false;
+        // The shooting lab: no red aim line on the shot's path (the trail is what is looked at).
+        state_.draw.aim      = !(index >= 87 && index <= 90);
         // Motion matching: played all along (LOCO_MM=0: the blend), drawn in its own segments (or
         // all along, LOCO_MM_DEBUG).
         state_.draw.motionMatch  = (index >= 60 && index <= 62) || index == 64 || Env("LOCO_MM_DEBUG") == "1";
@@ -818,6 +833,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 83 && !sim_.GetLevel().fields.empty())
             sim_.TeleportPlayer({-5.0f, sim_.GetLevel().fields[0].Height(-5.0f, 6.0f) + 0.05f, 6.0f}, 0.6f);
+        if (index >= 87 && index <= 90 && !sim_.GetLevel().FindMarker("range_boards")) {
+            std::printf("## tour: segments 87 to 90 are the shooting lab's: run with LOCO_LEVEL=range\n");
+            se::Application::Get().Close();
+            return c;
+        }
         if (index == 76 && !sim_.GetLevel().islands) {
             std::printf("## tour: segment 76 is the archipelago's: run with LOCO_LEVEL=islands\n");
             se::Application::Get().Close();
@@ -2688,6 +2708,158 @@ PlayerControls GameLayer::TourControls(float t) {
             shoveUntil_ = t + 0.02f;
             break;
         }
+        case 87:    // what a round goes through, lane by lane
+        case 88:    // what breaks where it is struck
+        case 89:    // the trail along the whole of a round's way
+        case 90: {  // holes that stay drawn: 600 laid at once, the camera turned round and walked along them
+            // Where the player stands (and what is seen from where) from a time on; then rounds,
+            // each at a point (the camera turned to it first), one at a time or held for a burst.
+            struct Station {
+                float       from;
+                glm::vec3   stand;
+                float       yawDeg;
+                const char* camera;
+                const char* text;
+            };
+            struct Round {
+                float       at;
+                glm::vec3   target;
+                WeaponModel weapon;
+                float       hold;  // s the trigger is held (0: one round)
+                const char* text;
+            };
+            static const Station k87[] = {
+                {0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, "look:-4.5,2.6,2,0,1.2,8", "duas tabuas de pinho de 25 mm e a parede"},
+                {6.0f, {4.0f, 0.0f, 0.0f}, 0.0f, "look:0.3,2.4,2.5,4,1.3,8", "vidro, e a parede 4 m atras"},
+                {12.0f, {8.0f, 0.0f, 0.0f}, 0.0f, "look:3.8,2.8,3.5,8,1.2,8", "tabua quase de lado (8 graus): o tiro resvala"},
+                {16.0f, {9.46f, 0.0f, 0.15f}, -12.0f, "look:3.8,2.8,3.5,8,1.2,8", "a mesma tabua a 20 graus: atravessa"},
+                {20.0f, {12.0f, 0.0f, 0.0f}, 0.0f, "look:7.5,2.8,2.5,12,1.2,9", "oito tabuas: pistola para na sexta; fuzil passa todas"},
+                {28.0f, {17.0f, 0.0f, 0.0f}, 0.0f, "look:12.5,2.5,3,17,1,9", "carro de lado: pistola fica na porta de la; fuzil atravessa"},
+            };
+            static const Round r87[] = {
+                {2.5f, {0.0f, 1.2f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {4.0f, {0.25f, 1.0f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {8.5f, {4.0f, 1.3f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {10.0f, {4.25f, 1.55f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {14.0f, {8.0f, 1.2f, 7.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+                {18.0f, {8.0f, 1.2f, 7.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+                {22.5f, {12.0f, 1.2f, 4.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {25.5f, {12.0f, 1.0f, 4.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+                {30.5f, {16.8f, 0.85f, 6.2f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {33.5f, {17.2f, 0.85f, 6.2f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+            };
+            static const Station k88[] = {
+                {0.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:19.5,2.2,2.5,25.5,1.1,7", "vidro: quebra a partir do furo"},
+                {9.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:21.5,2.0,3,25.9,1.1,6.5", "tabua presa nas pontas: aguenta quatro tiros, quebra no quinto"},
+                {18.0f, {27.0f, 0.0f, 0.0f}, 0.0f, "look:23.5,2.2,2.5,28.6,1.2,7", "compensado: escopeta"},
+                {25.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:24,1.1,3,25,0.1,7", "os pedacos caem e assentam"},
+            };
+            static const Round r88[] = {
+                {2.0f, {22.0f, 1.3f, 6.0f}, WeaponModel::Pistol, 0.0f, "vidro: primeiro tiro"},
+                {4.0f, {22.3f, 1.6f, 6.0f}, WeaponModel::Pistol, 0.0f, "vidro: segundo tiro, onde ainda esta inteiro"},
+                {6.0f, {21.75f, 0.95f, 6.0f}, WeaponModel::Pistol, 0.0f, "vidro: terceiro tiro, embaixo"},
+                {7.5f, {23.6f, 1.15f, 6.0f}, WeaponModel::Pistol, 0.0f, "o outro vidro"},
+                {11.0f, {25.2f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 1"},
+                {12.2f, {25.3f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 2"},
+                {13.4f, {26.5f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 3"},
+                {14.6f, {26.6f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 4"},
+                {16.0f, {25.9f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 5, quebra"},
+                {20.5f, {28.6f, 1.3f, 6.0f}, WeaponModel::Shotgun, 0.0f, "escopeta"},
+                {22.5f, {28.3f, 1.0f, 6.0f}, WeaponModel::Shotgun, 0.0f, "escopeta"},
+            };
+            static const Station k89[] = {
+                {0.0f, {60.0f, 0.0f, 0.0f}, 0.0f, "look:56.5,2.1,3.5,60,1.5,30", "85 m ate a parede: o rastro vai da boca do cano ao impacto"},
+                {13.0f, {12.0f, 0.0f, 0.0f}, 0.0f, "look:7.5,2.8,2.5,12,1.2,9", "atraves das tabuas: o rastro segue o desvio"},
+            };
+            static const Round r89[] = {
+                {2.0f, {60.0f, 1.6f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {3.5f, {59.0f, 1.2f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {5.0f, {61.0f, 2.0f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {7.5f, {60.0f, 1.6f, 85.0f}, WeaponModel::Rifle, 1.4f, "fuzil em rajada (um tracante a cada quatro)"},
+                {15.5f, {12.0f, 1.1f, 4.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+                {17.5f, {12.1f, 1.3f, 4.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+                {19.5f, {11.9f, 1.0f, 4.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+            };
+            static const Station k90[] = {
+                {0.0f, {43.0f, 0.0f, 3.0f}, 0.0f, "", "600 furos postos de uma vez na parede"},
+            };
+            static const Round r90[] = {
+                {23.0f, {40.0f, 2.0f, 15.0f}, WeaponModel::Rifle, 1.2f, "fuzil: mais furos"},
+                {26.0f, {46.0f, 1.2f, 15.0f}, WeaponModel::Rifle, 1.2f, "fuzil: mais furos"},
+            };
+            const Station* stations = index == 87 ? k87 : index == 88 ? k88 : index == 89 ? k89 : k90;
+            const Round*   rounds   = index == 87 ? r87 : index == 88 ? r88 : index == 89 ? r89 : r90;
+            const int      nStations = index == 87 ? 6 : index == 88 ? 4 : index == 89 ? 2 : 1;
+            const int      nRounds   = index == 87 ? 10 : index == 88 ? 11 : index == 89 ? 7 : 2;
+            for (int k = 0; k < nStations; ++k) {
+                const Station& st = stations[k];
+                if (!at(st.from + 0.05f)) continue;
+                sim_.TeleportPlayer(st.stand, Radians(st.yawDeg));
+                p = &sim_.Player();
+                sim_.Camera().SetAngles(Radians(st.yawDeg), -0.05f);
+                if (!(std::string(st.camera).empty() && Env("LOCO_TOUR_CAMERA").empty())) dev_.camera = Env("LOCO_TOUR_CAMERA").empty() ? st.camera : Env("LOCO_TOUR_CAMERA");
+                shoveText_  = st.text;
+                shoveUntil_ = t + 3.5f;
+            }
+            // One round at a time, in order: the weapon taken out 2.5 s before it, the camera turned
+            // to it 1.6 s before, and held there until the round has gone (taking a weapon out can
+            // hold the trigger back past its time; the aim let go before that sent it off wide, from
+            // the hip, or at the next round's mark).
+            static int seg = -1, next = 0, armed = -1, shotsBefore = 0;
+            if (seg != index || lt < 0.05f) seg = index, next = 0, armed = -1;
+            for (int k = next; k < nRounds; ++k) {
+                const Round& rd = rounds[k];
+                if ((at(rd.at - 2.5f) || at(rd.at - 1.0f)) && p->EquippedModel() != rd.weapon) c.pickWeapon = static_cast<int>(rd.weapon);
+            }
+            const Round* now = next < nRounds && lt >= rounds[next].at - 1.6f ? &rounds[next] : nullptr;
+            gTourAiming      = now != nullptr;
+            if (now) {
+                if (armed != next) armed = next, shotsBefore = gTourShots;  // (the rounds gone before this one)
+                gTourAim = now->target;
+                c.aim    = true;
+                const glm::vec3 d = now->target - sim_.Camera().Position();
+                // Held on the mark through a burst as a shooter does: pulled down by as much as the
+                // kick has lifted the view (it is added on top of the angle set here: what the view
+                // points at, less the angle set the frame before). Unheld, a burst climbed 0.45 m at
+                // 85 m.
+                static float set = 0.0f;
+                const float  want = std::atan2(d.y, glm::length(glm::vec2(d.x, d.z)));
+                const float  kick = std::clamp(std::asin(std::clamp(sim_.Camera().Forward().y, -1.0f, 1.0f)) - set, 0.0f, 0.2f);
+                set               = now->hold > 0.0f && lt > now->at ? want - kick : want;
+                sim_.Camera().SetAngles(std::atan2(d.x, d.z), set);
+                if (at(now->at)) shoveText_ = now->text, shoveUntil_ = t + 1.6f;
+                if (now->hold > 0.0f) {
+                    c.fire = lt >= now->at && lt <= now->at + now->hold;
+                    if (lt > now->at + now->hold + 0.3f) ++next;
+                } else if (lt >= now->at) {
+                    // Pressed, let go, pressed again every quarter second until it has gone (a press
+                    // while the weapon is not yet up is kept, and goes when it is).
+                    if (gTourShots > shotsBefore) ++next;
+                    else c.fire = static_cast<int>((lt - now->at) / 0.25f) % 2 == 0;
+                }
+            }
+            if (index == 90) {
+                // 600 holes laid at once over the wall, scattered; then the camera goes round on the
+                // spot, then the player walks along the wall: every hole on the screen stays.
+                if (at(1.0f)) {
+                    for (int k = 0; k < 600; ++k) {
+                        const float u = std::fmod(static_cast<float>(k) * 0.6180339f, 1.0f), v = std::fmod(static_cast<float>(k) * 0.4142136f + 0.13f, 1.0f);
+                        render_.AddBulletHole({33.6f + 18.8f * u, 0.15f + 3.7f * v, 15.0f}, {0.0f, 0.0f, -1.0f});
+                    }
+                }
+                if (lt >= 4.0f && lt < 14.0f) {
+                    sim_.Camera().SetAngles(Radians(36.0f * (lt - 4.0f)), -0.05f);
+                    if (at(4.0f)) shoveText_ = "a camera gira no lugar", shoveUntil_ = t + 3.0f;
+                }
+                if (lt >= 14.0f && lt < 21.0f) {
+                    sim_.Camera().SetAngles(0.0f, -0.08f);
+                    c.move = {lt < 17.5f ? 1.0f : -1.0f, 0.0f};
+                    c.walk = true;
+                    if (at(14.0f)) shoveText_ = "andando ao longo da parede", shoveUntil_ = t + 3.0f;
+                }
+            }
+            break;
+        }
         case 85: {  // the test gun on the range: each load at the ground ahead, a little apart; the barrel at the one down the range
             if (at(0.4f)) c.pickWeapon = static_cast<int>(WeaponModel::PropGun);
             if (at(1.5f)) {
@@ -3332,9 +3504,26 @@ PlayerControls GameLayer::WeaponGalleryControls(float dt) {
 // ------------------------------------------------------------------------------------------
 void GameLayer::HandleEvents() {
     auto& dbg = se::DebugRenderer::Get();
+    // A round's whole way, leg after leg (Shot, then a Pass for each thing it went through), drawn
+    // as one trail (world/Tracers.h) once the next round's way begins or the events end.
+    std::vector<glm::vec3> trail;
+    float                  trailSpeed = 0.0f;
+    bool                   trailTracer = false;
+    auto                   lay = [&] {
+        if (trail.size() >= 2) render_.Trails().Add(trail, trailSpeed, trailTracer);
+        trail.clear();
+    };
     for (const auto& e : sim_.Events()) {
+        if (e.type == SimEvent::Shot) lay();
         switch (e.type) {
             case SimEvent::Shot:
+                if (gTourAiming && e.character == 0) {
+                    ++gTourShots;
+                    const glm::vec3 d = glm::normalize(e.b - e.a);
+                    const float     u = glm::dot(gTourAim - e.a, d);
+                    std::printf("## tour round at %.2f s: aimed at (%.2f, %.2f, %.2f), its line passes it by %.3f m (first leg ends at %.2f, %.2f, %.2f)\n", sim_.Time(), gTourAim.x, gTourAim.y,
+                                gTourAim.z, glm::distance(gTourAim, e.a + d * u), e.b.x, e.b.y, e.b.z);
+                }
                 if (dev_.showShots) {
                     dbg.DrawPersistentLine(e.a, e.b, {1.0f, 0.86f, 0.45f}, 0.07f);
                     dbg.DrawPersistentSphere(e.a, 0.05f, {1.0f, 0.75f, 0.25f}, 0.05f, 6);
@@ -3355,15 +3544,33 @@ void GameLayer::HandleEvents() {
                     } else {
                         lastShotTracer_ = false;
                     }
-                    if (dev_.tracers && glm::distance(e.a, e.b) > 0.5f && model != WeaponModel::GrenadeLauncher && model != WeaponModel::PropGun) render_.Fx().Tracer(e.a, e.b, speed, lastShotTracer_);
+                    if (dev_.tracers && glm::distance(e.a, e.b) > 0.5f && model != WeaponModel::GrenadeLauncher && model != WeaponModel::PropGun) {
+                        trail       = {e.a, e.b};
+                        trailSpeed  = speed;
+                        trailTracer = lastShotTracer_;
+                        if (lastShotTracer_) render_.Fx().TracerSmoke(e.a, e.b);
+                    }
+                }
+                break;
+            case SimEvent::Pass:
+                // On through what it struck: the trail bends where it came out (and goes on slower).
+                if (!trail.empty()) {
+                    if (glm::distance(trail.back(), e.a) > 1e-3f) trail.push_back(e.a);
+                    trail.push_back(e.b);
                 }
                 break;
             case SimEvent::Impact: {
                 if (dev_.showShots) dbg.DrawPersistentPoint(e.a, 0.05f, {1.0f, 1.0f, 1.0f}, 1.2f);
                 const auto kind = static_cast<BodyKind>(static_cast<int>(e.value + 0.5f));
-                if (kind == BodyKind::World) render_.AddBulletHole(e.a, e.normal);
+                // (world/Ballistics.h Matter: 1 glass, 2 wood, 3 steel, 4 soft. Glass shows no hole:
+                // it breaks, or the pane is drawn clear over it. Where a round came out, the hole is
+                // torn wider.)
+                if (kind == BodyKind::World && e.matter != 1) render_.AddBulletHole(e.a, e.normal, 0.03f, e.side == 1 ? 0.06f : 0.045f);
                 if (kind == BodyKind::Character || kind == BodyKind::RagdollBone) break;  // (blood: the Hit)
-                const Particles::Surface surface = kind == BodyKind::Vehicle || kind == BodyKind::VehiclePart || kind == BodyKind::Debris ? Particles::Surface::Metal
+                const Particles::Surface surface = e.matter == 1                                                                         ? Particles::Surface::Glass
+                                                   : e.matter == 2 || e.matter == 4                                                      ? Particles::Surface::Wood
+                                                   : e.matter == 3                                                                       ? Particles::Surface::Metal
+                                                   : kind == BodyKind::Vehicle || kind == BodyKind::VehiclePart || kind == BodyKind::Debris ? Particles::Surface::Metal
                                                    : kind == BodyKind::Prop                                                            ? Particles::Surface::Wood
                                                    : e.a.y < 0.05f                                                                     ? Particles::Surface::Earth
                                                                                                                                        : Particles::Surface::Concrete;
@@ -3395,8 +3602,10 @@ void GameLayer::HandleEvents() {
                 render_.AddScorch(e.a, e.value);
                 render_.Fx().Explosion(e.a, e.value);
                 break;
+            default: break;
         }
     }
+    lay();
 }
 
 // One row about the frame before this one: everything it measured is still in place now.

@@ -259,7 +259,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
             auto* hull = new btConvexHullShape();
             for (const auto& p : shape.points) hull->addPoint(B(p), false);
             hull->recalcLocalAabb();
-            hull->setMargin(0.02f);
+            hull->setMargin(shape.margin);
             r.shape = hull;
             break;
         }
