@@ -39,6 +39,8 @@ struct PlayerControls {
     float     lookYaw = 0.0f, lookPitch = 0.0f;  // radians this tick (yaw > 0 turns left)
     bool      sprint = false, walk = false, crouch = false, aim = false, fire = false;
     bool      jump = false, interact = false, drop = false, throwItem = false, reload = false;  // edges
+    bool      cover = false;  // edge: into cover at the wall or low obstacle in reach, out of it again
+    bool      blindFire = false;  // aimed crouched behind low cover: the weapon alone over it (CharacterInput::blindFire)
     int       equip = -1;
     int       pickWeapon = -1;  // the weapon menu: a WeaponModel to take out (0 = None: put it away), -1 none (edge)
     int       gunLoad    = -1;  // the test gun: which of PropLibrary::GunLoads to fire from now on, -1 keep (edge)

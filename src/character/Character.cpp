@@ -125,6 +125,8 @@ void Character::MarkCut() {
 
 void Character::Teleport(const glm::vec3& feet, float yaw) {
     MarkCut();
+    LeaveCover("moved");
+    coverVault_ = 0.0f;
     followT_   = 0.0f;
     matchGait_ = false;
     if (turn_ >= 0 && action_ == ActionKind::Turn) {
@@ -269,6 +271,7 @@ void Character::SetState(BodyState s) {
     if (state_ == s) return;
     state_     = s;
     stateTime_ = 0.0f;
+    if (s != BodyState::Locomotion) LeaveCover("off its feet");
     // Down, the slung gun falls with the body as a body of its own (on its swivel, on the ground);
     // up again, back on its strap. (Dead, it is let go of below.)
     if (host_ && s == BodyState::Ragdoll) SlingPhysics(true);
@@ -887,10 +890,20 @@ bool Character::ReadyToFire() const {
 // --------------------------------------------------------------------------------------------
 void Character::UpdateIntent(const CharacterInput& in, float dt) {
     bool canAct = state_ == BodyState::Locomotion || state_ == BodyState::Land;
+    // Into cover, out of it, along it (CharacterCover.cpp): it says the stance while in it.
+    UpdateCoverIntent(in, dt);
+    bool crouchWant = in.crouch;
+    if (cover_.on) {
+        if (cover_.phase == CoverPhase::Peek) crouchWant = cover_.low && cover_.blind;
+        // Back down behind something low once the weapon is down: lowered while the body sank,
+        // its muzzle went into the top and was pulled out of it (an arm at 9700 rad/s2).
+        else if (cover_.phase == CoverPhase::Enter) crouchWant = in.crouch || (cover_.low && aimAlpha_ < 0.3f && glm::length(Flatten(coverSpot_ - mover_.Feet())) < 0.6f);
+        else crouchWant = cover_.low;
+    }
     // Stance. Crouched behind something only standing aims over, the body stands while it aims
     // (coverRise_, from the weapon's obstacle check) and goes down again after.
-    blindFire_        = in.blindFire && in.crouch;
-    const bool crouch = in.crouch && !(coverRise_ && wantAim_);
+    blindFire_        = (in.blindFire && in.crouch) || (cover_.on && cover_.blind);
+    const bool crouch = crouchWant && !(coverRise_ && wantAim_);
     if (canAct && crouch != crouched_) {
         if (crouch || mover_.CanStand()) crouched_ = crouch;
     }
@@ -907,6 +920,17 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
                state_ != BodyState::GetUp && !(in.sprint && !in.aim && aimHold_ <= 0.0f);
     // Fired without aiming, and not aiming now: up from the hip for a moment after the last shot.
     wantHip_ = !wantAim_ && hipHold_ > 0.0f && twoHand_ < 0 && equipped_ != WeaponKind::None && state_ != BodyState::Action && state_ != BodyState::GetUp;
+    // In cover the weapon is up only looking out (peeking: up whether aimed or only fired).
+    if (cover_.on) {
+        const bool peek = cover_.phase == CoverPhase::Peek && equipped_ != WeaponKind::None && twoHand_ < 0;
+        // Round to face the way it aims first, and up over something low, then the weapon up.
+        // (The aim is over the wall, behind a body with its back to it: raised while it turned
+        // half round, the support arm went at 13000 rad/s2; raised with the body still down, the
+        // muzzle went into the top.)
+        const bool facing = std::abs(AngleDiff(YawOf(Flatten(in.aimDir)), yaw_)) < Radians(20.0f);
+        wantAim_          = peek && facing && (!cover_.low || cover_.blind || crouchAlpha_ < 0.35f);
+        wantHip_        = false;
+    }
 
     // Never held by a reach: the stick pushed away from the thing before the hand has it lets the
     // reach go (the arm comes back as its weight fades); pushed towards it, the reach goes on.
@@ -922,7 +946,7 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
         }
         if (in.drop) DropSomething(false, in);
         if (in.throwItem) DropSomething(true, in);
-        if (in.jump && throwTime_ < 0.0f) {
+        if (in.jump && throwTime_ < 0.0f && !cover_.on && coverVault_ <= 0.0f) {
             if (crouched_) {
                 if (mover_.CanStand()) crouched_ = false;
             } else if (twoHand_ < 0 && !TryTraverse(true)) {
@@ -933,6 +957,16 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
                 SetState(BodyState::JumpStart);
                 TransitionNow(0.085f);
             }
+        }
+    }
+    // Jumped in low cover: once round to face it (UpdateMotion turns), over it if a move fits.
+    if (coverVault_ > 0.0f) {
+        coverVault_ -= dt;
+        if (!canAct || !mover_.Grounded() || twoHand_ >= 0 || Reaching()) {
+            coverVault_ = 0.0f;
+        } else if (!crouched_ && std::abs(AngleDiff(coverVaultYaw_, yaw_)) < Radians(20.0f)) {
+            TryTraverse(true);
+            coverVault_ = 0.0f;
         }
     }
     // A jump pressed on the way to something to climb waits a moment for the right distance.
@@ -953,6 +987,12 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     float     mag    = std::min(glm::length(moveIn), 1.0f);
     glm::vec3 dir    = mag > 1e-3f ? moveIn / glm::length(moveIn) : glm::vec3(0.0f);
     moveHeld_        = mag > 0.15f;
+    // Against the wall in cover: the capsule goes along it (CharacterCover.cpp).
+    if (cover_.on && state_ == BodyState::Locomotion && (cover_.phase == CoverPhase::Hold || cover_.phase == CoverPhase::Move)) {
+        UpdateCoverMotion(in, dt);
+        debug_.desiredVelocity = coverVel_;
+        if (cover_.on) return;
+    }
 
     // Firing from the hip the body faces the target as it does aiming, and goes on at a run (the
     // strafing one) unless walked.
@@ -979,6 +1019,21 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
         mag   = 1.0f;
         speed = std::min(tuning.walkSpeed, 0.25f + std::sqrt(2.0f * 1.6f * std::max(glm::length(to) - ReachStandOff(), 0.0f)));
     }
+    // Into cover (and back after a look out), and out to look: to the spot, braking into it.
+    bool coverTurn = false;
+    // Out to look, not yet aiming: turning round to face the aim (UpdateIntent raises it after).
+    const bool peekTurn = cover_.on && cover_.phase == CoverPhase::Peek && !wantAim_;
+    if (cover_.on && (cover_.phase == CoverPhase::Enter || cover_.phase == CoverPhase::Peek)) {
+        const glm::vec3 to  = Flatten((cover_.phase == CoverPhase::Enter ? coverSpot_ : coverPeek_) - mover_.Feet());
+        const float     len = glm::length(to);
+        const float     most = cover_.phase == CoverPhase::Peek ? tuning.aimSpeed : tuning.jogSpeed;
+        dir                 = SafeNormalize(to, Forward());
+        mag                 = len > 0.03f ? 1.0f : 0.0f;
+        speed               = std::min(most, 0.2f + std::sqrt(2.0f * 2.0f * std::max(len - 0.02f, 0.0f)));
+        // The last of the way in is backed into, facing out.
+        coverTurn = cover_.phase == CoverPhase::Enter && len < 0.7f;
+    }
+    if (coverVault_ > 0.0f) mag = 0.0f;  // (turning round to go over it, on the spot)
     // Steep ground ahead (a flight of stairs, a ramp): nobody takes it at a run. Down a steep
     // flight a body let run goes faster than feet can be put on the steps: they were left two and
     // three steps behind, up by the hips, and the legs folded and snapped out again. The steeper,
@@ -1049,7 +1104,7 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     }
     // (Not while the facing is held to something else than the way it goes: the step back from a
     // face about to be climbed is taken facing it.)
-    mmFaceHeld_           = (travWant_ > 0.0f && travBack_) || mmDither_;
+    mmFaceHeld_           = (travWant_ > 0.0f && travBack_) || mmDither_ || coverTurn || peekTurn || coverVault_ > 0.0f;
     const bool animFacing = tuning.motionMatching && mmOn_ && mmTick_ == animTick_ && !strafe && !mmFaceHeld_ && state_ == BodyState::Locomotion;
     if (!animFacing) simYaw_ = yaw_;
     // Where the facing goes, for the motion matching's prediction (turnTo below says it when it turns).
@@ -1093,8 +1148,15 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
             if (Reaching() && !reachGrabbed_) {
                 glm::vec3 to = Flatten(reachPoint_ - mover_.Feet());
                 if (glm::length(to) > 0.2f) turnTo(YawOf(to), 0.09f);
+            } else if (coverTurn) {
+                turnTo(YawOf(cover_.normal), 0.14f);
+            } else if (coverVault_ > 0.0f) {
+                turnTo(coverVaultYaw_, 0.12f);
+            } else if (peekTurn) {
+                turnTo(YawOf(Flatten(in.aimDir)), 0.12f);
             } else if (strafe) {
-                turnTo(YawOf(Flatten(in.aimDir)), tuning.aimTurnHalflife);
+                // (Up out of cover round to the aim as a person turns, not as the sights swing.)
+                turnTo(YawOf(Flatten(in.aimDir)), cover_.on ? std::max(tuning.aimTurnHalflife, 0.12f) : tuning.aimTurnHalflife);
             } else if (glm::length(simVel_) > 0.25f && mag > 0.05f && !mmDither_) {
                 // Face where we are heading; faster movement turns a little slower (momentum).
                 const float base   = animFacing ? tuning.mmTurnHalflife : tuning.turnHalflife;
@@ -1792,6 +1854,7 @@ void Character::Update(const CharacterInput& inRaw, float dt) {
         pendingTransition_ = 0.0f;
     }
     inertial_.Apply(anim, dt);
+    CoverClear(anim);
     prevPrevPose_ = prevPose_;
     prevPose_     = anim;
 

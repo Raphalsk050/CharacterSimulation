@@ -167,7 +167,7 @@ void Character::TryTurn(const glm::vec3& desired, float mag, bool strafe, float 
     turnRest_ = std::max(turnRest_ - dt, 0.0f);
     const bool able = tuning.turnClips && !turns_.empty() && state_ == BodyState::Locomotion && !strafe && !crouched_ && twoHand_ < 0 && !Reaching() &&
                       sipT_ < 0.0f && mover_.Grounded() && travWant_ <= 0.0f && followT_ <= 0.0f && !previewClip_ && turnRest_ <= 0.0f &&
-                      !tuning.motionMatching;  // (matched, the turning clips are frames like any other)
+                      !tuning.motionMatching && !cover_.on;  // (matched, the turning clips are frames like any other)
     // On the move means going the way the body faces: from a standstill (or a body still coming
     // round on its feet, already going the new way) there is nothing to turn out of.
     const glm::vec3 vel    = Flatten(simVel_);

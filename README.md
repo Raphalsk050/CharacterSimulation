@@ -45,9 +45,10 @@ conjuntos de animação (`assets/animsets/*.json`), receitas e descrições dos 
 | Correr | Shift (segurar) | L3 (um clique; vale até soltar o analógico) |
 | Agachar | C | B |
 | Correr agachado | C, depois Shift (segurar) | B, depois L3 |
-| Pular / rolar | Espaço / Ctrl | A / RB |
+| Pular / rolar | Espaço / Ctrl | A |
 | Pegar | E | X |
-| Soltar / arremessar | G / Q | D-pad baixo / LB (toque) |
+| Soltar / arremessar | G / botão esquerdo (sem arma) | D-pad baixo / LB (toque) |
+| Cobertura: entrar / sair | Q (perto de parede ou mureta; mirar espia por cima ou pela quina) | RB |
 | Pistola / rifle / guardar | 1 / 2 / 3 | D-pad direita (alterna) / D-pad esquerda (guarda) |
 | Roda de armas (segurar) | Tab, aponta com o mouse | LB, aponta com o analógico direito |
 | Mirar / atirar | Botão direito / esquerdo | LT / RT |

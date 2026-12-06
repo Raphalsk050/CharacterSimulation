@@ -2405,11 +2405,27 @@ void PoliceSquad::Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, fl
     if (order_ == SquadOrder::Lull) cop.fireIn /= std::max(tuning.lullFire, 0.05f);
 }
 
+bool CoverPosesDefault() {
+    static const char* v = std::getenv("LOCO_POLICE_COVER");
+    return !(v && v[0] == '0');
+}
+
+// At a cover point: in cover there (the character's own), its back to the wall, looking the way it
+// would step out round a high one, or along a low one towards where the player was.
+void PoliceSquad::HoldCover(const Character& c, const CoverPoint& p, CharacterInput& in) const {
+    in.coverHold         = 1;
+    in.coverDir          = p.wall;
+    const glm::vec3 t    = glm::cross(kUp, p.wall);
+    const glm::vec3 to   = Flatten(lastKnown_ - c.Position());
+    in.coverFace         = p.low ? t * glm::dot(to, t) : p.side;
+}
+
 CharacterInput PoliceSquad::Input(int character, float dt) {
     CharacterInput in;
     Cop*           found = Find(character);
     Character*     cp    = sim_.GetCharacter(character);
     if (!found || !cp) return in;
+    in.coverHold = tuning.coverPoses ? 0 : -1;  // (out of cover but where Hide and Peek say)
     Cop&       cop = *found;
     Character& c   = *cp;
     in.aimDir   = c.Forward();
@@ -2533,7 +2549,17 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
                 break;
             }
             const CoverPoint& p = points[static_cast<size_t>(cop.cover)];
-            if (Flat(pos, p.pos) > 0.16f) in.move = SafeNormalize(Flatten(p.pos - pos), c.Forward()), in.walk = true;
+            // Into it at the point itself: taken short of it, the rest was along the wall, and the
+            // walk along something low goes higher than the kneel (heads seen over it).
+            if (tuning.coverPoses && (c.InCover() || Flat(pos, p.pos) < 0.25f)) HoldCover(c, p, in);
+            if (c.InCover()) {
+                // Along the wall only, to the point's place on it.
+                const glm::vec3 t     = glm::cross(kUp, c.Cover().normal);
+                const float     along = glm::dot(Flatten(p.pos - pos), t);
+                if (std::abs(along) > 0.3f) in.move = t * (along > 0.0f ? 1.0f : -1.0f), in.walk = true;
+            } else if (Flat(pos, p.pos) > 0.16f) {
+                in.move = SafeNormalize(Flatten(p.pos - pos), c.Forward()), in.walk = true;
+            }
             in.crouch  = p.low;
             in.dropAim = true;  // down at once: no standing there with the sights still up
             // Facing what it hides behind, the weapon held ready and low.
@@ -2581,17 +2607,30 @@ CharacterInput PoliceSquad::Input(int character, float dt) {
                 break;
             }
             const CoverPoint& p    = points[static_cast<size_t>(cop.cover)];
+            // Its back to the wall: up over it, or along it to the end and out round it (the
+            // character's own cover). Not yet at the end: no shot this tick.
+            bool along = false;
+            if (tuning.coverPoses && c.InCover()) {
+                HoldCover(c, p, in);
+                const CoverStatus& cs  = c.Cover();
+                const glm::vec3    t   = glm::cross(kUp, cs.normal);
+                const int          way = glm::dot(p.side, t) >= 0.0f ? 1 : 0;
+                if (!p.low && cs.phase != CoverPhase::Peek) {
+                    if (cs.edge[way] < 0.0f) in.coverHold = 0;  // (no end of it near: as before, off the wall)
+                    else if (cs.side != way || cs.edge[way] > 0.65f) in.move = t * (way ? 1.0f : -1.0f), in.walk = true, along = true;
+                }
+            }
             // (Past the end of something high: a step further out where the corner is in the weapon's way.)
             if (cop.outAt != cop.cover) cop.outAt = cop.cover, cop.out = 0.0f;
             if (!p.low && cop.walled > 0.3f && cop.out < 0.75f) cop.out += 0.38f, cop.walled = 0.0f;
             const glm::vec3   spot = CoverMap::FiringSpot(p) + p.side * (p.low ? 0.0f : cop.out);
-            if (Flat(pos, spot) > 0.25f) in.move = SafeNormalize(Flatten(spot - pos), c.Forward()), in.walk = true;
+            if (!c.InCover() && Flat(pos, spot) > 0.25f) in.move = SafeNormalize(Flatten(spot - pos), c.Forward()), in.walk = true;
             // Behind something low it stays "crouched" and aims: the character itself rises over what
             // its weapon would otherwise point into. Where it does not (the top is off to one side
             // of the line) and there is no sight of them from down there, the officer stands.
             if (p.low && !cop.stand && cop.stateTime > 0.5f && !cop.sees && !c.Metrics().coverRise) cop.stand = true;
             in.crouch = p.low && !cop.stand;
-            Shoot(cop, c, in, dt, cop.stateTime);
+            if (!along) Shoot(cop, c, in, dt, cop.stateTime);
             // In sight, and a wall in the way of the weapon all the same: on its feet, if it is not;
             // and if that does not clear it, this is no place to shoot from.
             if (cop.walled > 0.45f && p.low && !cop.stand) cop.stand = true, cop.walled = 0.0f;

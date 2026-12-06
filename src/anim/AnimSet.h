@@ -33,6 +33,8 @@ struct AnimSlot {
     std::vector<std::string> then;
     // The obstacle a climbing or vaulting clip was made against (m; 0 = the move's usual one).
     float                 obstacle = 0.0f;
+    // The set file it was read from, when not this one ("include": another file's clips added).
+    std::string           from;
     std::shared_ptr<Clip> clip;         // null when the import failed
     std::string           error;
     ClipImportReport      report;  // what the importer measured (conversion audit included)
@@ -76,6 +78,7 @@ class AnimSet {
     void Import(AnimSlot& slot, const Skeleton& sk);
 
     std::vector<AnimSlot>           slots_;
+    std::vector<std::string>        includes_;  // "include": as written in the file
     std::string                     path_, model_;
     float                           height_  = 1.8f;
     int                             version_ = 0;

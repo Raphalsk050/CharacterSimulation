@@ -423,7 +423,7 @@ PlayerControls GameLayer::ReadControls(float dt) {
         c.jump      = Pressed(se::Key::Space);
         c.interact  = Pressed(se::Key::E);
         c.drop      = Pressed(se::Key::G);
-        c.throwItem = Pressed(se::Key::Q);
+        c.cover     = Pressed(se::Key::Q);  // (throwing: the fire button, empty-handed)
         c.reload    = Pressed(se::Key::R);
         c.ragdoll   = Pressed(se::Key::K);
         if (!wheel_.open && wheel_.pick < 0) {  // with the wheel open the number keys pick from it
@@ -479,6 +479,7 @@ PlayerControls GameLayer::ReadControls(float dt) {
         c.jump      |= pad.IsButtonPressed(id, se::Gamepad::A);
         c.interact  |= pad.IsButtonPressed(id, se::Gamepad::X);
         c.throwItem |= padThrow_;  // the left bumper, tapped (held: the weapon wheel)
+        c.cover     |= pad.IsButtonPressed(id, se::Gamepad::RightBumper);
         c.drop      |= pad.IsButtonPressed(id, se::Gamepad::DPadDown);
         c.reload    |= pad.IsButtonPressed(id, se::Gamepad::DPadUp);
         c.vehicle   |= pad.IsButtonPressed(id, se::Gamepad::Y);
@@ -747,6 +748,9 @@ PlayerControls GameLayer::TourControls(float t) {
         {29.0f, "", "Lança-objetos: a roda do mouse troca o projétil; sai reto pela mira, a parábola vem da inclinação da arma"},
         // Each weapon model in the hand, aimed and fired (segment 86; weapon_grips). LOCO_TOUR_WEAPON=<id>: that one alone.
         {80.0f, "grip", "Armas"},
+        // Cover (segment 87; cover_ scenarios): the cover row, a high wall with the rifle, a low one
+        // (up over it, blind, over it), then the pistol at another high one.
+        {39.0f, "", "Cobertura (Q)"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -787,6 +791,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (const auto* m = sim_.GetLevel().FindMarker(marker)) sim_.PutPlayerInCar(car, m->pos, m->yaw);
         };
         if (index == 9) sim_.TeleportPlayer({kProvingGroundX + 6.5f, 0.0f, -10.5f}, Radians(60.0f));
+        if (index == 87) sim_.GiveWeapon(*p, WeaponModel::Rifle, true);
         if (index == 10) seat("sports", "strip");
         if (index == 11) seat("pickup", "skidpad");
         if (index == 12) seat("hatchback", "crashwall");
@@ -1821,6 +1826,50 @@ PlayerControls GameLayer::TourControls(float t) {
                 c.fire      = s.fire && std::fmod(lt - s.from, 0.6f) < 0.1f;
                 caption_    = std::string(kSegments[index].caption) + "   |   " + s.what;
             }
+            break;
+        }
+        case 87: {  // cover: Q at the cover row's walls
+            struct Beat {
+                float       from;
+                const char* what;
+            };
+            static const Beat beats[] = {{0.0f, "rifle, de frente para uma parede de 2,2 m"},
+                                         {1.5f, "Q: costas na parede"},
+                                         {3.0f, "ao longo dela, até a quina"},
+                                         {5.0f, "mirar: sai pela quina e atira"},
+                                         {7.5f, "soltou: volta para trás dela"},
+                                         {9.0f, "para o outro lado"},
+                                         {11.0f, "Q de novo: sai"},
+                                         {13.5f, "parede de 1,2 m: agachado atrás dela"},
+                                         {18.5f, "mirar: levanta e atira por cima"},
+                                         {22.5f, "às cegas: só a arma por cima"},
+                                         {25.5f, "pulo: por cima dela"},
+                                         {30.0f, "pistola, parede de 1,6 m"},
+                                         {33.5f, "sai pela quina com a pistola"},
+                                         {36.5f, "analógico para trás: sai andando"}};
+            const char* what = beats[0].what;
+            for (const Beat& b : beats) {
+                if (lt >= b.from) what = b.what;
+            }
+            caption_ = std::string(kSegments[index].caption) + "   |   " + what;
+            auto to  = [&](const char* marker) {
+                sim_.TeleportPlayerTo(marker);
+                sim_.Camera().SetAngles(kPi, -0.12f);
+            };
+            if (at(0.05f)) to("cover2_2");
+            if (at(12.0f)) to("cover1_2");
+            if (at(28.0f)) {
+                to("cover1_6");
+                sim_.GiveWeapon(*p, WeaponModel::Pistol, true);
+            }
+            c.cover = at(1.5f) || at(11.0f) || at(13.5f) || at(30.0f);
+            if ((lt >= 3.0f && lt < 4.2f) || (lt >= 14.5f && lt < 15.6f) || (lt >= 31.5f && lt < 32.6f)) c.move = {1.0f, 0.0f};
+            if ((lt >= 9.0f && lt < 10.4f) || (lt >= 16.2f && lt < 17.6f)) c.move = {-1.0f, 0.0f};
+            c.aim       = (lt >= 5.0f && lt < 7.5f) || (lt >= 18.5f && lt < 21.0f) || (lt >= 22.5f && lt < 25.0f) || (lt >= 33.5f && lt < 35.5f);
+            c.blindFire = lt >= 22.5f && lt < 25.0f;
+            if ((lt >= 6.0f && lt < 7.2f) || (lt >= 19.5f && lt < 20.7f) || (lt >= 23.3f && lt < 24.7f) || (lt >= 34.3f && lt < 35.3f)) c.fire = taps(0.4f);
+            c.jump = at(25.5f);
+            if (lt >= 36.5f && lt < 38.0f) c.move = {0.0f, -1.0f};
             break;
         }
         case 86: {  // each weapon model in the hand, aimed and fired, 10 s each
@@ -4628,11 +4677,11 @@ void GameLayer::DrawHud() {
     if (state_.showHelp) {
         const char* lines[] = {
             "WASD walk   Mouse look   Shift sprint (jog after, until you stop)   C crouch   Space jump",
-            "E pick up   G drop   Q throw   1 pistol   2 rifle   3 holster   R reload",
+            "E pick up   G drop   Q cover   1 pistol   2 rifle   3 holster   R reload",
             "Tab (hold) weapon wheel: point with the mouse, let go to take it   RMB aim   LMB fire / throw   mouse wheel: what the prop gun fires",
             "K ragdoll test   F5 reset level   F3 god mode   F4 endless rounds   V fly   M mute   F1 debug panels   F2 skeleton   Tab (tap) free the mouse   P pause   H hide this",
             "Pads by the spawn: apartment (blue), night yard (green)   N night vision",
-            "Controller: sticks move / look   L3 run   A jump   B crouch   X pick up   Y car   RB roll   LT aim   RT fire",
+            "Controller: sticks move / look   L3 run   A jump   B crouch   X pick up   Y car   RB cover   LT aim   RT fire",
             "            LB (hold) weapon wheel, (tap) throw   D-pad: up reload, down drop, right next weapon, left holster   Start pause",
         };
         float y = 14.0f;

@@ -1,0 +1,42 @@
+// The cover clips (animacoes_fbx/cobertura), added to a set by "include". Written by
+// scripts/animset_cover.py: edit that, not this.
+{
+  "clips": {
+    "cover_u_high_idle_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/high_idle_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_high_walk_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/high_walk_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_high_corner_l": { "file": "../animacoes_fbx/cobertura/cover_idles_unarmed_high_a/idle_l_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_high_idle_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/high_idle_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_high_walk_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/high_walk_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_high_corner_r": { "file": "../animacoes_fbx/cobertura/cover_idles_unarmed_high_a/idle_r_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_low_idle_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/low_idle_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_low_walk_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/low_walk_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_low_corner_l": { "file": "../animacoes_fbx/cobertura/cover_idles_unarmed_low_a/idle_l_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_low_idle_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/low_idle_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_low_walk_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_core/low_walk_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_u_low_corner_r": { "file": "../animacoes_fbx/cobertura/cover_idles_unarmed_low_a/idle_r_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_high_idle_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/high_idle_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_high_walk_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/high_walk_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_high_corner_l": { "file": "../animacoes_fbx/cobertura/cover_idles_1h_high_a/idle_l_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_high_idle_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/high_idle_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_high_walk_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/high_walk_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_high_corner_r": { "file": "../animacoes_fbx/cobertura/cover_idles_1h_high_a/idle_r_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_low_idle_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/low_idle_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_low_walk_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/low_walk_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_low_corner_l": { "file": "../animacoes_fbx/cobertura/cover_idles_1h_low_a/idle_l_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_low_idle_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/low_idle_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_low_walk_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_1h/low_walk_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_1h_low_corner_r": { "file": "../animacoes_fbx/cobertura/cover_idles_1h_low_a/idle_r_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_high_idle_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/high_idle_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_high_walk_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/high_walk_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_high_corner_l": { "file": "../animacoes_fbx/cobertura/cover_idles_2h_high_a/idle_l_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_high_idle_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/high_idle_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_high_walk_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/high_walk_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_high_corner_r": { "file": "../animacoes_fbx/cobertura/cover_idles_2h_high_a/idle_r_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_low_idle_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/low_idle_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_low_walk_l": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/low_walk_l.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_low_corner_l": { "file": "../animacoes_fbx/cobertura/cover_idles_2h_low_a/idle_l_corner.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_low_idle_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/low_idle_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_low_walk_r": { "file": "../animacoes_fbx/cobertura/cover_move_base_2h/low_walk_r.fbx", "hinges": false, "floor": "keep" },
+    "cover_2h_low_corner_r": { "file": "../animacoes_fbx/cobertura/cover_idles_2h_low_a/idle_r_corner.fbx", "hinges": false, "floor": "keep" }
+  }
+}

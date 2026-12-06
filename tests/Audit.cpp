@@ -123,6 +123,9 @@ int RunClipAudit(int argc, char** argv) {
         } else if (a == "-track" && i + 1 < argc) {
             poseSlot = argv[++i];
             poseTime = -1.0f;  // the whole clip: hips and feet heights over time
+        } else if (a == "-bones" && i + 1 < argc) {
+            poseSlot = argv[++i];
+            poseTime = -2.0f;  // where the body faces and stands, at the start, middle and end
         } else filter = a;
     }
     Simulation sim;
@@ -144,6 +147,28 @@ int RunClipAudit(int argc, char** argv) {
         if (!clip) {
             std::printf("#C no clip in slot '%s'\n", poseSlot.c_str());
             return 1;
+        }
+        if (poseTime < -1.5f) {
+            // The way each part faces (its bind-pose forward, turned as the clip has it: degrees from
+            // the root's +Z towards +X, the root's left), and where the parts are on the root (x to
+            // the left, z ahead), at the clip's start, middle and end.
+            const auto& m = sk.Map();
+            std::printf("#C bones %s (%s) %.2f s | t, facing pelvis chest head (deg), on root x z: pelvis head handR handL footR footL, root motion x z yaw\n", poseSlot.c_str(), clip->name.c_str(), clip->duration);
+            for (float f : {0.0f, 0.5f, 1.0f}) {
+                const float t = clip->duration * f;
+                clip->Sample(t, pose, sk);
+                ComputeGlobals(sk, pose, g);
+                auto faces = [&](int b) {
+                    const glm::vec3 d = g[b].rot * (glm::conjugate(sk[b].bindGlobal.rot) * kFwd);
+                    return Degrees(std::atan2(d.x, d.z));
+                };
+                const Xform rm = clip->RootDelta(0.0f, t);
+                auto        at = [&](int b) { return glm::vec2(g[b].pos.x, g[b].pos.z); };
+                const glm::vec2 p = at(m.hips), h = at(m.head), hr = at(m.hand[kRight]), hl = at(m.hand[kLeft]), fr = at(m.foot[kRight]), fl = at(m.foot[kLeft]);
+                std::printf("#C %5.2f  face %5.0f %5.0f %5.0f  pelvis %5.2f %5.2f  head %5.2f %5.2f y %4.2f  hR %5.2f %5.2f  hL %5.2f %5.2f  fR %5.2f %5.2f  fL %5.2f %5.2f  root %5.2f %5.2f %4.0f\n", t, faces(m.hips),
+                            faces(m.chest), faces(m.head), p.x, p.y, h.x, h.y, g[m.head].pos.y, hr.x, hr.y, hl.x, hl.y, fr.x, fr.y, fl.x, fl.y, rm.pos.x, rm.pos.z, Degrees(YawOfQuat(rm.rot)));
+            }
+            return 0;
         }
         if (poseTime < 0.0f) {
             const auto& m = sk.Map();

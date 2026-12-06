@@ -9,6 +9,7 @@
 {
   "model": "packs/uefn/SKM_UEFN_Mannequin.glb",
   "hinges": "clean",
+  "include": ["cover.json"],
   "clips": {
     "idle":        { "file": "packs/uefn/M_Relaxed_Stand_Idle_Loop.FBX" },
 

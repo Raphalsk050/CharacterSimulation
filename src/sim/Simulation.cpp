@@ -1459,6 +1459,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     in.walk      = controls.walk;
     in.crouch    = controls.crouch;
     in.aim       = controls.aim;
+    in.blindFire = controls.blindFire;
     in.fire      = controls.fire;
     // The aim button let go of: the weapon comes down now. (Shots fired while aiming keep it up a
     // moment after the last of them only for someone who goes on holding it, or who fires from the
@@ -1520,6 +1521,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     }
     in.drop      = controls.drop;
     in.throwItem = controls.throwItem;
+    in.cover     = controls.cover;
     in.reload    = controls.reload;
     in.equip     = controls.equip;
     if (controls.pickWeapon >= 0 && controls.pickWeapon < static_cast<int>(WeaponModel::Count)) SelectWeapon(player, static_cast<WeaponModel>(controls.pickWeapon));

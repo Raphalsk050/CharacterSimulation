@@ -127,6 +127,8 @@ class Car;
 
 class Simulation;
 
+bool CoverPosesDefault();
+
 struct PoliceTuning {
     float sightRange = 95.0f;      // m
     float hearRange  = 70.0f;      // m: a shot is heard this far
@@ -158,6 +160,10 @@ struct PoliceTuning {
     bool  feelFear      = true;   // (tests) off: every officer as calm as a post
     bool  fleeGrenades  = true;   // (tests) off: a grenade is nothing to them
     bool  blindFire     = true;   // (tests) off: nobody fires over cover without looking
+    // At its cover point an officer puts its back to the wall as the player does (Character::
+    // TakeCover: the cover clips, along the wall, out round its end or up over it to shoot). Off:
+    // it stands or crouches behind it, facing it, as before. (LOCO_POLICE_COVER=0: off from the start.)
+    bool  coverPoses    = CoverPosesDefault();
     bool  senses        = true;   // (tests) off: nobody notices a weapon on it, someone running at it, being found
     bool  dodgeCars     = true;   // (tests) off: nobody gets out of a car's way
     float blindWorse    = 6.0f;   // times as wide as an aimed shot, fired blind
@@ -529,6 +535,7 @@ class PoliceSquad {
     void       Drive(Cop& cop, Character& c, Car& car, CharacterInput& in, float dt);
     bool       FleeFrom(Cop& cop, const Character& c, const glm::vec3& danger, float radius, float until);  // until: s to the burst
     void       Shoot(Cop& cop, Character& c, CharacterInput& in, float dt, float settle);
+    void       HoldCover(const Character& c, const CoverPoint& p, CharacterInput& in) const;  // in the character's cover at the point
     glm::vec3  ThreatEye() const;
 
     Simulation&      sim_;

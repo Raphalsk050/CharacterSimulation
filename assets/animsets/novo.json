@@ -5,6 +5,7 @@
   "model": "packs/uefn/SKM_UEFN_Mannequin.glb",
   "hinges": "clean",
   "speeds": { "walk": 1.73, "jog": 4.7, "sprint": 7.0, "crouch": 1.15, "crouchRun": 2.5 },
+  "include": ["cover.json"],
   "clips": {
     "mm_stop_walk_quick_lf": { "file": "../animacoes_fbx/movimentacao/locomotion_generic/wstop_quick_l_0.fbx", "hinges": false, "loop": false, "floor": "keep" },
     "mm_stop_walk_quick_rf": { "file": "../animacoes_fbx/movimentacao/locomotion_generic/wstop_quick_r_0.fbx", "hinges": false, "loop": false, "floor": "keep" },

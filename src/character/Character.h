@@ -50,6 +50,13 @@ struct CharacterInput {
     // over the top of it, at arm's length, to fire without showing a head. (Whoever does it is not
     // looking down the sights: where the rounds go is for the one who asks to make worse.)
     bool      blindFire = false;
+    // Cover (CharacterCover.cpp). `cover`: an edge (the player's key) that puts the back to the wall
+    // or low obstacle in reach, or takes it off again. `coverHold` (people driven by code): 1 be in
+    // cover (taken at once if there is something in reach), 0 be out of it, -1 the edge decides.
+    bool      cover     = false;
+    int       coverHold = -1;
+    glm::vec3 coverDir{0.0f};   // where to look for the wall (level; 0: the stick, else the view)
+    glm::vec3 coverFace{0.0f};  // which way along it to look (level; 0: the stick, else the view)
 };
 
 struct HitInfo {
@@ -228,9 +235,48 @@ struct CharacterTuning {
     // (NPCs) it is thrown up by as much as it takes to come down on what the crosshair is on.
     bool  lobAssist = false;
     float healRate = 25.0f, healDelay = 3.0f;  // hp/s, after s without a hit (immortal only)
+    // Cover (CharacterCover.cpp): off, the cover key does nothing.
+    bool  cover      = true;
+    float coverReach = 1.6f;   // m from the body's axis to a face it takes cover at (the way asked; 1.1 any other way)
+    float coverSpeed = 1.9f;   // m/s along the wall (the clips are played at the pace that goes with it)
+    float coverStepOut = 0.45f;  // m past a high cover's end the body steps to aim round it
 };
 
 enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp, Dead, Vehicle };
+// In cover: getting there, still, moving along it, out round its end or up over it to aim.
+enum class CoverPhase { None, Enter, Hold, Move, Peek };
+const char* ToString(CoverPhase p);
+
+// What a character would take cover at, found by Character::ProbeCover.
+struct CoverWall {
+    bool        found  = false;
+    glm::vec3   point{0.0f};   // where the probe met the face (world, at the probe's height)
+    glm::vec3   normal{0.0f};  // out of the face, level, unit
+    float       dist   = 0.0f; // m from the body's axis to the face
+    float       height = 0.0f; // m from the feet to its top (kCoverTall: at least that)
+    int         body   = -1;
+    const char* why    = "";   // why nothing was found
+};
+
+// Where a character is in cover (Character::Cover()).
+struct CoverStatus {
+    bool        on    = false;
+    CoverPhase  phase = CoverPhase::None;
+    bool        low   = false;   // crouched behind it (shorter than kCoverLowBelow)
+    int         side  = 1;       // the way it looks along the wall: 0 left, 1 right (as seen facing the wall)
+    float       height = 0.0f;   // m, top over the feet
+    glm::vec3   normal{0.0f};    // out of the wall
+    glm::vec3   wall{0.0f};      // a point on the face, at the feet
+    float       edge[2] = {-1.0f, -1.0f};  // m along the wall from the body to its end, each way (-1: further than looked)
+    bool        corner = false;  // at the end it looks towards
+    bool        blind  = false;  // peeking blind (firing over without looking)
+    float       phaseTime = 0.0f;
+    float       gap = 0.0f;      // m between the back and the face (the pose's, measured)
+    float       clipFor = 0.0f;  // s the clips playing now have played
+    std::string clip;            // the clip playing (lower body)
+    std::string why;             // why it was last refused or left
+    int         taken = 0, refused = 0, left = 0, lost = 0;  // counts
+};
 // Where a character is in getting into, driving or leaving a car.
 enum class CarPhase { None, Approach, OpenDoor, PullOut, GetIn, ShutIn, Seated, OpenOut, GetOut, ShutOut };
 const char* ToString(CarPhase p);
@@ -583,6 +629,20 @@ class Character {
     const std::vector<std::pair<std::string, std::string>>& TraverseRejects() const { return travRejects_; }
     // Where a holstered weapon rides (the rifle on the back, the pistol on the thigh), in the world.
     Xform HolsterPlace(bool rifle) const { return HolsterWorld(rifle); }
+
+    // Cover (CharacterCover.cpp). Lower than kCoverLeast hides nobody; under kCoverLowBelow one
+    // crouches behind it and rises over it to aim; from there up one stands behind it and steps out
+    // past its end. (The same heights as the police's cover map, sim/Cover.h.)
+    static constexpr float kCoverLeast = 1.0f, kCoverLowBelow = 1.5f, kCoverTall = 3.0f;
+    // The face a body standing at `feet` meets going `dir` within `reach` (m, from its axis): upright,
+    // turned to it, as wide as a body, as tall as kCoverLeast. Not found: `why` says what was wrong.
+    static CoverWall ProbeCover(const PhysicsWorld& pw, const glm::vec3& feet, const glm::vec3& dir, float reach);
+    const CoverStatus& Cover() const { return cover_; }
+    bool InCover() const { return cover_.on; }
+    // Into cover at what is in reach the way `dir` asks (0: the view), as the cover key does. False,
+    // and Cover().why says why, when nothing fits.
+    bool TakeCover(const glm::vec3& dir, const glm::vec3& face = glm::vec3(0.0f));
+    void LeaveCover(const char* why);
 
     CharacterTuning tuning;
 
@@ -1123,6 +1183,34 @@ class Character {
     bool                      travBack_  = false;    // a step back from a face too near for a climb to begin
     float                     travSteerYaw_ = 0.0f;
     float                     travExit_ = 0.0f;      // clip time locomotion takes over (sooner on a short top)
+
+    // Cover (CharacterCover.cpp)
+    void UpdateCoverIntent(const CharacterInput& in, float dt);  // in, out, which way it looks
+    void UpdateCoverMotion(const CharacterInput& in, float dt);  // the capsule along the wall
+    bool EvaluateCover(float dt, Pose& out);                     // the cover clips (false: not in cover's pose)
+    void BuildCoverClips();
+    // The face behind the body at `feet` (the cover's normal): where it is, how tall. False: none.
+    bool CoverWallAt(const glm::vec3& feet, CoverWall& out) const;
+    void CoverEdges();  // how far the wall goes on each way from where the body is
+    const char* CoverHold() const;  // the clips' hold for the weapon in hand: "u", "1h", "2h"
+    // The body's yaw set at once with the pose kept where it is seen (the last poses turned the
+    // other way): the next transition eases the turn instead of the root snapping round.
+    void CoverFace(float yaw);
+    float CoverBack(const Pose& pose) const;
+    void  CoverClear(Pose& pose) const;
+    CoverStatus cover_;
+    float       coverPose_  = 0.0f;  // how much of the pose is the cover clips' (eased in and out)
+    float       coverUpper_ = 0.0f;  // ... of the arms (the weapon's own hold gives way to the clips')
+    float       coverClipT_ = 0.0f, coverAway_ = 0.0f, coverRetry_ = 0.0f;
+    float       coverFromYaw_ = 0.0f;  // the yaw the body had as it went in (it turns round as it backs on)
+    glm::vec3   coverSpot_{0.0f}, coverVel_{0.0f}, coverAcc_{0.0f};
+    glm::vec3   coverPeek_{0.0f};  // where it stands to aim (out past the end of a high cover; where it is, low)
+    int         coverTick_ = 0;
+    float       coverVault_    = 0.0f;  // jumped in low cover: turning round to go over it, time left
+    float       coverVaultYaw_ = 0.0f;
+    std::string coverPlaying_;
+    float       coverPace_[2] = {};  // m/s the walking clips go, high and low
+    float       coverShift_   = 0.0f;  // m the pose is moved back to put the back against the face
 
     CharacterMetrics metrics_;
     CharacterDebug   debug_;

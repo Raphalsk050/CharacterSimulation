@@ -104,6 +104,7 @@ void Character::BuildBlendSpaces() {
 void Character::Rebind() {
     animVersion_ = anims_->Version();
     BuildBlendSpaces();
+    BuildCoverClips();
     // (Read off the clips alone: again only when they change, not for a new idle.)
     if (travVersion_ != animVersion_) {
         BuildTraverseMoves();
@@ -335,6 +336,9 @@ void Character::EvaluateBase(float dt, Pose& out) {
         }
         default: break;
     }
+
+    // --- Cover (CharacterCover.cpp) ----------------------------------------------------------
+    if (EvaluateCover(dt, out)) return;
 
     // --- Locomotion ---------------------------------------------------------------------------
     glm::vec3 local = yawInv * simVel_;
@@ -778,12 +782,14 @@ void Character::EvaluateUpper(const CharacterInput& in, float dt, Pose& pose) {
             std::vector<Xform> wg;
             ComputeGlobals(*sk_, weapon, wg);
             glm::quat authoredChest = wg[m.chest].rot;
-            BlendMasked(pose, weapon, mask, SmoothStep01(weaponAlpha_));
+            // (In cover the cover clips hold the weapon: their arms, not the hold's.)
+            const float coverKeep = 1.0f - coverUpper_;
+            BlendMasked(pose, weapon, mask, SmoothStep01(weaponAlpha_) * coverKeep);
             // Mesh-space blend: the layer was blended bone by bone, so the chest inherits whatever
             // the hips are doing: strafe clips swing them a lot, and these legs stand squarer than
             // the holds were made on. The lasting part of that is taken out whole, so the weapon
             // points where its hold points it; of the swinging with the stride, unaimed, most stays.
-            float stabilise = SmoothStep01(weaponAlpha_) * (1.0f - low);
+            float stabilise = SmoothStep01(weaponAlpha_) * (1.0f - low) * coverKeep;
             if (stabilise > 0.01f && !m.spineChain.empty()) {
                 std::vector<Xform> g;
                 ComputeGlobals(*sk_, pose, g);

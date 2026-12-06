@@ -83,43 +83,62 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
     slots_.clear();
     cleanHinges_    = j["hinges"].Str() == "clean";
     hingesMeasured_ = false;
-    const Json& clips = j["clips"];
+    // "include": ["cover.json"]: the clips of other files (beside this one) are added to the set,
+    // after its own (a slot this file has already is not taken from them).
+    includes_.clear();
+    std::vector<std::pair<std::string, Json>> files;
+    files.emplace_back("", j);
+    for (const Json& inc : j["include"].Items()) {
+        includes_.push_back(inc.Str());
+        const std::string path = (std::filesystem::path(jsonPath).parent_path() / inc.Str()).generic_string();
+        Json              more;
+        if (!Json::ParseFile(path, more, error)) return false;
+        files.emplace_back(inc.Str(), std::move(more));
+    }
     // A set written for a newer build than this one: an option read as missing would play the clip
     // wrong without a word (a strafe left turned the wrong way round), so the set is refused.
     static const char* const kOptions[] = {"file",      "take",      "rate",    "loop",      "hinges", "root",  "rootYaw", "trimStart", "trimEnd",
                                            "speed",     "sourceRig", "reference", "convert", "closeLoop", "floor", "about", "then",    "obstacle"};
-    for (const auto& key : clips.Keys()) {
-        for (const auto& opt : clips[key].Keys()) {
-            if (std::find(std::begin(kOptions), std::end(kOptions), opt) != std::end(kOptions)) continue;
-            if (error) *error = jsonPath + ": clip \"" + key + "\" has the option \"" + opt + "\", which this build does not read (build it again)";
-            return false;
+    for (const auto& [from, file] : files) {
+        const Json& clips = file["clips"];
+        for (const auto& key : clips.Keys()) {
+            for (const auto& opt : clips[key].Keys()) {
+                if (std::find(std::begin(kOptions), std::end(kOptions), opt) != std::end(kOptions)) continue;
+                if (error) *error = jsonPath + ": clip \"" + key + "\" has the option \"" + opt + "\", which this build does not read (build it again)";
+                return false;
+            }
         }
     }
-    for (const auto& key : clips.Keys()) {
-        const Json& c = clips[key];
-        AnimSlot    s;
-        s.name                = key;
-        s.file                = c["file"].Str();
-        s.take                = c["take"].Str();
-        s.rate                = c["rate"].Float(1.0f);
-        s.settings.loop       = c["loop"].Bool(true);
-        s.hinges              = c["hinges"].Bool(true);
-        s.settings.rootMotion = ParseRoot(c["root"].Str("auto"));
-        s.settings.rootYaw    = c["rootYaw"].Bool(true);
-        s.settings.trimStart  = c["trimStart"].Float(0.0f);
-        s.settings.trimEnd    = c["trimEnd"].Float(0.0f);
-        s.settings.speedHint  = c["speed"].Float(0.0f);
-        s.settings.sourceRig  = c["sourceRig"].Str();
-        s.settings.autoReference = c["reference"].Str() == "auto";
-        s.settings.positionSpace = s.settings.autoReference || c["convert"].Str() == "position";
-        s.settings.closeLoop     = c["closeLoop"].Bool(false);
-        s.settings.liftToFloor   = c["floor"].Str() == "lift" ? 1 : c["floor"].Str() == "keep" ? 2 : 0;
-        s.settings.turnAbout     = c["about"].Str() == "turn" ? 1 : c["about"].Str() == "keep" ? 0 : -1;
-        if (c["then"].IsString()) s.then.push_back(c["then"].Str());
-        for (const Json& t : c["then"].Items()) s.then.push_back(t.Str());
-        s.obstacle = c["obstacle"].Float(0.0f);
-        Import(s, sk);
-        slots_.push_back(std::move(s));
+    for (const auto& [from, file] : files) {
+        const Json& clips = file["clips"];
+        for (const auto& key : clips.Keys()) {
+            if (!from.empty() && std::any_of(slots_.begin(), slots_.end(), [&](const AnimSlot& s) { return s.name == key; })) continue;
+            const Json& c = clips[key];
+            AnimSlot    s;
+            s.from                = from;
+            s.name                = key;
+            s.file                = c["file"].Str();
+            s.take                = c["take"].Str();
+            s.rate                = c["rate"].Float(1.0f);
+            s.settings.loop       = c["loop"].Bool(true);
+            s.hinges              = c["hinges"].Bool(true);
+            s.settings.rootMotion = ParseRoot(c["root"].Str("auto"));
+            s.settings.rootYaw    = c["rootYaw"].Bool(true);
+            s.settings.trimStart  = c["trimStart"].Float(0.0f);
+            s.settings.trimEnd    = c["trimEnd"].Float(0.0f);
+            s.settings.speedHint  = c["speed"].Float(0.0f);
+            s.settings.sourceRig  = c["sourceRig"].Str();
+            s.settings.autoReference = c["reference"].Str() == "auto";
+            s.settings.positionSpace = s.settings.autoReference || c["convert"].Str() == "position";
+            s.settings.closeLoop     = c["closeLoop"].Bool(false);
+            s.settings.liftToFloor   = c["floor"].Str() == "lift" ? 1 : c["floor"].Str() == "keep" ? 2 : 0;
+            s.settings.turnAbout     = c["about"].Str() == "turn" ? 1 : c["about"].Str() == "keep" ? 0 : -1;
+            if (c["then"].IsString()) s.then.push_back(c["then"].Str());
+            for (const Json& t : c["then"].Items()) s.then.push_back(t.Str());
+            s.obstacle = c["obstacle"].Float(0.0f);
+            Import(s, sk);
+            slots_.push_back(std::move(s));
+        }
     }
     if (cleanHinges_) {
         // The hinge axes are those of the clips made for this skeleton (copied, not converted);
@@ -148,8 +167,14 @@ bool AnimSet::Save(const std::string& jsonPath) const {
         for (const auto& [gait, v] : speeds_) speeds.Set(gait, Json(static_cast<double>(v)));
         j.Set("speeds", speeds);
     }
+    if (!includes_.empty()) {
+        Json inc = Json::Array();
+        for (const std::string& f : includes_) inc.Push(Json(f));
+        j.Set("include", inc);
+    }
     Json clips = Json::Object();
     for (const auto& s : slots_) {
+        if (!s.from.empty()) continue;  // (kept in its own file)
         Json c = Json::Object();
         c.Set("file", Json(s.file));
         if (!s.take.empty()) c.Set("take", Json(s.take));

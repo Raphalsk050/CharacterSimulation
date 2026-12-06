@@ -2,6 +2,7 @@
 // (BuildPoliceLevel) and on bare ground. Nothing here draws.
 //   smoke   police_nav            the floor's grid, ways across it, the places of cover
 //   e2e     police_takes_cover    alerted, the squad gets behind things, apart, hidden
+//           police_cover_poses    ... their backs to it, the player's cover clips, out round it or up over it
 //           police_eliminates     a player standing in the open is shot dead, and no officer by another
 //           police_hunts          a player who hides in the hut's back room is swept for, found and shot there
 //           police_adapts         the player comes round behind them: they leave cover that no longer hides
@@ -88,6 +89,7 @@ struct Watch {
     std::map<int, int> seenAt;             // ... by place of cover
     float seenHead = 0.0f, seenOff = 0.0f; // ... the highest head among them, the furthest from its place
     int   seenCrouched = 0, seenReloading = 0, seenEarly = 0, seenByHead = 0;
+    int   seenPhase[5] = {};  // ... by the phase of the character's own cover (CoverPhase: none, enter, hold, move, peek)
     int   stateTicks[11] = {};              // officer ticks in each state
     int   shotsIn[11] = {};                 // shots fired from each state
     // The officers' shots (a shotgun's load of pellets is one): all of them; those that ended in something within 6 m of the muzzle
@@ -257,7 +259,7 @@ struct Watch {
                 ++peekLow;
                 peekInWall += c->Metrics().muzzleInWall > 0.02f ? 1 : 0;
                 peekRisen += c->Metrics().coverRise || !c->Crouched() ? 1 : 0;
-                peekOwn += c->Metrics().coverRise ? 1 : 0;
+                peekOwn += c->Metrics().coverRise || c->Cover().phase == CoverPhase::Peek ? 1 : 0;  // (its cover's peek: its own rule too)
             }
             moved[i] = std::max(moved[i], glm::length(Flatten(c->Position() - start[i])));
             if (cop.sees && firstSight < 0.0f) firstSight = time;
@@ -275,6 +277,7 @@ struct Watch {
                     seenCrouched += c->Crouched() ? 1 : 0;
                     seenReloading += c->Reloading() ? 1 : 0;
                     seenEarly += cop.stateTime < 1.4f ? 1 : 0;
+                    ++seenPhase[static_cast<int>(c->Cover().phase)];
                     seenByHead += CoverMap::Clear(player.HeadWorld(), c->HeadWorld(), sim.Physics()) ? 1 : 0;
                     seenOff = std::max(seenOff, cop.cover >= 0 ? glm::length(Flatten(c->Position() - squad->Covers().Points()[static_cast<size_t>(cop.cover)].pos)) : 0.0f);
                 }
@@ -368,6 +371,9 @@ void SaySeen(Simulation& sim, Report& r, const Watch& w) {
     r.Info("... crouched (ticks)", static_cast<float>(w.seenCrouched));
     r.Info("... reloading (ticks)", static_cast<float>(w.seenReloading));
     r.Info("... in the first 1.4 s hidden (ticks)", static_cast<float>(w.seenEarly));
+    for (int k = 0; k < 5; ++k) {
+        if (w.seenPhase[k] > 0) r.Info((std::string("... in its own cover's phase ") + ToString(static_cast<CoverPhase>(k)) + " (ticks)").c_str(), static_cast<float>(w.seenPhase[k]));
+    }
     r.Info("... by the head (ticks)", static_cast<float>(w.seenByHead));
     for (size_t i = 0; i < worst.size() && i < 4; ++i) {
         if (worst[i].first < 0) continue;
@@ -573,6 +579,56 @@ void TakesCover(Simulation&, Report& r) {
     r.Max("times an officer got nowhere for over a second", static_cast<float>(stuck), 4.0f);
     r.Info("officers hiding at the end", static_cast<float>(hiding));
     (void)hidden;
+}
+
+// Officers in cover take it as the player does (Character::TakeCover: the same clips and phases):
+// the back to it, along it to its end and out round it, up over something low. Off (coverPoses),
+// nobody is in it: they stand or crouch behind it facing it, as before.
+void CoverPoses(Simulation&, Report& r) {
+    for (int on = 1; on >= 0; --on) {
+        auto sim = Make(r, "police");
+        if (!sim) return;
+        PoliceSquad& squad       = *sim->Police();
+        squad.tuning.coverPoses  = on != 0;
+        sim->Player().tuning.god = true;
+        r.prefix                 = on ? "cover poses" : "cover poses off";
+        int   hideTicks = 0, hideIn = 0, posed = 0, clips = 0, peekTicks = 0, peekOut = 0, inCover = 0;
+        float gapMin = 1.0f, gapMax = -1.0f;
+        Stat  accel, gaps;
+        Run(*sim, 25.0f, nullptr, nullptr, [&](float) {
+            for (const Cop& cop : squad.Cops()) {
+                const Character* c = sim->GetCharacter(cop.character);
+                if (!c || !c->Alive()) continue;
+                inCover += c->InCover() ? 1 : 0;
+                if (cop.state == Cop::State::Hide && cop.stateTime > 1.5f) ++hideTicks, hideIn += c->InCover() ? 1 : 0;
+                const CoverStatus& cv = c->Cover();
+                if (c->InCover() && (cv.phase == CoverPhase::Hold || cv.phase == CoverPhase::Move)) {
+                    ++posed;
+                    clips += c->Debug().clipName.rfind("cover_", 0) == 0 ? 1 : 0;
+                    gapMin = std::min(gapMin, cv.gap), gapMax = std::max(gapMax, cv.gap);
+                    gaps.Add(cv.gap);
+                    accel.Add(c->Metrics().poseAccel);
+                }
+                if (cop.state == Cop::State::Peek && cop.stateTime > 1.0f) ++peekTicks, peekOut += cv.phase == CoverPhase::Peek ? 1 : 0;
+            }
+        });
+        Say(*sim, r, "after 25 s");
+        std::printf("##   %s: hiding %.1f officer-s, in the character's cover %.0f%% of it; posed %.1f s, cover clips %.0f%%, back %.3f..%.3f m off the face; looking out %.1f s, through the character's peek %.0f%%; pose accel p99 %.0f max %.0f\n",
+                    r.prefix.c_str(), hideTicks * kDt, 100.0f * hideIn / std::max(hideTicks, 1), posed * kDt, 100.0f * clips / std::max(posed, 1), gapMin, gapMax, peekTicks * kDt,
+                    100.0f * peekOut / std::max(peekTicks, 1), accel.Pct(0.99f), accel.Max());
+        if (on) {
+            r.Min("hiding, in the character's cover, of the time", static_cast<float>(hideIn) / static_cast<float>(std::max(hideTicks, 1)), 0.7f);
+            r.Min("... on its clips, of the time posed", static_cast<float>(clips) / static_cast<float>(std::max(posed, 1)), 0.99f);
+            r.Min("... back off the face, least", gapMin, -0.01f, "m");
+            r.Max("... back off the face, p95", gaps.Pct(0.95f), 0.12f, "m");  // (eased back to it after a limb swung to it)
+            r.Info("... back off the face, most", gapMax, "m");
+            r.Min("looking out through the character's own peek, of the time", static_cast<float>(peekOut) / static_cast<float>(std::max(peekTicks, 1)), 0.5f);
+            r.Max("pose accel p99 in cover", accel.Pct(0.99f), 1900.0f, "rad/s2");
+        } else {
+            r.Max("officer ticks in the character's cover", static_cast<float>(inCover), 0.0f);
+        }
+    }
+    r.prefix.clear();
 }
 
 void Eliminates(Simulation&, Report& r) {
@@ -5158,6 +5214,7 @@ std::vector<kit::Scenario> PoliceScenarios() {
     return {
         {"police_nav", Nav},
         {"police_takes_cover", TakesCover},
+        {"police_cover_poses", CoverPoses},
         {"police_eliminates", Eliminates},
         {"police_hunts", Hunts},
         {"police_adapts", Adapts},
