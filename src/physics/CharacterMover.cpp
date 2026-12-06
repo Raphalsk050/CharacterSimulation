@@ -143,11 +143,22 @@ void CharacterMover::Move(const glm::vec3& horizontalVelocity, float dt) {
     glm::vec3 pos       = feet_;
     blockedBody_        = -1;
     // The feet's capsule and, crouched, the knees' ahead of it: the first either meets stops both.
+    // In the air, what is not to be climbed (the edge of the map) is a wall down to the feet too:
+    // the capsule starts a step up, and a jump at the apex took it over a 1.2 m parapet, onto its
+    // top and off the far side into the drop.
+    const float     lowSeg = std::max(cfg_.stepHeight - 0.05f, 0.02f);
+    const glm::vec3 lowOff = kUp * (0.05f + cfg_.radius + 0.5f * lowSeg - (CapsuleCentre(feet_).y - feet_.y));
     auto sweep = [&](const glm::vec3& from, const glm::vec3& to, RayHit& hit) {
         bool got = world_->SweepCapsule(from, to, cfg_.radius, seg, hit, kWorldMask, body_);
         RayHit knees;
         if (glm::length(ahead_) > 1e-3f && world_->SweepCapsule(from + ahead_, to + ahead_, KneesRadius(), seg, knees, kWorldMask, body_) && (!got || knees.fraction < hit.fraction)) {
             hit = knees;
+            got = true;
+        }
+        RayHit low;
+        if (!grounded_ && world_->SweepCapsule(from + lowOff, to + lowOff, cfg_.radius, lowSeg, low, kWorldMask, body_) && low.tag.noClimb && std::abs(low.normal.y) < 0.7f &&
+            (!got || low.fraction < hit.fraction)) {
+            hit = low;
             got = true;
         }
         return got;

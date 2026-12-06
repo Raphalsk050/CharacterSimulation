@@ -14,7 +14,9 @@
  * its top ever entered; a foot is down when its sole is at the floor (or at the top) and still;
  * a hand rests when the wrist is at the top's height and still.
  */
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "anim/Clip.h"
 #include "anim/Skeleton.h"
@@ -41,12 +43,18 @@ struct TraverseClip {
     float        align = 0.0f;    // the first touch of the obstacle: hands or the take-off
     float        exit  = 0.0f;    // locomotion can take over from here
     float        startSpeed = 0.0f, exitSpeed = 0.0f;  // m/s of the root
+    std::vector<float> toes;      // the furthest toe ahead, z, at every 1/60 s
     TraverseHand hand[2];
     bool         ok = false;
     std::string  problem;         // why not, when !ok
 
     // Distance from the root to the front face at clip time t (along the clip's start heading).
     float FaceDistance(const Clip& c, float t) const { return face - c.RootAt(t).pos.z; }
+    float ToesAt(float t) const {
+        if (toes.empty()) return 0.0f;
+        const size_t i = static_cast<size_t>(std::clamp(t * 60.0f, 0.0f, static_cast<float>(toes.size() - 1)));
+        return toes[i];
+    }
 };
 
 TraverseClip AnalyzeTraverse(const Clip& clip, const Skeleton& sk, TraverseKind kind, float height);

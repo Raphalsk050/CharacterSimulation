@@ -776,7 +776,7 @@ def run(flt, args, sets):
     os.makedirs(d, exist_ok=True)
     j = int(args.get("j", 16))
     env = dict(os.environ)
-    env["LOCO_ANIMSET"] = args.get("animset", "animsets/uefn.json")
+    env["LOCO_ANIMSET"] = args.get("animset", "animsets/novo.json")
     procs = []
     t0 = time.time()
     for i in range(j):

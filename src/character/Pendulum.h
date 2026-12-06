@@ -47,6 +47,7 @@ struct PendulumDesc {
     float     turnFollow = 0.8f;   // of the frame's turn it turns with at once
     float     outMin     = -0.02f; // rad: into what it lies on (a little give in the clothes)
     float     outMax     = 0.55f;  // rad: off it
+    float     outSoft    = 0.0f;   // rad: before outMax, what holds it off goes tight over this much (0: a stop)
     float     sideMax    = 0.33f;  // rad, either way
     float     bounce     = 0.15f;  // of the speed into a stop that comes back
     float     giveHz     = 3.2f;   // the hanging point on its spring
@@ -55,6 +56,31 @@ struct PendulumDesc {
     float     halfWidth  = 0.028f; // its half thickness (what knocks it is kept this far off)
     std::vector<BoneCapsule> knock;    // what knocks it
     std::vector<glm::vec3>   knockAt;  // the points on it they knock, in its own frame
+    // Its shape (triangles, three corners each, in its own frame), the way it faces what it lies
+    // on (its own frame), and the bones whose skin it lies on: the skin as skinned keeps it out,
+    // `skinGap` off. None: only the stops and what knocks it.
+    std::vector<glm::vec3> shape;
+    glm::vec3              shapeIn{1.0f, 0.0f, 0.0f};
+    std::vector<int>       skinBones;
+    float                  skinGap = 0.003f;
+    // The bones of a body standing (character space) its lie is fitted on (RestInto); the bind
+    // pose if none.
+    std::vector<Xform>     fitPose;
+};
+
+// A shape flattened along a direction: for each 1 cm cell across it, how far its faces reach
+// along that direction (the face on what it lies on: `hi`).
+struct ShapeDepth {
+    glm::vec3          in{1.0f, 0.0f, 0.0f}, u{0.0f, 1.0f, 0.0f}, v{0.0f, 0.0f, 1.0f};
+    float              u0 = 0.0f, v0 = 0.0f, cell = 0.01f;
+    int                nu = 0, nv = 0;
+    std::vector<float> hi;  // -1e9 where the shape is not
+
+    void  Build(const std::vector<glm::vec3>& triangles, const glm::vec3& in);
+    bool  Empty() const { return nu == 0; }
+    // How far a point (the shape's frame) is past its face on what it lies on (+ = inside it),
+    // and where on that face; false off its outline.
+    bool  Into(const glm::vec3& p, float& depth, glm::vec3& face) const;
 };
 
 class Pendulum {
@@ -81,6 +107,10 @@ class Pendulum {
     int   Resets() const { return resets_; }  // states gone bad, laid back at the lie
     // Last tick: the carrying point's acceleration as animated and as felt (m/s2), and how far the
     // frame turned (degrees).
+    // How far its lie is into the skin of the body standing (PendulumDesc::fitPose), skinGap
+    // included (m, + = in; -1 with no shape or skin).
+    float RestInto() const { return restInto_; }
+    int   SkinPoints() const { return static_cast<int>(skin_.size()); }
     float RawAccel() const { return rawAccel_; }
     float FeltAccel() const { return feltAccel_; }
     float FrameTurn() const { return frameTurn_; }
@@ -108,6 +138,12 @@ class Pendulum {
     Xform     frameWas_;
     float     out_ = 0.0f, side_ = 0.0f;
     int       stops_ = 0, resets_ = 0;
+
+    ShapeDepth              depth_;
+    std::vector<SkinVertex> skin_;  // the skin points it may lie on
+    std::vector<glm::vec3>  skinNow_;
+    glm::vec3               lift_{0.0f};  // the hanging point held off the skin (frame), easing back
+    float                   restInto_ = -1.0f;
 };
 
 }  // namespace loco

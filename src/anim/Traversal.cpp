@@ -204,7 +204,18 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
     // --- Timing for the warp ------------------------------------------------------------------
     r.align = std::max(0.15f, std::min(r.lastOff, handFirst));
     if (over) {
+        // Up by the apex, or sooner if a foot gets to the top's height first: a vault that steps
+        // onto the top (the new pack's) puts the foot down on it at a third of the way up.
         r.rise = r.apex;
+        for (int f = std::min(lastFloor[0], lastFloor[1]) + 1; f < apex; ++f) {
+            bool up = false;
+            for (int s = 0; s < 2; ++s) up |= std::min(ankleSole(f, s), toeSole(f, s)) > H - 0.1f;
+            if (up) {
+                r.rise = std::max(T(f), r.firstOff + 0.1f);
+                break;
+            }
+        }
+        r.rise = std::min(r.rise, r.apex);
     } else {
         r.rise = r.land;
         for (int s = 0; s < 2; ++s) {
@@ -212,7 +223,16 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
         }
         r.rise = std::clamp(r.rise, std::min(r.lastOff + 0.12f, r.land), r.land);
     }
-    // Both feet down again, then the hips back at a standing height and steady.
+    auto rootSpeed = [&](float a, float b) {
+        a = std::clamp(a, 0.0f, c.duration);
+        b = std::clamp(b, 0.0f, c.duration);
+        return b > a ? glm::length(Flatten(c.RootAt(b).pos - c.RootAt(a).pos)) / (b - a) : 0.0f;
+    };
+    // Both feet down again, then the hips at the height they end at and steady. (Not the height
+    // they start at: the new pack's running climbs begin mid-stride, 12 cm higher than any run,
+    // and were played to their last frame, 4 m past the edge.) A move that ends standing still
+    // also waits for the last step in on the top: handed over while it is still being taken, the
+    // body stopped 6 cm from the edge.
     const float level   = over ? 0.0f : H;
     int         downed  = 0;
     int         both    = -1;
@@ -223,10 +243,12 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
         if (downed == 3) both = f;
     }
     if (both < 0) both = N - 1;
-    const float stand = G[0][static_cast<size_t>(m.hips)].pos.y + level;
-    int         exit  = N - 1;
+    const float stand     = P(N - 1, m.hips).y;
+    const bool  endsStill = rootSpeed(c.duration - 0.2f, c.duration) < 0.5f;
+    int         exit      = N - 1;
     for (int f = both; f < N; ++f) {
         if (T(f) < T(both) + 0.1f) continue;
+        if (endsStill && rootSpeed(T(f) - 0.1f, T(f) + 0.1f) > 0.3f) continue;
         if (std::abs(P(f, m.hips).y - stand) < 0.06f && std::abs(vel(f, m.hips).y) < 0.3f) {
             exit = f;
             break;
@@ -234,12 +256,14 @@ TraverseClip AnalyzeTraverse(const Clip& c, const Skeleton& sk, TraverseKind kin
     }
     r.exit = std::min(T(exit), c.duration - 0.15f);
     r.exit = std::max(r.exit, r.land + 0.2f);
-
-    auto rootSpeed = [&](float a, float b) {
-        a = std::clamp(a, 0.0f, c.duration);
-        b = std::clamp(b, 0.0f, c.duration);
-        return b > a ? glm::length(Flatten(c.RootAt(b).pos - c.RootAt(a).pos)) / (b - a) : 0.0f;
-    };
+    // Where the toes reach, for the end of a short top (the leading foot of a stride is 0.6 m
+    // ahead of the root).
+    for (float t = 0.0f; t <= c.duration + 1e-4f; t += 1.0f / 60.0f) {
+        const int f    = std::min(N - 1, static_cast<int>(std::lround(t / std::max(c.duration, 1e-4f) * static_cast<float>(N - 1))));
+        float     most = -1e9f;
+        for (int s = 0; s < 2; ++s) most = std::max(most, P(f, m.toe[s] >= 0 ? m.toe[s] : m.foot[s]).z + (m.toe[s] >= 0 ? 0.05f : 0.15f));
+        r.toes.push_back(most);
+    }
     r.startSpeed = rootSpeed(0.0f, 0.3f);
     r.exitSpeed  = rootSpeed(r.exit - 0.1f, r.exit + 0.1f);
 

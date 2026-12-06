@@ -152,6 +152,15 @@ int RunTraversalCheck(int argc, char** argv) {
                 }
             }
         }
+        // The fastest the head goes up or down (a pop at a seam shows here; the matrix allows 6 m/s).
+        {
+            float most = 0.0f, at = 0.0f;
+            for (int f = 1; f < c.frames; ++f) {
+                float v = std::abs(P(f, m.head).y - P(f - 1, m.head).y) / std::max(T(f) - T(f - 1), 1e-4f);
+                if (v > most) most = v, at = T(f);
+            }
+            std::printf("#T   head vertical speed max %.2f m/s at %.2f s\n", most, at);
+        }
         if (every <= 0.0f) continue;
         // The motion every `every` seconds.
         std::printf("#T      t  rootZ  hipsY hipsZ | handL y   z | handR y   z | soleL y   z | soleR y   z | head y | furthest bone under the top\n");

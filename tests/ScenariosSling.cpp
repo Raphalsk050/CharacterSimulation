@@ -43,6 +43,28 @@ float TurnDeg(const glm::quat& a, const glm::quat& b) {
     return Degrees(2.0f * std::acos(std::clamp(std::abs(d.w), 0.0f, 1.0f)));
 }
 
+// How far the strap hangs below the lower of its two held ends (m; 0 if none of it does).
+float StrapBelowGun(const se::Rope& rope) {
+    const auto& q = rope.Points();
+    if (q.size() < 3) return 0.0f;
+    const float ends = std::min(q.front().y, q.back().y);
+    float       most = 0.0f;
+    for (size_t i = 1; i + 1 < q.size(); ++i) most = std::max(most, ends - q[i].y);
+    return most;
+}
+
+// Worn: how far the strap's lowest point is under the lowest place on the body it is leashed to
+// (m; 0 if not under it). A loop hanging off the strap shows here; the body crouched or the hip
+// under the front swivel does not (the places go down with it).
+float StrapBelowPath(const Sling& s) {
+    const auto& q  = s.Rope().Points();
+    const auto& at = s.Places();
+    if (q.size() < 3 || at.size() != q.size()) return 0.0f;
+    float lowRope = 1e9f, lowPlace = 1e9f;
+    for (size_t i = 1; i + 1 < q.size(); ++i) lowRope = std::min(lowRope, q[i].y), lowPlace = std::min(lowPlace, at[i].y);
+    return std::max(0.0f, lowPlace - lowRope);
+}
+
 // The most stretched piece of a rope (its index from the stock end).
 int WorstPiece(const se::Rope& rope) {
     int   worst = 0;
@@ -53,6 +75,130 @@ int WorstPiece(const se::Rope& rope) {
     }
     return worst;
 }
+
+
+// The rifle as modelled, flattened onto its side: for each 1 cm cell across it (its y and z), how
+// far its faces go each way along x (+x: towards the back it lies on).
+struct GunDepth {
+    float              y0 = 0.0f, z0 = 0.0f, cell = 0.01f;
+    int                ny = 0, nz = 0;
+    std::vector<float> lo, hi;  // its outer face, its face on the back (+-1e9 where it is not)
+
+    int At(float y, float z) const {
+        const int i = static_cast<int>(std::floor((y - y0) / cell)), j = static_cast<int>(std::floor((z - z0) / cell));
+        return i < 0 || j < 0 || i >= ny || j >= nz ? -1 : i * nz + j;
+    }
+};
+
+const GunDepth& RifleDepth() {
+    static GunDepth d;
+    if (d.ny > 0) return d;
+    const WeaponBake& bake = WeaponBakes::Get(WeaponModel::Rifle);
+    const std::vector<glm::vec3> tri = bake.Corners({WeaponPiece::Body, WeaponPiece::Slide, WeaponPiece::Charger, WeaponPiece::Magazine, WeaponPiece::Trigger});
+    glm::vec3 lo(1e9f), hi(-1e9f);
+    for (const glm::vec3& v : tri) lo = glm::min(lo, v), hi = glm::max(hi, v);
+    d.y0 = lo.y, d.z0 = lo.z;
+    d.ny = std::max(1, static_cast<int>(std::ceil((hi.y - lo.y) / d.cell)) + 1);
+    d.nz = std::max(1, static_cast<int>(std::ceil((hi.z - lo.z) / d.cell)) + 1);
+    d.lo.assign(static_cast<size_t>(d.ny * d.nz), 1e9f);
+    d.hi.assign(static_cast<size_t>(d.ny * d.nz), -1e9f);
+    for (size_t t = 0; t + 2 < tri.size(); t += 3) {
+        const glm::vec3 a = tri[t], b = tri[t + 1], c = tri[t + 2];
+        const float     edge = std::max({glm::distance(a, b), glm::distance(b, c), glm::distance(c, a)});
+        const int       n    = std::max(1, static_cast<int>(std::ceil(edge / 0.004f)));
+        for (int i = 0; i <= n; ++i)
+            for (int j = 0; i + j <= n; ++j) {
+                const float     u = static_cast<float>(i) / n, v = static_cast<float>(j) / n;
+                const glm::vec3 p = a + u * (b - a) + v * (c - a);
+                const int       k = d.At(p.y, p.z);
+                if (k < 0) continue;
+                d.lo[static_cast<size_t>(k)] = std::min(d.lo[static_cast<size_t>(k)], p.x);
+                d.hi[static_cast<size_t>(k)] = std::max(d.hi[static_cast<size_t>(k)], p.x);
+            }
+    }
+    return d;
+}
+
+// How far the rifle as modelled is under the skin as skinned (m, > 0 under it): the skin points
+// of the trunk (hips, spine, chest, neck, collarbones) over the gun's outline, against its face
+// on the back. `gap`: the nearest of them off that face (how far the gun stands off the back).
+struct SkinDepth {
+    float deepest = -1.0f, gap = 9.0f;
+    float atZ     = 0.0f;  // where along the gun the deepest is (m, + = towards the muzzle)
+    int   over    = 0;     // skin points over the gun's outline
+};
+
+SkinDepth RifleIntoSkin(const Character& p, const Xform& gun) {
+    const Skeleton& sk = p.Skel();
+    static const Skeleton* cachedFor = nullptr;
+    static std::vector<int> trunk;
+    if (cachedFor != &sk) {
+        cachedFor = &sk;
+        trunk.clear();
+        const auto& m = sk.Map();
+        std::vector<int> bones = {m.hips, m.chest, m.clavicle[0], m.clavicle[1]};
+        bones.insert(bones.end(), m.spineChain.begin(), m.spineChain.end());
+        bones.insert(bones.end(), m.neckChain.begin(), m.neckChain.end());
+        for (size_t i = 0; i < sk.BodySkin().size(); ++i) {
+            const SkinVertex& v = sk.BodySkin()[i];
+            int               k = 0;
+            for (int w = 1; w < 4; ++w) if (v.weight[w] > v.weight[k]) k = w;
+            if (std::find(bones.begin(), bones.end(), v.bone[k]) != bones.end()) trunk.push_back(static_cast<int>(i));
+        }
+    }
+    const GunDepth& d     = RifleDepth();
+    const Xform     w     = p.World();
+    const Xform     toGun = gun.Inverse();
+    SkinDepth       out;
+    for (int i : trunk) {
+        const glm::vec3 q = toGun.Apply(w.pos + w.rot * sk.Skinned(sk.BodySkin()[static_cast<size_t>(i)], p.Globals()));
+        const int       k = d.At(q.y, q.z);
+        if (k < 0 || d.hi[static_cast<size_t>(k)] < -1e8f || q.x < d.lo[static_cast<size_t>(k)] - 0.05f) continue;
+        ++out.over;
+        if (d.hi[static_cast<size_t>(k)] - q.x > out.deepest) out.deepest = d.hi[static_cast<size_t>(k)] - q.x, out.atZ = q.z;
+        out.gap     = std::min(out.gap, q.x - d.hi[static_cast<size_t>(k)]);
+    }
+    return out;
+}
+
+// A gun shaking tick to tick against the trunk: its turn or its move reversing within a few ticks,
+// each time over a least size, three times running (a swing reverses twice a second; a bounce off
+// the back once; a shake, ten times a second or more, on and on).
+struct Tremble {
+    glm::vec3 wasTurn{0.0f}, wasMove{0.0f};
+    glm::quat wasRot{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 wasPos{0.0f};
+    int       ticks = 0, lastTurnFlip = -99, lastMoveFlip = -99;
+    int       turnFast = 0, moveFast = 0;     // reversals within 4 ticks of the one before
+    int       turnRun = 0, moveRun = 0, turnRunMost = 0, moveRunMost = 0;  // ... one after another
+    float     turnMost = 0.0f, moveMost = 0.0f;  // the largest turn (deg/tick), move (mm/tick) in one of those
+
+    void Add(const Xform& inTrunk) {
+        if (ticks > 0) {
+            const glm::quat dq   = glm::normalize(glm::conjugate(wasRot) * inTrunk.rot);
+            const float     ang  = 2.0f * std::acos(std::clamp(std::abs(dq.w), 0.0f, 1.0f));
+            const glm::vec3 turn = ang > 1e-6f ? SafeNormalize(glm::vec3(dq.x, dq.y, dq.z) * (dq.w < 0.0f ? -1.0f : 1.0f), kUp) * Degrees(ang) : glm::vec3(0.0f);
+            const glm::vec3 move = (inTrunk.pos - wasPos) * 1000.0f;
+            if (ticks > 1) {
+                if (glm::dot(turn, wasTurn) < 0.0f && glm::length(turn) > 0.25f && glm::length(wasTurn) > 0.25f) {
+                    if (ticks - lastTurnFlip <= 4) ++turnFast, ++turnRun, turnMost = std::max(turnMost, std::min(glm::length(turn), glm::length(wasTurn)));
+                    else turnRun = 0;
+                    turnRunMost = std::max(turnRunMost, turnRun);
+                    lastTurnFlip = ticks;
+                }
+                if (glm::dot(move, wasMove) < 0.0f && glm::length(move) > 1.0f && glm::length(wasMove) > 1.0f) {
+                    if (ticks - lastMoveFlip <= 4) ++moveFast, ++moveRun, moveMost = std::max(moveMost, std::min(glm::length(move), glm::length(wasMove)));
+                    else moveRun = 0;
+                    moveRunMost = std::max(moveRunMost, moveRun);
+                    lastMoveFlip = ticks;
+                }
+            }
+            wasTurn = turn, wasMove = move;
+        }
+        wasRot = inTrunk.rot, wasPos = inTrunk.pos;
+        ++ticks;
+    }
+};
 
 struct Gait {
     const char* name;
@@ -116,6 +262,13 @@ void RifleSling(Simulation& sim, Report& r) {
         r.Max("on the right of the back (mid gun, + = left)", 0.5f * (butt.x + muzzle.x), -0.04f, "m");
         r.Max("behind the chest", 0.5f * (butt.z + muzzle.z) - chest.z, -0.08f, "m");
         r.Max("into the trunk", Into(s.Body(), pose, kRiflePoints, 0.028f), 0.008f, "m");
+        {
+            // Against the skin as drawn, not the capsules the strap lies on.
+            const SkinDepth sd = RifleIntoSkin(p, pose);
+            std::printf("##     skin: %d trunk points over the gun, deepest %.0f mm, nearest off its back face %.0f mm\n", sd.over, sd.deepest * 1000.0f, sd.gap * 1000.0f);
+            r.Max("into the skin", sd.deepest, 0.005f, "m");
+            r.Max("off the skin (lies on the back)", sd.gap, 0.03f, "m");
+        }
         // The strap's highest point (over the shoulder) on the left.
         glm::vec3 top(0.0f, -9.0f, 0.0f);
         for (const glm::vec3& q : s.Rope().Points()) {
@@ -149,10 +302,39 @@ void RifleSling(Simulation& sim, Report& r) {
         float        raw = 0.0f, felt = 0.0f, frameTurn = 0.0f;
         glm::quat    was;
         bool         have = false;
+        float        skin = -1.0f, skinAt = -1.0f, skinZ = 0.0f, clock = 0.0f, sag = 0.0f, letOut = 0.0f, sagWhen = 0.0f, offPath = 0.0f;
+        float        underPath = 0.0f, slack = 0.0f;
+        int          sagAt = -1;
+        Tremble      shake;
         Run(sim, 3.6f, [&](float t) { return Drive(g, t); }, nullptr, [&](float) {
+            clock += kDt;
+            if (const float b = StrapBelowGun(s.Rope()); b > sag) sag = b, sagWhen = clock;
+            if (s.OffPath() > offPath) offPath = s.OffPath(), sagAt = s.OffPathAt();
+            letOut = std::max(letOut, s.LetOut());
+            if (s.Worn() > 0.99f) underPath = std::max(underPath, StrapBelowPath(s)), slack = std::max(slack, s.Slack());
+            if (std::getenv("LOCO_STRAP_TRACE") && std::string(g.name) == std::getenv("LOCO_STRAP_TRACE")) {
+                const Xform F = s.Trunk(p.World(), p.Globals());
+                std::printf("##     t %.2f off %.3f at %d letout %.3f stretch %+.0f%% |", clock, s.OffPath(), s.OffPathAt(), s.LetOut(), s.Rope().MaxStretch() * 100.0f);
+                for (size_t i = 1; i + 1 < s.Rope().Points().size() && i < s.Places().size(); ++i) {
+                    const glm::vec3 q = glm::conjugate(F.rot) * (s.Rope().Points()[i] - s.Places()[i]);
+                    std::printf(" %zu:%+.0f,%+.0f,%+.0f", i, q.x * 100.0f, q.y * 100.0f, q.z * 100.0f);
+                }
+                float route = 0.0f;
+                {
+                    const auto& q = s.Rope().Points();
+                    glm::vec3   w = q.front();
+                    for (size_t i = 1; i + 1 < q.size() && i < s.Places().size(); ++i) route += glm::distance(w, s.Places()[i]), w = s.Places()[i];
+                    route += glm::distance(w, q.back());
+                }
+                std::printf(" | len %.3f rest %.3f route %.3f", s.Rope().Length(), s.Rope().RestLength(), route);
+                std::printf("\n");
+            }
             const Xform pose = sim.Physics().GetPose(body);
             const Xform F    = s.Trunk(p.World(), p.Globals());
             const glm::quat inF = glm::conjugate(F.rot) * pose.rot;
+            const SkinDepth sd  = RifleIntoSkin(p, pose);
+            if (sd.deepest > skin) skin = sd.deepest, skinAt = clock, skinZ = sd.atZ;
+            shake.Add(F.Inverse() * pose);
             if (have) turn = std::max(turn, TurnDeg(was, inF));
             was = inF, have = true;
             out     = std::max(out, s.SwingOut());
@@ -189,9 +371,27 @@ void RifleSling(Simulation& sim, Report& r) {
         r.Max("swung to the side", side, 0.25f, "rad");
         r.Max("turned in a tick against the trunk", turn, 4.0f, "deg");
         r.Max("into the trunk", into, 0.010f, "m");
+        std::printf("##     skin: deepest %.0f mm at %.2fs (%+.2f m along the gun); shakes: %d turn (most %.2f deg/tick), %d move (most %.1f mm/tick)\n", skin * 1000.0f, skinAt, skinZ, shake.turnFast, shake.turnMost, shake.moveFast,
+                    shake.moveMost);
+        r.Max("into the skin as drawn", skin, 0.010f, "m");
+        r.Max("shaking against the trunk (turn reversed within 4 ticks, times running)", static_cast<float>(shake.turnRunMost), 2.0f);
+        r.Max("shaking against the trunk (move reversed within 4 ticks, times running)", static_cast<float>(shake.moveRunMost), 2.0f);
         std::printf("##     most stretched piece %d of 25 (from the stock)\n", worstPiece);
         r.Max("strap stretched", stretch, 0.10f);
         r.Max("strap into the body", deep, 0.015f, "m");
+        // Worn, the strap lies on the body, round the flank to the front swivel: none of it hangs
+        // off in a loop. (Let out every time the gun's swing pulled it, and taken in slower than it
+        // was let out, it gathered by the front swivel in a loop hanging to the thigh.)
+        // (Below the gun's lower end is not that: the hip under the front swivel, crouched, counts there.)
+        std::printf("##     strap hanging lowest below the gun %.3f m at %.2f s; off its path on the body %.0f mm at the most, point %d of 25 (from the stock)\n", sag, sagWhen, offPath * 1000.0f, sagAt);
+        // (Off the body, by the swivels, it is leashed 5 cm loose and hangs that much; the loop hung
+        // 15 to 30 cm.)
+        r.Max("strap's lowest point under its path's lowest, worn", underPath, 0.06f, "m");
+        // Taken in to the way it is leashed along (a little over it), not a strap's length more.
+        r.Max("strap let out over the way it lies, worn", slack, 1.08f);
+        // (It goes with that way: crouched, the hips turned under the chest, the way is longer. Let
+        // out at every pull and never taken in, it was held at 1.28.)
+        r.Max("strap let out over its worn length, worn", letOut, 1.25f);
         r.Max("strap or swing laid back after going bad", static_cast<float>(s.Rope().Resets() + s.Resets() - resets0), 0.0f);
     }
 
@@ -232,7 +432,8 @@ void RifleSling(Simulation& sim, Report& r) {
         const glm::vec3 swivel0  = torso0.Inverse().Apply(rest.Apply(Sling::RearSwivel()));
         float off = 0.0f, drift = 0.0f, under = 9.0f, overlap = -1.0f, head = 9.0f, speed = 0.0f, down = 0.0f, upAt = -1.0f, clock = 0.0f;
         bool  finite = true;
-        Run(sim, 7.0f, nullptr, nullptr, [&](float) {
+        // (The new pack's get-ups take 4.3 to 5 s: down 3 s, it was still getting up at 7.)
+        Run(sim, 10.0f, nullptr, nullptr, [&](float) {
             clock += kDt;
             const Xform pose = sim.Physics().GetPose(body);
             for (const glm::vec3& at : kRiflePoints) finite = finite && std::isfinite(pose.Apply(at).x + pose.Apply(at).y + pose.Apply(at).z);
@@ -318,12 +519,16 @@ void RifleSling(Simulation& sim, Report& r) {
         float        lowAt = 0.0f, lowEnds = 0.0f, sag = 0.0f;  // when it was lowest, its lower end then; below that end, the most
         int          worstPiece = -1;
         bool         shown   = true;
+        float        sagBack = 0.0f, letOutBack = 0.0f;  // back on the back, from a second after
         Run(sim, 4.0f, [](float t) {
             PlayerControls c = Move(1.0f);
             if (t < kDt * 1.5f) c.equip = 2;
             if (t > 2.0f && t < 2.0f + kDt * 1.5f) c.equip = 0;
             return c;
         }, nullptr, [&](float t) {
+            if (t > 3.0f && s.Worn() > 0.99f) sagBack = std::max(sagBack, StrapBelowPath(s)), letOutBack = std::max(letOutBack, s.Slack());
+            if (std::getenv("LOCO_SLING_TRACE") && std::string(std::getenv("LOCO_SLING_TRACE")) == "back" && t > 1.9f && static_cast<int>(t * 60.0f) % 3 == 0)
+                std::printf("##     t %.2f worn %.2f drawing %d let out %.2f slack %.2f under path %.3f\n", t, s.Worn(), p.Drawing() ? 1 : 0, s.LetOut(), s.Slack(), StrapBelowPath(s));
             // On its way: in the draw or the putting back, and a moment after (the strap still
             // swinging round); held: the gun still in the hands, or on the back.
             sinceDraw = p.Drawing() ? 0.0f : sinceDraw + kDt;
@@ -384,6 +589,8 @@ void RifleSling(Simulation& sim, Report& r) {
         r.Min("strap's lowest point above the feet", low, 0.5f, "m");
         std::printf("##     lowest at %.2f s, its lower end then %.3f m above the feet; the most it hung below its lower end %.3f m\n", lowAt, lowEnds, sag);
         r.Min("back on the back, strap worn", s.Worn(), 0.99f);
+        r.Max("back on the back, strap's lowest point under its path's lowest", sagBack, 0.06f, "m");
+        r.Max("back on the back, strap let out over the way it lies", letOutBack, 1.08f);
         r.Max("laid back after going bad", static_cast<float>(s.Rope().Resets() + s.Resets() - resets0), 0.0f);
     }
 
