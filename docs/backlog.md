@@ -3,13 +3,6 @@
 O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
 teste que o prova).
 
-## Superfícies que o tiro atravessa
-
-Tiro varando superfícies finas ou macias (madeira, chapa, vidro, porta de carro), com perda de
-energia e desvio na saída, e marca dos dois lados.
-
-Já existe o teste `shots_through` (tour 87-90): conferir se falta algo e tirar daqui.
-
 ## Superfícies que quebram proceduralmente
 
 Superfícies que se partem pelo tiro e pelo impacto, em pedaços gerados na hora a partir do ponto
