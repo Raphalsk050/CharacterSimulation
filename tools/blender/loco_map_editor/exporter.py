@@ -24,7 +24,7 @@ from .coords import (
     matrix_to_game_trs,
     pos_to_game,
 )
-from . import terrain
+from . import foliage, terrain
 from .props import deduplicate_guids, ensure_guid
 from .util import problem
 from .wmesh import copy_mesh_files, export_object_wmesh, mesh_signature, sanitize_id
@@ -221,6 +221,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
     clouds_src = []
     plants_src = []
     terrain_src = []
+    foliage_src = []
     props_src = []
     cars_src = []
     npcs_src = []
@@ -273,6 +274,9 @@ def export_scene(scene, out_dir_path: str) -> dict:
         elif role == "TERRAIN":
             if obj.type == "MESH":
                 terrain_src.append(obj)
+        elif role == "FOLIAGE":
+            if obj.type == "MESH":
+                foliage_src.append(obj)
         elif role == "PROP_SPAWN":
             props_src.append(obj)
         elif role == "PLAYER_SPAWN":
@@ -731,6 +735,11 @@ def export_scene(scene, out_dir_path: str) -> dict:
         entry = terrain.export_terrain(obj, out_dir, ensure_guid(obj), warnings)
         if entry is not None:
             terrain_out.append(entry)
+    foliage_out = []
+    for obj in foliage_src:
+        entry = foliage.export_foliage(obj, out_dir, ensure_guid(obj), warnings)
+        if entry is not None:
+            foliage_out.append(entry)
 
     labels_out = []
     for obj in labels_src:
@@ -762,6 +771,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         "clouds": clouds_out,
         "plants": plants_out,
         "terrain": terrain_out,
+        "foliage": foliage_out,
         "panels": panels_out,
         "water": water_out,
         "props": props_out,
@@ -787,6 +797,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         "npcs": len(npcs_out),
         "plants": len(plants_out),
         "terrain": len(terrain_out),
+        "foliage": sum(f["count"] for f in foliage_out),
         "triangles": total_tris,
         "reused_meshes": reused,
         "warnings": warnings,

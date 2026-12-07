@@ -52,12 +52,20 @@ if ($Only -contains "layout") {
     $dir = Join-Path $work "layout"
     New-Item -ItemType Directory -Force $dir | Out-Null
     $log = Join-Path $dir "blender.log"
+    $errLog = Join-Path $dir "blender_err.log"
     $limit = if ($env:LOCO_TEST_LIMIT) { [int]$env:LOCO_TEST_LIMIT } else { 240 }
-    $p = Start-Process -FilePath $Blender -PassThru -WindowStyle Minimized -RedirectStandardOutput $log -ArgumentList @(
+    $p = Start-Process -FilePath $Blender -PassThru -WindowStyle Minimized -RedirectStandardOutput $log -RedirectStandardError $errLog -ArgumentList @(
         "--factory-startup", "--enable-event-simulate", "-p", "1920", "0", "1920", "1040",
         "--python", "`"$(Join-Path $root 'tools\blender\tests\layout_gui.py')`"", "--", "`"$dir`"")
     if (-not $p.WaitForExit(($limit + 30) * 1000)) { $p.Kill(); "## blender-checks: layout hung, killed after $limit s" }
-    Get-Content $log | Where-Object { $_ -match "^##|Traceback|Error|^  File" }
+    Get-Content $log | Where-Object { $_ -match "^##|Traceback|Error:|^  File" }
+    # A panel or header that raises while drawing only says so in the log: count it as a failure.
+    $drawErrors = @(Get-Content $log, $errLog -ErrorAction SilentlyContinue | Where-Object { $_ -match "Python script error in" })
+    if ($drawErrors.Count) {
+        "## blender-checks: layout: $($drawErrors.Count) draw errors, first: $($drawErrors[0])"
+        Get-Content $errLog -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error|^  File" } | Select-Object -First 8
+        $failed++
+    }
     if ($p.ExitCode -ne 0 -or -not (Select-String -Path $log -Pattern '^## LAYOUT OK' -Quiet)) {
         "## blender-checks: layout exited with $($p.ExitCode)"; $failed++
     }

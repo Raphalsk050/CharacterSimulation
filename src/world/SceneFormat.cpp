@@ -12,6 +12,7 @@
 #include <unordered_map>
 
 #include "anim/AnimSet.h"
+#include "world/NatureModels.h"
 #include "world/Weapons.h"
 
 namespace fs = std::filesystem;
@@ -294,6 +295,51 @@ std::mutex& MeshCacheMutex() {
 std::unordered_map<std::string, MeshCacheEntry>& MeshCache() {
     static std::unordered_map<std::string, MeshCacheEntry> c;
     return c;
+}
+
+// What a painted plant collides by, as world/ForestLevel.cpp puts them for its own: a post round
+// a tree's trunk, a box a little inside a rock, a log, a stump or roots. false: nothing to bump
+// into (a shrub, a fern, a stone under the knee, twigs).
+bool PaintedPlantBody(const LevelPlant& p, LevelBox& b) {
+    const NatureModel& m = NatureModelFor(p.role);
+    if (m.Empty()) return false;
+    const NatureVariant& v  = m.variants[static_cast<size_t>(p.variant)];
+    const float          cs = std::cos(p.yaw), sn = std::sin(p.yaw);
+    auto turned = [&](const glm::vec3& o) { return glm::vec3(cs * o.x + sn * o.z, o.y, -sn * o.x + cs * o.z); };
+    b.visible = false, b.climbable = false;
+    b.rot     = glm::angleAxis(p.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+    const auto starts = [&](const char* s) { return p.role.compare(0, std::strlen(s), s) == 0; };
+    if (starts("model.tree.") || starts("model.small_tree.")) {
+        // The trunk where the model has it (measured off the models); a small tree's in its middle.
+        struct Trunk {
+            const char* role;
+            glm::vec2   at;
+            float       r;
+        };
+        static const Trunk kTrunks[] = {{"model.tree.wide_1", {-0.09f, -0.24f}, 0.22f}, {"model.tree.wide_2", {0.0f, 0.08f}, 0.24f},
+                                        {"model.tree.gnarled", {0.45f, 0.33f}, 0.34f}, {"model.tree.slim", {0.04f, -0.03f}, 0.08f}};
+        glm::vec2 at = 0.5f * glm::vec2(v.min.x + v.max.x, v.min.z + v.max.z);
+        float     r  = 0.05f;
+        for (const Trunk& t : kTrunks)
+            if (p.role == t.role) at = t.at, r = t.r;
+        r          = std::max(r * p.scale, 0.08f);
+        const float tall = std::min((v.max.y - v.min.y) * p.scale, 4.0f);
+        b.center   = p.pos + turned({at.x * p.scale, v.min.y * p.scale + 0.5f * tall, at.y * p.scale});
+        b.half     = {r, 0.5f * tall, r};
+        b.rot      = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        b.shape    = BoxShape::Cylinder;
+        b.surface  = Surface::Wood;
+        return true;
+    }
+    const bool rock = starts("model.rock."), wood = p.role == "model.wood.log" || p.role == "model.wood.stump" || p.role == "model.wood.roots";
+    if (!rock && !wood) return false;
+    const glm::vec3 half = 0.5f * (v.max - v.min) * p.scale * (p.role == "model.wood.log" ? glm::vec3(0.9f, 0.8f, 0.9f) : glm::vec3(0.8f, 1.0f, 0.8f));
+    if (half.y < 0.15f || std::max(half.x, half.z) < 0.25f) return false;  // a stone stepped over
+    b.center  = p.pos + turned(0.5f * (v.max + v.min) * p.scale);
+    b.half    = half;
+    b.shape   = BoxShape::Box;
+    b.surface = rock ? Surface::Concrete : Surface::Wood;
+    return true;
 }
 
 }  // namespace
@@ -1207,6 +1253,49 @@ bool LoadSceneFromJson(const Json& root, const std::string& baseDir, Level& outL
             else f.weights = std::move(w);
         }
         outLevel.fields.push_back(std::move(f));
+    }
+    // Foliage painted in Blender (tools/blender/loco_map_editor/foliage.py): its kinds, and a points
+    // file of 7 float32 a copy: x, y, z, yaw, scale, kind, variant. Ground cover kinds go to
+    // Level::cover (drawn by the ten thousand, no shadow), the rest to Level::plants.
+    for (const Json& jf : root["foliage"].Items()) {
+        const std::string name = jf["name"].Str("foliage");
+        std::vector<std::pair<std::string, bool>> kinds;
+        for (const Json& jk : jf["kinds"].Items()) kinds.emplace_back(jk["role"].Str(), jk["cover"].Bool(false));
+        const std::string path = sc->ResolvePath(jf["points"].Str());
+        std::ifstream     in(path, std::ios::binary | std::ios::ate);
+        const auto        bytes = in ? static_cast<long long>(in.tellg()) : -1;
+        if (bytes < 0 || bytes % (7 * sizeof(float)) != 0) {
+            sc->problems.push_back("foliage " + name + ": " + path + " missing or not 7 numbers a copy: left out");
+            continue;
+        }
+        std::vector<float> v(static_cast<size_t>(bytes) / sizeof(float));
+        in.seekg(0);
+        in.read(reinterpret_cast<char*>(v.data()), bytes);
+        size_t skipped = 0, solid = 0;
+        for (size_t i = 0; i + 7 <= v.size(); i += 7) {
+            const float* r    = &v[i];
+            bool         ok   = true;
+            for (int k = 0; k < 7 && ok; ++k) ok = std::isfinite(r[k]);
+            const int kind = ok ? static_cast<int>(r[5]) : -1;
+            ok = ok && kind >= 0 && kind < static_cast<int>(kinds.size()) && r[4] > 0.0f && r[6] >= 0.0f;
+            const NatureModel* m = ok ? &NatureModelFor(kinds[static_cast<size_t>(kind)].first) : nullptr;
+            if (!m || m->Empty()) {
+                ++skipped;
+                continue;
+            }
+            LevelPlant p;
+            p.role    = kinds[static_cast<size_t>(kind)].first;
+            p.pos     = {r[0], r[1], r[2]};
+            p.yaw     = r[3];
+            p.scale   = r[4];
+            p.variant = static_cast<int>(r[6]) % static_cast<int>(m->variants.size());  // (Blender may count more than the game has)
+            p.shadows = !kinds[static_cast<size_t>(kind)].second;
+            LevelBox b;
+            if (!kinds[static_cast<size_t>(kind)].second && PaintedPlantBody(p, b)) outLevel.boxes.push_back(b), ++solid;
+            (kinds[static_cast<size_t>(kind)].second ? outLevel.cover : outLevel.plants).push_back(std::move(p));
+        }
+        if (skipped) sc->problems.push_back("foliage " + name + ": " + std::to_string(skipped) + " copies of no kind, not in the nature set or not numbers left out");
+        std::printf("## foliage %s: %zu copies, %zu solid\n", name.c_str(), v.size() / 7 - skipped, solid);
     }
     for (const std::string& p : sc->problems) std::fprintf(stderr, "## scene: %s\n", p.c_str());
 

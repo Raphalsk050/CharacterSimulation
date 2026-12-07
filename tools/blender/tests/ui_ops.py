@@ -229,6 +229,143 @@ def terrain_checks(work: Path):
     bpy.data.objects.remove(t, do_unlink=True)
 
 
+def foliage_checks(work: Path):
+    """Vegetation: kinds, the brush filling and thinning, scene.json both ways, bad files."""
+    import numpy as np
+
+    from loco_map_editor import exporter, foliage, importer, live_edit, terrain, util
+
+    ctx = bpy.context
+    ctx.scene.cursor.location = (0.0, 200.0, 0.0)
+    bpy.ops.loco.terrain_add(size_x=40.0, size_y=40.0, spacing=0.5)
+    t = ctx.view_layer.objects.active
+    h = terrain.heights(t)
+    terrain.apply_brush(h, 0.5, terrain.to_grid(t, Vector((0.0, 200.0, 0.0))), 12.0, "RAISE", 3.0)
+    terrain.set_heights(t, h)
+    check("a new terrain has no foliage; Remove Plant Kind cannot run", foliage.foliage_of(t) is None and not bpy.ops.loco.foliage_kind_remove.poll())
+    roles = list(foliage.model_sets().keys())
+    check("plant models read from nature.json", len(roles) >= 20 and "model.tree.slim" in roles, f"{len(roles)}")
+    for role in ("model.ground.grass_tuft", "model.tree.slim", "model.rock.boulder"):
+        r = bpy.ops.loco.foliage_kind_add("EXEC_DEFAULT", role=role)
+    f = foliage.foliage_of(t)
+    kinds = list(f.loco.foliage_kinds) if f else []
+    check("the first kind makes the terrain's foliage object, painted on it", r == {"FINISHED"} and f is not None and f.loco.foliage_ground == t.loco.guid
+          and len(f.data.vertices) == 0 and f.loco.role == "FOLIAGE")
+    check("grass is ground cover (6 a m²), the tree and the boulder plants (0.02, 0.08)", [k.cover for k in kinds] == [True, False, False]
+          and [round(k.density, 3) for k in kinds] == [6.0, 0.02, 0.08] and f.loco.foliage_kind_index == 2, f"{[(k.role, k.density) for k in kinds]}")
+    mod = f.modifiers.get("LocoFoliage") if f else None
+    coll = bpy.data.collections.get(f"LocoFoliage_{f.name}") if f else None
+    check("Blender shows the models on the points: a node modifier, one model a kind in kind order", mod is not None and mod.node_group is not None
+          and coll is not None and sorted(o.name for o in coll.objects) == [f"LocoFoliage_{f.name}_{k:02d}" for k in range(3)])
+    check("... the real models, not the stand-in", coll is not None and all(o.data.name != "LocoFoliage_Stand_in" for o in coll.objects),
+          f"{[o.data.name for o in coll.objects] if coll else None}")
+
+    # The brush, on its own.
+    rng = np.random.default_rng(11)
+    grass = kinds[0]
+    want = grass.density * math.pi * 9.0
+    p = foliage.Points()
+    for _ in range(6):
+        p = p.add(foliage.fill(p, t, h, (2.0, 198.0), 3.0, 0, grass, 1.0, rng))
+    d = np.hypot(p.xyz[:, 0] - 2.0, p.xyz[:, 1] - 198.0)
+    gaps = [float(np.min(np.delete(np.hypot(p.xyz[:, 0] - x, p.xyz[:, 1] - y), i))) for i, (x, y, _) in enumerate(p.xyz)]
+    check("a full dab: about the density's count in the circle", 0.8 * want <= len(p) <= want + 1, f"{len(p)} for {want:.0f} wanted")
+    check("... all inside it, none closer than the density allows", float(d.max()) <= 3.0 and min(gaps) >= 0.75 / math.sqrt(6.0) - 1e-4,
+          f"closest {min(gaps):.3f} m")
+    zs = np.array([terrain.height_at(t, h, (float(x), float(y))) for x, y, _ in p.xyz])
+    check("... each on the ground, turned and sized at random within the kind's sizes", float(np.abs(p.xyz[:, 2] - zs).max()) < 1e-4
+          and float(p.scale.min()) >= grass.scale_min - 1e-5 and float(p.scale.max()) <= grass.scale_max + 1e-5 and float(np.std(p.yaw)) > 1.0
+          and np.all(p.kind == 0) and np.all(p.variant == 0))
+    n_full = len(p)
+    p = p.add(foliage.fill(p, t, h, (2.0, 198.0), 3.0, 0, grass, 1.0, rng))
+    check("filling a full circle again adds hardly any", len(p) - n_full <= 3, f"{len(p) - n_full}")
+    q = foliage.fill(foliage.Points(), t, h, (10.0, 198.0), 3.0, 0, grass, 0.25, rng)
+    check("strength a quarter: about a quarter of the count", abs(len(q) - want / 4.0) <= 3, f"{len(q)}")
+    org = t.matrix_world.translation
+    corner = foliage.fill(foliage.Points(), t, h, (org.x, org.y), 3.0, 0, grass, 1.0, rng)
+    check("a dab over the terrain's corner puts copies only on the terrain", len(corner) > 10 and float(corner.xyz[:, 0].min()) >= org.x
+          and float(corner.xyz[:, 1].max()) <= org.y, f"{len(corner)}")
+    check("a dab off the terrain puts none", len(foliage.fill(foliage.Points(), t, h, (500.0, 500.0), 3.0, 0, grass, 1.0, rng)) == 0)
+    tree = foliage.fill(p, t, h, (2.0, 198.0), 3.0, 1, kinds[1], 1.0, rng)
+    check("a tree (0.02 a m²) in a 3 m circle: one, the grass under it no matter", len(tree) == 1 and tree.kind[0] == 1)
+    many = p.add(tree)
+    thinned = foliage.thin(many, (2.0, 198.0), 3.0, 0, 0.5, rng)
+    check("Shift: half the grass in the circle taken away, the tree kept", abs((len(many) - len(thinned)) - n_full / 2.0) <= 2
+          and int(np.count_nonzero(thinned.kind == 1)) == 1, f"{len(many) - len(thinned)} of {n_full}")
+    check("... at least one goes even at the lightest touch", len(foliage.thin(many, (2.0, 198.0), 3.0, 0, 0.0, rng)) == len(many) - 1)
+    check("... and none where there are none", len(foliage.thin(many, (15.0, 190.0), 3.0, 0, 1.0, rng)) == len(many))
+
+    # On the object: written, read back, live sync.
+    snap = live_edit.snapshot(f, live_edit.live_kind(f))
+    rocks = foliage.fill(many, t, h, (-6.0, 205.0), 6.0, 2, kinds[2], 1.0, rng)
+    allp = many.add(rocks)
+    foliage.write_points(f, allp)
+    back = foliage.read_points(f)
+    check("copies written to the mesh read back the same", len(back) == len(allp) and float(np.abs(back.xyz - allp.xyz).max()) < 1e-4
+          and np.array_equal(back.kind, allp.kind) and np.allclose(back.yaw, allp.yaw) and np.allclose(back.scale, allp.scale))
+    check("live sync reloads the map after a stroke", live_edit.live_kind(f) == "reload" and live_edit.snapshot(f, "reload") != snap)
+    snap = live_edit.snapshot(f, "reload")
+    kinds[0].cover = False
+    check("... and when a kind changes", live_edit.snapshot(f, "reload") != snap)
+    kinds[0].cover = True
+
+    # scene.json and back, in a scene of its own.
+    fs_ = bpy.data.scenes.new("FoliageOnly")
+    fs_.collection.objects.link(t)
+    fs_.collection.objects.link(f)
+    res = exporter.export_scene(fs_, str(work / "foliage_out"))
+    out = json.loads(Path(res["scene_file"]).read_text())
+    fe = (out.get("foliage") or [None])[0]
+    raw = np.fromfile(str(work / "foliage_out" / fe["points"]), dtype="<f4").reshape(-1, 7) if fe else np.zeros((0, 7))
+    check("export writes the foliage entry and its points, 7 numbers a copy", fe is not None and len(raw) == len(allp) and fe["count"] == len(allp)
+          and fe["ground"] == t.loco.guid and [k["role"] for k in fe["kinds"]] == ["model.ground.grass_tuft", "model.tree.slim", "model.rock.boulder"]
+          and [k["cover"] for k in fe["kinds"]] == [True, False, False], f"{len(raw)} rows")
+    check("... in the game's axes (x, up, -y)", len(raw) == len(allp) and float(np.abs(raw[:, 0] - allp.xyz[:, 0]).max()) < 1e-4
+          and float(np.abs(raw[:, 1] - allp.xyz[:, 2]).max()) < 1e-4 and float(np.abs(raw[:, 2] + allp.xyz[:, 1]).max()) < 1e-4
+          and np.array_equal(raw[:, 5].astype(int), allp.kind))
+    imp = bpy.data.scenes.new("FoliageImport")
+    importer.import_scene_json_to_blender(imp, res["scene_file"], clear_scene=True)
+    fb = next((o for o in imp.objects if o.loco.role == "FOLIAGE"), None)
+    tb = next((o for o in imp.objects if o.loco.role == "TERRAIN"), None)
+    pb = foliage.read_points(fb) if fb else foliage.Points()
+    check("import gives the same foliage back, on the same terrain", fb is not None and tb is not None and fb.loco.foliage_ground == tb.loco.guid
+          and len(pb) == len(allp) and float(np.abs(pb.xyz - allp.xyz).max()) < 1e-3 and np.array_equal(pb.kind, allp.kind)
+          and [k.role for k in fb.loco.foliage_kinds] == [k.role for k in kinds] and fb.modifiers.get("LocoFoliage") is not None)
+    foliage.save_light()
+    check("saved light: every model shown as the stand-in (the file stays small)", len(foliage._proxies(fb)) == 3
+          and all(o.data.name == foliage.STAND_IN for o in foliage._proxies(f) + foliage._proxies(fb)))
+    foliage.restore_models()
+    check("... the real models back when the file opens", len(foliage._proxies(fb)) == 3
+          and all(o.data.name != foliage.STAND_IN for o in foliage._proxies(f) + foliage._proxies(fb)), f"{[o.data.name for o in foliage._proxies(fb)]}")
+
+    # Removing a kind: its copies go, the later kinds move down one.
+    ctx.view_layer.objects.active = t
+    f.loco.foliage_kind_index = 1
+    r = bpy.ops.loco.foliage_kind_remove()
+    after = foliage.read_points(f)
+    check("removing the tree: its copy gone, the boulders now kind 1", r == {"FINISHED"} and len(after) == len(allp) - 1
+          and int(np.count_nonzero(after.kind == 1)) == len(rocks) and int(after.kind.max()) == 1 and len(f.loco.foliage_kinds) == 2)
+
+    # Refused or left out.
+    lone = foliage.make_foliage(ctx, t)
+    check("foliage with no kinds is not exported", foliage.export_foliage(lone, work / "foliage_out", "x", []) is None)
+    warns = []
+    bad = foliage.Points(np.array([[0.0, 200.0, 0.0], [1.0, 200.0, 0.0]]), np.array([0, 5]))
+    foliage.write_points(f, bad)
+    e = foliage.export_foliage(f, work / "foliage_bad", "bad", warns)
+    check("a copy of a kind not there: left out of the export, with a warning", e is not None and e["count"] == 1 and any("no kind" in w for w in warns), f"{warns}")
+    util.clear_problems()
+    check("points file missing: no foliage, a problem line", foliage.import_foliage(ctx, dict(fe, points="foliage/none.f32"), work / "foliage_out", imp.collection) is None
+          and any("missing" in p_ for p_ in util.problem_lines()))
+    (work / "foliage_out" / "foliage" / "short.f32").write_bytes(b"\0" * 30)
+    check("points file not whole copies: no foliage, a problem line", foliage.import_foliage(ctx, dict(fe, points="foliage/short.f32"), work / "foliage_out", imp.collection) is None
+          and any("7 numbers" in p_ for p_ in util.problem_lines()))
+    for s in (imp, fs_):
+        bpy.data.scenes.remove(s)
+    for o in (lone, f, t):
+        bpy.data.objects.remove(o, do_unlink=True)
+
+
 def main():
     work = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
     if work.exists():
@@ -601,6 +738,7 @@ def main():
         bpy.data.objects.remove(o, do_unlink=True)
 
     terrain_checks(work)
+    foliage_checks(work)
 
     # ---------------- operators never raise into Blender
     r = bpy.ops.loco.import_scene("EXEC_DEFAULT", filepath=str(work / "nothing_here.json"))

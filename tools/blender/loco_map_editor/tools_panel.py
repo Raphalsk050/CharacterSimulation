@@ -25,7 +25,7 @@ ROLE_GROUPS = [
     ("Props & Weapons", ("PROP_SPAWN",), "PACKAGE"),
     ("NPCs", ("NPC_SPAWN",), "OUTLINER_OB_ARMATURE"),
     ("Cars", ("CAR_SPAWN",), "AUTO"),
-    ("Plants", ("PLANT",), "OUTLINER_OB_CURVES"),
+    ("Plants", ("PLANT", "FOLIAGE"), "OUTLINER_OB_CURVES"),
     ("Terrain", ("TERRAIN",), "MESH_GRID"),
     ("Volumes", ("ZONE", "ROOM", "WATER", "CLOUD", "OCCLUDER"), "MOD_WIREFRAME"),
     ("Gameplay", ("PLAYER_SPAWN", "MARKER", "LABEL", "TELEPORT_PAD", "FIXTURE", "DECAL", "PANEL", "PORTAL"), "EMPTY_ARROWS"),

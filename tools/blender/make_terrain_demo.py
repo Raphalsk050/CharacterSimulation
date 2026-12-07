@@ -4,7 +4,8 @@ scene.json, and saved as terrain_demo.blend to go on editing it.
 
 80 x 80 m, a vertex every 0.5 m: two hills and a ridge, a hollow, a path along the valley floor
 flattened into the ground. Layers: grass under all, earth on the path, rock on the steep faces,
-mud in the hollow, leaf litter in patches.
+mud in the hollow, leaf litter in patches. Vegetation: grass off the path, ferns and shrubs, trees
+on the hills, mossy rocks on the steep faces, a boulder or two, logs beside the path.
 
 Usage: blender -b --factory-startup --python tools/blender/make_terrain_demo.py [-- <out dir>]
 """
@@ -22,10 +23,10 @@ ROOT = TOOLS_BLENDER.parents[1]
 sys.path.insert(0, str(TOOLS_BLENDER))
 
 import loco_map_editor  # noqa: E402
-from loco_map_editor import exporter, terrain  # noqa: E402
-from loco_map_editor.props import ensure_guid  # noqa: E402
+from loco_map_editor import exporter, foliage, terrain  # noqa: E402
 
 SIZE, SPACING = 80.0, 0.5
+TERRAIN_GUID, FOLIAGE_GUID = "5f517c3b-f2b0-430d-add1-173657475659", "efbeb80a-6229-4d7b-87e1-1f49f59014fb"
 # The path along the valley (Blender x, y), start to end.
 PATH = [(-34.0, -30.0), (-22.0, -18.0), (-12.0, -12.0), (-2.0, -9.0), (8.0, -2.0), (16.0, 8.0), (22.0, 20.0), (30.0, 32.0)]
 
@@ -51,7 +52,7 @@ def main():
     scene.cursor.location = (0.0, 0.0, 0.0)
 
     t = terrain.make_terrain(bpy.context, (SIZE, SIZE), SPACING, name="Valley")
-    ensure_guid(t)
+    t.loco.guid = TERRAIN_GUID  # (the same files each time it is made)
     org = t.location
     h = terrain.heights(t)
 
@@ -101,17 +102,74 @@ def main():
     terrain.set_weights(t, w)
     terrain.refresh_preview(t)
 
+    # ---- Vegetation: the Foliage Paint brush's own fill, laid in dabs over the whole map, then
+    # kept only where each kind grows (off the path, out of the mud; trees on the hills, rocks on
+    # the steep faces).
+    f = foliage.make_foliage(bpy.context, t)
+    f.loco.guid = FOLIAGE_GUID
+    gx_, gy_ = steep.shape[1], steep.shape[0]
+
+    def slope(x, y):
+        r_, c_ = rc(x, y)
+        return float(steep[min(max(int(round(r_)), 0), gy_ - 1), min(max(int(round(c_)), 0), gx_ - 1)])
+
+    def off_path(x, y):
+        best = 1e9
+        for (ax, ay), (bx, by) in zip(PATH, PATH[1:]):
+            dx, dy = bx - ax, by - ay
+            u = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+            best = min(best, math.hypot(x - ax - u * dx, y - ay - u * dy))
+        return best
+
+    def up(x, y):
+        return terrain.height_at(t, h, (x, y)) - org.z
+
+    def in_mud(x, y):
+        return math.hypot(x - 8.0, y - 18.0) < 7.0
+
+    sx, sy = PATH[0]
+    KINDS = [  # role, cover, per m², sizes, variants, where it grows
+        ("model.ground.grass_tuft", True, 6.0, (0.8, 1.4), 1, lambda x, y: off_path(x, y) > 1.6 and not in_mud(x, y) and slope(x, y) < 30.0),
+        ("model.ground.fern", False, 0.3, (0.8, 1.4), 1, lambda x, y: off_path(x, y) > 2.2 and not in_mud(x, y) and up(x, y) > 0.8 and slope(x, y) < 32.0),
+        ("model.shrub.round", False, 0.03, (0.8, 1.3), 1, lambda x, y: off_path(x, y) > 2.5 and not in_mud(x, y)),
+        ("model.tree.wide_1", False, 0.020, (1.8, 2.6), 1, lambda x, y: off_path(x, y) > 4.0 and up(x, y) > 0.6 and slope(x, y) < 26.0),
+        ("model.tree.slim", False, 0.020, (2.0, 3.0), 1, lambda x, y: off_path(x, y) > 3.5 and slope(x, y) < 28.0 and not in_mud(x, y)),
+        ("model.tree.wide_2", False, 0.012, (2.0, 2.8), 1, lambda x, y: off_path(x, y) > 4.0 and up(x, y) > 1.0 and slope(x, y) < 24.0),
+        ("model.rock.moss_set_1", False, 0.02, (1.0, 1.5), 5, lambda x, y: off_path(x, y) > 2.5 and slope(x, y) > 22.0),
+        ("model.rock.boulder", False, 0.004, (0.8, 1.3), 1, lambda x, y: off_path(x, y) > 3.0 and up(x, y) > 0.5),
+        ("model.wood.log", False, 0.002, (0.9, 1.1), 1, lambda x, y: 3.0 < off_path(x, y) < 8.0),
+    ]
+    pts = foliage.Points()
+    rng = np.random.default_rng(12)
+    half = SIZE / 2.0
+    for k, (role, cover, density, sizes, variants, grows) in enumerate(KINDS):
+        kind = f.loco.foliage_kinds.add()
+        kind.role, kind.cover, kind.density, kind.variants = role, cover, density, variants
+        kind.scale_min, kind.scale_max = sizes
+        mine = foliage.Points()
+        for cx in np.arange(-half, half + 0.1, 5.0):
+            for cy in np.arange(-half, half + 0.1, 5.0):
+                mine = mine.add(foliage.fill(mine, t, h, (org.x + half + cx, org.y - half + cy), 4.0, k, kind, 1.0, rng))
+        keep = np.array([grows(float(x), float(y)) and math.hypot(x - sx, y - sy) > (2.0 if cover else 6.0) for x, y, _ in mine.xyz], bool)
+        pts = pts.add(mine.keep(keep) if len(mine) else mine)
+    foliage.write_points(f, pts)
+    foliage.refresh_preview(f)
+    counts = {KINDS[k][0][len("model."):]: int(np.count_nonzero(pts.kind == k)) for k in range(len(KINDS))}
+
     # ---- Where one starts: on the path at its low end, facing along it
     spawn = bpy.data.objects.new("PlayerSpawn", None)
     sx, sy = PATH[0]
     spawn.location = (sx, sy, terrain.height_at(t, h, (sx, sy)) + 0.05)
-    spawn.rotation_euler.z = math.atan2(PATH[1][1] - sy, PATH[1][0] - sx) - math.pi / 2.0
+    spawn.rotation_euler.z = math.atan2(PATH[1][1] - sy, PATH[1][0] - sx) + math.pi / 2.0  # (a spawn faces its -y)
     scene.collection.objects.link(spawn)
     spawn.loco.role = "PLAYER_SPAWN"
 
     res = exporter.export_scene(scene, str(out_dir))
     print(f"## terrain demo: {res['scene_file']}, terrain {res.get('terrain')}, warnings {res['warnings']}", flush=True)
     print(f"## heights {float(h.min()) + org.z:.2f}..{float(h.max()) + org.z:.2f} m, steepest {float(steep.max()):.0f} deg", flush=True)
+    print(f"## vegetation {len(pts)} copies: {counts}", flush=True)
+    foliage.save_light()  # (the models come back when the add-on opens the file)
+    bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)  # (their pictures with them)
     bpy.ops.wm.save_as_mainfile(filepath=str(out_dir / "terrain_demo.blend"), compress=True)
 
 

@@ -145,6 +145,14 @@ def draw_role_fields(layout, obj):
         row.operator("wm.tool_set_by_id", text="Sculpt", icon="SCULPTMODE_HLT").name = "loco.terrain_sculpt"
         row.operator("wm.tool_set_by_id", text="Paint", icon="BRUSH_DATA").name = "loco.terrain_paint"
         terrain.draw_layers(layout, obj)
+        row = layout.row(align=True)
+        row.operator("wm.tool_set_by_id", text="Foliage Paint", icon="OUTLINER_OB_POINTCLOUD").name = "loco.terrain_foliage"
+        from . import foliage
+        foliage.draw_kinds(layout, obj)
+    elif role == "FOLIAGE":
+        from . import foliage
+        layout.operator("wm.tool_set_by_id", text="Foliage Paint", icon="OUTLINER_OB_POINTCLOUD").name = "loco.terrain_foliage"
+        foliage.draw_kinds(layout, obj)
     elif role == "TELEPORT_PAD":
         layout.prop(lp, "marker_name")
         layout.prop(lp, "portal_target")

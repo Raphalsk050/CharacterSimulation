@@ -13,7 +13,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import real_models, terrain
+from . import foliage, real_models, terrain
 from .assets_browser import (
     PROP_SPECS,
     build_car_proxy_object,
@@ -706,6 +706,8 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
     # 18. Terrain (height map + the grid it was shaped on)
     for te in data.get("terrain", []):
         terrain.import_terrain(bpy.context, te, base_dir, cols["root"])
+    for fe in data.get("foliage", []):
+        foliage.import_foliage(bpy.context, fe, base_dir, cols["root"])
 
     return {
         "map_name": map_name,

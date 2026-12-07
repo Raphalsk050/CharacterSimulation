@@ -8,7 +8,7 @@
     -0.020966138690710068,
     30.0
   ],
-  "playerYaw": -0.7853981633974483,
+  "playerYaw": 2.356194490192345,
   "sunAngles": [
     45.0,
     -35.0
@@ -64,6 +64,107 @@
         }
       ],
       "weights": "terrain/5f517c3b-f2b0-430d-add1-173657475659.w8"
+    }
+  ],
+  "foliage": [
+    {
+      "guid": "efbeb80a-6229-4d7b-87e1-1f49f59014fb",
+      "name": "Valley_Foliage",
+      "ground": "5f517c3b-f2b0-430d-add1-173657475659",
+      "kinds": [
+        {
+          "role": "model.ground.grass_tuft",
+          "cover": true,
+          "density": 6.0,
+          "sizes": [
+            0.8,
+            1.4
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.ground.fern",
+          "cover": false,
+          "density": 0.3,
+          "sizes": [
+            0.8,
+            1.4
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.shrub.round",
+          "cover": false,
+          "density": 0.03,
+          "sizes": [
+            0.8,
+            1.3
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.tree.wide_1",
+          "cover": false,
+          "density": 0.02,
+          "sizes": [
+            1.8,
+            2.6
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.tree.slim",
+          "cover": false,
+          "density": 0.02,
+          "sizes": [
+            2.0,
+            3.0
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.tree.wide_2",
+          "cover": false,
+          "density": 0.012,
+          "sizes": [
+            2.0,
+            2.8
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.rock.moss_set_1",
+          "cover": false,
+          "density": 0.02,
+          "sizes": [
+            1.0,
+            1.5
+          ],
+          "variants": 5
+        },
+        {
+          "role": "model.rock.boulder",
+          "cover": false,
+          "density": 0.004,
+          "sizes": [
+            0.8,
+            1.3
+          ],
+          "variants": 1
+        },
+        {
+          "role": "model.wood.log",
+          "cover": false,
+          "density": 0.002,
+          "sizes": [
+            0.9,
+            1.1
+          ],
+          "variants": 1
+        }
+      ],
+      "points": "foliage/efbeb80a-6229-4d7b-87e1-1f49f59014fb.f32",
+      "count": 30719
     }
   ],
   "panels": [],

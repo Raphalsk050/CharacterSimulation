@@ -89,16 +89,6 @@ Melhorar a renderização da engine, principalmente a iluminação global.
 
 Editor completo de missões.
 
-## Terreno no editor: relevo, pintura de material e de vegetação
-
-Pedido em 2026-12-07: no Blender, criar landscape (esculpir o relevo com pincel), pintar os
-materiais do chão com mistura entre eles para fazer qualquer tipo de terreno, e pintar vegetação
-(grama, plantas, árvores) com pincel. O jogo carrega tudo do mapa exportado.
-
-Estado (2026-12-07): relevo e pintura de material feitos (Terrain Sculpt e Terrain Paint no Blender,
-até 8 camadas por terreno, `scene_terrain`, mapa `assets/maps/terrain_demo`). Falta a pintura de
-vegetação.
-
 ## Editor de mapas e pipeline de conteúdo
 
 Editor de mapas completo, no nível do Hammer, para editar os mapas. Montar os mapas no Blender.

@@ -643,7 +643,7 @@ void RenderWorld::BuildLevel(Simulation& sim) {
     // BuildPlants made them just before; made again after a new bake (PollBake).
     if (!plantsMade_) {
         if (nature_) nature_->Shutdown(), nature_.reset();
-        if (!sim.GetLevel().plants.empty()) {
+        if (!sim.GetLevel().plants.empty() || !sim.GetLevel().cover.empty()) {
             nature_ = std::make_shared<NatureRender>();
             nature_->Init(sim.GetLevel(), material_);
             if (nature_->Empty()) nature_.reset();
@@ -1045,7 +1045,7 @@ void RenderWorld::BuildPlants(Simulation& sim) {
         islands_->Init(level.islands, material_, level.playerSpawn + glm::vec3(0.0f, 1.7f, 0.0f));
     }
     if (nature_) nature_->Shutdown(), nature_.reset();
-    if (!level.plants.empty()) {
+    if (!level.plants.empty() || !level.cover.empty()) {
         nature_ = std::make_shared<NatureRender>();
         nature_->Init(level, material_);
         if (nature_->Empty()) nature_.reset();

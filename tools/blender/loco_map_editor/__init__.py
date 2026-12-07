@@ -12,11 +12,11 @@ bl_info = {
 
 import bpy
 
-from . import asset_library, assets_browser, editor_layout, inspector, keymap, live_edit, overlay, place_tool, props, terrain, thumbs, tools_panel, ui
+from . import asset_library, assets_browser, editor_layout, foliage, inspector, keymap, live_edit, overlay, place_tool, props, terrain, thumbs, tools_panel, ui
 from .util import guarded
 
 # ui first (operators the keymap points at), keymap last.
-MODULES = (props, ui, place_tool, terrain, tools_panel, inspector, asset_library, live_edit, overlay, keymap, editor_layout)
+MODULES = (props, ui, place_tool, terrain, foliage, tools_panel, inspector, asset_library, live_edit, overlay, keymap, editor_layout)
 
 
 @guarded
@@ -29,9 +29,15 @@ def _auto_populate_catalog():
     return None
 
 
+def _restore_foliage():
+    foliage.restore_models()
+    return None
+
+
 @bpy.app.handlers.persistent
 def _on_load_post(_dummy):
     bpy.app.timers.register(_auto_populate_catalog, first_interval=0.25)
+    bpy.app.timers.register(_restore_foliage, first_interval=0.5)
 
 
 def register():

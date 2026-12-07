@@ -4,6 +4,7 @@ layout opens it on monitor 2, minimised. Args: -- <work dir>. Prints "## LAYOUT 
 """
 
 import faulthandler
+import math
 import os
 import sys
 import traceback
@@ -381,9 +382,78 @@ def terrain_strokes(w, view):
     yield from key(w, "Z", *line[-1], ctrl=True)
     yield
     check("Ctrl+Z takes the last paint stroke back", obj() is not None and float(np.abs(terrain.weights(obj()) - painted).max()) < 1e-5)
+    yield from foliage_strokes(w, view, name, line, px)
     with bpy.context.temp_override(window=w, area=view, region=region(view)):
         bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
     yield
+
+
+def foliage_strokes(w, view, name, line, px):
+    """Foliage Paint with the mouse on the same terrain: nothing without a kind, a drag fills the
+    brush's path with ferns, Shift thins them, Esc puts a stroke back, Ctrl+Z takes one back."""
+    import numpy as np
+
+    from loco_map_editor import foliage, terrain
+
+    rg = region(view)
+
+    def ground():
+        return bpy.data.objects.get(name)
+
+    def copies():
+        f = foliage.foliage_of(ground())
+        return foliage.read_points(f) if f is not None else foliage.Points()
+
+    t = ground()
+    for o in bpy.context.scene.objects:
+        o.select_set(False)
+    t.select_set(True)
+    bpy.context.view_layer.objects.active = t
+    with bpy.context.temp_override(window=w, area=view, region=rg):
+        bpy.ops.wm.tool_set_by_id(name="loco.terrain_foliage")
+        tool = bpy.context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
+    check("Foliage Paint tool can be made active", tool is not None and tool.idname == "loco.terrain_foliage", tool.idname if tool else "none")
+    yield
+    yield from drag(w, line[:5], settle=2)
+    check("no plant kind yet: a press paints nothing, makes no foliage object", foliage.foliage_of(ground()) is None)
+    with bpy.context.temp_override(window=w, area=view, region=rg):
+        bpy.ops.loco.foliage_kind_add("EXEC_DEFAULT", role="model.ground.fern")
+        bpy.ops.ed.undo_push(message="Plant kind added")
+    f = foliage.foliage_of(ground())
+    kind = f.loco.foliage_kinds[0] if f is not None and len(f.loco.foliage_kinds) else None
+    check("a kind added from the Inspector's +: fern, 0.5 a m², picked", kind is not None and kind.role == "model.ground.fern"
+          and abs(kind.density - 0.5) < 1e-6 and f.loco.foliage_kind_index == 0)
+    yield
+    yield from drag(w, line, settle=2)
+    p = copies()
+    h = terrain.heights(ground())
+    want = 0.5 * (24.0 * 6.0 + math.pi * 9.0)  # (a little more is right: each dab fills its circle, part of it the last one's)
+    print(f"## foliage stroke: {len(p)} ferns along the line ({want:.0f} at the density)", flush=True)
+    check("a drag fills the brush's path with ferns, about the density's count", 0.6 * want <= len(p) <= want * 1.15, f"{len(p)} for {want:.0f}")
+    inside = len(p) and float(np.abs(p.xyz[:, 1] - 900.0).max()) <= 3.0 and float(p.xyz[:, 0].min()) >= 885.0 - 1e-3 and float(p.xyz[:, 0].max()) <= 915.0 + 1e-3
+    check("... all within the radius of where the mouse went", bool(inside), f"y {float(np.abs(p.xyz[:, 1] - 900.0).max()):.2f}" if len(p) else "")
+    zs = np.array([terrain.height_at(ground(), h, (float(x), float(y))) for x, y, _ in p.xyz]) if len(p) else np.zeros(0)
+    check("... each standing on the ground", len(p) > 0 and float(np.abs(p.xyz[:, 2] - zs).max()) < 1e-3)
+    stroked = p.copy()
+    mid = lambda q: int(np.count_nonzero(np.abs(q.xyz[:, 0] - 900.0) < 3.0))  # noqa: E731
+    yield from drag(w, line[10:15], settle=2, shift=True)
+    thinned = copies()
+    far = lambda q: int(np.count_nonzero(np.abs(q.xyz[:, 0] - 900.0) > 5.01))  # noqa: E731  (the dabs went 898..902, radius 3)
+    check("Shift + drag takes ferns away there, none elsewhere", mid(thinned) < mid(stroked) and far(thinned) == far(stroked),
+          f"{mid(stroked)} to {mid(thinned)} in the middle")
+    yield from drag(w, line[:10], settle=2, end="ESC")
+    back = copies()
+    check("Esc during a foliage stroke puts it back", len(back) == len(thinned) and float(np.abs(back.xyz - thinned.xyz).max()) < 1e-5)
+    off = [px(960.0, 960.0), px(961.0, 960.0)]
+    yield from drag(w, off, settle=2)
+    check("a press off the terrain paints nothing", len(copies()) == len(thinned))
+    yield from key(w, "Z", *line[-1], ctrl=True)
+    yield
+    check("Ctrl+Z takes the last foliage stroke back", ground() is not None and len(copies()) == len(stroked), f"{len(copies())} vs {len(stroked)}")
+    yield from key(w, "Z", *line[-1], ctrl=True)
+    yield
+    check("... and again: none, the kind still there", ground() is not None and len(copies()) == 0
+          and foliage.foliage_of(ground()) is not None and len(foliage.foliage_of(ground()).loco.foliage_kinds) == 1)
 
 
 _gen = None

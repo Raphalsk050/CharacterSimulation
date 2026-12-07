@@ -836,6 +836,9 @@ PlayerControls GameLayer::TourControls(float t) {
         // The camera held by hand (segment 96; camera_motion): standing, walking, running,
         // sprinting, aiming, a drop; then the same run with it off (LOCO_CAMERA_MOTION=0).
         {30.0f, "", "Camera na mao: parado, andando, correndo, sprint, mirando, queda; depois desligada"},
+        // The terrain made in Blender (segment 97; LOCO_LEVEL=scene:maps/terrain_demo/scene.json,
+        // scene_terrain_demo): the path walked between hills, a turn round, then into a tree.
+        {50.0f, "", "Terreno do Blender: relevo, camadas pintadas, vegetacao pintada (arvores e pedras com colisao)"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -910,6 +913,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 83 && !sim_.GetLevel().fields.empty())
             sim_.TeleportPlayer({-5.0f, sim_.GetLevel().fields[0].Height(-5.0f, 6.0f) + 0.05f, 6.0f}, 0.6f);
+        if (index == 97 && !(sim_.GetLevel().scene && sim_.GetLevel().scene->name == "terrain_demo")) {
+            std::printf("## tour: segment 97 is the terrain demo's: run with LOCO_LEVEL=scene:maps/terrain_demo/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
         if (index >= 87 && index <= 90 && !sim_.GetLevel().FindMarker("range_boards")) {
             std::printf("## tour: segments 87 to 90 are the shooting lab's: run with LOCO_LEVEL=range\n");
             se::Application::Get().Close();
@@ -3443,6 +3451,64 @@ PlayerControls GameLayer::TourControls(float t) {
                 std::printf("## shoulder %.1f s: in cover %d, looks %s, peek %d, camera shoulder %+.2f m%c", lt, p->InCover() ? 1 : 0, p->Cover().side == 1 ? "right" : "left",
                             p->Cover().phase == CoverPhase::Peek ? 1 : 0, sim_.Camera().Shoulder(), 10);
             }
+            break;
+        }
+        case 97: {  // the terrain made in Blender: the path walked, a turn round, into a tree
+            // The path's first bends (tools/blender/make_terrain_demo.py PATH, in game axes).
+            static const glm::vec2 kWay[] = {{-22.0f, 18.0f}, {-12.0f, 12.0f}, {-2.0f, 9.0f}};
+            constexpr int          kWays = static_cast<int>(sizeof(kWay) / sizeof(kWay[0])), kRoundAt = 2;
+            constexpr float        kRound = 10.0f, kPush = 6.0f;  // s for the turn round; s walking into the tree
+            static float           roundFrom = -1.0f, pushFrom = -1.0f;
+            static glm::vec3       trunk{0.0f};
+            static float           trunkR = 0.0f;
+            if (tourPick_ < 0) tourPick_ = 0, roundFrom = -1.0f, pushFrom = -1.0f;
+            ThirdPersonCamera& cam  = sim_.Camera();
+            const glm::vec3    feet = p->Position();
+            const glm::vec2    at2{feet.x, feet.z};
+            const char*        what = "a trilha entre os morros";
+            if (tourPick_ < kWays && glm::length(kWay[tourPick_] - at2) < 1.2f) {
+                std::printf("## terrain walk: bend %d reached at %.1f s%c", tourPick_, lt, 10);
+                ++tourPick_;
+                if (tourPick_ == kRoundAt + 1) roundFrom = lt;
+            }
+            const bool turning = roundFrom >= 0.0f && lt < roundFrom + kRound;
+            auto       head    = [&](glm::vec2 goal) {
+                const glm::vec2 to2  = goal - at2;
+                const glm::vec3 to   = glm::normalize(glm::vec3(to2.x, 0.0f, to2.y));
+                const float     turn = AngleDiff(YawOf(to), cam.Yaw());
+                cam.SetAngles(cam.Yaw() + glm::clamp(turn, -1.6f / 60.0f, 1.6f / 60.0f), -0.12f);
+                c.move = {glm::dot(to, cam.FlatRight()), glm::dot(to, cam.FlatForward())};
+                c.walk = true;
+            };
+            if (turning) {
+                what = "uma volta: grama pintada, samambaias, arvores e pedras nos morros";
+                cam.SetAngles(cam.Yaw() + 2.0f * kPi / (kRound * 60.0f), -0.06f);
+            } else if (tourPick_ < kWays) {
+                head(kWay[tourPick_]);
+            } else {
+                if (pushFrom < 0.0f) {  // the nearest painted tree's post (world/SceneFormat.cpp PaintedPlantBody)
+                    pushFrom = lt;
+                    float best = 1e9f;
+                    for (const LevelBox& b : sim_.GetLevel().boxes) {
+                        const float d = glm::length(glm::vec2(b.center.x, b.center.z) - at2);
+                        if (b.shape == BoxShape::Cylinder && !b.visible && b.collide && d < best) best = d, trunk = b.center, trunkR = b.half.x;
+                    }
+                    std::printf("## terrain walk: into the tree at (%.1f, %.1f), post %.2f m, %.1f m away%c", trunk.x, trunk.z, trunkR, best, 10);
+                }
+                what = "andando contra uma arvore pintada: o tronco segura";
+                if (lt < pushFrom + kPush) head({trunk.x, trunk.z});
+                if (at(pushFrom + kPush - 0.1f))
+                    std::printf("## terrain walk: against the tree, feet %.2f m from its middle (post %.2f m)%c", glm::length(glm::vec2(trunk.x, trunk.z) - at2), trunkR, 10);
+            }
+            if (std::floor(lt / 4.0f) != std::floor(tourPrev_ / 4.0f))
+                std::printf("## terrain walk: %.0f s at (%.1f, %.2f, %.1f), speed %.2f m/s, heading for bend %d%c", lt, feet.x, feet.y, feet.z, glm::length(Flatten(p->Velocity())), tourPick_, 10);
+            char line[240] = "";
+            if (const NatureRender* nr = render_.Nature()) {
+                const auto n = nr->LastFrame();
+                std::snprintf(line, sizeof line, " | plantas %d de %d, grama %zu de %zu", n.drawn, n.plants, n.coverDrawn, n.cover);
+            }
+            shoveText_  = std::string(what) + line;
+            shoveUntil_ = t + 0.02f;
             break;
         }
         case 96: {  // the camera held by hand

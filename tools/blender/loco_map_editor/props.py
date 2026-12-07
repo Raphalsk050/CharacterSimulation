@@ -86,6 +86,7 @@ ROLE_ITEMS = [
     ("PROP_SPAWN", "Physics Prop / Weapon", "Dynamic physics prop or weapon pickup (PropLibrary)"),
     ("PLANT", "Nature Plant / Rock", "Instanced nature model from assets/nature.json (LevelPlant)"),
     ("TERRAIN", "Terrain (Landscape)", "Height-map ground shaped with the Terrain tools (LevelHeightfield)"),
+    ("FOLIAGE", "Foliage (painted plants)", "Plants, rocks and grass painted on a terrain with Foliage Paint (LevelPlant, ground cover)"),
     ("TELEPORT_PAD", "Teleport Pad", "Walk-on teleport pad (LevelPortal)"),
     ("ZONE", "Lighting / Fog Zone", "Zone volume controlling lighting, sky, fog, probes & reflections"),
     ("CLOUD", "Volumetric Cloud Bank", "Volumetric cloud bank or sky cloud layer"),
@@ -293,6 +294,17 @@ class LocoTerrainLayer(bpy.types.PropertyGroup):
     tile: FloatProperty(name="Repeat Every (m)", default=4.0, min=0.1, max=100.0)
 
 
+class LocoFoliageKind(bpy.types.PropertyGroup):
+    """One kind of painted plant: a nature model (assets/nature.json model.*) and how it is laid."""
+
+    role: StringProperty(name="Model", default="model.ground.grass_tuft")
+    cover: BoolProperty(name="Ground Cover", description="Drawn as ground cover (grass, moss): by the ten thousand, thinned with distance, no shadow", default=True)
+    density: FloatProperty(name="Per m²", description="Copies to a square metre the brush fills to", default=4.0, min=0.001, max=100.0)
+    scale_min: FloatProperty(name="Size From", default=0.8, min=0.05, max=20.0)
+    scale_max: FloatProperty(name="Size To", default=1.2, min=0.05, max=20.0)
+    variants: IntProperty(name="Variants", description="How many of the model's variants to pick from (the game takes one it does not have round to one it has)", default=1, min=1, max=16)
+
+
 class LocoObjectProps(bpy.types.PropertyGroup):
     guid: StringProperty(
         name="GUID",
@@ -428,6 +440,10 @@ class LocoObjectProps(bpy.types.PropertyGroup):
     # Its materials, the first under all; how much of each lies where: the mesh's loco_w0 / loco_w1.
     terrain_layers: CollectionProperty(type=LocoTerrainLayer)
     terrain_layer_index: IntProperty(name="Layer Painted", default=0, min=0)
+    # Foliage: its kinds (the points' `kind` attribute indexes them) and the terrain it is painted on (GUID).
+    foliage_kinds: CollectionProperty(type=LocoFoliageKind)
+    foliage_kind_index: IntProperty(name="Kind Painted", default=0, min=0)
+    foliage_ground: StringProperty(name="On Terrain", default="")
     plant_variant: IntProperty(name="Variant", default=0, min=0, max=16)
 
     portal_target: StringProperty(name="Destination Marker/Level", default="")
@@ -644,7 +660,7 @@ class LocoSceneProps(bpy.types.PropertyGroup):
         return self.show_collision or self.show_volumes or self.show_lights or self.show_spawns or self.show_nav
 
 
-CLASSES = (LocoAssetItem, LocoTerrainLayer, LocoObjectProps, LocoSceneProps)
+CLASSES = (LocoAssetItem, LocoTerrainLayer, LocoFoliageKind, LocoObjectProps, LocoSceneProps)
 
 
 def register():
