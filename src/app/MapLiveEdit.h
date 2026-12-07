@@ -57,6 +57,7 @@ class MapLiveEdit {
     HttpResponse HandleGameState(const HttpRequest& req);
     HttpResponse HandleGamePause(const HttpRequest& req);
     HttpResponse HandleGameQuit(const HttpRequest& req);
+    HttpResponse HandleDebugNav(const HttpRequest& req);
     HttpResponse HandleGetOutgoing(const HttpRequest& req);
     HttpResponse HandlePostOutgoing(const HttpRequest& req);
 

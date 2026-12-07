@@ -38,20 +38,35 @@ def clear_problems():
 def safe_execute(fn):
     """Decorator for Operator.execute/invoke/modal: exceptions become a reported problem."""
 
-    @functools.wraps(fn)
-    def wrapper(self, context, *args):
+    def handle(self, exc):  # the add-on must never leave a traceback in Blender's face
+        tb = traceback.extract_tb(exc.__traceback__)
+        where = f"{tb[-1].name}:{tb[-1].lineno}" if tb else "?"
+        msg = f"{getattr(self, 'bl_label', type(self).__name__)} failed: {exc} ({where})"
+        problem(msg)
         try:
-            return fn(self, context, *args)
-        except Exception as exc:  # the add-on must never leave a traceback in Blender's face
-            tb = traceback.extract_tb(exc.__traceback__)
-            where = f"{tb[-1].name}:{tb[-1].lineno}" if tb else "?"
-            msg = f"{getattr(self, 'bl_label', type(self).__name__)} failed: {exc} ({where})"
-            problem(msg)
+            self.report({"WARNING"}, msg)
+        except Exception:
+            pass
+        return {"CANCELLED"}
+
+    # Blender checks the argument count of execute (2) and invoke/modal (3).
+    if fn.__code__.co_argcount == 3:
+
+        @functools.wraps(fn)
+        def wrapper3(self, context, event):
             try:
-                self.report({"WARNING"}, msg)
-            except Exception:
-                pass
-            return {"CANCELLED"}
+                return fn(self, context, event)
+            except Exception as exc:
+                return handle(self, exc)
+
+        return wrapper3
+
+    @functools.wraps(fn)
+    def wrapper(self, context):
+        try:
+            return fn(self, context)
+        except Exception as exc:
+            return handle(self, exc)
 
     return wrapper
 

@@ -400,6 +400,15 @@ def _reset_asset_page(self, _context):
     self.asset_page = 0
 
 
+def _overlay_dirty(self, _context):
+    try:
+        from . import overlay
+
+        overlay.mark_dirty()
+    except Exception:
+        pass
+
+
 class LocoSceneProps(bpy.types.PropertyGroup):
     map_name: StringProperty(
         name="Map Name",
@@ -498,6 +507,35 @@ class LocoSceneProps(bpy.types.PropertyGroup):
     )
     play_monitor: IntProperty(name="Monitor", description="Monitor the game window opens on (0 = wherever Windows puts it)", default=2, min=0, max=8)
     play_state: StringProperty(name="Game", default="STOPPED")
+
+    # Placement and painting
+    place_grid: FloatProperty(name="Grid Step (m)", description="Snap placed things to this grid (0 = off)", default=0.0, min=0.0, max=50.0)
+    place_random_yaw: BoolProperty(name="Random Turn", default=False)
+    place_align_normal: BoolProperty(name="Tilt to Surface", default=False)
+    place_random_scale: FloatProperty(name="Random Size", description="Vary the size by up to this share", default=0.0, min=0.0, max=0.9, subtype="FACTOR")
+    paint_spacing: FloatProperty(name="Spacing (m)", default=2.0, min=0.05, max=100.0)
+    paint_radius: FloatProperty(name="Radius (m)", default=1.5, min=0.0, max=100.0)
+    paint_count: IntProperty(name="Copies per Dab", default=1, min=1, max=64)
+
+    # Debug drawing
+    show_collision: BoolProperty(name="Collision", description="Outline what the game collides with", default=False, update=_overlay_dirty)
+    show_volumes: BoolProperty(name="Volumes", description="Zones, rooms, water, clouds, occluders", default=True, update=_overlay_dirty)
+    show_lights: BoolProperty(name="Light Ranges", default=False, update=_overlay_dirty)
+    show_spawns: BoolProperty(name="Spawn Facing", default=True, update=_overlay_dirty)
+    show_nav: BoolProperty(name="Navmesh & Cover", description="Walkable cells and cover points from the running game", default=False, update=_overlay_dirty)
+    nav_cell: FloatProperty(name="Navmesh Cell (m)", default=1.0, min=0.25, max=4.0)
+    viewport_detail: StringProperty(default="FULL")
+
+    # Engine tools
+    bake_quality: EnumProperty(
+        name="Bake Quality",
+        items=[("DRAFT", "Draft", ""), ("NORMAL", "Normal", ""), ("HIGH", "High", ""), ("ULTRA", "Ultra", "")],
+        default="NORMAL",
+    )
+    fly_speed: FloatProperty(name="Fly Speed (m/s)", default=8.0, min=0.5, max=400.0)
+
+    def show_overlay_any(self) -> bool:
+        return self.show_collision or self.show_volumes or self.show_lights or self.show_spawns or self.show_nav
 
 
 CLASSES = (LocoAssetItem, LocoObjectProps, LocoSceneProps)

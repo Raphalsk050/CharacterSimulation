@@ -215,6 +215,7 @@ def main():
         mk.loco.marker_name = "live_marker_a"
         bpy.context.view_layer.update()
         pump(live, scene, lambda: False, 0.2)
+        catalogs0 = live.S.catalogs
         t0 = time.perf_counter()
         mk.location.x = 4.0
         mk.loco.marker_name = "live_marker_b"
@@ -228,6 +229,9 @@ def main():
         ms = (time.perf_counter() - t0) * 1000.0
         check("marker edit reloads the map in the game", ok, f"{ms:.0f} ms (includes the {live.RELOAD_DELAY:.1f} s wait for more edits)")
         NUMBERS.append(("marker edit via export + reload", ms))
+        # After the reload Blender reads the game's map again and sends what differs in one batch;
+        # let that pass before counting the next batches.
+        check("reload is followed by one map read", pump(live, scene, lambda: live.S.catalogs > catalogs0 and not live.S.full_scan, 5.0))
 
         # Many edits in one go: 50 boxes moved go out as one batch
         boxes = [o for o in scene.objects if o.loco.role == "BOX"][:50]

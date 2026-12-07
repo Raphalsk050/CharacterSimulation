@@ -122,6 +122,21 @@ def _auto_room_for_point(pos_g, rooms_list):
     return ""
 
 
+def _eval_sig(obj) -> str:
+    """Signature of the mesh as evaluated (modifiers applied): a LOD made by Decimate changes with its ratio."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    ev = obj.evaluated_get(depsgraph)
+    me = ev.to_mesh()
+    try:
+        return mesh_signature(me)
+    finally:
+        ev.to_mesh_clear()
+
+
+def _lod_sigs(lod_objs) -> dict:
+    return {o.loco.lod_level: [_eval_sig(o), round(float(o.loco.lod_distance), 3)] for o in lod_objs if o.type == "MESH"}
+
+
 def _reuse_archetype(obj, arch_id, out_dir, lod_children, collider_children):
     """Returns the stored archetype record of obj's mesh when the mesh is unchanged, else None.
 
@@ -130,7 +145,13 @@ def _reuse_archetype(obj, arch_id, out_dir, lod_children, collider_children):
     they live elsewhere, so an unchanged mesh is never exported again.
     """
     me = obj.data if obj.type == "MESH" else None
-    if me is None or "loco_arch" not in me or lod_children.get(obj.name) or collider_children.get(obj.name):
+    if me is None or "loco_arch" not in me or collider_children.get(obj.name):
+        return None
+    try:
+        stored_lods = json.loads(me.get("loco_lod_sigs", "{}"))
+    except Exception:
+        stored_lods = {}
+    if stored_lods != _lod_sigs(lod_children.get(obj.name, [])):
         return None
     mode = me.get("loco_collider_mode", "AUTO")
     if obj.loco.collider != mode:
@@ -413,13 +434,14 @@ def export_scene(scene, out_dir_path: str) -> dict:
             }
             if tris <= 0:
                 problem(f"'{obj.name}': mesh has no triangles; exported empty")
-            elif not lod_children.get(obj.name) and not proxies and obj.data is not None and obj.data.library is None:
+            elif not proxies and obj.data is not None and obj.data.library is None:
                 # Remember what was written so the next export can skip this mesh while it is unchanged.
                 try:
                     obj.data["loco_arch"] = json.dumps(archetypes_map[arch_id])
                     obj.data["loco_src_dir"] = str(out_dir)
                     obj.data["loco_sig"] = mesh_signature(obj.data)
                     obj.data["loco_collider_mode"] = obj.loco.collider
+                    obj.data["loco_lod_sigs"] = json.dumps(_lod_sigs(lod_children.get(obj.name, [])))
                 except Exception:
                     pass
 

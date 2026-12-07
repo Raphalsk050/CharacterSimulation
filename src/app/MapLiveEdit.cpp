@@ -1,8 +1,12 @@
 #include "app/MapLiveEdit.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 
+#include "sim/Cover.h"
+#include "sim/Nav.h"
 #include "world/SceneFormat.h"
 
 namespace loco {
@@ -82,6 +86,9 @@ void MapLiveEdit::Mount(DevServer& server) {
     });
     server.Route("POST", "/game/quit", [&server, this](const HttpRequest& req) {
         return server.ExecuteOnMainThread([this, req] { return HandleGameQuit(req); });
+    });
+    server.Route("GET", "/debug/nav", [&server, this](const HttpRequest& req) {
+        return server.ExecuteOnMainThread([this, req] { return HandleDebugNav(req); }, 60000);
     });
     server.Route("GET", "/scene/outgoing", [this](const HttpRequest& req) { return HandleGetOutgoing(req); });
     server.Route("POST", "/scene/outgoing", [this](const HttpRequest& req) { return HandlePostOutgoing(req); });
@@ -556,6 +563,52 @@ HttpResponse MapLiveEdit::HandleGameQuit(const HttpRequest&) {
     Json j = Json::Object();
     j.Set("ok", Json(true));
     return HttpResponse::Json(j.Dump());
+}
+
+// The walkable grid and the cover points the police would use on this map, built now by the same
+// code (NavGrid, CoverMap), for the map editor to draw. ?cell=<m>: the spacing of the cells sent.
+HttpResponse MapLiveEdit::HandleDebugNav(const HttpRequest& req) {
+    const auto started = std::chrono::steady_clock::now();
+    float      step    = 1.0f;
+    if (const size_t at = req.query.find("cell="); at != std::string::npos) step = std::clamp(static_cast<float>(std::atof(req.query.c_str() + at + 5)), 0.25f, 4.0f);
+    const Level& lvl = sim_.GetLevel();
+    NavGrid      nav;
+    nav.Build(lvl);
+    CoverMap cover;
+    cover.Build(lvl, nav);
+    Json         cells = Json::Array();
+    const glm::vec2 lo = nav.Lo(), hi = nav.Hi();
+    size_t       count = 0;
+    const size_t cap   = 250000;
+    for (float z = lo.y + step * 0.5f; z < hi.y && count < cap; z += step) {
+        for (float x = lo.x + step * 0.5f; x < hi.x && count < cap; x += step) {
+            const glm::vec3 p{x, nav.Ground(), z};
+            if (!nav.Walkable(p)) continue;
+            Json c = Json::Array();
+            c.Push(Json(x));
+            c.Push(Json(nav.Ground()));
+            c.Push(Json(z));
+            cells.Push(std::move(c));
+            ++count;
+        }
+    }
+    Json pts = Json::Array();
+    for (const CoverPoint& cp : cover.Points()) {
+        Json j = Json::Object();
+        j.Set("pos", WriteVec3(cp.pos));
+        j.Set("wall", WriteVec3(cp.wall));
+        j.Set("height", Json(cp.height));
+        j.Set("low", Json(cp.low));
+        pts.Push(std::move(j));
+    }
+    Json res = Json::Object();
+    res.Set("ok", Json(true));
+    res.Set("cell", Json(step));
+    res.Set("cells", std::move(cells));
+    res.Set("cover", std::move(pts));
+    res.Set("truncated", Json(count >= cap));
+    res.Set("ms", Json(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()));
+    return HttpResponse::Json(res.Dump());
 }
 
 HttpResponse MapLiveEdit::HandleGetOutgoing(const HttpRequest&) {

@@ -712,6 +712,16 @@ void SceneLiveCreateAndControl(Simulation& sim, Report& r) {
     r.True("pause set false", call("POST", "/game/pause", "{\"paused\":false}", status, resp) && status == 200 && !paused);
     r.True("game state reports the player", call("GET", "/game/state", "", status, resp) && Json::Parse(resp, j) && j["player"].Items().size() == 3);
     r.True("quit reaches the game loop", call("POST", "/game/quit", "", status, resp) && status == 200 && quitAsked);
+    // Navmesh and cover for the editor's debug view. The police grid is built from boxes only: the
+    // demo's floor is a mesh, so it has none until a floor box is made (live, as Blender would).
+    r.True("debug nav HTTP ok", call("GET", "/debug/nav?cell=1", "", status, resp) && status == 200 && Json::Parse(resp, j));
+    r.True("debug nav: mesh floor gives no cells", j["cells"].Items().empty());
+    const std::string addFloor = "{\"updates\":[{\"kind\":\"box\",\"guid\":\"box-nav-floor\",\"pos\":[40,-0.25,40],\"rot\":[0,0,0,1],\"half\":[10,0.25,10]}]}";
+    r.True("debug nav floor box HTTP ok", call("POST", "/scene/update", addFloor, status, resp) && status == 200);
+    r.True("debug nav HTTP ok with floor", call("GET", "/debug/nav?cell=1", "", status, resp) && status == 200 && Json::Parse(resp, j));
+    r.True("debug nav has walkable cells", j["cells"].Items().size() > 300);
+    r.True("debug nav reports its cell", std::abs(j["cell"].Float(0.0f) - 1.0f) < 1e-3f);
+    r.True("debug nav cell clamped", call("GET", "/debug/nav?cell=99", "", status, resp) && Json::Parse(resp, j) && std::abs(j["cell"].Float(0.0f) - 4.0f) < 1e-3f);
     server.Stop();
 
     // Without game hooks (headless server) pause is refused, not ignored.

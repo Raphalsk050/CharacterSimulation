@@ -70,6 +70,7 @@ class _State:
         self.last_cam = None
         self.lat_ms = []  # recent edit -> applied latencies
         self.batches = 0
+        self.catalogs = 0  # game maps read (one after connecting, one after each reload)
         self.tick_ms = 0.0
 
 
@@ -282,6 +283,7 @@ def _apply_replies(scene):
             S.known.clear()
             S.full_scan = True
             S.catalog_ok = True
+            S.catalogs += 1
         elif rep.tag == "outgoing" and rep.ok:
             _apply_outgoing(scene, rep.data.get("changes", []))
         elif rep.tag == "reload":

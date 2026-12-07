@@ -369,6 +369,7 @@ def _deferred_reload():
 class LOCO_PT_asset_browser(bpy.types.Panel):
     bl_label = "Asset Browser (Place Actors)"
     bl_idname = "LOCO_PT_asset_browser"
+    bl_order = 1
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "LocoLab"
@@ -462,6 +463,7 @@ class LOCO_PT_asset_browser(bpy.types.Panel):
 class LOCO_PT_live_edit(bpy.types.Panel):
     bl_label = "Play & Live Sync"
     bl_idname = "LOCO_PT_live_edit"
+    bl_order = 3
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "LocoLab"
@@ -501,6 +503,7 @@ class LOCO_PT_live_edit(bpy.types.Panel):
 class LOCO_PT_scene(bpy.types.Panel):
     bl_label = "LocoLab Map (REX)"
     bl_idname = "LOCO_PT_scene"
+    bl_order = 9
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "LocoLab"
@@ -532,6 +535,7 @@ class LOCO_PT_scene(bpy.types.Panel):
 class LOCO_PT_object(bpy.types.Panel):
     bl_label = "Selected Object"
     bl_idname = "LOCO_PT_object"
+    bl_order = 4
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "LocoLab"
@@ -577,6 +581,7 @@ class LOCO_PT_object(bpy.types.Panel):
             row.prop(lp, "climbable")
             row.prop(lp, "cast_shadows")
         elif lp.role == "BOX":
+            layout.prop(obj, "color", text="Colour")
             layout.prop(lp, "box_shape")
             layout.prop(lp, "surface")
             row = layout.row(align=True)
@@ -654,6 +659,7 @@ class LOCO_PT_object(bpy.types.Panel):
 class LOCO_PT_problems(bpy.types.Panel):
     bl_label = "Problems"
     bl_idname = "LOCO_PT_problems"
+    bl_order = 0
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "LocoLab"

@@ -1,27 +1,31 @@
-"""LocoLab Map Editor (Asset Browser + REX + MapLiveEdit) add-on for Blender 5.x."""
+"""LocoLab Map Editor for Blender: build maps for loco_lab, play them, edit them live."""
 
 bl_info = {
-    "name": "LocoLab Map Editor (REX + MapLiveEdit)",
+    "name": "LocoLab Map Editor",
     "author": "LocoLab",
-    "version": (1, 1, 0),
+    "version": (2, 0, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > LocoLab",
-    "description": "Unreal-style Asset Browser with 3D thumbnails, LOD chains, MILO interiors, XRefs, and live-edit sync to loco_lab",
+    "description": "Map editor for loco_lab: real game assets, live sync with the running game, Unity shortcuts, play from Blender",
     "category": "Import-Export",
 }
 
 import bpy
 
-from . import assets_browser, live_edit, props, thumbs, ui
+from . import assets_browser, keymap, live_edit, overlay, place_tool, props, thumbs, tools_panel, ui
+from .util import guarded
+
+# ui first (operators the keymap points at), keymap last.
+MODULES = (props, ui, place_tool, tools_panel, live_edit, overlay, keymap)
 
 
+@guarded
 def _auto_populate_catalog():
     scene = getattr(bpy.context, "scene", None)
     if scene is not None and hasattr(scene, "loco_assets") and len(scene.loco_assets) == 0:
-        try:
-            assets_browser.scan_project_assets(scene, build_thumbs=True, force_thumbs=False)
-        except Exception:
-            pass
+        assets_browser.scan_project_assets(scene, build_thumbs=True, force_thumbs=False)
+    if scene is not None and hasattr(scene, "loco") and keymap.unity_keys_enabled():
+        keymap.grid_snap_defaults(scene)
     return None
 
 
@@ -31,18 +35,23 @@ def _on_load_post(_dummy):
 
 
 def register():
-    props.register()
-    live_edit.register()
-    ui.register()
+    for m in MODULES:
+        m.register()
     if _on_load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load_post)
-    bpy.app.timers.register(_auto_populate_catalog, first_interval=0.5)
+    if not bpy.app.background:
+        bpy.app.timers.register(_auto_populate_catalog, first_interval=0.5)
 
 
 def unregister():
     if _on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load_post)
-    thumbs.unregister()
-    ui.unregister()
-    live_edit.unregister()
-    props.unregister()
+    try:
+        thumbs.unregister()
+    except Exception:
+        pass
+    for m in reversed(MODULES):
+        try:
+            m.unregister()
+        except Exception as exc:
+            print(f"## loco_map_editor: unregister {m.__name__}: {exc}")
