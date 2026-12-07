@@ -41,10 +41,8 @@ O que mudou, por fase:
 
 ## O que ainda custa
 
-1. **Animações (`sim: animations (own thread)`): 6,6 a 9,8 s** em toda fase, 14 s com a máquina
-   ocupada. Hoje é o caminho crítico de todas: a fase inteira é montada enquanto elas carregam e
-   ainda espera por elas (`sim: animations (waited for)`). A carga do `AnimSet` pertence a outra
-   frente de trabalho e não foi mexida aqui.
+1. ~~Animações, 6,6 a 12 s em toda fase~~: resolvido em 2026-12-07 (ver "Animações"), 0,17 s
+   com o cache, 1,9 s sem ele.
 2. **Luz assada da fase de teste, fria: 13,7 s.** Só na primeira vez de cada build com fase,
    sol ou ajuste novos (`cache\light_*.bin`, do jogo).
 3. **Floresta fria: plantas 7,7 s**, dos quais `MeshLod::Build` 2,5 s e `MeshLod::Thin` 2,5 s
@@ -102,6 +100,8 @@ Orçamentos (`-Budget`, em `load_times.ps1`): da partida à saída, cerca de 1,4
 | Tabela DFG calculada por linhas em paralelo (200 ms → 15 ms) | `IBLProcessor::ComputeDfg` | |
 | Programas dos cubemaps de céu e salas compilados uma vez por processo (48 compilações na fase de teste) | `IBLProcessor::CreateCubemapShader` | |
 | Animações em thread própria enquanto a fase é montada | `Simulation::Init` | `LOCO_LOAD_SERIAL=1` |
+| Animações importadas em todos os núcleos (arquivos lidos em paralelo, depois os clipes) | `AnimSet::ImportAll` | `LOCO_ANIM_THREADS=1` |
+| Clipes importados no cache em disco (`anims`), chave pelo conteúdo dos arquivos e pelo código que importa | `src/anim/AnimSetCache.cpp` | `SE_CACHE=0` |
 | Céu e plantas (com as ilhas) montados durante a carga das animações: só leem o que a fase já tem pronto quando avisa (`SimOptions::levelReady`) | `GameLayer::ContinueLoading`, `RenderWorld::BuildPlants`, `RenderWorld::kStepsBeforeSimulation` | `LOCO_LOAD_SERIAL=1` |
 | `.bin` do glTF lido de uma vez (um caractere por vez levava 3 s para os 27 modelos da floresta) | `NatureRender.cpp` | |
 | `glFinish` no fim de cada etapa: o trabalho de GPU da carga fica na tela de carga, não no primeiro quadro | `GameLayer::RunInitStep` | |
@@ -142,6 +142,50 @@ movida durante a carga, ligação de textura preservada, arquivo inexistente, de
 cortado, recorte `CreateCutout` igual a `CreateCutoutFromPixels` em todos os níveis). Rodar
 também com `SE_TEXTURE_ASYNC=0`. Em 2026-12-04: 53 e 30 verificações, nenhuma falha, nos dois
 modos.
+
+## Animações (2026-12-07)
+
+Medido na fase de teste, com os arquivos de animação no cache do sistema (`loco_lab`, 1 s de jogo):
+
+| Caso | animações (waited for) | pronto em |
+|---|---|---|
+| antes: uma thread, sem cache (`LOCO_ANIM_THREADS=1,SE_CACHE=0`) | 12,00 s | 15,16 s |
+| todos os núcleos, sem cache (`SE_CACHE=0`) | 1,62 s | 5,17 s |
+| cache frio (pasta `anims` apagada: importa, calcula os hashes e grava) | 1,94 s | 5,91 s |
+| cache quente | 0,17 s | 4,26 a 4,37 s |
+
+Para onde iam os 12 s: `anim: files parsed (assimp)` 8,3 s (443 arquivos FBX e glTF, 650 MB),
+`anim: takes baked onto the skeleton` 3,5 a 3,7 s (497 takes), `anim: hinges measured and
+cleaned` 0,07 s. Os quatro casos dão o mesmo digest das animações (`## start:   animations: 467
+clips ..., digest 1e892dce62f169f2`) e o mesmo digest da carga no quadro 10.
+
+Como funciona:
+
+- **Em paralelo** (`AnimSet::ImportAll`): primeiro todos os arquivos lidos pelo assimp, os maiores
+  antes; depois os clipes, com os que leem um arquivo em comum na mesma thread e na ordem do
+  conjunto (o importador guarda a pose de referência de cada take, e ela sai igual à de uma
+  importação em série). O mapa dessas poses ganhou um mutex.
+- **Cache** (`AnimSetCache.cpp`, tipo `anims` do `DiskCache`, 94 MB para o `novo.json`): a chave
+  é o hash do conteúdo dos arquivos do conjunto e de cada arquivo que um clipe lê, do esqueleto
+  (ossos, mapa humanoide, pele), da versão do assimp e de `LOCO_ANIM_CODE_HASH`, o SHA-256 dos
+  fontes da importação (`cmake/anim_code_hash.cmake`, refeito pelo build quando um deles muda;
+  lista em `LOCO_ANIM_CODE` no `CMakeLists.txt`). Mexer no importador importa de novo, sem
+  versão para lembrar de subir.
+- **Hashes dos arquivos** (tipo `animstamp`): ler 650 MB a cada partida custaria 0,25 s, então o
+  hash de cada arquivo fica guardado com tamanho e data; só arquivo com tamanho ou data novos é
+  lido de novo. Arquivo tocado mas igual dá o mesmo hash: os clipes ainda saem do cache.
+- A pasta guarda os três conjuntos mais novos (outro conjunto, outra build) e apaga temporários
+  de gravações interrompidas com mais de uma hora.
+- `AnimFile::Open` guardava cada arquivo lido pelo caminho até o fim do processo: um clipe salvo
+  de novo com o jogo aberto era reimportado da leitura velha, e o cache gravaria esse clipe velho
+  sob a chave do arquivo novo. Agora um arquivo com tamanho ou data diferentes é lido de novo.
+- Campo novo em `Clip`, `ClipImportReport` ou `HingeAxes`: o `static_assert` de tamanho em
+  `AnimSetCache.cpp` falha até o campo entrar na lista de campos gravados.
+
+Testes: `loco_tests run load_anims` (conjunto pequeno: cache igual ao sem cache campo a campo,
+arquivo tocado lido, arquivo trocado e conjunto mudado importados de novo, cache estragado
+rejeitado, uma thread igual a várias) e `load_anims_full` (o conjunto do jogo como o jogo recebeu,
+contra importado de novo sem cache em várias threads e em uma).
 
 ## Chave do cache dos níveis de detalhe
 

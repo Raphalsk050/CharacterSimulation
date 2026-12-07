@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <iterator>
 #include <fstream>
+#include <numeric>
+#include <thread>
 
 #include "core/Json.h"
 
@@ -25,6 +27,15 @@ const char* RootName(RootMotionMode m) {
         case RootMotionMode::None: return "none";
         default: return "auto";
     }
+}
+
+// A number no other set has had, nor this one before: what is built from the clips and kept by
+// set and version (the motion database) is never taken for another set's. (Counted up from 0 in
+// each set, the next level's set, at the same address with as many clips, had the same version,
+// and its characters played the clips of the level before, freed.)
+int NextVersion() {
+    static std::atomic<int> serial{0};
+    return ++serial;
 }
 
 }  // namespace
@@ -50,6 +61,11 @@ bool AnimSet::ReadCharacter(const std::string& jsonPath, std::string& modelPath,
 }
 
 void AnimSet::Import(AnimSlot& slot, const Skeleton& sk) {
+    ImportSlot(slot, sk);
+    version_ = NextVersion();
+}
+
+void AnimSet::ImportSlot(AnimSlot& slot, const Skeleton& sk) const {
     ClipImportSettings s = slot.settings;
     if (!s.sourceRig.empty()) s.sourceRig = AssetPath(s.sourceRig);
     ClipImportReport rep;
@@ -67,12 +83,76 @@ void AnimSet::Import(AnimSlot& slot, const Skeleton& sk) {
     slot.error = slot.clip ? "" : rep.error;
     if (slot.clip) slot.clip->name = slot.take.empty() ? std::filesystem::path(slot.file).stem().string() : slot.take;
     if (slot.clip && cleanHinges_ && hingesMeasured_) CleanHinges(*slot.clip, sk, hinges_);
-    // A number no other set has had, nor this one before: what is built from the clips and kept by
-    // set and version (the motion database) is never taken for another set's. (Counted up from 0 in
-    // each set, the next level's set, at the same address with as many clips, had the same version,
-    // and its characters played the clips of the level before, freed.)
-    static std::atomic<int> serial{0};
-    version_ = ++serial;
+}
+
+void AnimSet::ParallelFor(size_t n, int threads, const std::function<void(size_t)>& work) {
+    std::atomic<size_t> next{0};
+    auto                run = [&] {
+        for (size_t i; (i = next++) < n;) work(i);
+    };
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < std::min(n, static_cast<size_t>(std::max(threads, 1))); ++t) pool.emplace_back(run);
+    run();
+    for (auto& t : pool) t.join();
+}
+
+int AnimSet::ImportThreads() {
+    if (const char* v = std::getenv("LOCO_ANIM_THREADS"); v && std::atoi(v) > 0) return std::atoi(v);
+    return std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 2);
+}
+
+// Every slot imported, on as many threads as there are cores: 430 clips one after another took
+// 12 s of every start. Each slot is on its own (its file, its settings, its report), and what the
+// importer keeps between them is behind locks (the parsed files, the reference poses of takes).
+void AnimSet::ImportAll(const Skeleton& sk) {
+    const auto files = [](const AnimSlot& s) {
+        std::vector<std::string> out{AssetPath(s.file)};
+        for (const std::string& t : s.then) out.push_back(AssetPath(t));
+        return out;
+    };
+    // 1. Every file the clips read, parsed once, the largest first (the last to start is then a
+    //    short one). AnimFile keeps them for the clips below.
+    std::vector<std::pair<uintmax_t, std::string>> parse;
+    {
+        std::vector<std::string> all;
+        for (const AnimSlot& s : slots_) {
+            for (std::string& f : files(s)) all.push_back(std::move(f));
+            if (!s.settings.sourceRig.empty()) all.push_back(AssetPath(s.settings.sourceRig));
+        }
+        std::sort(all.begin(), all.end());
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+        for (std::string& f : all) {
+            std::error_code ec;
+            const uintmax_t size = std::filesystem::file_size(f, ec);
+            parse.emplace_back(ec ? 0 : size, std::move(f));
+        }
+        std::sort(parse.begin(), parse.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    }
+    const int threads = ImportThreads();
+    ParallelFor(parse.size(), threads, [&](size_t i) { AnimFile::Open(parse[i].second); });
+    // 2. The clips baked. Slots that read a file in common go one after another, in the set's order,
+    //    on one thread: what the importer works out once per take (the reference pose of a take
+    //    with no bind pose) is then made by the same slot as when they were all imported in turn.
+    std::vector<size_t> group(slots_.size());
+    std::iota(group.begin(), group.end(), size_t{0});
+    const auto find = [&](size_t i) {
+        while (group[i] != i) i = group[i] = group[group[i]];
+        return i;
+    };
+    std::map<std::string, size_t> firstWith;
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        for (const std::string& f : files(slots_[i])) {
+            auto [it, added] = firstWith.emplace(f, i);
+            if (!added) group[find(i)] = find(it->second);
+        }
+    }
+    std::map<size_t, std::vector<size_t>> byGroup;
+    for (size_t i = 0; i < slots_.size(); ++i) byGroup[find(i)].push_back(i);
+    std::vector<std::vector<size_t>> work;
+    for (auto& [root, members] : byGroup) work.push_back(std::move(members));
+    ParallelFor(work.size(), threads, [&](size_t g) {
+        for (size_t i : work[g]) ImportSlot(slots_[i], sk);
+    });
 }
 
 bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string* error) {
@@ -92,6 +172,7 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
     // after its own (a slot this file has already is not taken from them).
     includes_.clear();
     std::vector<std::pair<std::string, Json>> files;
+    std::vector<std::string>                  setFiles{jsonPath};  // (what the cache key reads)
     files.emplace_back("", j);
     for (const Json& inc : j["include"].Items()) {
         includes_.push_back(inc.Str());
@@ -99,6 +180,7 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
         Json              more;
         if (!Json::ParseFile(path, more, error)) return false;
         files.emplace_back(inc.Str(), std::move(more));
+        setFiles.push_back(path);
     }
     // A set written for a newer build than this one: an option read as missing would play the clip
     // wrong without a word (a strafe left turned the wrong way round), so the set is refused.
@@ -141,11 +223,18 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
             if (c["then"].IsString()) s.then.push_back(c["then"].Str());
             for (const Json& t : c["then"].Items()) s.then.push_back(t.Str());
             s.obstacle = c["obstacle"].Float(0.0f);
-            Import(s, sk);
             slots_.push_back(std::move(s));
         }
     }
+    version_ = NextVersion();
+    // The clips: read from the disk cache when nothing they are made of has changed since they
+    // were imported, else imported (on every core) and kept there for the next start.
+    const uint64_t key = CacheKey(sk, setFiles);
+    fromCache_         = ReadCache(key);
+    if (fromCache_) return true;
+    ImportAll(sk);
     if (cleanHinges_) {
+        SE_LOAD_SCOPE("anim: hinges measured and cleaned");
         // The hinge axes are those of the clips made for this skeleton (copied, not converted);
         // every clip is then brought onto them. (Not those marked "hinges": false, read for the
         // ragdoll's axes neither: clips added later do not move the axes the body was tuned on.)
@@ -159,6 +248,7 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
             if (s.clip) s.report.hingeRoll = CleanHinges(*s.clip, sk, hinges_);
         }
     }
+    WriteCache(key);
     return true;
 }
 

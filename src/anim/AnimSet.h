@@ -8,7 +8,9 @@
  * from the in-game Animation Set panel, or reloaded while the game runs.
  */
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -68,6 +70,10 @@ class AnimSet {
     // "hinges": "clean" in the file: every clip is rewritten so that elbows and knees fold on one
     // axis (see HingeClean.h), and the physical body may then give those joints a hinge's limits.
     bool                         HingesClean() const { return cleanHinges_; }
+    // Where the last Load got its clips: read from the disk cache (AnimSetCache.cpp) or imported
+    // from the files. And a hash of everything it holds, the same both ways (else the cache is wrong).
+    bool                         FromCache() const { return fromCache_; }
+    uint64_t                     Digest() const { return digest_; }
     const HingeAxes&             Hinges() const { return hinges_; }
     // The pace a set's clips are made at ("speeds": {"walk": 1.73, "jog": 4.7, ...}), where it says:
     // the characters move at it. `fallback` where the set does not say.
@@ -76,15 +82,29 @@ class AnimSet {
         return it == speeds_.end() ? fallback : it->second;
     }
 
+    // Runs work(i) for every i below n on up to `threads` threads, this one among them.
+    static void ParallelFor(size_t n, int threads, const std::function<void(size_t)>& work);
+    // How many threads an import uses: the cores, or LOCO_ANIM_THREADS (1: one after another).
+    static int ImportThreads();
+
    private:
     void Import(AnimSlot& slot, const Skeleton& sk);
+    void ImportSlot(AnimSlot& slot, const Skeleton& sk) const;
+    void ImportAll(const Skeleton& sk);
+    // The disk cache of the imported clips (AnimSetCache.cpp). The key is 0 when the cache is off.
+    uint64_t             CacheKey(const Skeleton& sk, const std::vector<std::string>& setFiles) const;
+    bool                 ReadCache(uint64_t key);
+    void                 WriteCache(uint64_t key);
+    std::vector<uint8_t> Serialize() const;
+    bool                 Deserialize(const uint8_t* data, size_t size);
 
     std::vector<AnimSlot>           slots_;
     std::vector<std::string>        includes_;  // "include": as written in the file
     std::string                     path_, model_;
     float                           height_  = 1.8f;
     int                             version_ = 0;
-    bool                            cleanHinges_ = false, hingesMeasured_ = false;
+    bool                            cleanHinges_ = false, hingesMeasured_ = false, fromCache_ = false;
+    uint64_t                        digest_ = 0;
     HingeAxes                       hinges_;
     std::map<std::string, float>    speeds_;
     std::filesystem::file_time_type stamp_{};

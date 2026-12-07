@@ -13,6 +13,8 @@
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 
+#include "engine/core/LoadProfile.h"
+
 namespace loco {
 
 namespace {
@@ -398,6 +400,8 @@ void AnalyzeClip(Clip& c, const Skeleton& sk, const ClipImportSettings& settings
 struct AnimFile::Impl {
     Assimp::Importer                               importer;
     const aiScene*                                 scene = nullptr;
+    uintmax_t                                      size  = 0;  // the file when it was read
+    std::filesystem::file_time_type                time{};
     std::unordered_map<std::string, const aiNode*> nodes;  // by normalized bone name
 
     void Index(const aiNode* node) {
@@ -432,17 +436,28 @@ void AnimFile::ClearCache() {
 
 std::shared_ptr<AnimFile> AnimFile::Open(const std::string& path, std::string* error) {
     std::string key = std::filesystem::path(path).lexically_normal().generic_string();
+    // A file saved again since it was read is read again (the set reloaded while the game runs):
+    // else its old clips were imported, and kept in the disk cache as the new file's.
+    std::error_code                       ec;
+    const std::filesystem::directory_entry entry(path, ec);
+    const uintmax_t                       size = ec ? 0 : entry.file_size(ec);
+    const std::filesystem::file_time_type time = ec ? std::filesystem::file_time_type{} : entry.last_write_time(ec);
     {
         std::lock_guard<std::mutex> lock(g_cacheMutex);
         auto                        it = g_cache.find(key);
-        if (it != g_cache.end()) return it->second;
+        if (it != g_cache.end() && it->second->impl_->size == size && it->second->impl_->time == time) return it->second;
     }
     auto file   = std::shared_ptr<AnimFile>(new AnimFile());
     file->impl_ = std::make_shared<Impl>();
     file->path_ = path;
     Impl& im    = *file->impl_;
+    im.size     = size;
+    im.time     = time;
     im.importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
-    im.scene = im.importer.ReadFile(path, 0);
+    {
+        SE_LOAD_SCOPE("anim: files parsed (assimp)");
+        im.scene = im.importer.ReadFile(path, 0);
+    }
     if (!im.scene || !im.scene->mRootNode) {
         if (error) *error = im.importer.GetErrorString();
         return nullptr;
@@ -567,9 +582,16 @@ bool RetargetFill(const aiScene* scene, const aiScene* rigScene, const aiAnimati
             std::vector<glm::mat4> bind;
             float                  time = 0.0f, score = 0.0f;
         };
+        // (Clips are imported on many threads at once, AnimSet::ImportAll: those of one file on one.)
+        static std::mutex                                        builtLock;
         static std::unordered_map<const aiAnimation*, Reference> built;  // once per take
-        auto it = built.find(anim);
-        if (it == built.end()) {
+        const Reference*                                         made = nullptr;
+        {
+            std::lock_guard<std::mutex> hold(builtLock);
+            auto                        it = built.find(anim);
+            if (it != built.end()) made = &it->second;  // (an element stays where it is as others are added)
+        }
+        if (!made) {
             auto evalAt = [&](double t) {
                 for (int i = 0; i < ns; ++i) {
                     glm::mat4 local = src[i].chan ? ChannelMatrix(src[i].chan, src[i].node, t) : src[i].bindLocal;
@@ -704,11 +726,12 @@ bool RetargetFill(const aiScene* scene, const aiScene* rigScene, const aiAnimati
                 const size_t k = static_cast<size_t>(i);
                 ref.bind[k]    = glm::translate(glm::mat4(1.0f), Vp[k] + glm::vec3(0.0f, lift, 0.0f)) * glm::toMat4(V[k]);
             }
-            it = built.emplace(anim, std::move(ref)).first;
+            std::lock_guard<std::mutex> hold(builtLock);
+            made = &built.emplace(anim, std::move(ref)).first->second;
         }
-        rep.referenceTime  = it->second.time;
-        rep.referenceScore = it->second.score;
-        for (int i = 0; i < ns; ++i) src[i].bindGlobal = it->second.bind[static_cast<size_t>(i)];
+        rep.referenceTime  = made->time;
+        rep.referenceScore = made->score;
+        for (int i = 0; i < ns; ++i) src[i].bindGlobal = made->bind[static_cast<size_t>(i)];
     }
 
     auto      sp    = [&](int i) { return glm::vec3(src[i].bindGlobal[3]); };
@@ -1046,6 +1069,7 @@ bool RetargetFill(const aiScene* scene, const aiScene* rigScene, const aiAnimati
 
 std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& sk, const ClipImportSettings& settings,
                                        ClipImportReport* report) const {
+    SE_LOAD_SCOPE("anim: takes baked onto the skeleton");
     ClipImportReport  local;
     ClipImportReport& rep = report ? *report : local;
     rep                   = ClipImportReport{};

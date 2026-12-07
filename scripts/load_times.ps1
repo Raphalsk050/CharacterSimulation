@@ -21,8 +21,8 @@ param(
     [string]$Env = ""          # extra switches for every run: "NAME=value,NAME2=value"
 )
 # Warm load budgets, seconds from start to exit (one second of it is the run itself), set
-# 2026-12-04 at about 1.4 times what was measured on a quiet machine (docs/carregamento.md); the
-# animations alone take 7 to 9 s of it. And the first ten frames after "ready": under 2 s (work
+# 2026-12-04 at about 1.4 times what was measured on a quiet machine (docs/carregamento.md), when
+# the animations alone took 7 to 9 s of it (0.2 s from the cache since 2026-12-07). And the first ten frames after "ready": under 2 s (work
 # left over from the load shows there: the cars' levels of detail took 2.8 s).
 $Budgets = @{ test = 17; forest = 16; islands = 15; water = 15; police = 17; city = 19 }
 $FirstFramesBudget = 2.0

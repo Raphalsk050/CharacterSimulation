@@ -90,6 +90,10 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
         if (error) *error = animError;
         return false;
     }
+    int clips = 0;
+    for (const AnimSlot& s : anims_.Slots()) clips += s.clip != nullptr;
+    std::printf("## start:   animations: %d clips %s, digest %016llx%c", clips, anims_.FromCache() ? "read from the cache" : "imported",
+                static_cast<unsigned long long>(anims_.Digest()), 10);
     Reset();
     lap("physics, people, cars");
     // Which edges can be climbed, judged as a character judges them, and a band on each to show it.

@@ -53,6 +53,22 @@ file(GLOB_RECURSE LOCO_CORE_SOURCES CONFIGURE_DEPENDS
 add_library(loco_core STATIC ${LOCO_CORE_SOURCES})
 loco_common(loco_core)
 target_link_libraries(loco_core PUBLIC simple_engine)
+# The source of the animation import, hashed into a header: the disk cache of imported clips
+# (src/anim/AnimSetCache.cpp) is keyed with it, so clips baked by older code are never read.
+set(LOCO_ANIM_CODE
+        anim/AnimSet.cpp anim/AnimSet.h anim/AnimSetCache.cpp anim/Clip.cpp anim/Clip.h anim/ClipImporter.cpp anim/ClipImporter.h
+        anim/HingeClean.cpp anim/HingeClean.h anim/IK.cpp anim/IK.h anim/PoseOps.cpp anim/PoseOps.h anim/Skeleton.cpp anim/Skeleton.h
+        core/Json.h core/Math.h)
+list(TRANSFORM LOCO_ANIM_CODE PREPEND "${CMAKE_SOURCE_DIR}/src/")
+string(JOIN "," LOCO_ANIM_CODE_LIST ${LOCO_ANIM_CODE})
+set(LOCO_ANIM_CODE_HASH "${CMAKE_BINARY_DIR}/generated/anim/AnimCodeHash.h")
+add_custom_command(OUTPUT "${LOCO_ANIM_CODE_HASH}"
+        COMMAND ${CMAKE_COMMAND} "-DOUT=${LOCO_ANIM_CODE_HASH}" "-DFILES=${LOCO_ANIM_CODE_LIST}" -P "${CMAKE_SOURCE_DIR}/cmake/anim_code_hash.cmake"
+        DEPENDS ${LOCO_ANIM_CODE} "${CMAKE_SOURCE_DIR}/cmake/anim_code_hash.cmake"
+        COMMENT "Hashing the animation import's source"
+        VERBATIM)
+target_sources(loco_core PRIVATE "${LOCO_ANIM_CODE_HASH}")
+target_include_directories(loco_core PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
 # ---------------------------------------------------------------------------------------------
 # loco_lab: the playable app (Monster Engine renderer + Dear ImGui debug panels).
