@@ -4,8 +4,21 @@
 # of the same build give the noise floor (TAA, particles and animation timing differ a little).
 #   scripts\gfx_parity.ps1 -A C:\dev\_build\gta-vulkan\cap\parity\gl_a -B ...\vk_a
 #   scripts\gfx_parity.ps1 -Capture ...\vk_a -BuildDir C:\dev\_build\gta-vulkan -Gfx vulkan   # captures first
+#   scripts\gfx_parity.ps1 -Check   # GL and Vulkan on the still stages, exit 1 past mean 2 (Vulkan
+#   sits at 0.3 to 0.7 there; SSAO reading the wrong texture gave 8.4)
 param([string]$A, [string]$B, [string]$Capture = "", [string]$BuildDir = "C:\dev\_build\gta-vulkan",
-      [string]$Gfx = "gl", [string]$Only = "", [double]$MeanLimit = -1)
+      [string]$Gfx = "gl", [string]$Only = "", [double]$MeanLimit = -1, [switch]$Check)
+
+if ($Check) {
+    $root  = Join-Path $env:TEMP "gfx_parity_check"
+    $still = "idle,agachado_parado,na_parede,caixote_parado"
+    Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+    & $PSCommandPath -Capture "$root\gl" -BuildDir $BuildDir -Gfx gl -Only $still | Out-Null
+    & $PSCommandPath -A "$root\gl" -Capture "$root\vk" -BuildDir $BuildDir -Gfx vulkan -Only $still -MeanLimit 2
+    $code = $LASTEXITCODE
+    "parity check: $(if ($code -eq 0) { 'pass' } else { 'FAIL' })"
+    exit $code
+}
 
 $ErrorActionPreference = "Stop"
 if ($Capture) {
