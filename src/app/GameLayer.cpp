@@ -833,6 +833,9 @@ PlayerControls GameLayer::TourControls(float t) {
         // Cover's shoulder (segment 95; cover_shoulder): aimed out of each end of a high wall, the
         // camera over the shoulder on that end's side; off the wall, back over the right one.
         {17.0f, "", "Cobertura: a camera vai para o ombro do lado aberto"},
+        // The camera held by hand (segment 96; camera_motion): standing, walking, running,
+        // sprinting, aiming, a drop; then the same run with it off (LOCO_CAMERA_MOTION=0).
+        {30.0f, "", "Camera na mao: parado, andando, correndo, sprint, mirando, queda; depois desligada"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -3440,6 +3443,42 @@ PlayerControls GameLayer::TourControls(float t) {
                 std::printf("## shoulder %.1f s: in cover %d, looks %s, peek %d, camera shoulder %+.2f m%c", lt, p->InCover() ? 1 : 0, p->Cover().side == 1 ? "right" : "left",
                             p->Cover().phase == CoverPhase::Peek ? 1 : 0, sim_.Camera().Shoulder(), 10);
             }
+            break;
+        }
+        case 96: {  // the camera held by hand
+            struct Beat {
+                float       from;
+                const char* what;
+            };
+            static const Beat beats[] = {{0.0f, "parado"},  {3.0f, "andando"},           {7.0f, "correndo"},
+                                         {11.0f, "sprint"}, {15.0f, "mirando, parado"},  {18.0f, "mirando, andando"},
+                                         {21.0f, "queda de 1,2 m"}, {24.0f, "correndo, movimento desligado"}};
+            const char* what = beats[0].what;
+            for (const Beat& b : beats) {
+                if (lt >= b.from) what = b.what;
+            }
+            caption_ = std::string(kSegments[index].caption) + "   |   " + what;
+            ThirdPersonCamera& cam = sim_.Camera();
+            if (at(0.05f)) {
+                sim_.TeleportPlayerTo("track");
+                sim_.GiveWeapon(*p, WeaponModel::Rifle, true);
+            }
+            cam.tuning.motion = lt < 24.0f;
+            if (lt >= 3.0f && lt < 15.0f) c.move = {0.0f, 1.0f};
+            c.walk   = lt >= 3.0f && lt < 7.0f;
+            c.sprint = lt >= 11.0f && lt < 15.0f;
+            c.aim    = lt >= 15.0f && lt < 21.0f;
+            if (lt >= 18.0f && lt < 21.0f) c.move = {0.0f, 1.0f}, c.walk = true;
+            if (at(21.0f)) sim_.TeleportPlayer(p->Position() + kUp * 1.2f, p->Yaw());
+            if (lt >= 24.0f && lt < 29.5f) c.move = {0.0f, 1.0f};
+            // Halfway through each part: how far the view drifts and the camera dips now.
+            for (const float m : {2.0f, 5.0f, 9.0f, 13.0f, 17.0f, 20.0f, 21.4f, 27.0f}) {
+                if (at(m)) {
+                    std::printf("## camera %.1f s (%s): %.2f m/s, drift %+.3f %+.3f deg, dip %+.1f mm, side %+.1f mm%c", lt, what, glm::length(Flatten(p->Velocity())), Degrees(cam.SwayYaw()),
+                                Degrees(cam.SwayPitch()), cam.Bob().y * 1000.0f, cam.Bob().x * 1000.0f, 10);
+                }
+            }
+            if (lt >= 29.9f) cam.tuning.motion = true;
             break;
         }
         case 94: {  // every bag of the pack on the night yard's workbench: each put on, seen from behind, put down

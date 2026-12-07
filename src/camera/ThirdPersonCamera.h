@@ -30,6 +30,14 @@ struct CameraTuning {
     // centimetre or two (carShake, m at 200 km/h) and the sides of the picture streak (RenderWorld).
     float carShake    = 0.016f;
     float carMaxTrail = 1.1f;  // m: the furthest the camera's pivot falls behind a car, however fast it goes
+    // Held by hand, not on a rail: the view drifts a little all the time (deg, standing, walking,
+    // running, aiming), the camera dips with each step (m, walking, running, sprinting) and a
+    // landing tips the view down (deg per m/s of the fall, at most landKickMax). motion = false (or
+    // LOCO_CAMERA_MOTION=0): none of it.
+    bool  motion    = true;
+    float swayStill = 0.10f, swayWalk = 0.22f, swayRun = 0.40f, swayAim = 0.025f;
+    float bobWalk = 0.007f, bobRun = 0.016f, bobSprint = 0.026f;
+    float landKick = 0.35f, landKickMax = 2.2f;
 };
 
 struct CameraTarget {
@@ -37,6 +45,8 @@ struct CameraTarget {
     bool      aiming = false, crouched = false, sprinting = false;
     float     recoilPitch = 0.0f;
     int       ignoreBody  = -1;
+    glm::vec3 velocity{0.0f};  // the feet's, m/s
+    bool      grounded = true;
     // In a car
     bool  vehicle = false;
     float vehicleYaw = 0.0f, vehicleSpeed = 0.0f, vehicleLength = 4.4f;  // heading, signed forward speed, size
@@ -65,6 +75,10 @@ class ThirdPersonCamera {
     float            Fov() const { return fov_; }
     float            Distance() const { return currentDistance_; }
     float            Shoulder() const { return shoulder_; }  // m right of the pivot (< 0: over the left shoulder)
+    // The hand-held motion this step: the view turned off yaw/pitch (rad) and the camera moved (m).
+    float            SwayYaw() const { return swayYaw_; }
+    float            SwayPitch() const { return swayPitch_ + landPitch_; }
+    const glm::vec3& Bob() const { return bob_; }
     const glm::vec3& Pivot() const { return pivot_; }
     void             SetAngles(float yaw, float pitch) {
         yaw_   = yaw;
@@ -72,6 +86,8 @@ class ThirdPersonCamera {
     }
 
    private:
+    void HandHeld(const CameraTarget& t, float dt);
+
     float     yaw_ = 0.0f, pitch_ = -0.12f, recoil_ = 0.0f, idleLook_ = 0.0f;
     float     shakeTime_ = 0.0f, alignWeight_ = 0.0f, alignWant_ = 0.0f;  // the swing behind the car: eased in (0..1), towards
     float     leaveDistance_ = 0.0f, leaveVel_ = 0.0f;  // getting out of a car: the wanted distance, eased in
@@ -80,7 +96,12 @@ class ThirdPersonCamera {
     float     currentDistance_ = 3.4f, distanceVel_ = 0.0f, fov_ = 62.0f, fovVel_ = 0.0f;
     float     shoulder_ = 0.48f, shoulderVel_ = 0.0f, height_ = 1.5f, heightVel_ = 0.0f;
     float     side_ = 1.0f;  // which shoulder: 1 right, -1 left
-    bool      wasInCover_ = false;
+    // Held by hand: the drift's size (deg) and its turn now (rad), the step's phase and size, the
+    // landing's dip; was it on its feet last step, and how fast it fell.
+    float     motionTime_ = 0.0f, swayAmp_ = 0.0f, swayAmpVel_ = 0.0f, swayYaw_ = 0.0f, swayPitch_ = 0.0f;
+    float     stepPhase_ = 0.0f, bobAmp_ = 0.0f, bobAmpVel_ = 0.0f, landPitch_ = 0.0f, landPitchVel_ = 0.0f, fallSpeed_ = 0.0f;
+    bool      wasGrounded_ = true, wasInCover_ = false;
+    glm::vec3 bob_{0.0f};
     glm::vec3 pivot_{0.0f}, pivotVel_{0.0f}, position_{0.0f, 2.0f, -3.0f};
 };
 

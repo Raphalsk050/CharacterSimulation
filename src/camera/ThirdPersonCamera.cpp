@@ -1,5 +1,7 @@
 #include "camera/ThirdPersonCamera.h"
 
+#include <cstdlib>
+
 namespace loco {
 
 void ThirdPersonCamera::Reset(const glm::vec3& feet, float yaw) {
@@ -8,7 +10,11 @@ void ThirdPersonCamera::Reset(const glm::vec3& feet, float yaw) {
     height_          = tuning.pivotHeight;
     shoulder_        = tuning.shoulder;
     side_            = 1.0f;
+    swayAmp_ = swayAmpVel_ = swayYaw_ = swayPitch_ = 0.0f;
+    bobAmp_ = bobAmpVel_ = landPitch_ = landPitchVel_ = fallSpeed_ = 0.0f;
+    wasGrounded_     = true;
     wasInCover_      = false;
+    bob_             = glm::vec3(0.0f);
     currentDistance_ = tuning.distance;
     leaveDistance_   = 0.0f;
     followingCar_    = false;
@@ -21,8 +27,8 @@ void ThirdPersonCamera::Reset(const glm::vec3& feet, float yaw) {
 }
 
 glm::vec3 ThirdPersonCamera::Forward() const {
-    float p = std::clamp(pitch_ + recoil_, -1.5f, 1.5f);
-    return {std::sin(yaw_) * std::cos(p), std::sin(p), std::cos(yaw_) * std::cos(p)};
+    const float p = std::clamp(pitch_ + recoil_ + swayPitch_ + landPitch_, -1.5f, 1.5f), y = yaw_ + swayYaw_;
+    return {std::sin(y) * std::cos(p), std::sin(p), std::cos(y) * std::cos(p)};
 }
 
 void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitchDelta, const PhysicsWorld& world, float dt) {
@@ -116,6 +122,8 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     }
     followingCar_ = t.vehicle;
 
+    HandHeld(t, dt);
+
     glm::vec3 fwd   = Forward();
     glm::vec3 right = glm::normalize(glm::cross(fwd, kUp));
     // Shoulder offset first (it must not poke through a wall either), then pull back.
@@ -168,6 +176,48 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
         const float k = Saturate(std::abs(t.vehicleSpeed) / 55.0f), a = tuning.carShake * k * k, s = shakeTime_;
         position_ += kUp * (a * (0.6f * std::sin(s * 47.0f) + 0.4f * std::sin(s * 71.3f + 1.3f))) + right * (a * 0.5f * (0.6f * std::sin(s * 39.1f + 0.7f) + 0.4f * std::sin(s * 63.7f)));
     }
+    position_ += right * bob_.x + kUp * bob_.y;
+}
+
+void ThirdPersonCamera::HandHeld(const CameraTarget& t, float dt) {
+    static const bool off = [] {
+        const char* e = std::getenv("LOCO_CAMERA_MOTION");
+        return e && e[0] == '0';
+    }();
+    const bool  on    = tuning.motion && !off && !t.vehicle;
+    const float speed = glm::length(Flatten(t.velocity));
+    // The drift: grows from standing to walking to running; aiming, all but still (the crosshair
+    // is where the shot goes). Its size eases over a third of a second, never jumps.
+    float want = speed < 1.6f ? glm::mix(tuning.swayStill, tuning.swayWalk, speed / 1.6f) : glm::mix(tuning.swayWalk, tuning.swayRun, Saturate((speed - 1.6f) / 2.4f));
+    if (t.aiming) want = tuning.swayAim;
+    SpringDamper(swayAmp_, swayAmpVel_, on ? want : 0.0f, 0.3f, dt);
+    // Slow and uneven, as a hand holds it: three slow waves each way that never line up.
+    motionTime_ += dt;
+    const float s = motionTime_, tau = 6.2831853f, a = Radians(std::max(swayAmp_, 0.0f));
+    swayYaw_   = a * (0.55f * std::sin(tau * 0.21f * s + 0.3f) + 0.30f * std::sin(tau * 0.47f * s + 1.7f) + 0.15f * std::sin(tau * 1.09f * s + 4.1f));
+    swayPitch_ = a * 0.8f * (0.55f * std::sin(tau * 0.17f * s + 2.2f) + 0.30f * std::sin(tau * 0.53f * s + 0.9f) + 0.15f * std::sin(tau * 1.31f * s + 5.3f));
+
+    // The steps: down a little as each foot takes the weight, side to side once a stride. The
+    // phase goes by the ground covered (a step is longer the faster it goes); the size eases in and
+    // out with the speed, and goes in the air.
+    const float stepLength = 0.45f + 0.19f * speed;
+    stepPhase_             = std::fmod(stepPhase_ + speed * dt / stepLength, 2.0f);
+    float bob              = speed < 0.4f ? 0.0f : speed < 3.0f ? glm::mix(tuning.bobWalk, tuning.bobRun, Saturate((speed - 1.4f) / 1.6f)) : glm::mix(tuning.bobRun, tuning.bobSprint, Saturate((speed - 3.5f) / 2.5f));
+    if (t.aiming) bob *= 0.5f;
+    SpringDamper(bobAmp_, bobAmpVel_, on && t.grounded ? bob : 0.0f, 0.15f, dt);
+    const float b = std::max(bobAmp_, 0.0f);
+    bob_          = {b * 0.35f * std::sin(0.5f * tau * stepPhase_), -b * 0.5f * (1.0f - std::cos(tau * stepPhase_)), 0.0f};
+
+    // A landing: the view tips down by the speed it came down at, and back.
+    if (!t.grounded) fallSpeed_ = std::max(0.0f, -t.velocity.y);
+    if (on && t.grounded && !wasGrounded_ && fallSpeed_ > 2.0f) {
+        const float y = HalflifeToDamping(0.12f) / 2.0f;  // a kick of v0 peaks at v0 / (y e)
+        landPitchVel_ -= Radians(std::min(tuning.landKick * fallSpeed_, tuning.landKickMax)) * y * 2.7182818f;
+    }
+    if (t.grounded) fallSpeed_ = 0.0f;
+    wasGrounded_ = t.grounded;
+    SpringDamper(landPitch_, landPitchVel_, 0.0f, 0.12f, dt);
+    if (!on) landPitch_ = landPitchVel_ = 0.0f;
 }
 
 }  // namespace loco

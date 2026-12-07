@@ -604,6 +604,7 @@ std::vector<kit::Scenario> AnimBatteryScenarios();
 std::vector<kit::Scenario> ShotScenarios();
 std::vector<kit::Scenario> CoverScenarios();
 std::vector<kit::Scenario> SceneScenarios();
+std::vector<kit::Scenario> CameraScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -641,6 +642,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : ShotScenarios()) all.push_back(sc);
     for (auto& sc : CoverScenarios()) all.push_back(sc);
     for (auto& sc : SceneScenarios()) all.push_back(sc);
+    for (auto& sc : CameraScenarios()) all.push_back(sc);
     return all;
 }
 

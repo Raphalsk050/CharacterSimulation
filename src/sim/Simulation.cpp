@@ -1637,6 +1637,8 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
         ct.sprinting   = controls.sprint && glm::length(Flatten(player.Velocity())) > 4.2f;
         ct.recoilPitch = player.RecoilPitch();
         ct.ignoreBody  = player.Mover().BodyId();
+        ct.velocity    = player.Velocity();
+        ct.grounded    = player.Mover().Grounded();
         if (player.InCover()) {
             const glm::vec3 t     = glm::cross(kUp, player.Cover().normal);
             const glm::vec3 stick = camera_.FlatRight() * controls.move.x + camera_.FlatForward() * controls.move.y;

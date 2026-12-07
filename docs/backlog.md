@@ -7,6 +7,12 @@ teste que o prova).
 
 A câmera precisa de mais movimento para parecer real.
 
+Estado (2026-12-07): primeira parte feita. A câmera balança devagar, como na mão (até 0,1° parado,
+0,2° andando, 0,35° correndo, 0,02° mirando), desce a cada passo (9 mm andando, 21 mm correndo,
+26 mm no sprint) e inclina para baixo no pouso (2,2° numa queda de 1,2 m, volta em 0,45 s). Teste
+`camera_motion`, tour 96; `LOCO_CAMERA_MOTION=0` desliga. Falta: inclinar nas curvas (a câmera
+não tem rolagem), tremor de tiro e de explosão, e você dizer se já parece real.
+
 ## Braço girando no fuzil (testes das armas)
 
 Duas checagens falham nos testes das armas (`loco_tests run weapon`, 2026-12-05, conjunto padrão
