@@ -9,6 +9,7 @@ import math
 import random
 import shutil
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def main():
         shutil.rmtree(work)
     work.mkdir(parents=True)
     loco_map_editor.register()
-    from loco_map_editor import assets_browser, exporter, importer, keymap, overlay, place_tool, play, tools_panel, util
+    from loco_map_editor import asset_library, assets_browser, editor_layout, exporter, importer, keymap, overlay, place_tool, play, tools_panel, util
 
     scene = bpy.context.scene
     ctx = bpy.context
@@ -60,7 +61,7 @@ def main():
         "Ctrl+Shift+F align": ("F", "PRESS", True, True, False), "V hold": ("V", "PRESS", False, False, False),
         "V release": ("V", "RELEASE", False, False, False), "Alt+LMB orbit": ("LEFTMOUSE", "PRESS", False, False, True),
         "RMB fly": ("RIGHTMOUSE", "PRESS", False, False, False), "Ctrl+P play": ("P", "PRESS", True, False, False),
-        "Ctrl+Shift+P pause": ("P", "PRESS", True, True, False),
+        "Ctrl+Shift+P pause": ("P", "PRESS", True, True, False), "P place tool": ("P", "PRESS", False, False, False),
     }
     if n == 0:
         check("keymap registers (no key configuration in background mode)", True, "skipped")
@@ -278,6 +279,135 @@ def main():
         check("import of broken JSON says where", False)
     except ValueError as exc:
         check("import of broken JSON says where", "line" in str(exc), str(exc)[:80])
+
+    # ---------------- the Project area: game assets as a Blender asset library
+    lib_dir = work / "asset_lib"
+    if len(bpy.context.scene.loco_assets) == 0:
+        assets_browser.scan_project_assets(bpy.context.scene, build_thumbs=False)
+    n_items = len(bpy.context.scene.loco_assets)
+    t0 = time.perf_counter()
+    res = asset_library.build_library(bpy.context.scene, out_dir=lib_dir)
+    built_s = time.perf_counter() - t0
+    check("asset library written with every catalog entry", res.get("written") and res["assets"] == n_items and n_items > 100, f"{res.get('assets')} of {n_items}, {built_s:.2f} s")
+    cats = (lib_dir / "blender_assets.cats.txt").read_text(encoding="utf-8")
+    check("asset catalogs file lists the categories", all(f":{c}:" in cats for c in ("Props", "Vehicles", "Nature", "Weapons")), f"{cats.count(chr(10))} lines")
+    again = asset_library.build_library(bpy.context.scene, out_dir=lib_dir)
+    check("asset library not written again when nothing changed", again.get("written") is False)
+    sample = bpy.context.scene.loco_assets[0]
+    check("asset id survives the description", asset_library.asset_id_of(asset_library.describe(sample)) == sample.asset_id, sample.asset_id)
+    check("no id in a foreign description", asset_library.asset_id_of("a chair (from somewhere)") is None)
+    blend = lib_dir / asset_library.LIB_FILE
+    with bpy.data.libraries.load(str(blend), assets_only=True) as (src, dst):
+        names = list(src.objects)
+    check("library .blend holds one asset per entry", len(names) == n_items, f"{len(names)}")
+    lib_ids = {}
+    with bpy.data.libraries.load(str(blend), assets_only=True) as (src, dst):
+        dst.objects = names[:5]
+    for o in dst.objects:
+        lib_ids[o.name] = o.get("loco_asset_id")
+        bpy.data.objects.remove(o)
+    check("library assets carry their catalog id", all(lib_ids.values()) and len(lib_ids) == 5, f"{list(lib_ids.values())[:2]}")
+
+    # ---------------- dropping an asset from the Project area makes the real thing
+    drop_item = next(it for it in bpy.context.scene.loco_assets if it.category == "VEHICLES")
+    with bpy.data.libraries.load(str(blend), assets_only=True) as (src, dst):
+        dst.objects = [drop_item.label]
+    dropped = dst.objects[0]
+    target = bpy.data.collections.new("DropHere")
+    bpy.context.scene.collection.children.link(target)
+    target.objects.link(dropped)
+    dropped.location = (7.0, -3.0, 0.0)
+    dropped.rotation_euler = (0.0, 0.0, 0.6)
+    bpy.context.view_layer.update()
+    if not asset_library._pending:
+        asset_library.on_depsgraph(bpy.context.scene, None)
+    check("dropped asset waits for the timer (no removal in the depsgraph handler)", dropped.name in asset_library._pending and dropped.name in bpy.data.objects)
+    before = set(bpy.data.objects.keys())
+    asset_library.convert_pending()
+    bpy.context.view_layer.update()
+    made = [bpy.data.objects[n] for n in set(bpy.data.objects.keys()) - before]
+    real = made[0] if made else None
+    check("dropped empty is gone", not any(o.get("loco_asset_id") == drop_item.asset_id and o.type == "EMPTY" for o in bpy.context.scene.objects))
+    check("dropped asset becomes the real object", real is not None and real.loco.role == "CAR_SPAWN", f"{real.name if real else None} {real.loco.role if real else ''}")
+    check("dropped asset lands where it was dropped", real is not None and abs(real.location.x - 7.0) < 1e-3 and abs(real.location.y + 3.0) < 1e-3)
+    check("dropped asset keeps the drop turn", real is not None and abs(real.matrix_world.to_euler().z - 0.6) < 1e-3, f"{real.matrix_world.to_euler().z if real else None:.3f}")
+    check("dropped asset goes to the drop collection, selected", real is not None and real.name in target.objects and real.select_get())
+    util.clear_problems()
+    ghost = bpy.data.objects.new("Ghost", None)
+    ghost["loco_asset_id"] = "no.such.asset"
+    bpy.context.scene.collection.objects.link(ghost)
+    asset_library.on_depsgraph(bpy.context.scene, None)
+    asset_library.convert_pending()
+    check("dropped asset missing from the catalog: problem line, empty kept", ghost.name in bpy.data.objects and ghost.get("loco_converted") and any("no.such.asset" in p for p in util.problem_lines()))
+    asset_library.on_depsgraph(bpy.context.scene, None)
+    check("a marked empty is not queued again", ghost.name not in asset_library._pending)
+    bpy.data.objects.remove(ghost)
+
+    # ---------------- Place / Paint tool picks the Project area's asset, else the sidebar grid's
+    idx = next(i for i, it in enumerate(bpy.context.scene.loco_assets) if it.category == "PROPS")
+    bpy.context.scene.loco.asset_index = idx
+    picked = asset_library.picked_item(bpy.context)
+    check("place tool without a Project area uses the grid pick", picked is not None and picked.asset_id == bpy.context.scene.loco_assets[idx].asset_id)
+    check("place tool header names that asset", place_tool.picked_label(bpy.context) == bpy.context.scene.loco_assets[idx].label)
+    bpy.context.scene.loco.asset_index = len(bpy.context.scene.loco_assets) + 5
+    check("place tool with nothing picked places nothing", asset_library.picked_item(bpy.context) is None and place_tool.picked_label(bpy.context) == "")
+
+    # ---------------- Inspector: Blender's object/scene panels hidden only in the LocoLab workspace
+    patched = editor_layout._patched
+    names_p = {getattr(c, "bl_idname", c.__name__) for c in patched}
+    check("Blender's object and scene panels are wrapped", {"OBJECT_PT_transform", "OBJECT_PT_relations", "SCENE_PT_unit"} <= names_p, f"{len(patched)} panels")
+    check("child panels go with their parent", "OBJECT_PT_delta_transform" in names_p and bpy.types.OBJECT_PT_delta_transform.is_registered)
+    check("the object name row stays", "OBJECT_PT_context_object" not in names_p and not any(n.startswith("LOCO_") for n in names_p))
+    from types import SimpleNamespace as NS
+    tr = bpy.types.OBJECT_PT_transform
+    check("hidden in the LocoLab workspace", tr.poll(NS(workspace=NS(name="LocoLab"), object=None)) is False)
+    check("shown in any other workspace", tr.poll(NS(workspace=NS(name="Layout"), object=bpy.context.object)) is True)
+    editor_layout.restore_blender_panels()
+    check("add-on off: panels back as they were", not editor_layout._patched and bpy.types.OBJECT_PT_transform.is_registered and bpy.types.OBJECT_PT_delta_transform.is_registered
+          and "poll" not in bpy.types.OBJECT_PT_transform.__dict__)
+    editor_layout.hide_blender_panels()
+    check("panels wrapped again", len(editor_layout._patched) == len(patched) and len(patched) > 10)
+    check("layout template ships with the add-on", editor_layout.TEMPLATE.is_file())
+    with bpy.data.libraries.load(str(editor_layout.TEMPLATE)) as (src, dst):
+        check("layout template holds the LocoLab workspace", editor_layout.WS_NAME in list(src.workspaces), f"{list(src.workspaces)}")
+    check("open after import does nothing headless", editor_layout.open_after_import(bpy.context) is None)
+
+    # ---------------- Zone and Water fields in the Inspector go to scene.json, untouched keys stay out
+    sc = bpy.context.scene
+    by_id = {it.asset_id: it for it in sc.loco_assets}
+    zone = assets_browser.place_asset(bpy.context, by_id["zone"])
+    water = assets_browser.place_asset(bpy.context, by_id["vfx_water"])
+    check("Add > Lighting / Fog Zone makes a zone with a GUID", zone is not None and zone.loco.role == "ZONE" and zone.loco.guid)
+    check("zone fields show the game's defaults", abs(zone.loco.zone_fog_far - 600.0) < 1e-6 and zone.loco.zone_sky_physical and zone.loco.extra_json in ("", "{}"))
+    zone.loco.zone_fog_density = 0.03
+    zone.loco.zone_probe_spacing = (2.0, 1.5, 2.0)
+    zone.loco.zone_sky_physical = False
+    water.loco.water_chop = 2.5
+    water.loco.water_current = (1.0, -0.5)
+    water.loco.water_tint = (0.2, 0.3, 0.4)
+    water.loco.water_drawn = False
+    bpy.context.view_layer.objects.active = zone
+    r = bpy.ops.loco.fit_probe_box()
+    res = exporter.export_scene(sc, str(work / "fields_out"))
+    out = json.loads(Path(res["scene_file"]).read_text())
+    zj = next((z for z in out["zones"] if z["name"] == zone.loco.zone_name), None)
+    wj = out["water"][-1] if out.get("water") else None
+    check("zone fog, probe spacing and sky reach scene.json", zj is not None and abs(zj.get("fogDensity", 0) - 0.03) < 1e-6
+          and zj.get("probeSpacing") == [2.0, 1.5, 2.0] and zj.get("skyPhysical") is False, str({k: zj[k] for k in ("fogDensity", "probeSpacing", "skyPhysical") if zj and k in zj}))
+    check("zone keys never edited stay out (game default)", zj is not None and "fogFar" not in zj and "haze" not in zj)
+    check("Fit Probe Box sets the probe box to the zone's box", r == {"FINISHED"} and zj is not None
+          and all(abs(a - b) < 1e-3 for a, b in zip(zj.get("probeMin", []) + zj.get("probeMax", []), zj["min"] + zj["max"])) and len(zj.get("probeMin", [])) == 3)
+    check("water chop, current, tint, drawn reach scene.json", wj is not None and abs(wj.get("chop", 0) - 2.5) < 1e-6 and wj.get("current") == [1.0, -0.5]
+          and wj.get("drawn") is False and all(abs(a - b) < 1e-6 for a, b in zip(wj.get("tint", []), (0.2, 0.3, 0.4))), str(wj)[:120])
+    check("water keys never edited stay out", wj is not None and "clarity" not in wj and "density" not in wj)
+    water.loco.extra_json = "{ broken"
+    check("broken extra JSON reads as defaults, no exception", abs(water.loco.water_clarity - 18.0) < 1e-6)
+    water.loco.water_clarity = 9.0
+    check("editing a field over broken extra JSON writes valid JSON", json.loads(water.loco.extra_json).get("clarity") == 9.0)
+    bpy.context.view_layer.objects.active = water
+    check("Fit Probe Box only for zones", bpy.ops.loco.fit_probe_box.poll() is False)
+    for o in (zone, water):
+        bpy.data.objects.remove(o, do_unlink=True)
 
     # ---------------- operators never raise into Blender
     r = bpy.ops.loco.import_scene("EXEC_DEFAULT", filepath=str(work / "nothing_here.json"))

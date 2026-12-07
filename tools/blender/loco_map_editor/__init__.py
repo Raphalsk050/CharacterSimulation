@@ -3,20 +3,20 @@
 bl_info = {
     "name": "LocoLab Map Editor",
     "author": "LocoLab",
-    "version": (2, 0, 0),
+    "version": (2, 1, 0),
     "blender": (4, 0, 0),
-    "location": "View3D > Sidebar > LocoLab",
+    "location": "LocoLab workspace; LocoLab menu in the top bar",
     "description": "Map editor for loco_lab: real game assets, live sync with the running game, Unity shortcuts, play from Blender",
     "category": "Import-Export",
 }
 
 import bpy
 
-from . import assets_browser, keymap, live_edit, overlay, place_tool, props, thumbs, tools_panel, ui
+from . import asset_library, assets_browser, editor_layout, inspector, keymap, live_edit, overlay, place_tool, props, thumbs, tools_panel, ui
 from .util import guarded
 
 # ui first (operators the keymap points at), keymap last.
-MODULES = (props, ui, place_tool, tools_panel, live_edit, overlay, keymap)
+MODULES = (props, ui, place_tool, tools_panel, inspector, asset_library, live_edit, overlay, keymap, editor_layout)
 
 
 @guarded

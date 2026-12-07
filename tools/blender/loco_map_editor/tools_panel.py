@@ -255,6 +255,9 @@ class LOCO_OT_open_test_level(bpy.types.Operator):
             self.report({"ERROR"}, f"no test level at {sj.parent}")
             return {"CANCELLED"}
         importer.import_scene_json_to_blender(context.scene, str(sj), clear_scene=True)
+        from . import editor_layout
+
+        editor_layout.open_after_import(context)
         return {"FINISHED"}
 
 

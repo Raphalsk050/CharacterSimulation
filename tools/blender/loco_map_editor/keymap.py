@@ -290,6 +290,7 @@ BINDINGS = [
     ("Object Mode", "EMPTY", "wm.tool_set_by_id", "E", "PRESS", {}, {"name": "builtin.rotate"}),
     ("Object Mode", "EMPTY", "wm.tool_set_by_id", "R", "PRESS", {}, {"name": "builtin.scale"}),
     ("Object Mode", "EMPTY", "wm.tool_set_by_id", "T", "PRESS", {}, {"name": "builtin.scale_cage"}),
+    ("Object Mode", "EMPTY", "wm.tool_set_by_id", "P", "PRESS", {}, {"name": "loco.place_tool"}),
     ("3D View", "VIEW_3D", "view3d.view_selected", "F", "PRESS", {}, {}),
     ("Object Mode", "EMPTY", "loco.duplicate_in_place", "D", "PRESS", {"ctrl": True}, {}),
     ("Object Mode", "EMPTY", "loco.delete_now", "DEL", "PRESS", {}, {}),
@@ -344,9 +345,21 @@ class LocoAddonPreferences(bpy.types.AddonPreferences):
         default=True,
         update=_on_pref_change,
     )
+    auto_layout: bpy.props.BoolProperty(
+        name="Open Maps in the LocoLab Layout",
+        description="Switch to the LocoLab workspace when a map is opened or imported",
+        default=True,
+    )
+    hide_blender_panels: bpy.props.BoolProperty(
+        name="Inspector Shows Game Panels Only",
+        description="In the LocoLab workspace, hide Blender's own object and scene panels in the Properties editor",
+        default=True,
+    )
 
     def draw(self, context):
         self.layout.prop(self, "unity_keys")
+        self.layout.prop(self, "auto_layout")
+        self.layout.prop(self, "hide_blender_panels")
         col = self.layout.column(align=True)
         for line in __doc__.strip().splitlines()[2:9]:
             col.label(text=line.strip())

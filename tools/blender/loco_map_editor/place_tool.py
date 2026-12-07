@@ -13,7 +13,7 @@ import bpy
 from bpy_extras import view3d_utils
 from mathutils import Matrix, Quaternion, Vector
 
-from . import assets_browser
+from . import asset_library, assets_browser
 from .util import problem, safe_execute
 
 
@@ -221,14 +221,120 @@ class LOCO_OT_randomize(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (LOCO_OT_place_mode, LOCO_OT_drop_to_ground, LOCO_OT_randomize)
+class LOCO_OT_place_stroke(bpy.types.Operator):
+    """One stroke of the Place / Paint tool: press places one copy, dragging paints more."""
+
+    bl_idname = "loco.place_stroke"
+    bl_label = "Place / Paint"
+    bl_description = "Place the asset picked in the Project area on the surface under the mouse; drag to paint more"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.type == "VIEW_3D" and context.mode == "OBJECT"
+
+    @safe_execute
+    def invoke(self, context, event):
+        item = asset_library.picked_item(context)
+        if item is None:
+            self.report({"WARNING"}, "Pick an asset in the Project area first")
+            return {"CANCELLED"}
+        self.asset_id = item.asset_id
+        self.placed = 0
+        self.last = None
+        loc, n = surface_hit(context, context.region, context.region_data, (event.mouse_region_x, event.mouse_region_y))
+        if loc is None:
+            return {"CANCELLED"}
+        if place_at(context, item, loc, n) is not None:
+            self.placed += 1
+        self.last = loc
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def _item(self, context):
+        return next((it for it in context.scene.loco_assets if it.asset_id == self.asset_id), None)
+
+    @safe_execute
+    def modal(self, context, event):
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE" or event.type in {"ESC", "RIGHTMOUSE"}:
+            if self.placed:
+                self.report({"INFO"}, f"Placed {self.placed}")
+            return {"FINISHED"}
+        if event.type != "MOUSEMOVE":
+            return {"RUNNING_MODAL"}
+        region, rv3d = context.region, context.region_data
+        loc, n = surface_hit(context, region, rv3d, (event.mouse_region_x, event.mouse_region_y))
+        if loc is None or (self.last is not None and (loc - self.last).length < context.scene.loco.paint_spacing):
+            return {"RUNNING_MODAL"}
+        item = self._item(context)
+        if item is None:
+            return {"FINISHED"}
+
+        def ray(p):
+            c = view3d_utils.location_3d_to_region_2d(region, rv3d, p)
+            return surface_hit(context, region, rv3d, c) if c is not None else (p, n)
+
+        self.placed += len(paint_at(context, item, loc, n, ray=ray))
+        self.last = loc
+        return {"RUNNING_MODAL"}
+
+
+def picked_label(context) -> str:
+    """Label of the asset the tool would place, for the tool header (reads only, safe in draw)."""
+    scene = context.scene
+    aid = asset_library.picked_asset_id(context)
+    if aid:
+        it = next((it for it in scene.loco_assets if it.asset_id == aid), None)
+        return it.label if it is not None else aid
+    if 0 <= scene.loco.asset_index < len(scene.loco_assets):
+        return scene.loco_assets[scene.loco.asset_index].label
+    return ""
+
+
+class LOCO_TL_place(bpy.types.WorkSpaceTool):
+    bl_space_type = "VIEW_3D"
+    bl_context_mode = "OBJECT"
+    bl_idname = "loco.place_tool"
+    bl_label = "Place / Paint"
+    bl_description = "Click places the asset picked in the Project area on the surface under the mouse; drag paints more (P)"
+    bl_icon = "ops.generic.cursor"
+    bl_widget = None
+    bl_keymap = (
+        ("loco.place_stroke", {"type": "LEFTMOUSE", "value": "PRESS"}, None),
+        ("view3d.rotate", {"type": "LEFTMOUSE", "value": "PRESS", "alt": True}, None),
+    )
+
+    @staticmethod
+    def draw_settings(context, layout, tool):
+        sp = context.scene.loco
+        label = picked_label(context)
+        layout.label(text=label or "Pick an asset in Project", icon="ASSET_MANAGER" if label else "ERROR")
+        layout.prop(sp, "place_grid", text="Grid")
+        layout.prop(sp, "place_random_yaw")
+        layout.prop(sp, "place_align_normal")
+        layout.prop(sp, "place_random_scale", text="Size ±")
+        layout.separator()
+        layout.prop(sp, "paint_spacing", text="Spacing")
+        layout.prop(sp, "paint_count", text="Copies")
+        layout.prop(sp, "paint_radius", text="Radius")
+
+
+CLASSES = (LOCO_OT_place_mode, LOCO_OT_place_stroke, LOCO_OT_drop_to_ground, LOCO_OT_randomize)
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    try:
+        bpy.utils.register_tool(LOCO_TL_place, separator=True)
+    except Exception:
+        pass  # no tool system (background mode)
 
 
 def unregister():
+    try:
+        bpy.utils.unregister_tool(LOCO_TL_place)
+    except Exception:
+        pass
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

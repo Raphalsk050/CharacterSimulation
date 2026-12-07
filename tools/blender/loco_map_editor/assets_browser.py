@@ -49,6 +49,7 @@ LIGHT_VFX_SPECS = [
 ]
 
 GAMEPLAY_SPECS = [
+    ("zone", "Lighting / Fog Zone", "LIGHTPROBE_VOLUME"),
     ("milo_room", "MILO Room Volume", "HOME"),
     ("milo_portal", "MILO Portal Quad", "MESH_PLANE"),
     ("occluder", "Static Occluder Box", "MOD_MASK"),
@@ -671,7 +672,16 @@ def place_asset(context, item):
 
     elif kind == "gameplay":
         aid = item.asset_id
-        if aid == "milo_room":
+        if aid == "zone":
+            bpy.ops.mesh.primitive_cube_add(size=2.0, location=cursor + Vector((0.0, 0.0, 2.0)))
+            obj = context.active_object
+            obj.name = "Zone_New"
+            obj.scale = (6.0, 6.0, 2.0)
+            obj.display_type = "WIRE"
+            obj.hide_render = True
+            obj.loco.role = "ZONE"
+            obj.loco.zone_name = obj.name
+        elif aid == "milo_room":
             bpy.ops.mesh.primitive_cube_add(size=6.0, location=cursor + Vector((0.0, 0.0, 1.6)))
             obj = context.active_object
             obj.name = "Room_New"

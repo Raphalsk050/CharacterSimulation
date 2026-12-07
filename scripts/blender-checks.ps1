@@ -4,9 +4,11 @@
 #              both exports must equal the source (tools\blender\tests\scene_diff.py rules)
 #   live       live sync against `loco_tests serve-scene`: latency of move/create/delete/duplicate
 #   ui         add-on operators, keymap, placement and panels run in a headless Blender
+#   layout     the LocoLab workspace in a real window (monitor 2, minimised): editors, Inspector,
+#              Place / Paint tool, drop from the Project area; leaves locolab_layout.png in the work dir
 #   -Quick     roundtrip on the small levels only
 param(
-    [string[]]$Only = @("roundtrip", "live", "ui"),
+    [string[]]$Only = @("roundtrip", "live", "ui", "layout"),
     [switch]$Quick,
     [string]$Blender = "C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
     [string]$Build = "C:\dev\_build\gta-loco"
@@ -45,6 +47,20 @@ if ($Only -contains "live") {
 }
 if ($Only -contains "ui") {
     Invoke-Blender "ui" "tools\blender\tests\ui_ops.py" @((Join-Path $work "ui"))
+}
+if ($Only -contains "layout") {
+    $dir = Join-Path $work "layout"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $log = Join-Path $dir "blender.log"
+    $limit = if ($env:LOCO_TEST_LIMIT) { [int]$env:LOCO_TEST_LIMIT } else { 240 }
+    $p = Start-Process -FilePath $Blender -PassThru -WindowStyle Minimized -RedirectStandardOutput $log -ArgumentList @(
+        "--factory-startup", "-p", "1920", "0", "1920", "1040",
+        "--python", "`"$(Join-Path $root 'tools\blender\tests\layout_gui.py')`"", "--", "`"$dir`"")
+    if (-not $p.WaitForExit(($limit + 30) * 1000)) { $p.Kill(); "## blender-checks: layout hung, killed after $limit s" }
+    Get-Content $log | Where-Object { $_ -match "^##|Traceback|Error|^  File" }
+    if ($p.ExitCode -ne 0 -or -not (Select-String -Path $log -Pattern '^## LAYOUT OK' -Quiet)) {
+        "## blender-checks: layout exited with $($p.ExitCode)"; $failed++
+    }
 }
 if ($failed) { "## blender-checks: $failed part(s) failed"; exit 1 }
 "## blender-checks: all passed"

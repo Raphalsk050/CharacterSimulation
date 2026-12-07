@@ -168,6 +168,9 @@ class LOCO_OT_import_scene(bpy.types.Operator, ImportHelper):
     def execute(self, context):
         res = importer.import_scene_json_to_blender(context.scene, self.filepath, clear_scene=self.clear_scene)
         assets_browser.scan_project_assets(bpy.context.scene, build_thumbs=True)
+        from . import editor_layout
+
+        editor_layout.open_after_import(context)
         self.report(
             {"INFO"},
             f"Imported '{res['map_name']}': {res['boxes']} boxes, {res['instances']} insts, "

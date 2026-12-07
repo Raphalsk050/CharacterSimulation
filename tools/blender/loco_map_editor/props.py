@@ -13,6 +13,64 @@ from bpy.props import (
     StringProperty,
 )
 
+# Zone and water settings the game reads from scene.json live in extra_json (so an import/export
+# round trip keeps every key, edited or not). These fields read and write their key there; a key
+# never edited stays out of the file and the game uses its own default.
+
+def _extra(self) -> dict:
+    import json
+
+    try:
+        d = json.loads(self.extra_json) if self.extra_json.strip() else {}
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _put(self, key, value):
+    import json
+
+    d = _extra(self)
+    d[key] = value
+    self.extra_json = json.dumps(d)
+
+
+def _jfloat(key, default, **kw):
+    def get(self):
+        v = _extra(self).get(key, default)
+        return float(v) if isinstance(v, (int, float)) else float(default)
+
+    def set_(self, value):
+        _put(self, key, round(float(value), 6))
+
+    return FloatProperty(get=get, set=set_, default=default, **kw)
+
+
+def _jbool(key, default, **kw):
+    def get(self):
+        return bool(_extra(self).get(key, default))
+
+    def set_(self, value):
+        _put(self, key, bool(value))
+
+    return BoolProperty(get=get, set=set_, default=default, **kw)
+
+
+def _jvec(key, default, **kw):
+    n = len(default)
+
+    def get(self):
+        v = _extra(self).get(key, default)
+        if not isinstance(v, (list, tuple)) or len(v) != n:
+            v = default
+        return tuple(float(x) for x in v)
+
+    def set_(self, value):
+        _put(self, key, [round(float(x), 6) for x in value])
+
+    return FloatVectorProperty(get=get, set=set_, size=n, default=default, **kw)
+
+
 ROLE_ITEMS = [
     ("INSTANCE", "Static Instance", "Exported as an archetype + GUID instance with LODs and collider"),
     ("BOX", "Primitive Box", "Exported as a LevelBox primitive (fast greybox / wall / floor / cylinder / sphere)"),
@@ -383,6 +441,28 @@ class LocoObjectProps(bpy.types.PropertyGroup):
 
     # Lossless JSON payload for rich Level records (Zone extras, Cloud, Fixture, Decal, custom PropDef)
     extra_json: StringProperty(name="Extra JSON", default="")
+
+    # Lighting / Fog Zone settings (scene.json zone keys, stored in extra_json)
+    zone_probe_spacing: _jvec("probeSpacing", (0.0, 0.0, 0.0), name="Probe Spacing (m)", description="Light probe grid step in game X, Y, Z (0 = the game picks)", min=0.0, max=50.0)
+    zone_light_texel: _jfloat("lightTexel", 0.0, name="Light Texel (m)", description="Lightmap texel size in this zone (0 = the game picks)", min=0.0, max=4.0)
+    zone_sky_light: _jfloat("skyLight", 1.0, name="Sky Light", description="How much sky light reaches inside", min=0.0, max=4.0)
+    zone_sun: _jfloat("sun", 1.0, name="Sun", min=0.0, max=4.0)
+    zone_exposure: _jfloat("exposure", 0.0, name="Exposure (EV)", min=-8.0, max=8.0)
+    zone_haze: _jfloat("haze", 0.0, name="Haze", min=0.0, max=4.0)
+    zone_fog_density: _jfloat("fogDensity", 0.0, name="Fog Density", min=0.0, max=1.0, precision=4)
+    zone_fog_falloff: _jfloat("fogFalloff", 0.2, name="Fog Falloff", min=0.0, max=10.0)
+    zone_fog_base: _jfloat("fogBase", 0.0, name="Fog Base (m)", min=-1000.0, max=10000.0)
+    zone_fog_far: _jfloat("fogFar", 600.0, name="Fog Far (m)", min=1.0, max=100000.0)
+    zone_dust: _jfloat("dust", 0.0, name="Dust", min=0.0, max=4.0)
+    zone_sky_physical: _jbool("skyPhysical", True, name="Physical Sky")
+
+    # Water Volume settings (scene.json water keys, stored in extra_json)
+    water_density: _jfloat("density", 1025.0, name="Density (kg/m³)", min=1.0, max=20000.0)
+    water_chop: _jfloat("chop", 1.0, name="Chop", description="Wave height scale", min=0.0, max=10.0)
+    water_current: _jvec("current", (0.0, 0.0), name="Current (X, Z m/s)", min=-50.0, max=50.0)
+    water_drawn: _jbool("drawn", True, name="Drawn", description="Off: the water pushes and floats things but is not drawn")
+    water_tint: _jvec("tint", (0.10, 0.45, 0.42), name="Tint", subtype="COLOR", min=0.0, max=1.0)
+    water_clarity: _jfloat("clarity", 18.0, name="Clarity (m)", description="How far you see under water", min=0.1, max=500.0)
 
     # Light extras (on Blender Light objects)
     light_range: FloatProperty(name="Light Range (m)", default=10.0, min=0.5, max=200.0)
