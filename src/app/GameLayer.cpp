@@ -5536,6 +5536,7 @@ void GameLayer::RunDevHooks(float ts) {
         if (rs.ShadowGpuMs > 0.0f) shadowGpu_.push_back(rs.ShadowGpuMs);
         if (rs.SceneGpuMs > 0.0f) depthGpu_.push_back(rs.DepthGpuMs), sceneGpu_.push_back(rs.SceneGpuMs), afterGpu_.push_back(rs.AfterGpuMs), prepassGpu_.push_back(rs.PrepassGpuMs);
         if (rs.CascadeCasters > 0) shadowCasters_ = rs.CascadeCasters, shadowCulled_ = rs.CascadeCulled, sunMapDrawn_ = rs.SunMapDrawn;
+        drawCalls_ += rs.DrawCalls, drawObjects_ += rs.TotalObjects, drawOffScreen_ += rs.FrustumCulled, ++drawFrames_;
     }
     if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");
     if (!dev_.record.empty() && !recordFailed_ && frames_ > 3) {
@@ -5609,6 +5610,10 @@ void GameLayer::PrintStats() {
         };
         std::printf("## passes gpu avg_ms: depth %.3f, scene %.3f (prepass %.3f), after %.3f%c", mean(depthGpu_), mean(sceneGpu_), mean(prepassGpu_), mean(afterGpu_), 10);
     }
+    // The scene pass's draws a frame: what was submitted to it and how much of that was off the
+    // screen (SceneRenderer's frustum culling, LOCO_FRUSTUM).
+    if (drawFrames_ > 0)
+        std::printf("## draws avg: calls %.0f, objects %.0f, off screen %.0f%c", drawCalls_ / drawFrames_, drawObjects_ / drawFrames_, drawOffScreen_ / drawFrames_, 10);
     std::vector<float> st = simTimes_;
     if (!st.empty()) {
         std::sort(st.begin(), st.end());

@@ -135,6 +135,8 @@ foreach ($name in $views.Keys) {
     if ($cover) { "    " + $cover.Substring(3) }
     $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
     if ($passes) { "    " + $passes.Substring(3) }
+    $draws = ($log | Where-Object { $_ -match '^## draws avg' } | Select-Object -Last 1)
+    if ($draws) { "    " + $draws.Substring(3) }
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }

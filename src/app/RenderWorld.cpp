@@ -720,9 +720,13 @@ void RenderWorld::SetupLighting() {
     renderer.SetShadowDistance(70.0f);
     renderer.SetAOStrength(1.15f);
     renderer.SetAORadius(0.6f);
-    // The engine culls with a unit-cube bound at the entity origin; level meshes are built in
-    // world coordinates, so their origin says nothing about where they are. The level is small.
-    renderer.SetFrustumCullingEnabled(false);
+    // What is off the screen is not drawn in the scene pass: each mesh by the sphere round its own
+    // box (SceneRenderer's BoundByMesh), a mesh without one always drawn. LOCO_FRUSTUM=0: all of
+    // it drawn, to compare.
+    {
+        const char* frustum = std::getenv("LOCO_FRUSTUM");
+        renderer.SetFrustumCullingEnabled(!frustum || std::atoi(frustum) != 0);
+    }
     renderer.SetOcclusionCullingEnabled(false);
     // LOCO_DEPTH_REUSE=0: the scene pass lays its own depth again (the cut-out pre-pass) instead
     // of copying the G-buffer's, to measure what the copy saves.

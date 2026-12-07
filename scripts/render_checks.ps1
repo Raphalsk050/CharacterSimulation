@@ -127,7 +127,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_RECORD"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_RECORD"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -161,6 +161,9 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         # (Plants changing level or to their picture at the last count, and summed over every frame.)
         Handing = if ($all1 -match '(\d+) handing over \((\d+) so far\)') { [int]$Matches[1] } else { -1 }
         Handed  = if ($all1 -match '(\d+) handing over \((\d+) so far\)') { [long]$Matches[2] } else { -1 }
+        # (The scene pass's draws a frame: what was submitted to it, what of that was off the screen.)
+        Objects   = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[1] } else { -1 }
+        OffScreen = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[2] } else { -1 }
         Errors  = @($bad) }
     $script:shots[$key] = $shot
     $shot
@@ -411,6 +414,35 @@ if (Wanted "forest_ghosts") {
     "##        round the player swinging (2..5 px out, 9..20 px out): {0:N1} / {1:N1} kept, {2:N1} / {3:N1} not ({4} px of it)" -f $r[0], $r[1], $r0[0], $r0[1], $r[2]
     Check "... the player found in the picture (pixels)" $r[2] ">=" 200
     Check "swinging: the ring round the player darker than without kept air by (0..255)" (($r0[0] - $r0[1]) - ($r[0] - $r[1])) "<=" 1.0
+}
+if (Wanted "frustum") {
+    "## --- what is off the screen not drawn (SceneRenderer's frustum culling, each mesh by the sphere round its own box)"
+    # Off in the game while the engine culled by a unit sphere at each mesh's origin (a level's
+    # meshes are built in world coordinates: their origin is the world's). LOCO_FRUSTUM=0: all drawn.
+    # Every step 16.7 ms whatever the frame took (LOCO_FRAME_MS), so that both pictures are of the
+    # same moment: with steps as long as the frames, two pictures with nothing changed differed by
+    # 0.1% of their pixels here and 15% with the camera swinging.
+    foreach ($v in "gym_spawn", "city_street_long", "islands_beach") {
+        $on  = Shot $v @{ LOCO_FRAME_MS = "16.7-16.7" } "4"
+        $off = Shot $v @{ LOCO_FRAME_MS = "16.7-16.7"; LOCO_FRUSTUM = "0" } "4"
+        NoErrors $on "$v, culled"
+        $d = Changed $on $off $whole 8
+        Check "$v`: the same picture culled (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 0.01 "%"
+        "##        {0}: {1} of {2} objects off the screen" -f $v, $on.OffScreen, $on.Objects
+        Check "... objects off the screen left out (share, measured 0.18 to 0.88)" ($on.OffScreen / [Math]::Max($on.Objects, 1)) ">=" 0.1
+    }
+    # What it saves, with steps as long as the frames (with fixed steps the frame's time is the step's).
+    $on  = Shot "gym_spawn" @{} "4"
+    $off = Shot "gym_spawn" @{ LOCO_FRUSTUM = "0" } "4"
+    Cost "frustum culling at the spawn (it saves: under 0)" $on $off
+    Check "... the frame saves, ms (measured 6.1)" ($on.Ms - $off.Ms) "<=" -2.5
+    # The player's camera swinging at 180 degrees a second (LOCO_SPIN), caught mid-swing: what comes
+    # in at the screen's edge is drawn from the frame it does (the frame's own view is culled by).
+    $on  = Shot "lab_spin" @{ LOCO_SPIN = "180"; LOCO_FRAME_MS = "16.7-16.7" } "3.8"
+    $off = Shot "lab_spin" @{ LOCO_SPIN = "180"; LOCO_FRAME_MS = "16.7-16.7"; LOCO_FRUSTUM = "0" } "3.8"
+    $d = Changed $on $off $whole 8
+    Check "swinging: the same picture culled (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 0.01 "%"
+    "##        swinging: {0} of {1} objects off the screen" -f $on.OffScreen, $on.Objects
 }
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"
