@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -797,6 +798,96 @@ int RunServeScene(int argc, char** argv) {
 }
 
 namespace {
+
+// Terrain sculpted in Blender while the game runs: the map read again (as Blender's live sync asks
+// after each edit), the player kept where it stood, or on top of ground raised over it there.
+void SceneLiveTerrain(Simulation& sim, Report& r) {
+    const fs::path  from = AssetPath("maps/terrain_demo");
+    const fs::path  work = fs::temp_directory_path() / "loco_live_terrain";
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    fs::create_directories(work, ec);
+    for (const auto& e : fs::directory_iterator(from, ec)) {
+        if (e.path().extension() == ".blend" || e.path().filename() == "exported_map") continue;
+        fs::copy(e.path(), work / e.path().filename(), fs::copy_options::recursive, ec);
+    }
+    SimOptions opt = sim.Options();
+    opt.level      = "scene:" + (work / "scene.json").string();
+    opt.spawnNpcs = false, opt.spawnProps = false, opt.spawnCars = false;
+    std::string err;
+    r.True("a copy of the terrain demo loads", sim.Init(opt, &err) && !sim.GetLevel().fields.empty());
+    if (sim.GetLevel().fields.empty()) return;
+    fs::path heights;
+    for (const auto& e : fs::directory_iterator(work / "terrain", ec))
+        if (e.path().extension() == ".r32") heights = e.path();
+    const LevelHeightfield field = sim.GetLevel().fields[0];  // (its grid; the heights are read again)
+    // Raises (lowers) the ground by `by` m within `radius` m of (x, z), in the file the map reads.
+    auto shape = [&](float x, float z, float by, float radius) {
+        std::vector<float> h(static_cast<size_t>(field.columns) * static_cast<size_t>(field.rows));
+        if (std::FILE* f = std::fopen(heights.string().c_str(), "rb")) std::fread(h.data(), sizeof(float), h.size(), f), std::fclose(f);
+        for (int j = 0; j < field.rows; ++j)
+            for (int i = 0; i < field.columns; ++i)
+                if (std::hypot(field.corner.x + static_cast<float>(i) * field.spacing - x, field.corner.y + static_cast<float>(j) * field.spacing - z) < radius)
+                    h[static_cast<size_t>(j) * field.columns + i] += by;
+        if (std::FILE* f = std::fopen(heights.string().c_str(), "wb")) std::fwrite(h.data(), sizeof(float), h.size(), f), std::fclose(f);
+    };
+    DevServer   server;
+    MapLiveEdit live(sim);
+    live.Mount(server);
+    r.True("dev server started", server.Start(0, "127.0.0.1", &err));
+    // POST /scene/reload as Blender sends it, the main thread draining the server meanwhile.
+    auto reload = [&](bool keepPlayer) {
+        std::atomic<bool> done{false};
+        bool              ok     = false;
+        int               status = 0;
+        std::string       resp;
+        std::thread       t([&] {
+            ok = HttpClientRequest("127.0.0.1", server.Port(), "POST", keepPlayer ? "/scene/reload?keepPlayer=1" : "/scene/reload", "{}", status, resp);
+            done.store(true, std::memory_order_release);
+        });
+        while (!done.load(std::memory_order_acquire)) {
+            server.DrainMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        t.join();
+        return ok && status == 200;
+    };
+    auto ground = [&](const glm::vec3& p) { return sim.GetLevel().fields[0].Height(p.x, p.z); };
+
+    kit::Run(sim, 1.0f, nullptr);
+    const glm::vec3 stood = sim.Player().Position();
+    const float     low   = ground(stood);
+    r.Near("standing on the terrain", stood.y, low, 0.15f, "m");
+    shape(stood.x, stood.z, 3.0f, 4.0f);
+    r.True("a hill raised 3 m where the player stands: the map read again", reload(true));
+    r.Near("... the player put on top of it, not left under it", sim.Player().Position().y, low + 3.0f, 0.1f, "m");
+    kit::Run(sim, 1.5f, nullptr);
+    r.Near("... and it stays there", sim.Player().Position().y, low + 3.0f, 0.15f, "m");
+    const glm::vec3 onHill = sim.Player().Position();
+    r.True("nothing changed: read again", reload(true));
+    r.Max("... the player where it stood", glm::distance(sim.Player().Position(), onHill), 0.05f, "m");
+    shape(stood.x + 12.0f, stood.z + 12.0f, 5.0f, 3.0f);
+    r.True("a hill raised 17 m away", reload(true));
+    r.Max("... the player where it stood", glm::distance(sim.Player().Position(), onHill), 0.05f, "m");
+    shape(stood.x, stood.z, -3.0f, 4.0f);
+    r.True("the hill under the player lowered again", reload(true));
+    r.Near("... the player down with it, not left in the air", sim.Player().Position().y, low, 0.1f, "m");
+    kit::Run(sim, 1.0f, nullptr);
+    r.Near("... and it stays there", sim.Player().Position().y, low, 0.15f, "m");
+    const glm::vec3 jump(stood.x, low + 2.0f, stood.z);  // (off the ground: a jump, a box)
+    sim.TeleportPlayer(jump, 0.0f);
+    r.True("the player 2 m over the terrain: read again", reload(true));
+    r.Max("... left where it was", glm::distance(sim.Player().Position(), jump), 0.05f, "m");
+    const glm::vec3 off(field.corner.x - 30.0f, 6.0f, field.corner.y - 30.0f);
+    sim.TeleportPlayer(off, 0.0f);
+    r.True("the player off the field: read again", reload(true));
+    r.Max("... left where it was", glm::distance(sim.Player().Position(), off), 0.05f, "m");
+    r.True("not keeping the player", reload(false));
+    r.Max("... back at the map's start", glm::distance(sim.Player().Position(), sim.GetLevel().playerSpawn), 0.3f, "m");
+    server.Stop();
+    fs::remove_all(work, ec);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> SceneScenarios() {
@@ -808,5 +899,6 @@ std::vector<kit::Scenario> SceneScenarios() {
         {"scene_live_edit_http", SceneLiveEditHttp},
         {"scene_live_create", SceneLiveCreateAndControl},
         {"scene_test_level_blend", SceneTestLevelBlend},
+        {"scene_live_terrain", SceneLiveTerrain},
     };
 }

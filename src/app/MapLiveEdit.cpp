@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 #include "sim/Cover.h"
 #include "sim/Nav.h"
@@ -490,8 +491,24 @@ HttpResponse MapLiveEdit::HandleReload(const HttpRequest& req) {
     const glm::vec3 savedPos   = sim_.Player().Position();
     const float     savedYaw   = sim_.Camera().Yaw();
     std::string     err;
+    // The terrain's height under the player (-inf off every terrain): a terrain sculpted where it
+    // stands comes back higher or lower.
+    auto terrainAt = [&](const glm::vec3& p) {
+        float top = -std::numeric_limits<float>::infinity();
+        for (const LevelHeightfield& f : sim_.GetLevel().fields)
+            if (f.Covers(p.x, p.z)) top = std::max(top, f.Height(p.x, p.z));
+        return top;
+    };
+    const float before = terrainAt(savedPos);
     if (!sim_.ReloadSceneFromDisk(&err)) return HttpResponse::Error(500, err);
-    if (keepPlayer) sim_.TeleportPlayer(savedPos, savedYaw);
+    if (keepPlayer) {
+        // Standing on the terrain: on it again, raised or lowered. Elsewhere (on a box, in a jump):
+        // where it was, but never left under the ground to fall for ever.
+        glm::vec3   feet = savedPos;
+        const float now  = terrainAt(feet);
+        if (std::isfinite(now)) feet.y = std::isfinite(before) && std::abs(savedPos.y - before) < 0.3f ? now + 0.02f : std::max(feet.y, now + 0.02f);
+        sim_.TeleportPlayer(feet, savedYaw);
+    }
     if (hooks_.rebuildFull) hooks_.rebuildFull();
     else if (hooks_.rebuildScene) hooks_.rebuildScene();
 
