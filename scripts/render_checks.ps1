@@ -422,14 +422,17 @@ if (Wanted "frustum") {
     # Every step 16.7 ms whatever the frame took (LOCO_FRAME_MS), so that both pictures are of the
     # same moment: with steps as long as the frames, two pictures with nothing changed differed by
     # 0.1% of their pixels here and 15% with the camera swinging.
-    foreach ($v in "gym_spawn", "city_street_long", "islands_beach") {
+    # (The test scenes only: their content stays as it is. The least share of what is submitted that
+    # must be found off the screen in each, under what was measured: 0.79, 0.78, 0.10.)
+    $least = [ordered]@{ gym_spawn = 0.5; apartment_kitchen = 0.5; lab_spheres = 0.05 }
+    foreach ($v in $least.Keys) {
         $on  = Shot $v @{ LOCO_FRAME_MS = "16.7-16.7" } "4"
         $off = Shot $v @{ LOCO_FRAME_MS = "16.7-16.7"; LOCO_FRUSTUM = "0" } "4"
         NoErrors $on "$v, culled"
         $d = Changed $on $off $whole 8
         Check "$v`: the same picture culled (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 0.01 "%"
         "##        {0}: {1} of {2} objects off the screen" -f $v, $on.OffScreen, $on.Objects
-        Check "... objects off the screen left out (share, measured 0.18 to 0.88)" ($on.OffScreen / [Math]::Max($on.Objects, 1)) ">=" 0.1
+        Check "... objects off the screen left out (share)" ($on.OffScreen / [Math]::Max($on.Objects, 1)) ">=" $least[$v]
     }
     # What it saves, with steps as long as the frames (with fixed steps the frame's time is the step's).
     $on  = Shot "gym_spawn" @{} "4"
