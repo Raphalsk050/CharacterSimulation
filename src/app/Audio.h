@@ -21,11 +21,35 @@
 
 #include "world/Sound.h"
 
+namespace se {
+struct ReverbDesc;
+}
+
 namespace loco {
 
 // How much of the treble OpenAL's low-pass lets through for air that has taken everything above
 // `cutoff` Hz (0: nothing taken).
 float AirLowpass(float cutoff);
+
+// One recording of a footstep, measured to make a set of them alike (the surface pack is uneven:
+// a mud step that is a puddle's plop, a lead-in before the foot lands, a long hiss after it, levels
+// 20 dB apart).
+struct StepLook {
+    size_t start = 0, end = 0;  // the samples played: from just before it comes within 20 dB of its peak to where it is 30 dB under (0.45 s at most)
+    float  level    = -99.0f;   // dB, RMS of the part within 20 dB of its peak
+    float  low      = 0.0f;     // that part's share of energy under 400 Hz
+    float  high     = 0.0f;     // ... over 2 kHz
+    float  centroid = 0.0f;     // Hz
+    float  flatness = 0.0f;     // 0 a tone .. 1 noise (100 Hz to 8 kHz)
+    float  active   = 0.0f;     // s within 20 dB of its peak
+};
+StepLook LookAtStep(const int16_t* mono, size_t frames, int rate);
+// The ones of a set that are not like the rest (by timbre, by how long they last), from the set's
+// median: true to leave out. Fewer than 4: none. Never more than half.
+std::vector<bool> OddOnesOut(const std::vector<StepLook>& set);
+
+// The reverberation Audio::SetRoom gives a space as SoundDirector measured it.
+se::ReverbDesc ReverbFor(const Acoustics& room);
 
 class Audio {
    public:

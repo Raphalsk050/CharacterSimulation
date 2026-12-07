@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <filesystem>
 
@@ -276,10 +277,120 @@ float AirLowpass(float cutoff) {
     return std::clamp(1.0f / std::sqrt(1.0f + r * r), 0.05f, 1.0f);
 }
 
+StepLook LookAtStep(const int16_t* mono, size_t frames, int rate) {
+    StepLook l;
+    const size_t w = static_cast<size_t>(std::max(rate / 200, 1));  // 5 ms
+    const size_t n = frames / w;
+    if (n < 4 || rate <= 0) return l;
+    std::vector<float> env(n);
+    float              top = 1e-9f;
+    size_t             peak = 0;
+    for (size_t k = 0; k < n; ++k) {
+        double s = 0.0;
+        for (size_t i = k * w; i < (k + 1) * w; ++i) s += double(mono[i]) * mono[i];
+        env[k] = static_cast<float>(std::sqrt(s / double(w))) / 32768.0f;
+        if (env[k] > top) top = env[k], peak = k;
+    }
+    auto db = [&](size_t k) { return 20.0f * std::log10(std::max(env[k], 1e-9f) / top); };
+    size_t first = peak, last = peak;
+    for (size_t k = 0; k < n; ++k)
+        if (db(k) > -20.0f) last = k, first = std::min(first, k);
+    l.active = static_cast<float>((last - first + 1) * w) / static_cast<float>(rate);
+    l.start  = first * w > static_cast<size_t>(rate / 100) ? first * w - static_cast<size_t>(rate / 100) : 0;  // (10 ms before)
+    // Its end: 24 dB under the peak, and never more than 0.22 s past it (mud, sand and leaves ring
+    // on for half a second: heard under the next step, a hiss after each one).
+    size_t dead = n;
+    for (size_t k = peak; k < n; ++k)
+        if (db(k) < -24.0f) {
+            dead = k;
+            break;
+        }
+    l.end = std::min({dead * w, frames, peak * w + static_cast<size_t>(0.22f * static_cast<float>(rate)), l.start + static_cast<size_t>(0.35f * static_cast<float>(rate))});
+    // The part within 20 dB of the peak: its level and its spectrum (a Hann window, zero-padded).
+    const size_t a = first * w, b = std::min((last + 1) * w, frames);
+    double       s = 0.0;
+    for (size_t i = a; i < b; ++i) s += double(mono[i]) * mono[i];
+    l.level = 10.0f * std::log10(static_cast<float>(s / double(std::max<size_t>(b - a, 1))) / (32768.0f * 32768.0f) + 1e-12f);
+    size_t N = 1;
+    while (N < b - a && N < 16384) N <<= 1;
+    std::vector<std::complex<float>> f(N);
+    const size_t m = std::min(b - a, N);
+    for (size_t i = 0; i < m; ++i) f[i] = mono[a + i] / 32768.0f * (0.5f - 0.5f * std::cos(6.2831853f * static_cast<float>(i) / static_cast<float>(std::max<size_t>(m - 1, 1))));
+    for (size_t i = 1, j = 0; i < N; ++i) {  // (an iterative radix-2 FFT)
+        size_t bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(f[i], f[j]);
+    }
+    for (size_t len = 2; len <= N; len <<= 1) {
+        const std::complex<float> step = std::polar(1.0f, -6.2831853f / static_cast<float>(len));
+        for (size_t i = 0; i < N; i += len) {
+            std::complex<float> t(1.0f, 0.0f);
+            for (size_t k = 0; k < len / 2; ++k, t *= step) {
+                const std::complex<float> u = f[i + k], v = f[i + k + len / 2] * t;
+                f[i + k] = u + v, f[i + k + len / 2] = u - v;
+            }
+        }
+    }
+    const float nyq = 0.95f * static_cast<float>(rate) / 2.0f, hiCut = std::min(8000.0f, nyq);
+    double      all = 0.0, under = 0.0, over = 0.0, moment = 0.0, band = 0.0, logs = 0.0;
+    int         bins = 0;
+    for (size_t k = 1; k < N / 2; ++k) {
+        const float  hz = static_cast<float>(k) * static_cast<float>(rate) / static_cast<float>(N);
+        const double p  = double(std::norm(f[k])) + 1e-20;
+        if (hz < 20.0f) continue;
+        all += p, under += hz < 400.0f ? p : 0.0, over += hz > 2000.0f ? p : 0.0;
+        if (hz >= 100.0f && hz <= hiCut) moment += hz * p, band += p, logs += std::log(p), ++bins;
+    }
+    l.low      = static_cast<float>(under / std::max(all, 1e-20));
+    l.high     = static_cast<float>(over / std::max(all, 1e-20));
+    l.centroid = band > 0.0 ? static_cast<float>(moment / band) : 0.0f;
+    l.flatness = bins ? static_cast<float>(std::exp(logs / bins) / (band / bins)) : 0.0f;
+    return l;
+}
+
+std::vector<bool> OddOnesOut(const std::vector<StepLook>& set) {
+    const size_t      n = set.size();
+    std::vector<bool> odd(n, false);
+    if (n < 4) return odd;
+    // Timbre (where its energy is, how noisy, how much is low) and how long it lasts; each against
+    // the set's median, in spreads of the set (with a floor: a tight set is not a strict one).
+    auto feature = [](const StepLook& l, int k) {
+        return k == 0 ? std::log(std::max(l.centroid, 1.0f)) : k == 1 ? l.flatness : k == 2 ? l.low : std::log(std::max(l.active, 0.005f));
+    };
+    const float       floor[4] = {0.15f, 0.04f, 0.03f, 0.15f};
+    std::vector<float> worst(n, 0.0f);
+    for (int k = 0; k < 4; ++k) {
+        std::vector<float> v(n);
+        for (size_t i = 0; i < n; ++i) v[i] = feature(set[i], k);
+        std::vector<float> s = v;
+        std::nth_element(s.begin(), s.begin() + static_cast<long>(n / 2), s.end());
+        const float med = s[n / 2];
+        for (float& x : s) x = std::abs(x - med);
+        std::nth_element(s.begin(), s.begin() + static_cast<long>(n / 2), s.end());
+        const float spread = std::max(1.4826f * s[n / 2], floor[k]);
+        for (size_t i = 0; i < n; ++i) worst[i] = std::max(worst[i], std::abs(v[i] - med) / spread);
+    }
+    size_t out = 0;
+    for (size_t i = 0; i < n; ++i) out += (odd[i] = worst[i] > 3.5f) ? 1 : 0;
+    if (out > n / 2) {  // (not a set at all: keep the half most like the middle)
+        std::vector<size_t> order(n);
+        for (size_t i = 0; i < n; ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t x, size_t y) { return worst[x] < worst[y]; });
+        for (size_t i = 0; i < n; ++i) odd[order[i]] = i >= (n + 1) / 2;
+    }
+    return odd;
+}
+
 struct Audio::Impl {
     bool                                owns = false;  // made the AudioSystem (tests bring their own)
     std::vector<const se::AudioClip*>   bank[static_cast<int>(Cue::Count)];
     int                                 last[static_cast<int>(Cue::Count)];
+    // The surface pack (Sound.h Ground): for each ground but concrete, its steps [0] and its
+    // scrapes [1]; a foot cue on that ground plays one of these in place of its own.
+    std::vector<const se::AudioClip*>   groundSet[kGrounds][2];
+    std::vector<float>                  groundGain[kGrounds][2];  // each one's level, to bring it to its set's middle
+    int                                 groundLast[kGrounds][2];
     std::vector<std::string>            names;  // clips made here, unloaded at Shutdown
     const se::AudioClip *engineLow = nullptr, *engineHigh = nullptr, *skid = nullptr;
     const se::AudioClip* deep   = nullptr;  // the sound of being under water (a loop)
@@ -305,21 +416,30 @@ struct Audio::Impl {
     }
 
     void Start(const Sound& s) {
-        const int cue = static_cast<int>(s.cue);
-        auto&     set = bank[cue];
-        if (set.empty()) return;
+        const int cue    = static_cast<int>(s.cue);
+        auto*     set    = &bank[cue];
+        int*      lastOf = &last[cue];
+        float     ground = 1.0f;
+        const std::vector<float>* levels = nullptr;
+        // A foot on something other than concrete: that ground's steps (a scuff or a turn: its scrapes).
+        if (s.ground != Ground::Concrete && IsFootCue(s.cue)) {
+            const int g = static_cast<int>(s.ground), k = (s.cue == Cue::Scuff || s.cue == Cue::Pivot) ? 1 : 0;
+            if (!groundSet[g][k].empty()) set = &groundSet[g][k], lastOf = &groundLast[g][k], ground = Info(s.ground).gain, levels = &groundGain[g][k];
+        }
+        if (set->empty()) return;
         const CueInfo& info = Info(s.cue);
         const Heard    h    = Hear(glm::distance(s.pos, ear), info.ref);
-        const float    gain = std::min(info.gain * s.gain * h.gain * OccludedGain(s.occluded), 1.5f);
+        const float    gain = std::min(info.gain * ground * s.gain * h.gain * OccludedGain(s.occluded), 1.5f);
         if (gain < 0.003f) return;
         // One of its recordings, not the one it played last.
-        int which = static_cast<int>(dice.Next() * static_cast<float>(set.size())) % static_cast<int>(set.size());
-        if (set.size() > 1 && which == last[cue]) which = (which + 1) % static_cast<int>(set.size());
-        last[cue] = which;
+        const int n     = static_cast<int>(set->size());
+        int       which = static_cast<int>(dice.Next() * static_cast<float>(n)) % n;
+        if (n > 1 && which == *lastOf) which = (which + 1) % n;
+        *lastOf = which;
         se::SoundDesc d;
-        d.clip      = set[static_cast<size_t>(which)];
+        d.clip      = (*set)[static_cast<size_t>(which)];
         d.position  = s.pos;
-        d.volume    = gain;
+        d.volume    = levels ? std::min(gain * (*levels)[static_cast<size_t>(which)], 1.5f) : gain;
         d.pitch     = std::clamp(s.pitch * (1.0f + info.jitter * (dice.Next() * 2.0f - 1.0f)), 0.25f, 4.0f);
         // The air and a wall between both take the top: the lower of the two cut-offs.
         const float wall = OccludedCutoff(s.occluded);
@@ -387,6 +507,97 @@ bool Audio::Init(const std::string& soundsDir) {
             }
         }
     }
+    // The surface pack: each ground's "folder/name" lists, the files named name_NN.wav there. The
+    // pack is uneven; each set is made alike as it is read: clipped bits of a step (under 0.08 s)
+    // and long runs of them (over 2 s) left out; each played from just before its peak to where it
+    // has died away (LookAtStep); the ones unlike the rest of their set left out (OddOnesOut: a
+    // puddle's plop among mud steps); the others brought to the set's middle level.
+    int         perGround[kGrounds] = {};
+    std::string unlike;
+    for (int g = 0; g < kGrounds; ++g) {
+        for (int k = 0; k < 2; ++k) {
+            a.groundLast[g][k] = -1;
+            const GroundInfo& gi   = Info(static_cast<Ground>(g));
+            const std::string list = k == 0 ? gi.steps : gi.scuffs;
+            struct Read {
+                std::string name;
+                se::PcmData pcm;
+                StepLook    look;
+            };
+            std::vector<Read> reads;
+            size_t            from = 0;
+            while (from < list.size()) {
+                size_t end = list.find(';', from);
+                if (end == std::string::npos) end = list.size();
+                const std::string entry = list.substr(from, end - from);
+                from                    = end + 1;
+                const size_t slash      = entry.rfind('/');
+                if (slash == std::string::npos) continue;
+                const std::string prefix = entry.substr(slash + 1);
+                std::vector<std::filesystem::path> files;
+                for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(soundsDir) / entry.substr(0, slash), ec)) {
+                    if (e.path().extension() != ".wav" && e.path().extension() != ".WAV") continue;
+                    std::string stem = e.path().stem().string();
+                    const size_t us  = stem.find_last_of('_');
+                    if (us != std::string::npos && us + 1 < stem.size() && stem.find_first_not_of("0123456789", us + 1) == std::string::npos) stem.resize(us);
+                    if (stem == prefix) files.push_back(e.path());
+                }
+                std::sort(files.begin(), files.end());
+                for (const auto& f : files) {
+                    Read r;
+                    r.name = f.generic_string();
+                    if (!se::DecodeWavFile(r.name, r.pcm)) continue;
+                    se::MixToMono(r.pcm);
+                    ++a.recordings;
+                    if (r.pcm.Seconds() < 0.08f || r.pcm.Seconds() > 2.0f) continue;
+                    r.look = LookAtStep(r.pcm.samples.data(), r.pcm.Frames(), r.pcm.sampleRate);
+                    if (r.look.end < r.look.start + static_cast<size_t>(r.pcm.sampleRate / 25)) continue;  // (under 40 ms left)
+                    reads.push_back(std::move(r));
+                }
+            }
+            std::vector<StepLook> looks;
+            for (const Read& r : reads) looks.push_back(r.look);
+            const std::vector<bool> odd = OddOnesOut(looks);
+            std::vector<float>      levels;
+            for (size_t i = 0; i < reads.size(); ++i)
+                if (!odd[i]) levels.push_back(reads[i].look.level);
+            if (levels.empty()) continue;
+            std::nth_element(levels.begin(), levels.begin() + static_cast<long>(levels.size() / 2), levels.end());
+            const float middle = levels[levels.size() / 2];
+            for (size_t i = 0; i < reads.size(); ++i) {
+                const Read& r = reads[i];
+                if (odd[i]) {
+                    const std::filesystem::path p(r.name);
+                    unlike += (unlike.empty() ? "" : ", ") + p.parent_path().filename().string() + "/" + p.stem().string();
+                    continue;
+                }
+                se::PcmData cut;
+                cut.channels = 1, cut.sampleRate = r.pcm.sampleRate;
+                cut.samples.assign(r.pcm.samples.begin() + static_cast<long>(r.look.start), r.pcm.samples.begin() + static_cast<long>(r.look.end));
+                // (a fade in where its start was cut, 3 ms; out over its last third, 15 to 90 ms,
+                // squared so the cut tail goes quiet early)
+                const size_t in  = r.look.start > 0 ? static_cast<size_t>(r.pcm.sampleRate / 333) : 0;
+                const size_t out = std::clamp(cut.samples.size() / 3, static_cast<size_t>(r.pcm.sampleRate / 66), static_cast<size_t>(r.pcm.sampleRate * 9 / 100));
+                for (size_t j = 0; j < cut.samples.size(); ++j) {
+                    float v = 1.0f;
+                    if (j < in) v = static_cast<float>(j) / static_cast<float>(in);
+                    if (j + out > cut.samples.size()) {
+                        const float f = static_cast<float>(cut.samples.size() - j) / static_cast<float>(out);
+                        v             = std::min(v, f * f);
+                    }
+                    cut.samples[j] = static_cast<int16_t>(std::lround(cut.samples[j] * v));
+                }
+                if (const se::AudioClip* clip = a.Made(r.name, cut)) {
+                    a.groundSet[g][k].push_back(clip), ++perGround[g];
+                    a.groundGain[g][k].push_back(std::clamp(std::pow(10.0f, (middle - r.look.level) / 20.0f), 0.3f, 3.0f));
+                }
+            }
+        }
+    }
+    std::string grounds;
+    for (int g = 1; g < kGrounds; ++g) grounds += std::string(g > 1 ? ", " : "") + Info(static_cast<Ground>(g)).name + " " + std::to_string(perGround[g]);
+    std::printf("## audio: footsteps by ground: %s\n", grounds.c_str());
+    if (!unlike.empty()) std::printf("## audio: unlike the rest of their set, left out: %s\n", unlike.c_str());
     // What is made here.
     for (int k = 0; k < 3; ++k) {
         if (const auto* crash = a.Made("loco/crash" + std::to_string(k), MakeCrash(a.dice))) a.bank[static_cast<int>(Cue::CarCrash)].push_back(crash);
@@ -524,8 +735,7 @@ void Audio::SetUnderwater(float depth) {
 
 bool Audio::Underwater() const { return impl_->under > 0.0f; }
 
-void Audio::SetRoom(const Acoustics& room) {
-    if (!Ready()) return;
+se::ReverbDesc ReverbFor(const Acoustics& room) {
     se::ReverbDesc r;
     r.gain         = room.wet;
     r.decayTime    = room.decay;
@@ -538,7 +748,11 @@ void Audio::SetRoom(const Acoustics& room) {
     r.reflectionsDelay = room.early;
     r.lateGain         = 1.26f;
     r.lateDelay        = std::clamp(room.size / 343.0f, 0.004f, 0.1f);
-    Impl::Sys()->SetReverb(r);
+    return r;
+}
+
+void Audio::SetRoom(const Acoustics& room) {
+    if (Ready()) Impl::Sys()->SetReverb(ReverbFor(room));
 }
 
 void Audio::SetVolume(float volume) {

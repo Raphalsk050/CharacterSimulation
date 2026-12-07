@@ -21,6 +21,7 @@
 #include "app/NatureRender.h"
 #include "app/ProcessMemory.h"
 #include "world/Islands.h"
+#include "world/TerrainPaint.h"
 #include "world/WeaponBake.h"
 #include "engine/Application.h"
 #include "engine/ImGuiLayer.h"
@@ -839,6 +840,16 @@ PlayerControls GameLayer::TourControls(float t) {
         // The terrain made in Blender (segment 97; LOCO_LEVEL=scene:maps/terrain_demo/scene.json,
         // scene_terrain_demo): the path walked between hills, a turn round, then into a tree.
         {50.0f, "", "Terreno do Blender: relevo, camadas pintadas, vegetacao pintada (arvores e pedras com colisao)"},
+        // Footsteps by ground (segment 98; same map, sound_ground): each painted layer walked to in
+        // turn; the caption says what the feet are on and the steps on each.
+        {90.0f, "", "Passos por superficie: cada camada pintada do terreno, o som do passo muda com o chao"},
+        // Ground without repeats (segment 99; same map): hex tiling, a camera going round low over
+        // the painted layers and far over the grass, where a tiled picture shows its grid.
+        {30.0f, "orbit:-6,0,4,16,2.5,9,0,0.6", "Chao sem repeticao: cada textura em hexagonos girados ao acaso, nada se repete nem de perto nem longe"},
+        // Footsteps on every ground (segment 100; LOCO_LEVEL=scene:maps/ground_sounds/scene.json,
+        // sound_ground_level): a patch for each ground role, the kits from the user's pack among
+        // them, walked in turn; the caption says the patch, what the feet are on and the steps.
+        {240.0f, "", "Sons de chao: cada chao do jogo, um depois do outro, o passo muda com o chao"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -913,8 +924,13 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 83 && !sim_.GetLevel().fields.empty())
             sim_.TeleportPlayer({-5.0f, sim_.GetLevel().fields[0].Height(-5.0f, 6.0f) + 0.05f, 6.0f}, 0.6f);
-        if (index == 97 && !(sim_.GetLevel().scene && sim_.GetLevel().scene->name == "terrain_demo")) {
-            std::printf("## tour: segment 97 is the terrain demo's: run with LOCO_LEVEL=scene:maps/terrain_demo/scene.json%c", 10);
+        if (index >= 97 && index <= 99 && !(sim_.GetLevel().scene && sim_.GetLevel().scene->name == "terrain_demo")) {
+            std::printf("## tour: segments 97 to 99 are the terrain demo's: run with LOCO_LEVEL=scene:maps/terrain_demo/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 100 && !(sim_.GetLevel().scene && sim_.GetLevel().scene->name == "ground_sounds")) {
+            std::printf("## tour: segment 100 is the ground sounds level's: run with LOCO_LEVEL=scene:maps/ground_sounds/scene.json%c", 10);
             se::Application::Get().Close();
             return c;
         }
@@ -3451,6 +3467,96 @@ PlayerControls GameLayer::TourControls(float t) {
                 std::printf("## shoulder %.1f s: in cover %d, looks %s, peek %d, camera shoulder %+.2f m%c", lt, p->InCover() ? 1 : 0, p->Cover().side == 1 ? "right" : "left",
                             p->Cover().phase == CoverPhase::Peek ? 1 : 0, sim_.Camera().Shoulder(), 10);
             }
+            break;
+        }
+        case 98:     // footsteps by ground: the terrain demo's painted layers walked to one after another
+        case 100: {  // ... the ground sounds level's patches, in the file's order
+            static const char* kPt[kGrounds] = {"concreto", "asfalto", "piso", "madeira", "metal", "grama", "terra", "lama", "cascalho", "areia", "carpete", "poca", "neve"};
+            static std::vector<glm::vec2>   stops;
+            static std::vector<std::string> layerOf;
+            static float                    stopFrom = 0.0f;
+            static int                      stepsAt[kGrounds] = {};
+            const glm::vec3                 feet = p->Position();
+            const glm::vec2                 at2{feet.x, feet.z};
+            ThirdPersonCamera&              cam = sim_.Camera();
+            if (tourPick_ < 0) {
+                // Where each layer is painted alone (weight 0.85 or more; a layer never that much
+                // alone, where it is most), on ground a person walks (under 25 degrees; 33 for a layer
+                // only on slopes, as rock), clear of trees and rocks, anywhere on the field; walked
+                // in turn, each the nearest to the one before.
+                tourPick_ = 0, stopFrom = lt, stops.clear(), layerOf.clear();
+                for (int g = 0; g < kGrounds; ++g) stepsAt[g] = soundDirector_.stepsOn[g];
+                const Level& L = sim_.GetLevel();
+                if (tourSegment_ == 100) {
+                    // Each patch's middle, in the file's order (the rows go back and forth).
+                    for (const LevelHeightfield& f : L.fields) {
+                        const float w = static_cast<float>(f.columns - 1) * f.spacing, d = static_cast<float>(f.rows - 1) * f.spacing;
+                        stops.push_back({f.corner.x + 0.5f * w, f.corner.y + 0.5f * d});
+                        layerOf.push_back(f.layers.empty() ? std::string("?") : f.layers[0].role);
+                    }
+                } else if (!L.fields.empty() && L.fields[0].weights) {
+                    const LevelHeightfield& f = L.fields[0];
+                    const float             sizeX = static_cast<float>(f.columns - 1) * f.spacing, sizeZ = static_cast<float>(f.rows - 1) * f.spacing;
+                    auto                    clear = [&](float x, float z, float steep) {
+                        if (!f.Covers(x - 1.0f, z - 1.0f) || !f.Covers(x + 1.0f, z + 1.0f)) return false;
+                        if (std::abs(f.Height(x + 1.0f, z) - f.Height(x - 1.0f, z)) > steep || std::abs(f.Height(x, z + 1.0f) - f.Height(x, z - 1.0f)) > steep) return false;
+                        for (const LevelBox& b : L.boxes)
+                            if (std::abs(b.center.x - x) < b.half.x + 0.8f && std::abs(b.center.z - z) < b.half.z + 0.8f) return false;
+                        return true;
+                    };
+                    std::vector<std::pair<glm::vec2, std::string>> found;
+                    for (int k = 0; k < static_cast<int>(f.layers.size()); ++k) {
+                        float     best = 1e9f, most = 0.0f;
+                        glm::vec2 where{0.0f}, mostAt{0.0f};
+                        for (float z = f.corner.y + 1.0f; z <= f.corner.y + sizeZ - 1.0f; z += 1.0f) {
+                            for (float x = f.corner.x + 1.0f; x <= f.corner.x + sizeX - 1.0f; x += 1.0f) {
+                                const float w = TerrainWeights(f, x, z)[static_cast<size_t>(k)];
+                                if (w < 0.5f) continue;
+                                const float d = glm::length(glm::vec2(x, z) - at2);
+                                if (w >= 0.85f && d < best && clear(x, z, 0.9f)) best = d, where = {x, z};
+                                else if (best > 1e8f && w > most && clear(x, z, 1.3f)) most = w, mostAt = {x, z};
+                            }
+                        }
+                        if (best < 1e8f) found.push_back({where, f.layers[static_cast<size_t>(k)].role});
+                        else if (most > 0.0f) found.push_back({mostAt, f.layers[static_cast<size_t>(k)].role});
+                        else std::printf("## footsteps: layer %s: nowhere to walk on it%c", f.layers[static_cast<size_t>(k)].role.c_str(), 10);
+                    }
+                    glm::vec2 from = at2;
+                    while (!found.empty()) {
+                        size_t next = 0;
+                        for (size_t i = 1; i < found.size(); ++i)
+                            if (glm::length(found[i].first - from) < glm::length(found[next].first - from)) next = i;
+                        stops.push_back(found[next].first), layerOf.push_back(found[next].second);
+                        from = found[next].first;
+                        found.erase(found.begin() + static_cast<std::ptrdiff_t>(next));
+                    }
+                }
+                std::printf("## footsteps: %zu painted layers to walk on%c", stops.size(), 10);
+            }
+            auto steps = [&] {
+                std::string s;
+                for (int g = 0; g < kGrounds; ++g)
+                    if (const int n = soundDirector_.stepsOn[g] - stepsAt[g]) s += std::string(s.empty() ? "" : ", ") + kPt[g] + " " + std::to_string(n);
+                return s.empty() ? std::string("nenhum") : s;
+            };
+            if (tourPick_ < static_cast<int>(stops.size())) {
+                const glm::vec2 goal = stops[static_cast<size_t>(tourPick_)];
+                if (glm::length(goal - at2) < (tourSegment_ == 100 ? 0.6f : 1.0f) || lt > stopFrom + 20.0f) {
+                    std::printf("## footsteps: layer %s %s at %.1f s, under the feet %s; steps so far: %s%c", layerOf[static_cast<size_t>(tourPick_)].c_str(),
+                                glm::length(goal - at2) < 1.0f ? "reached" : "not reached", lt, Info(SoundDirector::GroundUnder(sim_, feet)).name, steps().c_str(), 10);
+                    ++tourPick_, stopFrom = lt;
+                } else {
+                    const glm::vec2 to2 = goal - at2;
+                    const glm::vec3 to  = glm::normalize(glm::vec3(to2.x, 0.0f, to2.y));
+                    cam.SetAngles(cam.Yaw() + glm::clamp(AngleDiff(YawOf(to), cam.Yaw()), -1.6f / 60.0f, 1.6f / 60.0f), -0.12f);
+                    c.move = {glm::dot(to, cam.FlatRight()), glm::dot(to, cam.FlatForward())};
+                    c.walk = tourSegment_ == 100 || lt - stopFrom < 4.0f;  // walking to it, running the rest of the way (the patches: walked)
+                }
+            }
+            shoveText_ = std::string("pisando em: ") + kPt[static_cast<int>(SoundDirector::GroundUnder(sim_, feet))] + "   |   passos: " + steps();
+            if (tourSegment_ == 100 && tourPick_ >= 0 && tourPick_ < static_cast<int>(layerOf.size()))
+                shoveText_ = std::to_string(tourPick_ + 1) + "/" + std::to_string(layerOf.size()) + "  " + layerOf[static_cast<size_t>(tourPick_)].substr(7) + "   |   " + shoveText_;
+            shoveUntil_ = t + 0.02f;
             break;
         }
         case 97: {  // the terrain made in Blender: the path walked, a turn round, into a tree

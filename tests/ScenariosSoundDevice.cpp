@@ -4,6 +4,7 @@
 // the treble and not the bass, a sound starting late by its delay, pitch and Doppler moving the
 // frequency, which sound gives its voice up when all are busy; and the game's own sounds (a car to
 // one side, a knock far off) arriving where, when and how they should. Nothing is heard.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -344,12 +345,287 @@ void SoundDeviceReverb(Simulation&, Report& r) {
     d->SetReverb(none);
 }
 
+// A step's end, through the reverberation the game gives the space round the listener (ReverbFor of
+// SoundDirector::Space): it dies away as a hiss, never ringing on as a note. (2026-12-07, the
+// user: a buzz at the end of every step.) A short burst of noise stands for the step; the tail
+// after it is looked at for narrow peaks in its spectrum (a ringing: few echoes, evenly apart) and
+// for how loud it is against the burst.
+void SoundDeviceTail(Simulation& sim, Report& r) {
+    struct Place {
+        std::string name;
+        Acoustics   room;
+    };
+    std::vector<Place> places;
+    auto behind = [](Simulation& s) {  // (where the game's camera is: behind the head and over it)
+        const Character& p = s.Player();
+        return p.HeadWorld() + kUp * 0.6f - p.Forward() * 3.5f;
+    };
+    sim.Reset();
+    Run(sim, 0.3f, nullptr);
+    places.push_back({"test level, the spawn", SoundDirector::Space(sim, behind(sim))});
+    if (sim.TeleportPlayerTo("apartment")) Run(sim, 0.3f, nullptr), places.push_back({"the apartment", SoundDirector::Space(sim, sim.Player().HeadWorld())});
+    if (sim.TeleportPlayerTo("track")) Run(sim, 0.3f, nullptr), places.push_back({"the track", SoundDirector::Space(sim, behind(sim))});
+    {
+        auto        flat = std::make_unique<Simulation>();
+        SimOptions  opt;
+        std::string err;
+        opt.flatLevel = true, opt.spawnNpcs = false, opt.spawnCars = false, opt.spawnProps = false;
+        if (flat->Init(opt, &err)) Run(*flat, 0.3f, nullptr), places.push_back({"a flat plane", SoundDirector::Space(*flat, behind(*flat))});
+        auto demo = std::make_unique<Simulation>();
+        opt           = SimOptions{};
+        opt.level     = "scene:maps/terrain_demo/scene.json";
+        opt.spawnNpcs = false, opt.spawnCars = false, opt.spawnProps = false;
+        if (demo->Init(opt, &err)) {
+            Run(*demo, 0.3f, nullptr);
+            places.push_back({"terrain demo, the camera", SoundDirector::Space(*demo, behind(*demo))});
+            places.push_back({"terrain demo, the head", SoundDirector::Space(*demo, demo->Player().HeadWorld())});
+        }
+    }
+    r.Min("places measured", static_cast<float>(places.size()), 5.0f);
+
+    Device d(r);
+    if (!d.ok) return;
+    d->SetListener(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
+    se::PcmData pcm;
+    pcm.channels = 1, pcm.sampleRate = kRate;
+    pcm.samples.resize(kRate / 100);  // 10 ms of noise, dying away
+    uint32_t seed = 7u;
+    for (size_t i = 0; i < pcm.samples.size(); ++i) {
+        seed           = seed * 1664525u + 1013904223u;
+        const float n  = static_cast<float>(seed >> 8) / 8388608.0f - 1.0f;
+        pcm.samples[i] = static_cast<int16_t>(std::lround(0.7f * 32767.0f * n * std::exp(-static_cast<float>(i) / (kRate * 0.003f))));
+    }
+    const se::AudioClip* burst = se::AudioManager::FromPcm("t/burst", pcm);
+    // The tail's spectrum, 100 Hz to 5 kHz (Welch, 4096-sample Hann windows, half over each other):
+    // the highest bin against the median of the bins round it (a quarter of an octave either side).
+    auto peakiness = [](const std::vector<float>& x) {
+        const int          n = 4096, lo = 100 * n / kRate, hi = 5000 * n / kRate;
+        std::vector<double> power(static_cast<size_t>(hi + 1), 0.0);
+        int                 segments = 0;
+        for (size_t from = 0; from + n <= x.size(); from += n / 2, ++segments) {
+            for (int k = lo; k <= hi; ++k) {
+                double re = 0.0, im = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    const double w = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979 * i / (n - 1));
+                    const double a = 2.0 * 3.14159265358979 * k * i / n;
+                    re += w * x[from + static_cast<size_t>(i)] * std::cos(a), im -= w * x[from + static_cast<size_t>(i)] * std::sin(a);
+                }
+                power[static_cast<size_t>(k)] += re * re + im * im;
+            }
+        }
+        float worst = 0.0f, at = 0.0f;
+        for (int k = lo; k <= hi; ++k) {
+            const int           span = std::max(3, k / 6);
+            std::vector<double> round;
+            for (int j = std::max(lo, k - span); j <= std::min(hi, k + span); ++j)
+                if (j != k) round.push_back(power[static_cast<size_t>(j)]);
+            std::nth_element(round.begin(), round.begin() + static_cast<long>(round.size() / 2), round.end());
+            const float db = 10.0f * std::log10(static_cast<float>(power[static_cast<size_t>(k)] / std::max(round[round.size() / 2], 1e-30)));
+            if (db > worst) worst = db, at = static_cast<float>(k) * kRate / n;
+        }
+        return std::pair<float, float>{segments ? worst : 0.0f, at};
+    };
+    for (const Place& pl : places) {
+        const Acoustics& a = pl.room;
+        d->SetReverb(ReverbFor(a));
+        Mix(*d, 0.05f);
+        se::SoundDesc s;
+        s.clip = burst, s.position = {0.0f, -1.5f, -2.0f}, s.attenuate = false, s.reverbSend = 1.0f;
+        d->Play(s);
+        const Heard2 h = Mix(*d, 0.9f);
+        Mix(*d, 2.0f);  // (the room dies away before the next)
+        const float  on   = std::max(h.Onset(), 0.0f);
+        const size_t from = static_cast<size_t>((on + 0.04f) * kRate), to = std::min(h.Frames(), static_cast<size_t>((on + 0.6f) * kRate));
+        std::vector<float> tail;
+        for (size_t i = from; i < to; ++i) tail.push_back(h.lr[i * 2] + h.lr[i * 2 + 1]);
+        const float direct = h.Rms(0, static_cast<size_t>(on * kRate), static_cast<size_t>((on + 0.012f) * kRate)) + h.Rms(1, static_cast<size_t>(on * kRate), static_cast<size_t>((on + 0.012f) * kRate));
+        const float after  = h.Rms(0, from, to) + h.Rms(1, from, to);
+        const auto  peak   = after > 1e-5f ? peakiness(tail) : std::pair<float, float>{0.0f, 0.0f};
+        const se::ReverbDesc v = ReverbFor(a);
+        std::printf("##   %-26s closed %.2f open %.2f size %5.1f m decay %.2f s wet %.3f early %.1f ms | density %.2f refl %.2f late %.1f ms | tail %6.1f dB, peak %4.1f dB at %4.0f Hz\n",
+                    pl.name.c_str(), a.closed, a.open, a.size, a.decay, a.wet, a.early * 1000.0f, v.density, v.reflectionsGain, v.lateDelay * 1000.0f,
+                    20.0f * std::log10(std::max(after, 1e-9f) / std::max(direct, 1e-9f)), peak.first, peak.second);
+        r.Max((pl.name + ": the step's end does not ring as a note (narrowest peak over its neighbours)").c_str(), peak.first, 12.0f, "dB");
+    }
+    se::ReverbDesc none;
+    none.gain = 0.0f;
+    d->SetReverb(none);
+}
+
+// A set of footsteps made alike (LookAtStep, OddOnesOut), on made-up recordings: ten steps of
+// noise at levels 20 dB apart and two low plops (a puddle among mud steps, 2026-12-07); a step with a
+// quiet lead-in before it lands; one with a long hiss after it.
+void SoundDeviceSteps(Simulation&, Report& r) {
+    const int rate = 24000;
+    uint32_t  seed = 99u;
+    auto      noise = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 8388608.0f - 1.0f;
+    };
+    // (seconds of silence, then the step: noise or a 300 Hz plop, dying away over `decay` s; then
+    // `hiss` s of noise at -25 dB)
+    auto make = [&](float lead, bool plop, float level, float decay, float hiss) {
+        std::vector<int16_t> x(static_cast<size_t>((lead + 0.3f + hiss) * rate));
+        float                lp = 0.0f;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const float t = static_cast<float>(i) / rate - lead;
+            float       v = 0.0f;
+            if (t < 0.0f) v = 0.018f * noise();  // (-35 dB: a shuffle before the foot lands)
+            else if (t < 0.3f) {
+                lp += 0.35f * (noise() - lp);  // (a little body under the noise)
+                v = plop ? std::sin(6.2831853f * 300.0f * t) : 0.6f * noise() + 0.8f * lp;
+                v *= std::exp(-t / decay);
+            } else
+                v = 0.056f * noise();
+            x[i] = static_cast<int16_t>(std::lround(std::clamp(v * level, -1.0f, 1.0f) * 32767.0f));
+        }
+        return x;
+    };
+    std::vector<StepLook> set;
+    for (int k = 0; k < 10; ++k) {
+        const auto x = make(0.0f, false, std::pow(10.0f, -0.1f * static_cast<float>(k)), 0.05f + 0.004f * static_cast<float>(k), 0.0f);
+        set.push_back(LookAtStep(x.data(), x.size(), rate));
+    }
+    for (int k = 0; k < 2; ++k) {
+        const auto x = make(0.0f, true, 0.7f, 0.06f, 0.0f);
+        set.push_back(LookAtStep(x.data(), x.size(), rate));
+    }
+    float lo = 1e9f, hi = -1e9f;
+    for (int k = 0; k < 10; ++k) lo = std::min(lo, set[static_cast<size_t>(k)].level), hi = std::max(hi, set[static_cast<size_t>(k)].level);
+    r.Near("ten steps 2 dB apart each: their levels measured that far apart", hi - lo, 18.0f, 1.5f, "dB");
+    r.Min("a plop: low (its share under 400 Hz)", set[10].low, 0.5f);
+    r.Max("... a step of noise: not", set[0].low, 0.3f);
+    r.Max("... a plop is a tone (flatness)", set[10].flatness, 0.1f);
+    const std::vector<bool> odd = OddOnesOut(set);
+    int                     steps = 0;
+    for (int k = 0; k < 10; ++k) steps += odd[static_cast<size_t>(k)] ? 0 : 1;
+    r.Near("the ten steps kept (loud or quiet alike)", static_cast<float>(steps), 10.0f, 0.0f);
+    r.True("the two plops left out", odd[10] && odd[11]);
+    r.True("fewer than four: none left out", OddOnesOut({set[0], set[10], set[11]}) == std::vector<bool>(3, false));
+    std::vector<StepLook> mixed;  // (two kinds half and half: no more than half go)
+    for (int k = 0; k < 6; ++k) mixed.push_back(set[static_cast<size_t>(k % 2 ? 10 : k)]);
+    int gone = 0;
+    for (bool o : OddOnesOut(mixed)) gone += o ? 1 : 0;
+    r.Max("half one kind, half another: no more than half left out", static_cast<float>(gone), 3.0f);
+    // The lead-in and the tail.
+    const auto  late = make(0.2f, false, 0.7f, 0.05f, 0.0f);
+    const StepLook l = LookAtStep(late.data(), late.size(), rate);
+    r.Near("a quiet lead-in of 0.2 s: played from just before the step", static_cast<float>(l.start) / rate, 0.19f, 0.012f, "s");
+    const auto  hissing = make(0.0f, false, 0.7f, 0.05f, 0.6f);
+    const StepLook h = LookAtStep(hissing.data(), hissing.size(), rate);
+    r.Max("a hiss 25 dB under the step for 0.6 s after it: cut where the step has died", static_cast<float>(h.end) / rate, 0.3f, "s");
+    r.Min("... not before the step itself has", static_cast<float>(h.end) / rate, 0.1f, "s");
+    const auto  ringing = make(0.0f, false, 0.7f, 0.25f, 0.3f);  // (mud: still 8 dB under its peak 0.22 s on)
+    const StepLook g = LookAtStep(ringing.data(), ringing.size(), rate);
+    r.Near("a step that rings on: cut 0.22 s past its peak, under the next step", static_cast<float>(g.end) / rate, 0.22f, 0.02f, "s");
+    r.True("nothing at all: nothing measured", LookAtStep(late.data(), 10, rate).end == 0);
+}
+
+// Walking the terrain demo's path, as the game hears it: the director's sounds through the game's
+// loudspeaker (app/Audio.cpp, the recordings in assets/sounds) into memory. Four mixes: as played,
+// without the cloth that goes with each step, on the concrete set, the cloth alone. Each step is
+// over 0.2 s on (between steps, quiet). LOCO_SOUND_WAV=<folder>: the mixes written there as .wav
+// to be listened to.
+void SoundDeviceWalk(Simulation&, Report& r) {
+    const std::filesystem::path sounds = std::filesystem::path(LOCO_ASSETS_DIR) / "sounds";
+    std::error_code             ec;
+    if (!std::filesystem::exists(sounds / "passos", ec)) {
+        r.Info("recordings: none installed (scripts\\sounds.ps1)", 0.0f);
+        return;
+    }
+    Device d(r, 64);
+    if (!d.ok) return;
+    Audio audio;
+    r.True("the loudspeaker starts with the recordings", audio.Init(sounds.string()) && audio.Ready());
+    const char* wavDir = std::getenv("LOCO_SOUND_WAV");
+    auto        write  = [&](const std::string& name, const std::vector<float>& lr) {
+        if (!wavDir || !*wavDir) return;
+        std::vector<uint8_t> w;
+        auto put = [&](uint32_t v, int n) { for (int k = 0; k < n; ++k) w.push_back(static_cast<uint8_t>(v >> (8 * k))); };
+        const uint32_t bytes = static_cast<uint32_t>(lr.size() * 2);
+        w.insert(w.end(), {'R', 'I', 'F', 'F'}), put(36 + bytes, 4), w.insert(w.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        put(16, 4), put(1, 2), put(2, 2), put(kRate, 4), put(kRate * 4, 4), put(4, 2), put(16, 2);
+        w.insert(w.end(), {'d', 'a', 't', 'a'}), put(bytes, 4);
+        for (float v : lr) put(static_cast<uint16_t>(static_cast<int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f))), 2);
+        const std::string path = (std::filesystem::path(wavDir) / (name + ".wav")).string();
+        if (FILE* f = std::fopen(path.c_str(), "wb")) std::fwrite(w.data(), 1, w.size(), f), std::fclose(f), std::printf("##   wrote %s\n", path.c_str());
+    };
+    struct Mixed {
+        std::vector<float> lr;
+        std::vector<float> steps;  // s each foot came down
+    };
+    auto walk = [&](const std::function<bool(Sound&)>& keep) {
+        Mixed       m;
+        auto        sim = std::make_unique<Simulation>();
+        SimOptions  opt;
+        std::string err;
+        opt.level     = "scene:maps/terrain_demo/scene.json";
+        opt.spawnNpcs = false, opt.spawnCars = false, opt.spawnProps = false;
+        if (!sim->Init(opt, &err)) return m;
+        SoundDirector      director;
+        std::vector<Sound> now;
+        const int          perFrame = kRate / 60;
+        for (int i = 0; i < 7 * 60; ++i) {
+            PlayerControls c;
+            if (i > 30) c.move = {0.0f, 1.0f}, c.walk = i < 4 * 60;  // a walk, then a run
+            sim->Step(c, kDt);
+            const Character& p   = sim->Player();
+            const glm::vec3  ear = p.HeadWorld() + kUp * 0.6f - p.Forward() * 3.5f;
+            now.clear();
+            director.Step(*sim, ear, kDt, now);
+            std::vector<Sound> kept;
+            for (Sound& s : now) {
+                if (!keep(s)) continue;
+                if (s.cue >= Cue::StepWalk && s.cue <= Cue::StepRunBack) m.steps.push_back(static_cast<float>(i) * kDt);
+                kept.push_back(s);
+            }
+            audio.SetListener(ear, p.Forward());
+            audio.SetRoom(director.Room());
+            audio.Play(kept);
+            const size_t at = m.lr.size();
+            m.lr.resize(at + static_cast<size_t>(perFrame) * 2);
+            d->Render(m.lr.data() + at, perFrame);
+            audio.Update(kDt);
+        }
+        Mix(*d, 1.5f);  // (what is still sounding dies away before the next)
+        return m;
+    };
+    // Of each step: its loudest 60 ms, and what is left 0.2 to 0.35 s on (before the next).
+    auto ends = [&](const Mixed& m, const std::vector<float>& at) {
+        auto rms = [&](float a, float b) {
+            const size_t from = static_cast<size_t>(a * kRate), to = std::min(m.lr.size() / 2, static_cast<size_t>(b * kRate));
+            double       s    = 0.0;
+            for (size_t i = from; i < to; ++i) s += double(m.lr[i * 2]) * m.lr[i * 2] + double(m.lr[i * 2 + 1]) * m.lr[i * 2 + 1];
+            return to > from ? std::sqrt(s / double(to - from)) : 0.0;
+        };
+        double step = 0.0, left = 0.0;
+        int    n    = 0;
+        for (size_t k = 0; k + 1 < at.size(); ++k) {
+            if (at[k + 1] - at[k] < 0.36f) continue;  // (running: the next step is already there)
+            step += rms(at[k], at[k] + 0.06f), left += rms(at[k] + 0.2f, at[k] + 0.35f), ++n;
+        }
+        return std::pair<float, int>{n ? static_cast<float>(20.0 * std::log10(std::max(left, 1e-9) / std::max(step, 1e-9))) : 0.0f, n};
+    };
+    const Mixed played   = walk([](Sound&) { return true; });
+    const Mixed noCloth  = walk([](Sound& s) { return s.cue != Cue::Cloth; });
+    const Mixed concrete = walk([](Sound& s) { return s.ground = Ground::Concrete, true; });
+    const Mixed cloth    = walk([](Sound& s) { return s.cue == Cue::Cloth; });
+    r.Min("walking the terrain demo: steps", static_cast<float>(played.steps.size()), 10.0f);
+    const auto a = ends(played, played.steps), b = ends(noCloth, noCloth.steps), c = ends(concrete, concrete.steps), e = ends(cloth, played.steps);
+    std::printf("##   0.2-0.35 s after a step, against the step: as played %.1f dB (%d steps), no cloth %.1f dB, concrete set %.1f dB, cloth alone %.1f dB\n", a.first, a.second, b.first,
+                c.first, e.first);
+    r.Max("as played: a step is over before the next (0.2-0.35 s on, against the step)", a.first, -20.0f, "dB");
+    write("walk_as_played", played.lr), write("walk_no_cloth", noCloth.lr), write("walk_concrete_set", concrete.lr), write("walk_cloth_alone", cloth.lr);
+    audio.Shutdown();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> SoundDeviceScenarios() {
     return {
         {"sound_device_open", SoundDeviceOpen},         {"sound_device_pan", SoundDevicePan},   {"sound_device_distance", SoundDeviceDistance},
         {"sound_device_lowpass", SoundDeviceLowpass},   {"sound_device_time", SoundDeviceTime}, {"sound_device_voices", SoundDeviceVoices},
-        {"sound_device_game", SoundDeviceGame},       {"sound_device_reverb", SoundDeviceReverb},
+        {"sound_device_game", SoundDeviceGame},       {"sound_device_reverb", SoundDeviceReverb}, {"sound_device_tail", SoundDeviceTail},
+        {"sound_device_walk", SoundDeviceWalk}, {"sound_device_steps", SoundDeviceSteps},
     };
 }

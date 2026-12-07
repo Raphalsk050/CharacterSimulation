@@ -73,6 +73,27 @@ struct CueInfo {
 };
 const CueInfo& Info(Cue cue);
 
+// What a foot comes down on. Concrete: the sneaker-on-concrete set each foot cue has (walk, run,
+// sideways, backwards, scuff, jump, land); the others: the surface pack in assets/sounds/passos,
+// one set of steps and one of scrapes each, played for every foot cue on that ground.
+enum class Ground : uint8_t { Concrete, Asphalt, Tile, Wood, Metal, Grass, Dirt, Mud, Gravel, Sand, Carpet, Puddle, Snow, Count };
+constexpr int kGrounds = static_cast<int>(Ground::Count);
+
+struct GroundInfo {
+    const char* name;    // what it is called (tests, prints)
+    const char* steps;   // the recordings of a foot coming down on it: "folder/name prefix", ';' between
+    const char* scuffs;  // ... of a shoe scraping on it
+    float       gain;    // its level against the concrete set's (the pack's files are not at one level)
+};
+const GroundInfo& Info(Ground ground);
+// The foot cues: what the ground under them changes.
+bool IsFootCue(Cue cue);
+// A finish of the level's boxes (world/Level.h Surface) as ground.
+enum class Surface;
+Ground GroundOf(Surface surface);
+// A terrain layer (assets/nature.json ground.* role) as ground: by what its name says.
+Ground GroundOfRole(const char* role);
+
 // What distance does to a sound that is at its full level at `ref` metres.
 struct Heard {
     float gain   = 1.0f;  // 0..1
@@ -89,6 +110,7 @@ struct Sound {
     float     delay  = 0.0f;  // s before it is heard (its own, not the distance's)
     int       who    = -1;    // the character it is of, or -1
     float     occluded = 0.0f;  // 0..1: walls between it and the ear (1: no way round them)
+    Ground    ground   = Ground::Concrete;  // a foot cue's: what the foot is on
 };
 
 // The space round a point, read off the level with rays (SoundDirector::Space).
@@ -127,10 +149,14 @@ class SoundDirector {
     static Acoustics Space(Simulation& sim, const glm::vec3& at);
     // Walls between `from` and the ear: 0 none, 1 no way round them (rays past their edges).
     static float Occlusion(Simulation& sim, const glm::vec3& from, const glm::vec3& ear);
+    // What is under `at` (a foot): a box's finish, a terrain's painted layer there, an island's
+    // sand, grass or road; a prop is wood, a car metal; shallow water a puddle.
+    static Ground GroundUnder(Simulation& sim, const glm::vec3& at);
 
     // Counted since the last Reset (the tests).
     int steps = 0, shots = 0, impacts = 0, whizzes = 0, blasts = 0, landings = 0, falls = 0, handling = 0;
     int splashes = 0, wades = 0, bubbles = 0;  // the water's
+    int stepsOn[kGrounds] = {};                // the steps, by what they came down on
 
    private:
     struct Body {

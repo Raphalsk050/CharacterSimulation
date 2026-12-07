@@ -1,0 +1,1195 @@
+{
+  "formatVersion": 1,
+  "name": "ground_sounds",
+  "source": "",
+  "finished": true,
+  "playerSpawn": [
+    -22.5,
+    0.0,
+    -17.5
+  ],
+  "playerYaw": 1.5707963267948966,
+  "sunAngles": [
+    45.0,
+    -35.0
+  ],
+  "archetypes": [],
+  "instances": [],
+  "interiors": [],
+  "occluders": [],
+  "boxes": [
+    {
+      "guid": "feb75e5b-609c-4800-a620-b676ea5bcda8",
+      "center": [
+        0.0,
+        -0.2800000011920929,
+        -0.0
+      ],
+      "half": [
+        24.5,
+        0.25,
+        24.5
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "color": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "surface": "concrete",
+      "collide": true,
+      "walkway": false,
+      "friction": 0.8999999761581421,
+      "climbable": true,
+      "visible": true,
+      "glass": false,
+      "glow": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shape": "box",
+      "shade": false,
+      "bevel": 0.0
+    }
+  ],
+  "lights": [],
+  "zones": [],
+  "portals": [],
+  "fixtures": [],
+  "decals": [],
+  "clouds": [],
+  "plants": [],
+  "terrain": [
+    {
+      "guid": "00000000-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_00_grass",
+      "corner": [
+        -20.5,
+        -20.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000000-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.grass",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000000-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000001-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_01_leafy_grass",
+      "corner": [
+        -13.5,
+        -20.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000001-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.leafy_grass",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000001-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000002-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_02_kit.grass",
+      "corner": [
+        -6.5,
+        -20.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000002-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.grass",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000002-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000003-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_03_kit.moss",
+      "corner": [
+        0.5,
+        -20.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000003-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.moss",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000003-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000004-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_04_forest",
+      "corner": [
+        7.5,
+        -20.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000004-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.forest",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000004-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000005-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_05_forest_litter",
+      "corner": [
+        14.5,
+        -20.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000005-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.forest_litter",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000005-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000006-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_06_forest_floor",
+      "corner": [
+        14.5,
+        -13.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000006-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.forest_floor",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000006-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000007-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_07_kit.forest_floor",
+      "corner": [
+        7.5,
+        -13.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000007-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.forest_floor",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000007-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000008-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_08_trail",
+      "corner": [
+        0.5,
+        -13.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000008-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.trail",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000008-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000009-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_09_forest_soil",
+      "corner": [
+        -6.5,
+        -13.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000009-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.forest_soil",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000009-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000010-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_10_kit.dirt",
+      "corner": [
+        -13.5,
+        -13.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000010-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.dirt",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000010-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000011-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_11_kit.dirt_road",
+      "corner": [
+        -20.5,
+        -13.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000011-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.dirt_road",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000011-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000012-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_12_kit.soil_mixed",
+      "corner": [
+        -20.5,
+        -6.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000012-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.soil_mixed",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000012-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000013-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_13_mud",
+      "corner": [
+        -13.5,
+        -6.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000013-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.mud",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000013-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000014-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_14_mud_leaves",
+      "corner": [
+        -6.5,
+        -6.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000014-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.mud_leaves",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000014-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000015-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_15_mud_rocks",
+      "corner": [
+        0.5,
+        -6.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000015-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.mud_rocks",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000015-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000016-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_16_kit.mud",
+      "corner": [
+        7.5,
+        -6.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000016-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.mud",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000016-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000017-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_17_trail_rocks",
+      "corner": [
+        14.5,
+        -6.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000017-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.trail_rocks",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000017-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000018-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_18_seabed_rocks",
+      "corner": [
+        14.5,
+        0.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000018-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.seabed_rocks",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000018-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000019-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_19_kit.gravel",
+      "corner": [
+        7.5,
+        0.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000019-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.gravel",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000019-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000020-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_20_kit.rubble",
+      "corner": [
+        0.5,
+        0.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000020-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.rubble",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000020-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000021-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_21_kit.river_rock",
+      "corner": [
+        -6.5,
+        0.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000021-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.river_rock",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000021-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000022-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_22_seabed",
+      "corner": [
+        -13.5,
+        0.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000022-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.seabed",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000022-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000023-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_23_beach",
+      "corner": [
+        -20.5,
+        0.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000023-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.beach",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000023-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000024-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_24_kit.sand",
+      "corner": [
+        -20.5,
+        7.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000024-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.sand",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000024-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000025-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_25_kit.desert_sand",
+      "corner": [
+        -13.5,
+        7.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000025-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.desert_sand",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000025-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000026-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_26_kit.beach_sand",
+      "corner": [
+        -6.5,
+        7.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000026-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.beach_sand",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000026-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000027-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_27_rock",
+      "corner": [
+        0.5,
+        7.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000027-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.rock",
+          "tile": 6.0
+        }
+      ],
+      "weights": "terrain/00000027-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000028-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_28_mossy_rock",
+      "corner": [
+        7.5,
+        7.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000028-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.mossy_rock",
+          "tile": 5.0
+        }
+      ],
+      "weights": "terrain/00000028-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000029-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_29_kit.rock",
+      "corner": [
+        14.5,
+        7.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000029-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.rock",
+          "tile": 4.0
+        }
+      ],
+      "weights": "terrain/00000029-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000030-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_30_kit.cliff_rock",
+      "corner": [
+        14.5,
+        14.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000030-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.cliff_rock",
+          "tile": 4.0
+        }
+      ],
+      "weights": "terrain/00000030-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000031-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_31_kit.boulder",
+      "corner": [
+        7.5,
+        14.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000031-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.boulder",
+          "tile": 4.0
+        }
+      ],
+      "weights": "terrain/00000031-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000032-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_32_kit.sidewalk",
+      "corner": [
+        0.5,
+        14.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000032-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.sidewalk",
+          "tile": 2.0
+        }
+      ],
+      "weights": "terrain/00000032-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000033-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_33_kit.asphalt_road",
+      "corner": [
+        -6.5,
+        14.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000033-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.asphalt_road",
+          "tile": 4.0
+        }
+      ],
+      "weights": "terrain/00000033-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000034-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_34_kit.snow",
+      "corner": [
+        -13.5,
+        14.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000034-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.snow",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000034-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    },
+    {
+      "guid": "00000035-9a1d-4c55-b0a7-6d0f00d50000",
+      "name": "Chao_35_kit.puddle",
+      "corner": [
+        -20.5,
+        14.5
+      ],
+      "columns": 13,
+      "rows": 13,
+      "spacing": 0.5,
+      "heights": "terrain/00000035-9a1d-4c55-b0a7-6d0f00d50000.r32",
+      "range": [
+        0.0,
+        0.0
+      ],
+      "layers": [
+        {
+          "role": "ground.kit.puddle",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/00000035-9a1d-4c55-b0a7-6d0f00d50000.w8"
+    }
+  ],
+  "foliage": [],
+  "panels": [],
+  "water": [],
+  "props": [],
+  "cars": [],
+  "npcs": [],
+  "markers": [],
+  "labels": [
+    {
+      "pos": [
+        -17.5,
+        1.2000000476837158,
+        -21.0
+      ],
+      "text": "1. grass (grama e folhas)"
+    },
+    {
+      "pos": [
+        -10.5,
+        1.2000000476837158,
+        -21.0
+      ],
+      "text": "2. leafy_grass (grama e folhas)"
+    },
+    {
+      "pos": [
+        -3.5,
+        1.2000000476837158,
+        -21.0
+      ],
+      "text": "3. kit.grass (grama e folhas)"
+    },
+    {
+      "pos": [
+        3.5,
+        1.2000000476837158,
+        -21.0
+      ],
+      "text": "4. kit.moss (grama e folhas)"
+    },
+    {
+      "pos": [
+        10.5,
+        1.2000000476837158,
+        -21.0
+      ],
+      "text": "5. forest (grama e folhas)"
+    },
+    {
+      "pos": [
+        17.5,
+        1.2000000476837158,
+        -21.0
+      ],
+      "text": "6. forest_litter (grama e folhas)"
+    },
+    {
+      "pos": [
+        17.5,
+        1.2000000476837158,
+        -14.0
+      ],
+      "text": "7. forest_floor (grama e folhas)"
+    },
+    {
+      "pos": [
+        10.5,
+        1.2000000476837158,
+        -14.0
+      ],
+      "text": "8. kit.forest_floor (grama e folhas)"
+    },
+    {
+      "pos": [
+        3.5,
+        1.2000000476837158,
+        -14.0
+      ],
+      "text": "9. trail (terra)"
+    },
+    {
+      "pos": [
+        -3.5,
+        1.2000000476837158,
+        -14.0
+      ],
+      "text": "10. forest_soil (terra)"
+    },
+    {
+      "pos": [
+        -10.5,
+        1.2000000476837158,
+        -14.0
+      ],
+      "text": "11. kit.dirt (terra)"
+    },
+    {
+      "pos": [
+        -17.5,
+        1.2000000476837158,
+        -14.0
+      ],
+      "text": "12. kit.dirt_road (terra)"
+    },
+    {
+      "pos": [
+        -17.5,
+        1.2000000476837158,
+        -7.0
+      ],
+      "text": "13. kit.soil_mixed (terra)"
+    },
+    {
+      "pos": [
+        -10.5,
+        1.2000000476837158,
+        -7.0
+      ],
+      "text": "14. mud (lama)"
+    },
+    {
+      "pos": [
+        -3.5,
+        1.2000000476837158,
+        -7.0
+      ],
+      "text": "15. mud_leaves (lama)"
+    },
+    {
+      "pos": [
+        3.5,
+        1.2000000476837158,
+        -7.0
+      ],
+      "text": "16. mud_rocks (lama)"
+    },
+    {
+      "pos": [
+        10.5,
+        1.2000000476837158,
+        -7.0
+      ],
+      "text": "17. kit.mud (lama)"
+    },
+    {
+      "pos": [
+        17.5,
+        1.2000000476837158,
+        -7.0
+      ],
+      "text": "18. trail_rocks (cascalho)"
+    },
+    {
+      "pos": [
+        17.5,
+        1.2000000476837158,
+        -0.0
+      ],
+      "text": "19. seabed_rocks (cascalho)"
+    },
+    {
+      "pos": [
+        10.5,
+        1.2000000476837158,
+        -0.0
+      ],
+      "text": "20. kit.gravel (cascalho)"
+    },
+    {
+      "pos": [
+        3.5,
+        1.2000000476837158,
+        -0.0
+      ],
+      "text": "21. kit.rubble (cascalho)"
+    },
+    {
+      "pos": [
+        -3.5,
+        1.2000000476837158,
+        -0.0
+      ],
+      "text": "22. kit.river_rock (cascalho)"
+    },
+    {
+      "pos": [
+        -10.5,
+        1.2000000476837158,
+        -0.0
+      ],
+      "text": "23. seabed (areia)"
+    },
+    {
+      "pos": [
+        -17.5,
+        1.2000000476837158,
+        -0.0
+      ],
+      "text": "24. beach (areia)"
+    },
+    {
+      "pos": [
+        -17.5,
+        1.2000000476837158,
+        7.0
+      ],
+      "text": "25. kit.sand (areia)"
+    },
+    {
+      "pos": [
+        -10.5,
+        1.2000000476837158,
+        7.0
+      ],
+      "text": "26. kit.desert_sand (areia)"
+    },
+    {
+      "pos": [
+        -3.5,
+        1.2000000476837158,
+        7.0
+      ],
+      "text": "27. kit.beach_sand (areia)"
+    },
+    {
+      "pos": [
+        3.5,
+        1.2000000476837158,
+        7.0
+      ],
+      "text": "28. rock (pedra e calcada)"
+    },
+    {
+      "pos": [
+        10.5,
+        1.2000000476837158,
+        7.0
+      ],
+      "text": "29. mossy_rock (pedra e calcada)"
+    },
+    {
+      "pos": [
+        17.5,
+        1.2000000476837158,
+        7.0
+      ],
+      "text": "30. kit.rock (pedra e calcada)"
+    },
+    {
+      "pos": [
+        17.5,
+        1.2000000476837158,
+        14.0
+      ],
+      "text": "31. kit.cliff_rock (pedra e calcada)"
+    },
+    {
+      "pos": [
+        10.5,
+        1.2000000476837158,
+        14.0
+      ],
+      "text": "32. kit.boulder (pedra e calcada)"
+    },
+    {
+      "pos": [
+        3.5,
+        1.2000000476837158,
+        14.0
+      ],
+      "text": "33. kit.sidewalk (pedra e calcada)"
+    },
+    {
+      "pos": [
+        -3.5,
+        1.2000000476837158,
+        14.0
+      ],
+      "text": "34. kit.asphalt_road (asfalto)"
+    },
+    {
+      "pos": [
+        -10.5,
+        1.2000000476837158,
+        14.0
+      ],
+      "text": "35. kit.snow (neve)"
+    },
+    {
+      "pos": [
+        -17.5,
+        1.2000000476837158,
+        14.0
+      ],
+      "text": "36. kit.puddle (poca)"
+    }
+  ]
+}

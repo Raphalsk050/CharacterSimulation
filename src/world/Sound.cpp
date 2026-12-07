@@ -1,10 +1,16 @@
 #include "world/Sound.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <initializer_list>
+#include <string>
 
 #include "physics/PhysicsWorld.h"
 #include "sim/Simulation.h"
+#include "world/Islands.h"
+#include "world/Level.h"
+#include "world/TerrainPaint.h"
 
 namespace loco {
 
@@ -14,55 +20,78 @@ namespace {
 // (The folders are filled by scripts/sounds.ps1 from the packs the recordings came in: which file
 // went where, and why those, is said there and in the README.)
 const CueInfo kInfo[static_cast<int>(Cue::Count)] = {
-    {"step_walk", 1.6f, 0.50f, 0.05f},      // StepWalk
-    {"step_run", 2.0f, 0.62f, 0.05f},       // StepRun
-    {"step_strafe", 1.6f, 0.50f, 0.05f},    // StepStrafe
-    {"step_back", 1.6f, 0.48f, 0.05f},      // StepBack
-    {"step_run_back", 2.0f, 0.58f, 0.05f},  // StepRunBack
-    {"scuff", 1.5f, 0.40f, 0.08f},          // Scuff
-    {"pivot", 1.5f, 0.40f, 0.08f},          // Pivot
-    {"jump", 1.8f, 0.55f, 0.05f},           // Jump
-    {"land", 2.4f, 0.75f, 0.05f},           // Land
-    {"hand", 1.5f, 0.50f, 0.06f},           // HandPlant
-    {"body_fall", 2.6f, 0.80f, 0.06f},      // BodyFall
-    {"cloth", 1.0f, 0.22f, 0.08f},          // Cloth
-    {"shot_pistol", 26.0f, 1.00f, 0.03f},   // ShotPistol
-    {"shot_rifle", 34.0f, 1.00f, 0.03f},    // ShotRifle
-    {"shot_shotgun", 34.0f, 1.00f, 0.03f},  // ShotShotgun
-    {"tail_pistol", 30.0f, 0.55f, 0.03f},   // TailPistol
-    {"tail_rifle", 40.0f, 0.60f, 0.03f},    // TailRifle
-    {"tail_shotgun", 40.0f, 0.60f, 0.03f},  // TailShotgun
-    {"tail_far", 90.0f, 0.70f, 0.04f},      // TailFar
-    {"mech_pistol", 1.5f, 0.35f, 0.04f},    // MechPistol
-    {"mech_rifle", 1.5f, 0.35f, 0.04f},     // MechRifle
-    {"mech_shotgun", 1.5f, 0.40f, 0.04f},   // MechShotgun
-    {"launcher", 14.0f, 0.90f, 0.03f},      // LauncherThump
-    {"dry_fire", 1.5f, 0.55f, 0.03f},       // DryFire
-    {"clip_out", 1.5f, 0.55f, 0.03f},       // ClipOut
-    {"clip_in", 1.5f, 0.60f, 0.03f},        // ClipIn
-    {"slide", 1.5f, 0.60f, 0.03f},          // SlideRack
-    {"draw", 1.3f, 0.35f, 0.06f},           // Draw
-    {"impact_wall", 5.0f, 0.75f, 0.08f},    // ImpactWall
-    {"impact_debris", 3.0f, 0.45f, 0.10f},  // ImpactDebris
-    {"impact_glass", 6.0f, 0.80f, 0.06f},   // ImpactGlass
-    {"glass_debris", 4.0f, 0.55f, 0.08f},   // GlassDebris
-    {"impact_body", 3.5f, 0.70f, 0.08f},    // ImpactBody
-    {"impact_head", 3.5f, 0.70f, 0.06f},    // ImpactHead
-    {"impact_thud", 4.0f, 0.70f, 0.10f},    // ImpactThud
-    {"whiz", 2.0f, 0.85f, 0.08f},           // Whiz
-    {"whiz_far", 3.0f, 0.55f, 0.08f},       // WhizFar
-    {"boom", 70.0f, 1.00f, 0.04f},          // Boom
-    {"blast_noise", 60.0f, 0.85f, 0.04f},   // BlastNoise
-    {"blast_body", 60.0f, 0.75f, 0.04f},    // BlastBody
-    {"blast_far", 160.0f, 0.90f, 0.05f},    // BlastFar
-    {"shrapnel", 5.0f, 0.45f, 0.12f},       // Shrapnel
-    {"grenade_bounce", 4.0f, 0.60f, 0.06f}, // GrenadeBounce
+    {"passos/tenis_concreto/step_walk", 1.6f, 0.50f, 0.05f},      // StepWalk
+    {"passos/tenis_concreto/step_run", 2.0f, 0.62f, 0.05f},       // StepRun
+    {"passos/tenis_concreto/step_strafe", 1.6f, 0.50f, 0.05f},    // StepStrafe
+    {"passos/tenis_concreto/step_back", 1.6f, 0.48f, 0.05f},      // StepBack
+    {"passos/tenis_concreto/step_run_back", 2.0f, 0.58f, 0.05f},  // StepRunBack
+    {"passos/tenis_concreto/scuff", 1.5f, 0.40f, 0.08f},          // Scuff
+    {"passos/tenis_concreto/pivot", 1.5f, 0.40f, 0.08f},          // Pivot
+    {"passos/tenis_concreto/jump", 1.8f, 0.55f, 0.05f},           // Jump
+    {"passos/tenis_concreto/land", 2.4f, 0.75f, 0.05f},           // Land
+    {"corpo/hand", 1.5f, 0.50f, 0.06f},           // HandPlant
+    {"corpo/body_fall", 2.6f, 0.80f, 0.06f},      // BodyFall
+    {"corpo/cloth", 1.0f, 0.22f, 0.08f},          // Cloth
+    {"armas/lyra/shot_pistol", 26.0f, 1.00f, 0.03f},   // ShotPistol
+    {"armas/lyra/shot_rifle", 34.0f, 1.00f, 0.03f},    // ShotRifle
+    {"armas/lyra/shot_shotgun", 34.0f, 1.00f, 0.03f},  // ShotShotgun
+    {"armas/lyra/tail_pistol", 30.0f, 0.55f, 0.03f},   // TailPistol
+    {"armas/lyra/tail_rifle", 40.0f, 0.60f, 0.03f},    // TailRifle
+    {"armas/lyra/tail_shotgun", 40.0f, 0.60f, 0.03f},  // TailShotgun
+    {"armas/lyra/tail_far", 90.0f, 0.70f, 0.04f},      // TailFar
+    {"armas/lyra/mech_pistol", 1.5f, 0.35f, 0.04f},    // MechPistol
+    {"armas/lyra/mech_rifle", 1.5f, 0.35f, 0.04f},     // MechRifle
+    {"armas/lyra/mech_shotgun", 1.5f, 0.40f, 0.04f},   // MechShotgun
+    {"armas/lyra/launcher", 14.0f, 0.90f, 0.03f},      // LauncherThump
+    {"armas/lyra/dry_fire", 1.5f, 0.55f, 0.03f},       // DryFire
+    {"armas/lyra/clip_out", 1.5f, 0.55f, 0.03f},       // ClipOut
+    {"armas/lyra/clip_in", 1.5f, 0.60f, 0.03f},        // ClipIn
+    {"armas/lyra/slide", 1.5f, 0.60f, 0.03f},          // SlideRack
+    {"armas/lyra/draw", 1.3f, 0.35f, 0.06f},           // Draw
+    {"impactos/impact_wall", 5.0f, 0.75f, 0.08f},    // ImpactWall
+    {"impactos/impact_debris", 3.0f, 0.45f, 0.10f},  // ImpactDebris
+    {"impactos/impact_glass", 6.0f, 0.80f, 0.06f},   // ImpactGlass
+    {"impactos/glass_debris", 4.0f, 0.55f, 0.08f},   // GlassDebris
+    {"impactos/impact_body", 3.5f, 0.70f, 0.08f},    // ImpactBody
+    {"impactos/impact_head", 3.5f, 0.70f, 0.06f},    // ImpactHead
+    {"impactos/impact_thud", 4.0f, 0.70f, 0.10f},    // ImpactThud
+    {"impactos/whiz", 2.0f, 0.85f, 0.08f},           // Whiz
+    {"impactos/whiz_far", 3.0f, 0.55f, 0.08f},       // WhizFar
+    {"explosoes/boom", 70.0f, 1.00f, 0.04f},          // Boom
+    {"explosoes/blast_noise", 60.0f, 0.85f, 0.04f},   // BlastNoise
+    {"explosoes/blast_body", 60.0f, 0.75f, 0.04f},    // BlastBody
+    {"explosoes/blast_far", 160.0f, 0.90f, 0.05f},    // BlastFar
+    {"explosoes/shrapnel", 5.0f, 0.45f, 0.12f},       // Shrapnel
+    {"explosoes/grenade_bounce", 4.0f, 0.60f, 0.06f}, // GrenadeBounce
     {"", 18.0f, 1.00f, 0.08f},              // CarCrash (made)
     {"", 16.0f, 1.00f, 0.08f},              // SplashBig (made)
     {"", 6.0f, 0.75f, 0.12f},               // SplashSmall (made)
     {"", 3.0f, 0.55f, 0.15f},               // BulletPlip (made)
     {"", 2.0f, 0.50f, 0.10f},               // Wade (made)
     {"", 2.0f, 0.45f, 0.15f},               // Bubbles (made)
+};
+
+// The surface pack (assets/sounds/passos/<surface>/footstep_<kind>_NN.wav): which of its kinds are
+// steps and which scrapes on each ground, and its level against the concrete set. The levels are
+// from the files' measured loudness (RMS: grit 1750 to metal 3700, against about 2500 for the
+// concrete set): quiet recordings up, loud ones down, so a step is a step whatever it is on. (Its
+// files longer than 0.9 s, a squelch with a long tail, and shorter than 0.08 s, a cut-off
+// fragment, are left out when they are loaded: app/Audio.cpp.)
+const GroundInfo kGround[kGrounds] = {
+    {"concrete", "", "", 1.0f},
+    {"asphalt", "passos/concreto_asfalto_pedra/footstep_asphalt_step", "passos/concreto_asfalto_pedra/footstep_asphalt_scuff", 1.3f},
+    {"tile", "passos/concreto_asfalto_pedra/footstep_tile_step", "passos/concreto_asfalto_pedra/footstep_concrete_scuff", 1.0f},
+    {"wood", "passos/madeira/footstep_wood_step;passos/madeira/footstep_wood_creak_walk", "passos/madeira/footstep_wood_creak_scuff", 1.1f},
+    {"metal", "passos/metal/footstep_metal_step;passos/metal/footstep_metal_hollow_step", "passos/metal/footstep_metal_grate_scuff;passos/metal/footstep_metal_hollow_scuff", 0.8f},
+    {"grass", "passos/grama_e_folhagem/footstep_foliage_step", "passos/grama_e_folhagem/footstep_foliage_scuff", 0.9f},
+    {"dirt", "passos/terra_e_barro/footstep_grit_walk", "passos/areia/footstep_sand_scuff", 1.3f},
+    {"mud", "passos/terra_e_barro/footstep_mud_step", "passos/terra_e_barro/footstep_mud_scuff", 1.2f},
+    {"gravel", "passos/cascalho/footstep_gravel_step;passos/cascalho/footstep_gravel_deep_step", "passos/cascalho/footstep_gravel_deep_scuff", 0.85f},
+    {"sand", "passos/areia/footstep_sand_step;passos/areia/footstep_sand_compact_step", "passos/areia/footstep_sand_scuff", 0.85f},
+    {"carpet", "passos/carpete_e_tecido/footstep_carpet_step;passos/carpete_e_tecido/footstep_soft_walk", "passos/carpete_e_tecido/footstep_carpet_scuff", 0.8f},
+    {"puddle", "passos/agua_e_poca/footstep_wet_walk;passos/agua_e_poca/footstep_water_step", "passos/agua_e_poca/footstep_water_scuff", 1.2f},
+    // (The pack has only crunches of a shoe in snow, kept with the sand: steps and scrapes alike.)
+    {"snow", "passos/areia/footstep_snow_crunch_scuff", "passos/areia/footstep_snow_crunch_scuff", 1.0f},
 };
 
 // The 26 ways out of a point: towards the faces, edges and corners of a cube round it.
@@ -89,6 +118,49 @@ constexpr float kWall = 0.2f;
 }  // namespace
 
 const CueInfo& Info(Cue cue) { return kInfo[static_cast<int>(cue)]; }
+
+const GroundInfo& Info(Ground ground) { return kGround[std::min(static_cast<int>(ground), kGrounds - 1)]; }
+
+bool IsFootCue(Cue cue) { return cue <= Cue::StepRunBack || cue == Cue::Scuff || cue == Cue::Pivot || cue == Cue::Jump || cue == Cue::Land; }
+
+Ground GroundOf(Surface surface) {
+    switch (surface) {
+        case Surface::Metal: return Ground::Metal;
+        case Surface::Wood:
+        case Surface::Grain: return Ground::Wood;  // (wood showing its grain)
+        case Surface::Stone:
+        case Surface::Slab: return Ground::Tile;   // (stone tiles, a stone slab)
+        case Surface::Fabric: return Ground::Carpet;
+        case Surface::Asphalt: return Ground::Asphalt;
+        case Surface::Grass: return Ground::Grass;
+        case Surface::Water: return Ground::Puddle;
+        default: return Ground::Concrete;  // the floor, concrete, paint, plaster, cast, brick, rubber
+    }
+}
+
+Ground GroundOfRole(const char* role) {
+    std::string r = role ? role : "";
+    for (char& ch : r) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    auto has = [&](std::initializer_list<const char*> words) {
+        for (const char* w : words)
+            if (r.find(w) != std::string::npos) return true;
+        return false;
+    };
+    // (In this order: "mud_rocks" is mud, "trail_rocks" and "river_rock" gravel, "dirt_road" dirt,
+    // "mossy_rock" rock, "forest_soil" soil.)
+    if (has({"puddle", "water"})) return Ground::Puddle;
+    if (has({"snow", "ice"})) return Ground::Snow;
+    if (has({"mud"})) return Ground::Mud;
+    if (has({"gravel", "_rocks", "pebble", "rubble", "river_rock"})) return Ground::Gravel;
+    if (has({"sand", "beach", "seabed"})) return Ground::Sand;
+    if (has({"trail", "soil", "dirt", "earth", "path"})) return Ground::Dirt;
+    if (has({"rock", "stone", "cliff", "boulder", "concrete", "sidewalk", "pavement"})) return Ground::Concrete;
+    if (has({"asphalt", "road"})) return Ground::Asphalt;
+    if (has({"tile"})) return Ground::Tile;
+    if (has({"wood", "plank"})) return Ground::Wood;
+    if (has({"grass", "leaf", "leaves", "litter", "forest", "moss", "meadow"})) return Ground::Grass;
+    return Ground::Dirt;
+}
 
 float TailIn(const Acoustics& at) { return Saturate((at.open - 0.15f) / 0.45f); }
 // Through a wall: some 11 dB down, and dull. (A wall passes the low end and takes the top.)
@@ -145,6 +217,54 @@ Acoustics SoundDirector::Space(Simulation& sim, const glm::vec3& at) {
     }
     a.early = std::clamp(2.0f * nearest / 343.0f, 0.0f, 0.3f);
     return a;
+}
+
+Ground SoundDirector::GroundUnder(Simulation& sim, const glm::vec3& at) {
+    // Water over the ground at the foot: a puddle (deeper, the legs wade: Step says that).
+    if (sim.WaterDepth(at) > 0.01f) return Ground::Puddle;
+    RayHit hit;
+    if (!sim.Physics().Raycast(at + kUp * 0.4f, at - kUp * 0.6f, hit, Layer::Static | Layer::Walkway | Layer::Prop | Layer::Vehicle | Layer::Debris) || !hit.hit) return Ground::Concrete;
+    if (hit.tag.kind == BodyKind::Prop) return Ground::Wood;  // (crates, pallets, boards)
+    if (hit.tag.kind == BodyKind::Vehicle || hit.tag.kind == BodyKind::VehiclePart || hit.tag.kind == BodyKind::Debris) return Ground::Metal;
+    const Level& L = sim.GetLevel();
+    for (const LevelBox& b : L.boxes)
+        if (b.body == hit.body) return GroundOf(b.surface);
+    const float x = hit.point.x, z = hit.point.z;
+    for (const LevelHeightfield& f : L.fields) {
+        if (!f.Covers(x, z) || std::abs(f.Height(x, z) - hit.point.y) > 0.2f) continue;
+        if (f.look == "terrain") {
+            // The layer that most of the ground is there (none painted: grass).
+            if (f.layers.empty()) return Ground::Grass;
+            const auto w   = TerrainWeights(f, x, z);
+            int        top = 0;
+            for (int k = 1; k < static_cast<int>(f.layers.size()) && k < LevelHeightfield::kLayers; ++k)
+                if (w[static_cast<size_t>(k)] > w[static_cast<size_t>(top)]) top = k;
+            return GroundOfRole(f.layers[static_cast<size_t>(top)].role.c_str());
+        }
+        if (f.look == "forest") {
+            // Its paint: R the trail, G the clearing's grass, B mud, A rocky ground; none, the
+            // forest floor's leaves.
+            if (!f.paint || f.paintSize <= 0) return Ground::Grass;
+            const float w  = static_cast<float>(f.columns - 1) * f.spacing, d = static_cast<float>(f.rows - 1) * f.spacing;
+            const int   tx = std::clamp(static_cast<int>((x - f.corner.x) / w * static_cast<float>(f.paintSize)), 0, f.paintSize - 1);
+            const int   tz = std::clamp(static_cast<int>((z - f.corner.y) / d * static_cast<float>(f.paintSize)), 0, f.paintSize - 1);
+            const uint8_t* px = &(*f.paint)[(static_cast<size_t>(tz) * static_cast<size_t>(f.paintSize) + static_cast<size_t>(tx)) * 4];
+            const int      ch = static_cast<int>(std::max_element(px, px + 4) - px);
+            if (px[ch] < 100) return Ground::Grass;
+            static const Ground kByChannel[4] = {Ground::Dirt, Ground::Grass, Ground::Mud, Ground::Gravel};
+            return kByChannel[ch];
+        }
+        return Ground::Sand;  // the water lab's beach
+    }
+    if (L.islands && std::abs(L.islands->Height(x, z) - hit.point.y) < 0.3f) {
+        // An island: the road, the beach (under 1.2 m), a mangrove's mud, grass.
+        if (L.islands->RoadDistance(x, z) < 4.0f) return Ground::Asphalt;
+        IslandKind kind = IslandKind::Main;
+        L.islands->LandMetres(x, z, &kind);
+        if (kind == IslandKind::Mangrove) return Ground::Mud;
+        return hit.point.y < 1.2f ? Ground::Sand : Ground::Grass;
+    }
+    return Ground::Concrete;  // a scene's own meshes, the rest
 }
 
 float SoundDirector::Occlusion(Simulation& sim, const glm::vec3& from, const glm::vec3& ear) {
@@ -208,6 +328,7 @@ void SoundDirector::Reset() {
     tick_ = 0;
     steps = shots = impacts = whizzes = blasts = landings = falls = handling = 0;
     splashes = wades = bubbles = 0;
+    for (int& n : stepsOn) n = 0;
 }
 
 void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::vector<Sound>& out, std::vector<EngineSound>* engines) {
@@ -228,10 +349,10 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
             room_.early += (now.early - room_.early) * k;
         }
     }
-    auto say = [&](Cue cue, const glm::vec3& at, float gain, int who, float pitch = 1.0f, float delay = 0.0f) {
+    auto say = [&](Cue cue, const glm::vec3& at, float gain, int who, float pitch = 1.0f, float delay = 0.0f, Ground ground = Ground::Concrete) {
         // (Nothing nobody could hear.)
         if (Hear(glm::distance(at, ear), Info(cue).ref).gain * gain < 0.004f) return;
-        out.push_back({cue, at, gain, pitch, delay, who, Occlusion(sim, at, ear)});
+        out.push_back({cue, at, gain, pitch, delay, who, Occlusion(sim, at, ear), ground});
     };
 
     // ---- feet, hands, bodies --------------------------------------------------------------------
@@ -245,6 +366,14 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
         const float      speed = glm::length(vel);
         b.since[0] += dt, b.since[1] += dt;
         b.scuffIn -= dt;
+        // What the feet are on: looked up once a foot cue needs it, at most once a step.
+        bool   groundKnown = false;
+        Ground ground      = Ground::Concrete;
+        auto   under       = [&] {
+            if (!groundKnown) ground = GroundUnder(sim, feet), groundKnown = true;
+            return ground;
+        };
+        auto foot = [&](Cue cue, float gain) { say(cue, feet, gain, who, 1.0f, 0.0f, under()); };
         if (state == BodyState::Locomotion || state == BodyState::Land) {
             // A foot coming down.
             const auto& db = c.Debug();
@@ -260,7 +389,7 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                     // In water: the legs pushing through it, and the shoe on the bottom less (not at
                     // all once the water is up to the knees, or the foot is on nothing but water).
                     const float wet = std::max(sim.WaterDepth(feet), 0.0f);
-                    if (wet < 0.45f) say(cue, feet, level * (1.0f - wet / 0.45f), who);
+                    if (wet < 0.45f) foot(cue, level * (1.0f - wet / 0.45f));
                     if (wet > 0.06f) {
                         const float in = std::min(wet, 1.0f);
                         say(Cue::Wade, feet + kUp * std::min(wet, 0.6f), std::clamp(0.35f + 0.5f * in + 0.12f * speed, 0.3f, 1.2f), who, 1.15f - 0.4f * in);
@@ -269,23 +398,24 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                     if (speed > 1.2f) say(Cue::Cloth, feet + kUp * 1.0f, 0.5f + 0.1f * speed, who);
                     b.since[s] = 0.0f;
                     ++steps;
+                    ++stepsOn[static_cast<int>(under())];
                 }
                 b.down[s] = on;
             }
             // A hard stop, or a turn on the spot at speed: the shoe scrapes.
             if (state == BodyState::Locomotion && b.scuffIn <= 0.0f) {
-                if (b.speedWas > 3.2f && speed < b.speedWas - 2.2f * std::max(dt * 6.0f, 0.1f)) say(Cue::Scuff, feet, Saturate(b.speedWas / 6.0f), who), b.scuffIn = 0.6f;
-                else if (speed > 2.5f && std::abs(WrapAngle(YawOf(vel) - b.yawWas)) > 1.1f) say(Cue::Pivot, feet, 0.8f, who), b.scuffIn = 0.6f;
+                if (b.speedWas > 3.2f && speed < b.speedWas - 2.2f * std::max(dt * 6.0f, 0.1f)) foot(Cue::Scuff, Saturate(b.speedWas / 6.0f)), b.scuffIn = 0.6f;
+                else if (speed > 2.5f && std::abs(WrapAngle(YawOf(vel) - b.yawWas)) > 1.1f) foot(Cue::Pivot, 0.8f), b.scuffIn = 0.6f;
             }
         }
         if (speed > 0.5f && tick_ % 12 == 0) b.yawWas = YawOf(vel);
         if (tick_ % 12 == 0) b.speedWas = speed;
         // Off the ground, and back on it.
         const BodyState was = static_cast<BodyState>(b.state);
-        if (state == BodyState::JumpStart && was != BodyState::JumpStart) say(Cue::Jump, feet, 0.9f, who);
+        if (state == BodyState::JumpStart && was != BodyState::JumpStart) foot(Cue::Jump, 0.9f);
         if (state == BodyState::Air) b.fallSpeed = std::max(b.fallSpeed, -c.Velocity().y);
         if (was == BodyState::Air && (state == BodyState::Land || state == BodyState::Locomotion)) {
-            say(Cue::Land, feet, std::clamp(0.35f + b.fallSpeed / 9.0f, 0.4f, 1.3f), who);
+            foot(Cue::Land, std::clamp(0.35f + b.fallSpeed / 9.0f, 0.4f, 1.3f));
             ++landings;
         }
         if (state != BodyState::Air) b.fallSpeed = 0.0f;

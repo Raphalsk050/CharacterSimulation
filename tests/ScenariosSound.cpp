@@ -12,7 +12,9 @@
 
 #include "TestKit.h"
 #include "sim/Police.h"
+#include "world/Nature.h"
 #include "world/Sound.h"
+#include "world/TerrainPaint.h"
 
 using namespace kit;
 using namespace loco;
@@ -369,6 +371,28 @@ void SoundAssets(Simulation&, Report& r) {
         total += n;
     }
     r.Min("recordings in all", static_cast<float>(total), 150.0f);
+    // The surface pack: each ground's steps and scrapes ("folder/name" lists, files name_NN.wav).
+    auto count = [&](const std::string& list) {
+        int    n    = 0;
+        size_t from = 0;
+        while (from < list.size()) {
+            size_t end = list.find(';', from);
+            if (end == std::string::npos) end = list.size();
+            const std::string entry = list.substr(from, end - from);
+            from                    = end + 1;
+            const size_t slash      = entry.rfind('/');
+            for (const auto& e : std::filesystem::directory_iterator(root / entry.substr(0, slash), ec)) {
+                const std::string stem = e.path().stem().string();
+                n += stem.rfind(entry.substr(slash + 1) + "_", 0) == 0 && e.path().extension() == ".wav" ? 1 : 0;
+            }
+        }
+        return n;
+    };
+    for (int g = 1; g < kGrounds; ++g) {
+        const GroundInfo& gi = Info(static_cast<Ground>(g));
+        r.Min((std::string("steps on ") + gi.name).c_str(), static_cast<float>(count(gi.steps)), 4.0f);
+        r.Min((std::string("... scrapes on ") + gi.name).c_str(), static_cast<float>(count(gi.scuffs)), 2.0f);
+    }
 }
 
 // What it costs, and that a fight does not ask for more sounds than can be played.
@@ -518,21 +542,23 @@ void SoundWater(Simulation&, Report& r) {
     Said  heard = walk(-44.0f, 4.0f);
     float dryLevel = 0.0f;
     int   dry = 0;
+    int onSand = 0;
     for (const Sound& s : heard.all) {
-        if (shoe(s.cue)) dryLevel += s.gain, ++dry;
+        if (shoe(s.cue)) dryLevel += s.gain, ++dry, onSand += s.ground == Ground::Sand ? 1 : 0;
     }
     dryLevel /= std::max(dry, 1);
     r.Min("dry sand: steps", static_cast<float>(dry), 4.0f);
+    r.Near("... each on sand", static_cast<float>(onSand), static_cast<float>(dry), 0.0f);
     r.Near("... no wading", static_cast<float>(heard.Count(Cue::Wade)), 0.0f, 0.0f);
     // ---- Into the sea, deeper and deeper ----
     heard = walk(-25.0f, 9.0f);
-    int   shallowSteps = 0, deepSteps = 0, shallowWades = 0, deepWades = 0;
+    int   shallowSteps = 0, deepSteps = 0, shallowWades = 0, deepWades = 0, inPuddle = 0;
     float shallowStep = 0.0f, shallowWade = 0.0f, deepWade = 0.0f;
     for (size_t i = 0; i < heard.all.size(); ++i) {
         const Sound& s   = heard.all[i];
         const float  wet = sim->WaterDepth(heard.feet[i]);
         if (shoe(s.cue)) {
-            if (wet > 0.1f && wet < 0.35f) shallowStep += s.gain, ++shallowSteps;
+            if (wet > 0.1f && wet < 0.35f) shallowStep += s.gain, ++shallowSteps, inPuddle += s.ground == Ground::Puddle ? 1 : 0;
             if (wet > 0.5f) ++deepSteps;
         }
         if (s.cue == Cue::Wade) {
@@ -546,6 +572,7 @@ void SoundWater(Simulation&, Report& r) {
     r.Min("... louder deeper", deepWades && shallowWades ? deepWade / deepWades - shallowWade / shallowWades : -1.0f, 0.05f);
     r.Max("... the shoe on the bottom quieter in shallow water", shallowSteps ? shallowStep / shallowSteps : 9.0f, 0.85f * dryLevel);
     r.Near("... and not heard at all over the knees", static_cast<float>(deepSteps), 0.0f, 0.0f);
+    r.Near("... the shoe in shallow water: in water (the puddle set)", static_cast<float>(inPuddle), static_cast<float>(shallowSteps), 0.0f);
     // ---- Out of one's depth: treading water ----
     sim->TeleportPlayer({0.0f, 0.3f, 12.0f}, 0.0f);
     Listen(*sim, director, 2.0f, nullptr);
@@ -610,10 +637,229 @@ void SoundWater(Simulation&, Report& r) {
     }
 }
 
+// What a foot comes down on (SoundDirector::GroundUnder), and that each step says it: the names
+// (a box's finish, a terrain layer's role), a terrain painted in layers (the Blender demo map), the
+// test level's boxes, a crate, nothing under the foot at all. (The water lab's sand and shallows:
+// sound_water.)
+void SoundGround(Simulation& sim, Report& r) {
+    // ---- The names ----
+    const struct {
+        Surface surface;
+        Ground  ground;
+    } kBoxes[] = {{Surface::Wood, Ground::Wood},       {Surface::Grain, Ground::Wood},     {Surface::Metal, Ground::Metal},       {Surface::Stone, Ground::Tile},
+                  {Surface::Slab, Ground::Tile},       {Surface::Fabric, Ground::Carpet},  {Surface::Asphalt, Ground::Asphalt},   {Surface::Grass, Ground::Grass},
+                  {Surface::Water, Ground::Puddle},    {Surface::Floor, Ground::Concrete}, {Surface::Concrete, Ground::Concrete}, {Surface::Brick, Ground::Concrete},
+                  {Surface::Rubber, Ground::Concrete}, {Surface::Paint, Ground::Concrete}};
+    for (const auto& k : kBoxes)
+        r.True((std::string("a box's finish ") + std::to_string(static_cast<int>(k.surface)) + " is " + Info(k.ground).name).c_str(), GroundOf(k.surface) == k.ground);
+    const struct {
+        const char* role;
+        Ground      ground;
+    } kRoles[] = {{"mud", Ground::Mud},         {"mud_rocks", Ground::Mud},       {"mud_leaves", Ground::Mud},    {"trail_rocks", Ground::Gravel},     {"seabed_rocks", Ground::Gravel},
+                  {"beach", Ground::Sand},      {"seabed", Ground::Sand},         {"rock", Ground::Concrete},     {"mossy_rock", Ground::Concrete},    {"trail", Ground::Dirt},
+                  {"forest_soil", Ground::Dirt}, {"forest_floor", Ground::Grass}, {"forest_litter", Ground::Grass}, {"forest", Ground::Grass},       {"leafy_grass", Ground::Grass},
+                  {"grass", Ground::Grass},     {"Ground.MUD", Ground::Mud},      {"road_asphalt", Ground::Asphalt}, {"something_else", Ground::Dirt}, {"", Ground::Dirt},
+                  // The kits made from the user's texture pack (scripts/ground_kits.py).
+                  {"ground.kit.grass", Ground::Grass}, {"ground.kit.forest_floor", Ground::Grass}, {"ground.kit.moss", Ground::Grass}, {"ground.kit.mud", Ground::Mud},
+                  {"ground.kit.dirt", Ground::Dirt}, {"ground.kit.dirt_road", Ground::Dirt}, {"ground.kit.soil_mixed", Ground::Dirt}, {"ground.kit.sand", Ground::Sand},
+                  {"ground.kit.desert_sand", Ground::Sand}, {"ground.kit.beach_sand", Ground::Sand}, {"ground.kit.gravel", Ground::Gravel}, {"ground.kit.rubble", Ground::Gravel},
+                  {"ground.kit.river_rock", Ground::Gravel}, {"ground.kit.snow", Ground::Snow}, {"ground.kit.rock", Ground::Concrete}, {"ground.kit.cliff_rock", Ground::Concrete},
+                  {"ground.kit.boulder", Ground::Concrete}, {"ground.kit.asphalt_road", Ground::Asphalt}, {"ground.kit.sidewalk", Ground::Concrete}, {"ground.kit.puddle", Ground::Puddle}};
+    for (const auto& k : kRoles) r.True((std::string("a layer called '") + k.role + "' is " + Info(k.ground).name).c_str(), GroundOfRole(k.role) == k.ground);
+    r.True("a layer with no name at all: dirt", GroundOfRole(nullptr) == Ground::Dirt);
+    bool listed = std::string(Info(Ground::Concrete).steps).empty();
+    for (int g = 1; g < kGrounds; ++g) listed = listed && *Info(static_cast<Ground>(g)).steps && *Info(static_cast<Ground>(g)).scuffs && Info(static_cast<Ground>(g)).gain > 0.0f;
+    r.True("concrete plays the cues' own set; every other ground lists its steps and scrapes", listed);
+    bool feet = true;
+    for (Cue c : {Cue::StepWalk, Cue::StepRun, Cue::StepStrafe, Cue::StepBack, Cue::StepRunBack, Cue::Scuff, Cue::Pivot, Cue::Jump, Cue::Land}) feet = feet && IsFootCue(c);
+    for (Cue c : {Cue::HandPlant, Cue::BodyFall, Cue::Cloth, Cue::ShotRifle, Cue::Wade, Cue::ImpactWall}) feet = feet && !IsFootCue(c);
+    r.True("the foot cues: steps, scuffs, turns, jumps, landings (not hands, cloth, wading)", feet);
+
+    // ---- The test level's boxes: the finish of the one under the foot ----
+    sim.Reset();
+    const Level& L      = sim.GetLevel();
+    int          tried  = 0, wrong = 0;
+    bool         seen[kGrounds] = {};
+    for (const LevelBox& b : L.boxes) {
+        if (!b.collide || b.walkway || !b.visible || std::abs(b.rot.w) < 0.999f || b.half.x < 0.2f || b.half.z < 0.2f) continue;
+        const glm::vec3 top = b.center + kUp * b.half.y;
+        RayHit          hit;
+        if (sim.WaterDepth(top) > 0.01f || !sim.Physics().Raycast(top + kUp * 0.4f, top - kUp * 0.6f, hit, Layer::Static | Layer::Walkway | Layer::Prop | Layer::Vehicle | Layer::Debris) ||
+            hit.body != b.body)
+            continue;
+        ++tried;
+        const Ground g = SoundDirector::GroundUnder(sim, top);
+        wrong += g == GroundOf(b.surface) ? 0 : 1;
+        seen[static_cast<int>(g)] = true;
+    }
+    int kinds = 0;
+    for (bool k : seen) kinds += k ? 1 : 0;
+    r.Min("test level: box tops stood on", static_cast<float>(tried), 20.0f);
+    r.Near("... each the ground of its finish", static_cast<float>(wrong), 0.0f, 0.0f);
+    r.Min("... grounds among them", static_cast<float>(kinds), 3.0f);
+    // A crate, and nothing at all under the foot.
+    {
+        const glm::vec3 at = sim.Player().Position() + glm::vec3(3.0f, 0.0f, 0.0f);
+        sim.AddProp(PropLibrary::Crate(), {at + kUp * 0.4f, kQuatIdentity});
+        Run(sim, 1.0f, nullptr);
+        RayHit hit;
+        sim.Physics().Raycast(at + kUp * 2.0f, at - kUp * 0.5f, hit, Layer::Prop);
+        r.True("a crate's top: wood", hit.hit && SoundDirector::GroundUnder(sim, hit.point) == Ground::Wood);
+        r.True("nothing under the foot (high in the air): concrete, the cues' own set", SoundDirector::GroundUnder(sim, at + kUp * 40.0f) == Ground::Concrete);
+    }
+
+    // ---- The terrain demo: its painted layers ----
+    auto        demo = std::make_unique<Simulation>();
+    SimOptions  opt;
+    std::string err;
+    opt.level     = "scene:maps/terrain_demo/scene.json";
+    opt.spawnNpcs = false, opt.spawnCars = false, opt.spawnProps = false;
+    if (!demo->Init(opt, &err) || demo->GetLevel().fields.size() != 1 || !demo->GetLevel().fields[0].weights) {
+        r.True(("the terrain demo loads, painted: " + err).c_str(), false);
+        return;
+    }
+    const Level&             D = demo->GetLevel();
+    const LevelHeightfield&  f = D.fields[0];
+    auto                     topLayer = [&](float x, float z, float* weight) {
+        const auto w   = TerrainWeights(f, x, z);
+        int        top = 0;
+        for (int k = 1; k < static_cast<int>(f.layers.size()); ++k)
+            if (w[static_cast<size_t>(k)] > w[static_cast<size_t>(top)]) top = k;
+        if (weight) *weight = w[static_cast<size_t>(top)];
+        return top;
+    };
+    auto clearOfPlants = [&](float x, float z) {
+        for (const LevelBox& b : D.boxes)
+            if (std::abs(b.center.x - x) < b.half.x + 0.6f && std::abs(b.center.z - z) < b.half.z + 0.6f) return false;
+        return true;
+    };
+    // Where each layer is all there is: the ground there is the layer's.
+    const float width = static_cast<float>(f.columns - 1) * f.spacing, depth = static_cast<float>(f.rows - 1) * f.spacing;
+    int         found = 0, right = 0;
+    for (int k = 0; k < static_cast<int>(f.layers.size()); ++k) {
+        bool done = false;
+        for (float z = f.corner.y + 2.0f; z < f.corner.y + depth - 2.0f && !done; z += 1.0f) {
+            for (float x = f.corner.x + 2.0f; x < f.corner.x + width - 2.0f && !done; x += 1.0f) {
+                float w = 0.0f;
+                if (topLayer(x, z, &w) != k || w < 0.85f || !clearOfPlants(x, z)) continue;
+                const Ground g    = SoundDirector::GroundUnder(*demo, {x, f.Height(x, z), z});
+                const Ground want = GroundOfRole(f.layers[static_cast<size_t>(k)].role.c_str());
+                ++found, right += g == want ? 1 : 0, done = true;
+                if (g != want) r.Info((std::string("layer ") + f.layers[static_cast<size_t>(k)].role + " heard as " + Info(g).name).c_str(), 0.0f);
+            }
+        }
+    }
+    r.Min("terrain demo: layers found painted alone somewhere", static_cast<float>(found), 4.0f);
+    r.Near("... the ground there is the layer's", static_cast<float>(right), static_cast<float>(found), 0.0f);
+    // Walking the path: each step says the layer most of the ground under it is.
+    SoundDirector director;
+    Run(*demo, 0.5f, nullptr);
+    const Said heard = Listen(*demo, director, 6.0f, [](float) {
+        PlayerControls c;
+        c.move = {0.0f, 1.0f};
+        c.walk = true;
+        return c;
+    });
+    int stepped = 0, matched = 0, counted = 0;
+    for (const Sound& s : heard.all) {
+        if (s.cue != Cue::StepWalk && s.cue != Cue::StepStrafe && s.cue != Cue::StepRun) continue;
+        ++stepped;
+        matched += s.ground == GroundOfRole(f.layers[static_cast<size_t>(topLayer(s.pos.x, s.pos.z, nullptr))].role.c_str()) ? 1 : 0;
+    }
+    for (int n : director.stepsOn) counted += n;
+    r.Min("terrain demo, walking the path: steps", static_cast<float>(stepped), 6.0f);
+    r.Min("... on the layer under the foot (share)", stepped ? static_cast<float>(matched) / static_cast<float>(stepped) : 0.0f, 0.9f);
+    r.Near("... each counted by its ground", static_cast<float>(counted), static_cast<float>(director.steps), 0.0f);
+    r.Near("... none on concrete", static_cast<float>(director.stepsOn[static_cast<int>(Ground::Concrete)]), 0.0f, 0.0f);
+}
+
+// The ground sounds level (tools/blender/make_ground_sounds.py): a patch for every ground.* role of
+// nature.json, the kits from the user's pack among them (scripts/ground_kits.py). Every role has its
+// patch; every kit has its four maps; each patch is heard as its role says, the concrete between
+// them as concrete; the grounds a step can sound like on terrain are all there; walking the first
+// row, each step on the patch under it.
+void SoundGroundLevel(Simulation&, Report& r) {
+    auto        lvl = std::make_unique<Simulation>();
+    SimOptions  opt;
+    std::string err;
+    opt.level     = "scene:maps/ground_sounds/scene.json";
+    opt.spawnNpcs = false, opt.spawnCars = false, opt.spawnProps = false;
+    if (!lvl->Init(opt, &err) || lvl->GetLevel().fields.empty()) {
+        r.True(("the ground sounds level loads: " + err).c_str(), false);
+        return;
+    }
+    const Level&                   L     = lvl->GetLevel();
+    const std::vector<std::string> roles = Nature::Get().Roles("ground.");
+    r.Near("a patch for every ground role of nature.json", static_cast<float>(L.fields.size()), static_cast<float>(roles.size()), 0.0f);
+    int  kits = 0, whole = 0, right = 0, between = 0, betweenRight = 0;
+    bool seen[kGrounds] = {};
+    for (const LevelHeightfield& f : L.fields) {
+        if (f.layers.size() != 1) {
+            r.True(("one layer on each patch: " + std::to_string(f.layers.size())).c_str(), false);
+            continue;
+        }
+        const std::string& role = f.layers[0].role;
+        if (role.rfind("ground.kit.", 0) == 0) {
+            const NatureTextures t = Nature::Get().Textures(role);
+            ++kits, whole += !t.colour.empty() && !t.height.empty() && !t.normal.empty() && !t.arm.empty() ? 1 : 0;
+            if (t.colour.empty() || t.height.empty() || t.normal.empty() || t.arm.empty())
+                r.Info((role + ": a map missing (colour, height, normal, ARM)").c_str(), 0.0f);
+        }
+        const float  w = static_cast<float>(f.columns - 1) * f.spacing, d = static_cast<float>(f.rows - 1) * f.spacing;
+        const float  x = f.corner.x + 0.5f * w, z = f.corner.y + 0.5f * d;
+        const Ground g = SoundDirector::GroundUnder(*lvl, {x, f.Height(x, z), z});
+        right += g == GroundOfRole(role.c_str()) ? 1 : 0;
+        seen[static_cast<int>(g)] = true;
+        if (g != GroundOfRole(role.c_str())) r.Info((role + " heard as " + Info(g).name).c_str(), 0.0f);
+        // Half a metre past its edge, on the floor between the patches (or round them).
+        const glm::vec3 off{f.corner.x - 0.5f, -0.03f, z};
+        bool            onOther = false;
+        for (const LevelHeightfield& o : L.fields) onOther = onOther || o.Covers(off.x, off.z);
+        if (!onOther) ++between, betweenRight += SoundDirector::GroundUnder(*lvl, off) == Ground::Concrete ? 1 : 0;
+    }
+    r.Min("kits from the user's pack on the level", static_cast<float>(kits), 20.0f);
+    r.Near("... each with its colour, height, normal and ARM", static_cast<float>(whole), static_cast<float>(kits), 0.0f);
+    r.Near("each patch heard as its role says", static_cast<float>(right), static_cast<float>(L.fields.size()), 0.0f);
+    r.Min("the floor between the patches: concrete (places)", static_cast<float>(between), 6.0f);
+    r.Near("... concrete at each", static_cast<float>(betweenRight), static_cast<float>(between), 0.0f);
+    std::string missing;
+    for (Ground g : {Ground::Grass, Ground::Dirt, Ground::Mud, Ground::Gravel, Ground::Sand, Ground::Concrete, Ground::Asphalt, Ground::Snow, Ground::Puddle})
+        if (!seen[static_cast<int>(g)]) missing += std::string(missing.empty() ? "" : ", ") + Info(g).name;
+    r.True(("every ground a terrain can sound like has a patch" + (missing.empty() ? std::string() : ": missing " + missing)).c_str(), missing.empty());
+
+    // Walking the first row (it starts at the spawn, facing along it).
+    SoundDirector director;
+    Run(*lvl, 0.5f, nullptr);
+    const Said heard = Listen(*lvl, director, 14.0f, [](float) {
+        PlayerControls c;
+        c.move = {0.0f, 1.0f};
+        c.walk = true;
+        return c;
+    });
+    int stepped = 0, matched = 0, onPatches = 0;
+    bool grounds[kGrounds] = {};
+    for (const Sound& s : heard.all) {
+        if (s.cue != Cue::StepWalk && s.cue != Cue::StepStrafe && s.cue != Cue::StepRun) continue;
+        ++stepped;
+        const LevelHeightfield* under = nullptr;
+        for (const LevelHeightfield& f : L.fields)
+            if (f.Covers(s.pos.x, s.pos.z)) under = &f;
+        const Ground want = under ? GroundOfRole(under->layers[0].role.c_str()) : Ground::Concrete;
+        matched += s.ground == want ? 1 : 0, onPatches += under ? 1 : 0;
+        grounds[static_cast<int>(s.ground)] = true;
+    }
+    int kinds = 0;
+    for (bool b : grounds) kinds += b ? 1 : 0;
+    r.Min("walking the first row: steps", static_cast<float>(stepped), 12.0f);
+    r.Min("... most of them on the patches", stepped ? static_cast<float>(onPatches) / static_cast<float>(stepped) : 0.0f, 0.6f);
+    r.Min("... each on the ground under the foot (share)", stepped ? static_cast<float>(matched) / static_cast<float>(stepped) : 0.0f, 0.9f);
+    r.Min("... more than one ground heard (the floor between and the patches)", static_cast<float>(kinds), 2.0f);
+}
+
 std::vector<kit::Scenario> SoundScenarios() {
     return {
         {"sound_hear", SoundHear}, {"sound_steps", SoundSteps}, {"sound_weapons", SoundWeapons}, {"sound_impacts", SoundImpacts},
         {"sound_engines", SoundEngines}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost}, {"sound_rooms", SoundRooms},
-        {"sound_water", SoundWater},
+        {"sound_water", SoundWater}, {"sound_ground", SoundGround}, {"sound_ground_level", SoundGroundLevel},
     };
 }

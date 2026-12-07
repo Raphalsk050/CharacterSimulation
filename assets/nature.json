@@ -1,5 +1,5 @@
 {
-  "about": "Where the game finds its nature assets, by role (src/world/Nature.h). Paths are under root unless absolute. Swap what is drawn by changing a path; LOCO_NATURE_DIR overrides root. A model.* role names a glTF file (world/NatureModels.h); a ground.* role names a folder of maps (colour, displacement, GL normal, ARM), found by their names. The set, its sources and licences (all CC0): <root>/manifest.json and <root>/README.md.",
+  "about": "Where the game finds its nature assets, by role (src/world/Nature.h). Paths are under root unless absolute. Swap what is drawn by changing a path; LOCO_NATURE_DIR overrides root. A model.* role names a glTF file (world/NatureModels.h); a ground.* role names a folder of maps (colour, displacement, GL normal, ARM), found by their names. The downloaded set, its sources and licences (all CC0): <root>/manifest.json and <root>/README.md. The ground.kit.* roles are kits made by scripts/ground_kits.py from the user's own texture pack (assets/source/texturas_png), the best of each kind; every kit and its measures: <root>/textures/kits/manifest.json.",
   "root": "C:/dev/_assets/nature",
   "roles": {
     "water.foam": "textures/water/Foam003/Foam003_lace_rank_1k.png",
@@ -46,6 +46,26 @@
     "model.wood.log": "models/deadwood/dead_tree_trunk_02/dead_tree_trunk_02.gltf",
     "model.wood.roots": "models/deadwood/root_cluster_01/root_cluster_01.gltf",
     "model.wood.stump": "models/deadwood/tree_stump_01/tree_stump_01.gltf",
-    "model.wood.twigs": "models/deadwood/dry_branches_medium_01/dry_branches_medium_01.gltf"
+    "model.wood.twigs": "models/deadwood/dry_branches_medium_01/dry_branches_medium_01.gltf",
+    "ground.kit.grass": "textures/kits/grass/terrain_grass_027",
+    "ground.kit.forest_floor": "textures/kits/forest_floor/terrain_forest_floor_002",
+    "ground.kit.moss": "textures/kits/moss/terrain_moss_001",
+    "ground.kit.mud": "textures/kits/mud/terrain_mud_004",
+    "ground.kit.dirt": "textures/kits/dirt/terrain_dirt_003",
+    "ground.kit.dirt_road": "textures/kits/dirt_road/terrain_dirt_road_006",
+    "ground.kit.soil_mixed": "textures/kits/soil_mixed/terrain_ground_006",
+    "ground.kit.sand": "textures/kits/sand/terrain_sand_005",
+    "ground.kit.desert_sand": "textures/kits/desert_sand/terrain_desert_sand_001",
+    "ground.kit.beach_sand": "textures/kits/beach_sand/terrain_beach_sand_002",
+    "ground.kit.gravel": "textures/kits/gravel/terrain_gravel_002",
+    "ground.kit.rubble": "textures/kits/rubble/terrain_rubble_001",
+    "ground.kit.snow": "textures/kits/snow/terrain_snow_003",
+    "ground.kit.rock": "textures/kits/rock/terrain_rock_018",
+    "ground.kit.cliff_rock": "textures/kits/cliff_rock/terrain_cliff_rock_012",
+    "ground.kit.river_rock": "textures/kits/river_rock/terrain_river_rock_001",
+    "ground.kit.boulder": "textures/kits/boulder/terrain_boulder_001",
+    "ground.kit.asphalt_road": "textures/kits/asphalt_road/asphalt_road_001",
+    "ground.kit.sidewalk": "textures/kits/sidewalk/sidewalk_pavement_001",
+    "ground.kit.puddle": "textures/kits/puddle/water_puddle_003"
   }
 }
