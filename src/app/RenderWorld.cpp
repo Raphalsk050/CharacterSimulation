@@ -607,8 +607,20 @@ void RenderWorld::BuildLevel(Simulation& sim) {
             if (o.Kind != 0) o.Half.x *= 0.995f;  // a ball's or a cylinder's facets lie up to 0.3% inside its round
             shapes.push_back(o);
         }
+        if (const LevelScene* sc = sim.GetLevel().scene.get()) {
+            for (const SceneOccluder& occ : sc->occluders) {
+                if (occ.isMesh) continue;
+                se::SceneRenderer::Occluder o;
+                o.Center   = occ.center;
+                o.Rotation = occ.rot;
+                o.Half     = glm::max(occ.half, glm::vec3(0.0005f));
+                o.Kind     = 0;
+                shapes.push_back(o);
+            }
+        }
     }
     se::Application::Get().GetRenderer().GetSceneRenderer().SetStaticOccluders(shapes);
+    BuildScene(sim);
 
     // The archipelago: its ground, sea, plants and boats, drawn each frame from where the eye is
     // (made by BuildPlants, or here when it was not).
@@ -996,6 +1008,8 @@ void RenderWorld::PollBake(Simulation& sim) {
             if (e.IsValid()) scene_->DestroyEntity(e);
         }
     }
+    ClearScene();
+    sceneMeshCache_.clear();
     levelEntities_.clear();
     walkwayEntities_.clear();
     fixtureEntities_.clear();
@@ -1289,6 +1303,8 @@ void RenderWorld::Shutdown() {
     shards_.clear(), shardsVersion_ = -1, shardGlass_.reset();
     weaponMeshes_.clear();
     weaponMaterials_.clear();
+    ClearScene();
+    sceneMeshCache_.clear();
     levelEntities_.clear();
     walkwayEntities_.clear();
     textures_.clear();
@@ -2082,6 +2098,7 @@ void RenderWorld::Sync(Simulation& sim) {
     if (propsChanged) RebuildProps(sim);
     SyncDebris(sim);
     SyncBreakables(sim);
+    SyncScene(sim);
     SyncBlasts(sim);
     SelectCarLods(sim);
     bool carsChanged = cars_.size() != sim.Cars().size();

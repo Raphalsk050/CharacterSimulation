@@ -56,7 +56,7 @@ struct RayHit {
 };
 
 struct ShapeDesc {
-    enum Type { Box, Sphere, Capsule, Cylinder, Hull, Heightfield } type = Box;
+    enum Type { Box, Sphere, Capsule, Cylinder, Hull, Heightfield, TriangleMesh, Compound } type = Box;
     glm::vec3 half{0.5f};   // box half extents; cylinder: (radius, halfHeight, radius)
     float     radius = 0.5f;
     float     height = 1.0f;  // capsule: distance between the two sphere centres (along Y)
@@ -68,6 +68,21 @@ struct ShapeDesc {
     std::shared_ptr<const std::vector<float>> heights;
     int       columns = 0, rows = 0;
     float     spacing = 1.0f;
+    // Static triangle mesh (btBvhTriangleMeshShape): shared buffers stay alive for the body's lifetime.
+    std::shared_ptr<const std::vector<glm::vec3>> meshVertices;
+    std::shared_ptr<const std::vector<uint32_t>>  meshIndices;
+    glm::vec3                                     meshScale{1.0f};
+    // Compound collider (btCompoundShape): multiple primitive or hull parts in body-local space.
+    struct CompoundChild {
+        enum Kind { Box, Sphere, Capsule, Cylinder, Hull } kind = Box;
+        Xform                  local;
+        glm::vec3              half{0.5f};
+        float                  radius = 0.5f;
+        float                  height = 1.0f;
+        float                  margin = 0.02f;
+        std::vector<glm::vec3> points;
+    };
+    std::vector<CompoundChild> children;
 };
 
 struct ContactEvent {
@@ -174,6 +189,7 @@ class PhysicsWorld {
 
     Xform     GetPose(int id) const;
     void      SetPose(int id, const Xform& pose);          // teleport (also for kinematic targets)
+    void      SetScale(int id, const glm::vec3& scale);    // local scaling (for live-edited static meshes/compounds)
     void      MoveKinematic(int id, const Xform& pose);    // kinematic body: velocity is inferred by Bullet
     glm::vec3 LinearVelocity(int id) const;
     glm::vec3 AngularVelocity(int id) const;

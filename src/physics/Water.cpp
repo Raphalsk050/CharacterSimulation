@@ -105,7 +105,7 @@ void SkinTriangle(std::vector<Water::Patch>& skin, const glm::vec3& a, const glm
 
 float Water::MakeCells(const ShapeDesc& s, std::vector<Cell>& cells, std::vector<Patch>& skin) {
     cells.clear(), skin.clear();
-    if (s.type == ShapeDesc::Heightfield) return 0.0f;
+    if (s.type == ShapeDesc::Heightfield || s.type == ShapeDesc::TriangleMesh || s.type == ShapeDesc::Compound) return 0.0f;
     glm::vec3 lo, hi;
     Bounds(s, lo, hi);
     const glm::vec3 ext = hi - lo;

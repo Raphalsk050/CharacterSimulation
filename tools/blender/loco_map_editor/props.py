@@ -1,0 +1,506 @@
+"""Persistent GUIDs and LocoLab custom properties on Blender Objects, Collections, and Scenes."""
+
+import uuid
+import bpy
+from bpy.props import (
+    BoolProperty,
+    CollectionProperty,
+    EnumProperty,
+    FloatProperty,
+    FloatVectorProperty,
+    IntProperty,
+    PointerProperty,
+    StringProperty,
+)
+
+ROLE_ITEMS = [
+    ("INSTANCE", "Static Instance", "Exported as an archetype + GUID instance with LODs and collider"),
+    ("BOX", "Primitive Box", "Exported as a LevelBox primitive (fast greybox / wall / floor / cylinder / sphere)"),
+    ("COLLIDER", "Collider Proxy", "Collision proxy attached to its parent archetype (not rendered)"),
+    ("OCCLUDER", "Occluder", "Visibility / shadow occluder box or mesh"),
+    ("ROOM", "MILO Room", "Interior room volume (bounding box defines room membership)"),
+    ("PORTAL", "MILO Portal", "4-vertex portal quad linking Room A and Room B"),
+    ("PANEL", "Breakable Panel", "Procedurally fracturing glass / wood / board panel"),
+    ("WATER", "Water Volume", "Water volume (uses object XY bounds and top Z as water level)"),
+    ("PLAYER_SPAWN", "Player Spawn", "Player starting position and yaw"),
+    ("CAR_SPAWN", "Car Spawn", "Vehicle spawn point"),
+    ("NPC_SPAWN", "NPC Spawn", "NPC or police officer spawn point"),
+    ("PROP_SPAWN", "Physics Prop / Weapon", "Dynamic physics prop or weapon pickup (PropLibrary)"),
+    ("PLANT", "Nature Plant / Rock", "Instanced nature model from assets/nature.json (LevelPlant)"),
+    ("TELEPORT_PAD", "Teleport Pad", "Walk-on teleport pad (LevelPortal)"),
+    ("ZONE", "Lighting / Fog Zone", "Zone volume controlling lighting, sky, fog, probes & reflections"),
+    ("CLOUD", "Volumetric Cloud Bank", "Volumetric cloud bank or sky cloud layer"),
+    ("FIXTURE", "Interactive Fixture", "Interactive door or dispenser fixture (LevelFixture)"),
+    ("DECAL", "Static Decal", "Static floor/wall decal (oil stain, skid mark, bullet mark)"),
+    ("MARKER", "Teleport Marker", "Named teleport / test marker"),
+    ("LABEL", "3D Label", "Floating 3D debug/station label"),
+    ("IGNORE", "Ignore", "Skipped during export"),
+]
+
+LOD_ITEMS = [
+    ("HD", "HD", "Highest detail mesh (close range)"),
+    ("LOD", "LOD", "Medium distance LOD"),
+    ("SLOD1", "SLOD1", "Super LOD 1 (district distance)"),
+    ("SLOD2", "SLOD2", "Super LOD 2 (far distance)"),
+    ("SLOD3", "SLOD3", "Super LOD 3 (very far)"),
+    ("SLOD4", "SLOD4", "Super LOD 4 (horizon)"),
+]
+
+COLLIDER_ITEMS = [
+    ("AUTO", "Auto (Mesh @hd)", "Use the HD render mesh as a static Bullet TriangleMesh collider"),
+    ("MESH", "Triangle Mesh", "Static btBvhTriangleMeshShape from this object or child colliders"),
+    ("BOX", "Bounding Box", "Single Bullet Box collider from mesh bounds"),
+    ("COMPOUND", "Compound (Children)", "btCompoundShape built from child objects with Role=Collider"),
+    ("NONE", "None", "Non-colliding visual instance"),
+]
+
+BOX_SHAPE_ITEMS = [
+    ("box", "Box", "Axis-aligned / oriented box primitive"),
+    ("cylinder", "Cylinder", "Vertical cylinder primitive"),
+    ("sphere", "Sphere", "Sphere primitive"),
+]
+
+SURFACE_ITEMS = [
+    ("concrete", "Concrete", ""),
+    ("asphalt", "Asphalt", ""),
+    ("brick", "Brick", ""),
+    ("wood", "Wood", ""),
+    ("metal", "Metal", ""),
+    ("stone", "Stone", ""),
+    ("plaster", "Plaster", ""),
+    ("paint", "Paint", ""),
+    ("floor", "Floor", ""),
+    ("slab", "Slab", ""),
+    ("grain", "Grain", ""),
+    ("fabric", "Fabric", ""),
+    ("rubber", "Rubber", ""),
+    ("cast", "Cast", ""),
+    ("grass", "Grass", ""),
+    ("water", "Water", ""),
+]
+
+PANEL_KIND_ITEMS = [
+    ("glass", "Glass", "Shattering glass pane"),
+    ("wood", "Wood", "Wood planks"),
+    ("board", "Board", "Plywood / chipboard"),
+]
+
+CAR_MODEL_ITEMS = [
+    ("hatchback", "Hatchback", ""),
+    ("sedan", "Sedan", ""),
+    ("coupe", "Coupe", ""),
+    ("sports", "Sports", ""),
+    ("pickup", "Pickup", ""),
+    ("pickup_large", "Pickup Large", ""),
+    ("suv", "SUV", ""),
+    ("suv_large", "SUV Large", ""),
+    ("truck", "Truck", ""),
+]
+
+NPC_BEHAVIOUR_ITEMS = [
+    ("idle", "Idle", ""),
+    ("patrol", "Patrol", ""),
+    ("talk", "Talk", ""),
+    ("police", "Police", ""),
+]
+
+WEAPON_ITEMS = [
+    ("none", "None", "Unarmed"),
+    ("pistol", "Pistol", ""),
+    ("heavy_pistol", "Heavy Pistol", ""),
+    ("machine_pistol", "Machine Pistol", ""),
+    ("smg", "SMG", ""),
+    ("rifle", "Rifle", ""),
+    ("shotgun", "Shotgun", ""),
+    ("marksman", "Marksman", ""),
+    ("grenade_launcher", "Grenade Launcher", ""),
+    ("prop_gun", "Prop Gun", ""),
+]
+
+PROP_PRESET_ITEMS = [
+    ("ball", "Ball", "Bouncy rubber ball"),
+    ("can", "Can", "Metal soda can"),
+    ("bottle", "Bottle", "Glass bottle"),
+    ("brick", "Brick", "Heavy clay brick"),
+    ("small_box", "Small Box", "One-hand cardboard box"),
+    ("crate", "Crate", "Two-hand wooden crate"),
+    ("big_crate", "Big Crate", "Heavy pushable crate (55 kg)"),
+    ("barrel", "Barrel", "Metal oil barrel (28 kg)"),
+    ("cone", "Traffic Cone", "Orange traffic cone"),
+    ("mug", "Mug", "Drinkable coffee mug"),
+    ("loot_bag", "Loot Bag (Duffel)", "Wearable heavy black duffel bag"),
+    ("gold_bar", "Gold Bar", "High-value gold bullion"),
+    ("cash", "Cash Stack", "Stack of cash"),
+    ("watch", "Watch", "Luxury wristwatch"),
+    ("pistol", "Weapon: Pistol", "9mm pistol pickup"),
+    ("heavy_pistol", "Weapon: Heavy Pistol", "Heavy pistol pickup"),
+    ("machine_pistol", "Weapon: Machine Pistol", "Machine pistol pickup"),
+    ("smg", "Weapon: SMG", "Submachine gun pickup"),
+    ("rifle", "Weapon: Rifle", "Assault rifle pickup"),
+    ("shotgun", "Weapon: Shotgun", "Shotgun pickup"),
+    ("marksman", "Weapon: Marksman", "Marksman rifle pickup"),
+    ("grenade_launcher", "Weapon: Grenade Launcher", "Grenade launcher pickup"),
+    ("prop_gun", "Weapon: Prop Gun", "Physics prop launcher"),
+    ("custom", "Custom (JSON)", "Custom PropDef stored in Extra JSON"),
+]
+
+ASSET_CATEGORY_ITEMS = [
+    ("ALL", "All", "Show all project assets"),
+    ("PROPS", "Props", "Interactive physics props (PropLibrary)"),
+    ("WEAPONS", "Weapons", "Weapon pickups (.wmesh)"),
+    ("VEHICLES", "Vehicles", "Drivable vehicles (assets/vehicles)"),
+    ("NATURE", "Nature", "Trees, shrubs, rocks & deadwood (nature.json)"),
+    ("ARCH", "Architecture", "Exported map .wmesh meshes & furniture"),
+    ("NPCS", "NPCs", "Bystanders, patrols, police & immortal targets"),
+    ("LIGHTING", "Lights & VFX", "Point/spot lights, clouds & water"),
+    ("GAMEPLAY", "MILO & Gameplay", "MILO rooms/portals, breakables, pads & markers"),
+    ("PRIMITIVES", "Primitives", "Greybox floors, walls, ramps, stairs & cover"),
+    ("FBX", "Source FBX", "Raw 3D FBX models under assets/source/"),
+]
+
+
+def new_guid() -> str:
+    return str(uuid.uuid4())
+
+
+def ensure_guid(obj) -> str:
+    """Guarantees a persistent non-empty UUID on an object."""
+    props = getattr(obj, "loco", None)
+    if props is None:
+        return ""
+    if not props.guid:
+        props.guid = new_guid()
+    return props.guid
+
+
+def deduplicate_guids(scene=None):
+    """Assigns fresh UUIDs when Shift+D / Alt+D duplicates an object carrying an existing GUID."""
+    seen = set()
+    objs = scene.objects if scene else bpy.data.objects
+    for obj in objs:
+        props = getattr(obj, "loco", None)
+        if props is None:
+            continue
+        if not props.guid or props.guid in seen:
+            props.guid = new_guid()
+        seen.add(props.guid)
+
+
+class LocoAssetItem(bpy.types.PropertyGroup):
+    asset_id: StringProperty(name="ID", default="")
+    label: StringProperty(name="Label", default="")
+    category: StringProperty(name="Category", default="PROPS")
+    kind: StringProperty(name="Kind", default="")  # prop, weapon, vehicle, nature, wmesh, npc, light, gameplay, primitive, fbx
+    path: StringProperty(name="Path", default="")
+    meta: StringProperty(name="Meta", default="")  # compact info string or JSON payload
+    icon: StringProperty(name="Icon", default="OBJECT_DATA")
+
+
+def _on_car_visual_change(self, context):
+    obj = getattr(self, "id_data", None)
+    if obj is None or obj.loco.role != "CAR_SPAWN":
+        return
+    try:
+        from . import assets_browser, real_models
+
+        root = assets_browser.find_project_root(getattr(context, "scene", None))
+        me, _ = real_models.load_car_mesh(root, self.car_model)
+        if me is not None and obj.type == "MESH":
+            if obj.data != me:
+                obj.data = me
+            if self.car_use_paint:
+                real_models.apply_car_paint(obj, self.car_paint)
+    except Exception:
+        pass
+
+
+def _on_npc_visual_change(self, context):
+    obj = getattr(self, "id_data", None)
+    if obj is None or obj.loco.role != "NPC_SPAWN":
+        return
+    try:
+        from . import real_models
+
+        if obj.type == "MESH" and obj.data and obj.data.name == "LocoYBotReal":
+            real_models.apply_ybot_tint(obj, self.npc_tint)
+    except Exception:
+        pass
+
+
+class LocoObjectProps(bpy.types.PropertyGroup):
+    guid: StringProperty(
+        name="GUID",
+        description="Persistent unique identifier synced between Blender and LocoLab",
+        default="",
+    )
+    role: EnumProperty(
+        name="Role",
+        items=ROLE_ITEMS,
+        default="INSTANCE",
+    )
+    archetype_id: StringProperty(
+        name="Archetype ID",
+        description="Override archetype name (empty = auto from mesh/library XRef name)",
+        default="",
+    )
+    lod_level: EnumProperty(
+        name="LOD Level",
+        items=LOD_ITEMS,
+        default="HD",
+    )
+    lod_parent: PointerProperty(
+        name="LOD Parent (HD)",
+        type=bpy.types.Object,
+        description="If this object is LOD/SLOD1..4, point it to its HD master object",
+    )
+    lod_distance: FloatProperty(
+        name="LOD Distance (m)",
+        description="Max draw distance for this LOD level (0 = engine default)",
+        default=0.0,
+        min=0.0,
+        max=10000.0,
+    )
+    lod_bias: FloatProperty(
+        name="LOD Bias",
+        description="Per-instance LOD distance multiplier",
+        default=1.0,
+        min=0.1,
+        max=10.0,
+    )
+    lod_dist_override: FloatProperty(
+        name="Max Distance Override",
+        description="Hard cull distance override for this instance (0 = none)",
+        default=0.0,
+        min=0.0,
+        max=10000.0,
+    )
+    collider: EnumProperty(
+        name="Collider",
+        items=COLLIDER_ITEMS,
+        default="AUTO",
+    )
+    surface: EnumProperty(
+        name="Surface",
+        items=SURFACE_ITEMS,
+        default="concrete",
+    )
+    collide: BoolProperty(name="Collide", default=True)
+    climbable: BoolProperty(name="Climbable", default=True)
+    cast_shadows: BoolProperty(name="Cast Shadows", default=True)
+
+    # Primitive LevelBox fields
+    box_shape: EnumProperty(name="Box Shape", items=BOX_SHAPE_ITEMS, default="box")
+    box_walkway: BoolProperty(name="Walkway", default=False)
+    box_friction: FloatProperty(name="Friction", default=0.9, min=0.0, max=5.0)
+    box_glass: BoolProperty(name="Glass Pane", default=False)
+    box_shade: BoolProperty(name="Shade Only", default=False)
+    box_bevel: FloatProperty(name="Bevel (m)", default=0.0, min=0.0, max=1.0)
+    box_glow: FloatVectorProperty(name="Glow (HDR)", size=3, default=(0.0, 0.0, 0.0), min=0.0, max=50.0)
+    box_metallic: FloatProperty(name="Metallic Override", default=-1.0, min=-1.0, max=1.0)
+    box_roughness: FloatProperty(name="Roughness Override", default=-1.0, min=-1.0, max=1.0)
+    box_clear_coat: FloatProperty(name="Clear Coat", default=0.0, min=0.0, max=1.0)
+    box_clear_coat_roughness: FloatProperty(name="Clear Coat Roughness", default=0.05, min=0.0, max=1.0)
+    box_anisotropy: FloatProperty(name="Anisotropy", default=0.0, min=-1.0, max=1.0)
+    box_sheen: FloatVectorProperty(name="Sheen", size=3, default=(0.0, 0.0, 0.0), min=0.0, max=5.0)
+    box_porosity: FloatProperty(name="Porosity", default=0.0, min=0.0, max=1.0)
+
+    # Interior / MILO fields
+    interior_name: StringProperty(
+        name="Interior",
+        description="MILO interior group name (shared by its rooms and portals)",
+        default="",
+    )
+    room_name: StringProperty(
+        name="Room",
+        description="Room GUID or name this instance belongs to (empty = exterior)",
+        default="",
+    )
+    portal_room_a: StringProperty(
+        name="Room A",
+        description="Room A name/GUID (empty or 'exterior' for outdoors)",
+        default="",
+    )
+    portal_room_b: StringProperty(
+        name="Room B",
+        description="Room B name/GUID",
+        default="",
+    )
+    portal_fade: FloatProperty(
+        name="Fade Distance (m)",
+        default=60.0,
+        min=1.0,
+        max=2000.0,
+    )
+    portal_enabled: BoolProperty(name="Portal Open", default=True)
+    portal_one_way: BoolProperty(name="One-Way", default=False)
+    timecycle: StringProperty(name="Timecycle", default="")
+
+    # Breakable panel fields
+    panel_kind: EnumProperty(name="Panel Kind", items=PANEL_KIND_ITEMS, default="glass")
+    panel_held: IntProperty(name="Held Edges Mask", default=15, min=0, max=15)
+    panel_color: FloatVectorProperty(name="Panel Color", size=3, subtype="COLOR", default=(0.45, 0.32, 0.2), min=0.0, max=1.0)
+    panel_strength: FloatProperty(name="Strength", default=0.0, min=0.0, max=100.0)
+
+    # Spawn fields
+    car_model: EnumProperty(name="Car Model", items=CAR_MODEL_ITEMS, default="hatchback", update=_on_car_visual_change)
+    car_driver: BoolProperty(name="Has Driver", default=False)
+    car_use_paint: BoolProperty(name="Custom Paint", default=False, update=_on_car_visual_change)
+    car_paint: FloatVectorProperty(name="Paint Color", size=3, subtype="COLOR", default=(0.75, 0.14, 0.14), min=0.0, max=1.0, update=_on_car_visual_change)
+
+    npc_behaviour: EnumProperty(name="NPC Behaviour", items=NPC_BEHAVIOUR_ITEMS, default="idle")
+    npc_immortal: BoolProperty(name="Immortal", default=False)
+    npc_weapon: EnumProperty(name="Weapon", items=WEAPON_ITEMS, default="none")
+    npc_tint: FloatVectorProperty(name="Outfit Tint", size=3, subtype="COLOR", default=(0.6, 0.6, 0.6), min=0.0, max=1.0, update=_on_npc_visual_change)
+    npc_waypoints_json: StringProperty(name="Waypoints JSON", default="")
+
+    prop_preset: EnumProperty(name="Prop Preset", items=PROP_PRESET_ITEMS, default="crate")
+    plant_role: StringProperty(name="Nature Role", default="model.tree.wide_1")
+    plant_variant: IntProperty(name="Variant", default=0, min=0, max=16)
+
+    portal_target: StringProperty(name="Destination Marker/Level", default="")
+    portal_radius: FloatProperty(name="Trigger Radius (m)", default=0.55, min=0.1, max=20.0)
+
+    zone_name: StringProperty(name="Zone Name", default="")
+    zone_night: BoolProperty(name="Night Zone", default=False)
+    zone_bands: BoolProperty(name="Climb Bands", default=True)
+    zone_open_sky: BoolProperty(name="Open Sky", default=False)
+    zone_ambient: FloatProperty(name="Ambient", default=1.0, min=0.0, max=5.0)
+
+    # Volumetric cloud fields (Local Cloud Bank vs Sky Cloud Layer)
+    cloud_bank: BoolProperty(
+        name="Local Volume Bank",
+        description="On = walk-in cloud volume bounded by this box; Off = infinite sky cloud layer at min.y..max.y",
+        default=True,
+    )
+    cloud_coverage: FloatProperty(name="Coverage", default=0.95, min=0.0, max=1.0)
+    cloud_density: FloatProperty(name="Density (/m)", default=0.12, min=0.0, max=2.0)
+    cloud_billow: FloatProperty(name="Billow Scale (m)", default=65.0, min=2.0, max=20000.0)
+    cloud_wind: FloatVectorProperty(name="Wind (X,Y,Z)", size=3, default=(0.8, 0.0, 0.3))
+    cloud_seed: FloatProperty(name="Seed (-1=auto)", default=-1.0, min=-1.0, max=1000.0)
+
+    marker_name: StringProperty(name="Marker Name", default="")
+    label_text: StringProperty(name="Label Text", default="")
+
+    # Lossless JSON payload for rich Level records (Zone extras, Cloud, Fixture, Decal, custom PropDef)
+    extra_json: StringProperty(name="Extra JSON", default="")
+
+    # Light extras (on Blender Light objects)
+    light_range: FloatProperty(name="Light Range (m)", default=10.0, min=0.5, max=200.0)
+    light_haze: FloatProperty(name="Light Haze", default=1.0, min=0.0, max=5.0)
+    light_intensity_override: FloatProperty(
+        name="Intensity Override",
+        description="Exact LocoLab linear light intensity (>0 overrides Blender watts conversion)",
+        default=0.0,
+        min=0.0,
+        max=500.0,
+    )
+
+
+def _reset_asset_page(self, _context):
+    self.asset_page = 0
+
+
+class LocoSceneProps(bpy.types.PropertyGroup):
+    map_name: StringProperty(
+        name="Map Name",
+        default="blender_map",
+    )
+    export_dir: StringProperty(
+        name="Export Folder",
+        subtype="DIR_PATH",
+        default="//exported_map",
+        description="Output directory for scene.json, meshes/*.wmesh, and textures",
+    )
+    project_root: StringProperty(
+        name="Project Root",
+        subtype="DIR_PATH",
+        default="",
+        description="Path to the LocoLab repo containing assets/ (auto-detected if empty)",
+    )
+    finished_look: BoolProperty(
+        name="Finished Materials",
+        default=True,
+        description="Use full PBR surface maps on primitive boxes (Level::finished)",
+    )
+    export_textures: BoolProperty(
+        name="Export Textures",
+        default=True,
+    )
+    max_texture_size: IntProperty(
+        name="Max Texture Size",
+        default=1024,
+        min=128,
+        max=4096,
+    )
+    sun_angles: FloatVectorProperty(
+        name="Sun Angles (Elev, Azim)",
+        size=2,
+        default=(45.0, -35.0),
+    )
+
+    # Unreal-style Asset Browser state
+    asset_category: EnumProperty(
+        name="Category",
+        items=ASSET_CATEGORY_ITEMS,
+        default="ALL",
+        update=_reset_asset_page,
+    )
+    asset_search: StringProperty(
+        name="Search",
+        description="Filter project assets by name or tag",
+        default="",
+        update=_reset_asset_page,
+    )
+    asset_index: IntProperty(name="Selected Asset", default=0, min=0)
+    asset_view_mode: EnumProperty(
+        name="View Mode",
+        items=[
+            ("GRID", "Grid", "Unreal-style 3D thumbnail grid cards", "IMGDISPLAY", 0),
+            ("LIST", "List", "Compact searchable list with thumbnails", "LONGDISPLAY", 1),
+        ],
+        default="GRID",
+    )
+    asset_page: IntProperty(name="Page", default=0, min=0)
+    asset_snap_floor: BoolProperty(
+        name="Snap Bottom to Cursor",
+        description="Rest the bottom of newly placed assets on the 3D cursor Z height",
+        default=True,
+    )
+    asset_auto_live_reload: BoolProperty(
+        name="Auto-Sync Spawns to Game",
+        description="When Live Edit is active, auto-export and hot-reload when placing cars/props/NPCs/boxes/plants",
+        default=True,
+    )
+
+    # MapLiveEdit settings
+    game_exe: StringProperty(
+        name="Game Exe",
+        subtype="FILE_PATH",
+        default=r"C:\dev\_build\gta-loco\RelWithDebInfo\loco_lab.exe",
+        description="Path to compiled loco_lab.exe launched by 'Launch Game with Map (Live)'",
+    )
+    live_host: StringProperty(name="Host", default="127.0.0.1")
+    live_port: IntProperty(name="Port", default=7890, min=1024, max=65535)
+    live_enabled: BoolProperty(name="Live Edit Active", default=False)
+    live_sync_camera: BoolProperty(name="Sync Viewport Camera", default=False)
+    live_pull_outgoing: BoolProperty(name="Pull Game Changes", default=True)
+    live_status: StringProperty(name="Status", default="Disconnected")
+
+
+CLASSES = (LocoAssetItem, LocoObjectProps, LocoSceneProps)
+
+
+def register():
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    bpy.types.Object.loco = PointerProperty(type=LocoObjectProps)
+    bpy.types.Scene.loco = PointerProperty(type=LocoSceneProps)
+    bpy.types.Scene.loco_assets = CollectionProperty(type=LocoAssetItem)
+
+
+def unregister():
+    del bpy.types.Scene.loco_assets
+    del bpy.types.Scene.loco
+    del bpy.types.Object.loco
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

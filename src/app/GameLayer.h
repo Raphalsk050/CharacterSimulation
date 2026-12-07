@@ -30,6 +30,8 @@
 
 #include "app/Audio.h"
 #include "app/BagFitEditor.h"
+#include "app/DevServer.h"
+#include "app/MapLiveEdit.h"
 #include "app/ProcessMemory.h"
 #include "app/RenderWorld.h"
 #include "engine/Camera.h"
@@ -220,6 +222,9 @@ class GameLayer : public se::Layer {
     glm::vec3                shoveFrom_{0.0f}, shoveTo_{0.0f};
     float                    shoveUntil_ = -1.0f, arrowUntil_ = -1.0f;
     std::string              shoveText_;
+    // Embedded HTTP dev server (MapLiveEdit port 7890 + Workbench/RAG).
+    std::unique_ptr<DevServer>   devServer_;
+    std::unique_ptr<MapLiveEdit> liveEdit_;
 };
 
 }  // namespace loco

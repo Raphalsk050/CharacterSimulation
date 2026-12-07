@@ -20,16 +20,29 @@ btTransform  B(const Xform& x) { return btTransform(B(x.rot), B(x.pos)); }
 Xform        G(const btTransform& t) { return {G(t.getOrigin()), glm::normalize(G(t.getRotation()))}; }
 
 struct BodyRec {
-    btRigidBody*          body   = nullptr;
-    btCollisionShape*     shape  = nullptr;
-    btDefaultMotionState* motion = nullptr;
-    ShapeDesc             desc;
-    BodyTag               tag;
-    int                   layer = 0, mask = 0;
-    float                 mass = 0.0f;
-    bool                  kinematic = false;
-    uint32_t              serial = 0;  // new for each body and each new shape of it
+    btRigidBody*                   body          = nullptr;
+    btCollisionShape*              shape         = nullptr;
+    btDefaultMotionState*          motion        = nullptr;
+    btTriangleIndexVertexArray*    meshInterface = nullptr;
+    std::vector<btCollisionShape*> childShapes;
+    ShapeDesc                      desc;
+    BodyTag                        tag;
+    int                            layer = 0, mask = 0;
+    float                          mass = 0.0f;
+    bool                           kinematic = false;
+    uint32_t                       serial = 0;  // new for each body and each new shape of it
 };
+
+void DestroyBodyRec(btDiscreteDynamicsWorld& world, BodyRec& r) {
+    if (!r.body) return;
+    world.removeRigidBody(r.body);
+    delete r.body;
+    delete r.motion;
+    delete r.shape;
+    delete r.meshInterface;
+    for (btCollisionShape* child : r.childShapes) delete child;
+    r = BodyRec{};
+}
 
 uint32_t gSerial = 0;
 
@@ -208,13 +221,7 @@ PhysicsWorld::~PhysicsWorld() {
             delete c;
         }
     }
-    for (auto& r : impl_->bodies) {
-        if (!r.body) continue;
-        impl_->world.removeRigidBody(r.body);
-        delete r.body;
-        delete r.motion;
-        delete r.shape;
-    }
+    for (auto& r : impl_->bodies) DestroyBodyRec(impl_->world, r);
 }
 
 void PhysicsWorld::Step(float dt) {
@@ -264,7 +271,63 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
             break;
         }
         case ShapeDesc::Heightfield: break;
+        case ShapeDesc::TriangleMesh: {
+            if (!shape.meshVertices || !shape.meshIndices || shape.meshVertices->empty() || shape.meshIndices->size() < 3 || shape.meshIndices->size() % 3 != 0) {
+                return -1;
+            }
+            btIndexedMesh part;
+            part.m_numTriangles        = static_cast<int>(shape.meshIndices->size() / 3);
+            part.m_triangleIndexBase   = reinterpret_cast<const unsigned char*>(shape.meshIndices->data());
+            part.m_triangleIndexStride = static_cast<int>(3 * sizeof(uint32_t));
+            part.m_numVertices         = static_cast<int>(shape.meshVertices->size());
+            part.m_vertexBase          = reinterpret_cast<const unsigned char*>(shape.meshVertices->data());
+            part.m_vertexStride        = static_cast<int>(sizeof(glm::vec3));
+            part.m_indexType           = PHY_INTEGER;
+            part.m_vertexType          = PHY_FLOAT;
+            r.meshInterface            = new btTriangleIndexVertexArray();
+            r.meshInterface->addIndexedMesh(part, PHY_INTEGER);
+            auto* bvh = new btBvhTriangleMeshShape(r.meshInterface, true, true);
+            const glm::vec3 sc = glm::max(glm::abs(shape.meshScale), glm::vec3(1e-4f));
+            bvh->setLocalScaling(B(sc));
+            r.shape = bvh;
+            break;
+        }
+        case ShapeDesc::Compound: {
+            if (shape.children.empty()) return -1;
+            auto* comp = new btCompoundShape(true, static_cast<int>(shape.children.size()));
+            for (const auto& ch : shape.children) {
+                btCollisionShape* cs = nullptr;
+                switch (ch.kind) {
+                    case ShapeDesc::CompoundChild::Box: cs = new btBoxShape(B(glm::max(ch.half, glm::vec3(1e-4f)))); break;
+                    case ShapeDesc::CompoundChild::Sphere: cs = new btSphereShape(std::max(ch.radius, 1e-4f)); break;
+                    case ShapeDesc::CompoundChild::Capsule: cs = new btCapsuleShape(std::max(ch.radius, 1e-4f), std::max(ch.height, 1e-4f)); break;
+                    case ShapeDesc::CompoundChild::Cylinder: cs = new btCylinderShape(B(glm::max(ch.half, glm::vec3(1e-4f)))); break;
+                    case ShapeDesc::CompoundChild::Hull: {
+                        if (ch.points.empty()) continue;
+                        auto* hull = new btConvexHullShape();
+                        for (const auto& p : ch.points) hull->addPoint(B(p), false);
+                        hull->recalcLocalAabb();
+                        hull->setMargin(ch.margin);
+                        cs = hull;
+                        break;
+                    }
+                }
+                if (cs) {
+                    comp->addChildShape(B(ch.local), cs);
+                    r.childShapes.push_back(cs);
+                }
+            }
+            if (r.childShapes.empty()) {
+                delete comp;
+                return -1;
+            }
+            const glm::vec3 sc = glm::max(glm::abs(shape.meshScale), glm::vec3(1e-4f));
+            comp->setLocalScaling(B(sc));
+            r.shape = comp;
+            break;
+        }
     }
+    if (!r.shape && shape.type != ShapeDesc::Heightfield) return -1;
     Xform placed = pose;
     if (shape.type == ShapeDesc::Heightfield) {
         // Bullet puts a heightfield's middle (in x and z, and half way between its lowest and
@@ -278,19 +341,20 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
         placed.pos = pose.pos + glm::vec3(0.5f * shape.spacing * static_cast<float>(shape.columns - 1), 0.5f * (lo + hi),
                                           0.5f * shape.spacing * static_cast<float>(shape.rows - 1));
     }
-    btVector3 inertia(0, 0, 0);
-    if (mass > 0.0f) r.shape->calculateLocalInertia(mass, inertia);
+    const float effectiveMass = (shape.type == ShapeDesc::TriangleMesh || shape.type == ShapeDesc::Heightfield) ? 0.0f : mass;
+    btVector3   inertia(0, 0, 0);
+    if (effectiveMass > 0.0f) r.shape->calculateLocalInertia(effectiveMass, inertia);
     r.motion = new btDefaultMotionState(B(placed));
-    btRigidBody::btRigidBodyConstructionInfo info(mass, r.motion, r.shape, inertia);
+    btRigidBody::btRigidBodyConstructionInfo info(effectiveMass, r.motion, r.shape, inertia);
     info.m_friction    = friction;
     info.m_restitution = restitution;
     r.body             = new btRigidBody(info);
     r.tag              = tag;
     r.layer            = layer;
     r.mask             = mask;
-    r.mass             = mass;
+    r.mass             = effectiveMass;
     r.serial           = ++gSerial;
-    if (mass > 0.0f) {
+    if (effectiveMass > 0.0f) {
         r.body->setCcdMotionThreshold(0.05f);
         r.body->setCcdSweptSphereRadius(0.04f);
         r.body->setDamping(0.03f, 0.25f);
@@ -307,7 +371,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
     r.body->setUserIndex(id);
     r.body->setUserIndex2(tag.kind == BodyKind::RagdollBone ? 1 : 0);  // (BodyRestitution)
     impl_->world.addRigidBody(r.body, layer, mask);
-    if (mass > 0.0f) Mover(id, true);
+    if (effectiveMass > 0.0f) Mover(id, true);
     return id;
 }
 
@@ -322,11 +386,7 @@ void PhysicsWorld::RemoveBody(int id) {
             c = nullptr;
         }
     }
-    impl_->world.removeRigidBody(r->body);
-    delete r->body;
-    delete r->motion;
-    delete r->shape;
-    *r = BodyRec{};
+    DestroyBodyRec(impl_->world, *r);
     impl_->freeIds.push_back(id);
     Mover(id, false);
 }
@@ -349,6 +409,18 @@ void PhysicsWorld::SetPose(int id, const Xform& pose) {
     r->body->setWorldTransform(t);
     r->body->setInterpolationWorldTransform(t);
     r->motion->setWorldTransform(t);
+    if (r->mass <= 0.0f) impl_->world.updateSingleAabb(r->body);
+    r->body->activate(true);
+}
+
+void PhysicsWorld::SetScale(int id, const glm::vec3& scale) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || !r->shape) return;
+    const glm::vec3 sc = glm::max(glm::abs(scale), glm::vec3(1e-4f));
+    r->shape->setLocalScaling(B(sc));
+    r->desc.meshScale = sc;
+    r->serial         = ++gSerial;
+    impl_->world.updateSingleAabb(r->body);
     r->body->activate(true);
 }
 

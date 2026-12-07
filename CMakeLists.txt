@@ -25,7 +25,11 @@ set(LOCO_ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets")
 
 function(loco_common target)
     target_include_directories(${target} PUBLIC "${CMAKE_SOURCE_DIR}/src")
-    target_compile_definitions(${target} PUBLIC LOCO_ASSETS_DIR="${LOCO_ASSETS_DIR}" NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(${target} PUBLIC
+            LOCO_ASSETS_DIR="${LOCO_ASSETS_DIR}"
+            LOCO_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            LOCO_DEV_TOOLS=1
+            NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE /utf-8 /W3 /MP)
     endif ()
@@ -59,6 +63,9 @@ file(GLOB_RECURSE LOCO_APP_SOURCES CONFIGURE_DEPENDS
 add_executable(loco_lab ${LOCO_APP_SOURCES})
 loco_common(loco_lab)
 target_link_libraries(loco_lab PRIVATE loco_core)
+if (WIN32)
+    target_link_libraries(loco_lab PRIVATE ws2_32)
+endif ()
 # (The loudspeaker, app/Audio.cpp, plays through the engine's OpenAL: its DLL goes beside the exe.)
 se_copy_audio_runtime(loco_lab)
 set_property(TARGET loco_lab PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${LOCO_RUN_DIR}")
@@ -73,9 +80,14 @@ file(GLOB_RECURSE LOCO_TEST_SOURCES CONFIGURE_DEPENDS
 # (meshoptimizer comes with the engine: car_bake decimates car meshes with it, `loco_tests
 # mannequin` the generated body, and the engine's MeshLod builds the levels of detail.)
 add_executable(loco_tests ${LOCO_TEST_SOURCES} "${CMAKE_SOURCE_DIR}/src/app/Audio.cpp"  # (the loudspeaker, for sound_device_*)
-        "${CMAKE_SOURCE_DIR}/src/app/BagFitEditor.cpp")  # (its picking, for bag_*)
+        "${CMAKE_SOURCE_DIR}/src/app/BagFitEditor.cpp"  # (its picking, for bag_*)
+        "${CMAKE_SOURCE_DIR}/src/app/DevServer.cpp"     # (embedded HTTP server, for scene_live_edit_http)
+        "${CMAKE_SOURCE_DIR}/src/app/MapLiveEdit.cpp")
 loco_common(loco_tests)
 target_link_libraries(loco_tests PRIVATE loco_core)
+if (WIN32)
+    target_link_libraries(loco_tests PRIVATE ws2_32)
+endif ()
 se_copy_audio_runtime(loco_tests)  # (the sound_device tests mix into memory through it)
 
 # ---------------------------------------------------------------------------------------------

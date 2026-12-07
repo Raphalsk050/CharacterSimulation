@@ -1,0 +1,22 @@
+{
+  "id": "modular_tower_lod",
+  "source": "C:\\Users\\rapha\\OneDrive\\Documentos\\_PROJECTS\\ai_projects\\gta\\assets\\maps\\blender_demo\\demo.blend",
+  "materials": [
+    {
+      "name": "BrickTower",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.5799999833106995,
+        0.30000001192092896,
+        0.23999999463558197,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.7799999713897705
+    }
+  ],
+  "bones": {}
+}

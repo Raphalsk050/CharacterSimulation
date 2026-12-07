@@ -1,0 +1,52 @@
+{
+  "id": "house_bed_hd",
+  "source": "C:\\Users\\rapha\\OneDrive\\Documentos\\_PROJECTS\\ai_projects\\gta\\assets\\maps\\blender_demo\\demo.blend",
+  "materials": [
+    {
+      "name": "House_DarkWood",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.30000001192092896,
+        0.1899999976158142,
+        0.10999999940395355,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.5
+    },
+    {
+      "name": "House_BedSheet",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.8999999761581421,
+        0.8899999856948853,
+        0.8600000143051147,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.8799999952316284
+    },
+    {
+      "name": "House_Blanket",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.2199999988079071,
+        0.41999998688697815,
+        0.3400000035762787,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.8999999761581421
+    }
+  ],
+  "bones": {}
+}

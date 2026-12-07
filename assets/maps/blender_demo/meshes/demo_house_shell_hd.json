@@ -1,0 +1,52 @@
+{
+  "id": "demo_house_shell_hd",
+  "source": "C:\\Users\\rapha\\OneDrive\\Documentos\\_PROJECTS\\ai_projects\\gta\\assets\\maps\\blender_demo\\demo.blend",
+  "materials": [
+    {
+      "name": "House_Stucco",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.8199999928474426,
+        0.7799999713897705,
+        0.7099999785423279,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.8500000238418579
+    },
+    {
+      "name": "House_Roof",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.23999999463558197,
+        0.1599999964237213,
+        0.14000000059604645,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.7799999713897705
+    },
+    {
+      "name": "House_WoodFloor",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.47999998927116394,
+        0.3400000035762787,
+        0.20999999344348907,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.550000011920929
+    }
+  ],
+  "bones": {}
+}

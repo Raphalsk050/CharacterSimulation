@@ -16,6 +16,7 @@
 #include "sim/Simulation.h"
 #include "world/LightBake.h"
 #include "world/Marks.h"
+#include "world/SceneFormat.h"
 #include "world/Tracers.h"
 #include "world/WeaponBake.h"
 #include "world/Weapons.h"
@@ -134,6 +135,22 @@ class RenderWorld {
     bool Night() const { return night_; }
     int  LampsLit() const { return lampsLit_; }  // point lights sent to the renderer last frame
 
+    // Data-driven scene rendering (Blender-exported archetypes, HD..SLOD4 LODs, MILO interiors).
+    struct SceneRenderStats {
+        int         instances        = 0;
+        int         drawn            = 0;
+        int         culledByDistance = 0;
+        int         culledByPortal   = 0;
+        int         lodCounts[6]     = {0, 0, 0, 0, 0, 0};
+        int         visibleRooms     = 0;
+        std::string activeRoom;
+    };
+    void                    RebuildScene(Simulation& sim);
+    void                    RebuildLevelGeometry(Simulation& sim);
+    void                    RebuildFullLevel(Simulation& sim);
+    bool                    SyncSceneInstance(Simulation& sim, const std::string& guid);
+    const SceneRenderStats& SceneStats() const { return sceneStats_; }
+
    private:
     // A strap: a flat ribbon along a rope's points, its vertices written every frame.
     struct Ribbon {
@@ -247,6 +264,32 @@ class RenderWorld {
     std::vector<float>               scratch_;
     void BuildPlants(Simulation& sim);
     void BuildLevel(Simulation& sim);
+    // Data-driven scene (app/RenderScene.cpp): shared GPU mesh cache + per-GUID LOD/interior state.
+    struct SceneMeshCache {
+        int64_t                 stamp = 0;
+        std::vector<WeaponMesh> meshes;
+    };
+    struct SceneLodGroup {
+        LodLevel                level = LodLevel::HD;
+        std::vector<se::Entity> entities;
+    };
+    struct SceneInstanceVisual {
+        std::string                guid;
+        std::string                archetype;
+        std::string                room;
+        glm::vec3                  boundsMin{0.0f}, boundsMax{0.0f};
+        std::vector<SceneLodGroup> lods;
+        int                        activeLod = -2;
+    };
+    const std::vector<WeaponMesh>&                      LoadSceneMesh(const std::string& wmeshPath, const std::string& metaPath);
+    void                                                BuildScene(Simulation& sim);
+    void                                                ClearScene();
+    void                                                SyncScene(Simulation& sim);
+    std::unordered_map<std::string, SceneMeshCache>     sceneMeshCache_;
+    std::vector<SceneInstanceVisual>                    sceneInstances_;
+    std::unordered_map<std::string, size_t>             sceneByGuid_;
+    uint64_t                                            sceneRevision_ = 0;
+    SceneRenderStats                                    sceneStats_;
     std::vector<std::vector<se::Entity>> fixtureEntities_;  // one for each part of each fixture
     void SyncArrow();
     void SetupLighting();

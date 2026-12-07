@@ -13,6 +13,8 @@
 #include "anim/ClipImporter.h"
 #include "anim/Skeleton.h"
 #include "engine/animation/SkinnedModelLoader.h"
+#include "world/Level.h"
+#include "world/SceneFormat.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -274,10 +276,38 @@ int RunWeaponTools(int argc, char** argv);
 int RunIslandsPerf(int argc, char** argv);
 int RunTextureCheck(int argc, char** argv);
 
+static int RunDumpLevel(int argc, char** argv) {
+    if (argc < 4) {
+        std::puts("usage: loco_tests dump-level <animation|city|police|range|water|forest|vehicle|flat> <out.json>");
+        return 1;
+    }
+    const std::string kind = argv[2];
+    const std::string out  = argv[3];
+    Level             lvl  = kind == "city" ? BuildCityLevel() : kind == "police" ? BuildPoliceLevel() : kind == "range" ? BuildRangeLevel() : kind == "water" ? BuildWaterLevel() : kind == "forest" ? BuildForestLevel() : kind == "vehicle" ? BuildVehicleTestLevel() : kind == "flat" ? BuildFlatLevel() : BuildAnimationTestLevel();
+    auto              sc   = std::make_shared<LevelScene>();
+    sc->name               = kind == "animation" ? "test_level" : kind;
+    sc->boxGuids.reserve(lvl.boxes.size());
+    for (size_t i = 0; i < lvl.boxes.size(); ++i) sc->boxGuids.push_back("box_" + std::to_string(i));
+    sc->lightGuids.reserve(lvl.lights.size());
+    for (size_t i = 0; i < lvl.lights.size(); ++i) sc->lightGuids.push_back("light_" + std::to_string(i));
+    lvl.scene = std::move(sc);
+    std::string err;
+    if (!SaveSceneToFile(out, lvl, &err)) {
+        std::printf("## FAIL dump-level: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("## DUMP LEVEL OK: %s -> %s (boxes=%zu lights=%zu zones=%zu portals=%zu fixtures=%zu decals=%zu panels=%zu props=%zu npcs=%zu cars=%zu clouds=%zu plants=%zu markers=%zu labels=%zu)\n",
+                kind.c_str(), out.c_str(), lvl.boxes.size(), lvl.lights.size(), lvl.zones.size(), lvl.portals.size(),
+                lvl.fixtures.size(), lvl.decals.size(), lvl.panels.size(), lvl.props.size(), lvl.npcs.size(),
+                lvl.cars.size(), lvl.clouds.size(), lvl.plants.size(), lvl.markers.size(), lvl.labels.size());
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(PrintCrash);
 #endif
+    if (argc > 1 && std::strcmp(argv[1], "dump-level") == 0) return RunDumpLevel(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "weapons") == 0) return RunWeaponTools(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) return RunPerfSweep(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "islands_perf") == 0) return RunIslandsPerf(argc, argv);

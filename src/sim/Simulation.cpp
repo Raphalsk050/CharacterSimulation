@@ -11,6 +11,7 @@
 #include "engine/core/LoadProfile.h"
 #include "world/Ballistics.h"
 #include "world/Breakables.h"
+#include "world/SceneFormat.h"
 
 namespace loco {
 
@@ -67,7 +68,20 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     });
     // LOCO_LOAD_SERIAL=1: the animations first, then the level, as it was (what the overlap saves).
     if (const char* serial = std::getenv("LOCO_LOAD_SERIAL"); serial && serial[0] == '1') animations.wait();
-    level_ = options.level == "city" ? BuildCityLevel() : options.level == "islands" ? BuildIslandsLevel() : options.level == "police" ? BuildPoliceLevel() : options.level == "water" ? BuildWaterLevel() : options.level == "forest" ? BuildForestLevel() : options.level == "range" ? BuildRangeLevel() : options.vehicleLevel ? BuildVehicleTestLevel() : options.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    // LOCO_SCENE=<path> overrides the level with a Blender-exported scene.json.
+    if (options_.level.empty()) {
+        if (const char* sc = std::getenv("LOCO_SCENE"); sc && *sc) options_.level = std::string("scene:") + sc;
+    }
+    if (IsSceneLevelSpec(options_.level)) {
+        std::string sceneError;
+        if (!LoadSceneFromFile(options_.level, level_, &sceneError)) {
+            animations.wait();
+            if (error) *error = sceneError;
+            return false;
+        }
+    } else {
+        level_ = options_.level == "city" ? BuildCityLevel() : options_.level == "islands" ? BuildIslandsLevel() : options_.level == "police" ? BuildPoliceLevel() : options_.level == "water" ? BuildWaterLevel() : options_.level == "forest" ? BuildForestLevel() : options_.level == "range" ? BuildRangeLevel() : options_.vehicleLevel ? BuildVehicleTestLevel() : options_.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+    }
     lap("level laid out");
     if (options_.levelReady) options_.levelReady();
     const bool animated = animations.get();
@@ -150,6 +164,13 @@ void Simulation::Reset() {
         box.body = physics_->AddBody(s, {box.center, box.rot}, 0.0f, box.walkway ? Layer::Walkway : Layer::Static, Layer::All, {BodyKind::World, -1, -1, !box.climbable},
                                      box.friction, 0.05f);
     }
+    // Data-driven scene instances (TriangleMesh / Compound / primitive colliders).
+    if (level_.scene) {
+        for (size_t i = 0; i < level_.scene->instances.size(); ++i) {
+            level_.scene->instances[i].body = -1;
+            BuildSceneInstanceBody(i);
+        }
+    }
     // Panes, boards and panels that break where they are struck: each one piece, whole again.
     Breaks().Build(level_.panels, *physics_);
     // Ground from height maps (the water lab's basin): all of it, it is small.
@@ -212,6 +233,74 @@ void Simulation::Reset() {
         }
     }
     camera_.Reset(level_.playerSpawn, level_.playerYaw);
+}
+
+int Simulation::BuildSceneInstanceBody(size_t index) {
+    if (!physics_ || !level_.scene || index >= level_.scene->instances.size()) return -1;
+    SceneInstance& inst = level_.scene->instances[index];
+    if (inst.body >= 0) {
+        physics_->RemoveBody(inst.body);
+        inst.body = -1;
+    }
+    if (!inst.collide || !inst.visible) return -1;
+    ShapeDesc shape;
+    if (!level_.scene->BuildColliderShape(inst, shape)) return -1;
+    const SceneArchetype* arch     = level_.scene->FindArchetype(inst.archetype);
+    const bool            climb    = inst.climbable && (!arch || arch->climbable);
+    inst.body                      = physics_->AddBody(shape, {inst.pos, inst.rot}, 0.0f, Layer::Static, Layer::All,
+                                                       {BodyKind::World, -1, static_cast<int>(index), !climb}, 0.9f, 0.05f);
+    return inst.body;
+}
+
+void Simulation::RemoveSceneInstanceBody(size_t index) {
+    if (!physics_ || !level_.scene || index >= level_.scene->instances.size()) return;
+    SceneInstance& inst = level_.scene->instances[index];
+    if (inst.body >= 0) {
+        physics_->RemoveBody(inst.body);
+        inst.body = -1;
+    }
+}
+
+bool Simulation::UpdateSceneInstanceTransform(const std::string& guid, const glm::vec3& pos, const glm::quat& rot, const glm::vec3& scale) {
+    if (!level_.scene) return false;
+    const int idx = level_.scene->FindInstanceIndex(guid);
+    if (idx < 0) return false;
+    SceneInstance& inst        = level_.scene->instances[static_cast<size_t>(idx)];
+    const bool     scaleChanged = glm::length(inst.scale - scale) > 1e-4f;
+    inst.pos                    = pos;
+    inst.rot                    = glm::length(rot) > 1e-6f ? glm::normalize(rot) : kQuatIdentity;
+    inst.scale                  = glm::max(glm::abs(scale), glm::vec3(1e-4f));
+    ++level_.scene->revision;
+    if (physics_ && inst.body >= 0) {
+        physics_->SetPose(inst.body, {inst.pos, inst.rot});
+        if (scaleChanged) {
+            // Rebuilding non-uniform primitive colliders or scaling BVH/Compound shapes cleanly.
+            const ShapeDesc& cur = physics_->Shape(inst.body);
+            if (cur.type == ShapeDesc::TriangleMesh || cur.type == ShapeDesc::Compound) {
+                physics_->SetScale(inst.body, inst.scale);
+            } else {
+                BuildSceneInstanceBody(static_cast<size_t>(idx));
+            }
+        }
+    }
+    return true;
+}
+
+bool Simulation::ReloadSceneFromDisk(std::string* error) {
+    if (!level_.scene || level_.scene->sourcePath.empty()) {
+        if (error) *error = "current level is not backed by a scene file";
+        return false;
+    }
+    Level reloaded;
+    if (!LoadSceneFromFile(level_.scene->sourcePath, reloaded, error)) return false;
+    level_ = std::move(reloaded);
+    Reset();
+    climbEdges_ = SurveyClimbEdges(level_, *physics_);
+    for (const ClimbEdge& e : climbEdges_) {
+        const LevelZone* zone = level_.ZoneAt(0.5f * (e.a + e.b));
+        if (!zone || zone->bands) level_.boxes.push_back(ClimbEdgeMark(e));
+    }
+    return true;
 }
 
 int Simulation::AddCar(const CarDef& def, const Xform& origin) {

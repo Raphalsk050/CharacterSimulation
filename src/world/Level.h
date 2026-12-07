@@ -228,6 +228,7 @@ struct LevelClouds {
 };
 
 class IslandMap;  // world/Islands.h
+struct LevelScene;  // world/SceneFormat.h
 
 // Ground made from a height map (a beach, a basin under water): `columns` x `rows` heights, x
 // fastest, `spacing` m apart, the first at `corner` (x, z). It collides as Bullet's heightfield
@@ -278,6 +279,9 @@ struct Level {
     std::vector<LevelPlant>  cover;
     // Open ground and sea made from a height map (world/Islands.h): the archipelago level. Null elsewhere.
     std::shared_ptr<const IslandMap> islands;
+    // Data-driven scene authored in Blender (world/SceneFormat.h): archetypes, LODs, GUID instances,
+    // MILO interiors (rooms/portals) and occluders. Null for procedural C++ levels.
+    std::shared_ptr<LevelScene>      scene;
     std::vector<LevelHeightfield>    fields;  // ground from height maps (the water lab's basin)
     std::vector<WaterVolume>         water;   // seas, lakes and pools (physics/Water.h)
     // A place made to look like one: every finish is drawn with its maps (Surfaces.h). false: the

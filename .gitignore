@@ -41,3 +41,11 @@ __pycache__/
 # The raw packs as they came (FBX, PNG, WAV): other people's files, large; the game reads what is
 # baked from them and the animation sets point into them
 /assets/source/
+
+# Blender map editor: backups, thumbnail cache, and the big working .blend of the test level
+# (its scene.json export is what the game reads); meshes baked from third-party packs
+*.blend1
+*.blend[0-9]*
+/assets/.loco_thumbs/
+/assets/maps/test_level/test_level.blend
+/assets/maps/test_level/meshes/

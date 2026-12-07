@@ -375,6 +375,48 @@ bool GameLayer::ContinueLoading() {
     PrintCacheStats("## load:");
     std::printf("## start: ready in %.2f s%c", readyIn_, 10);
     std::fflush(stdout);
+#if LOCO_DEV_TOOLS
+    {
+        const bool        scripted = dev_.demo || !dev_.captureDir.empty() || !dev_.record.empty() || dev_.quitAt > 0.0f;
+        const std::string wantSrv  = Env("LOCO_DEV_SERVER");
+        if (wantSrv == "1" || (wantSrv != "0" && !scripted)) {
+            const uint16_t port = static_cast<uint16_t>(std::clamp(static_cast<int>(ParseFloat(Env("LOCO_DEV_PORT"), 7890.0f)), 1024, 65535));
+            devServer_          = std::make_unique<DevServer>();
+            LiveEditRenderHooks hooks;
+            hooks.syncInstance = [this](const std::string& guid) { render_.SyncSceneInstance(sim_, guid); };
+            hooks.rebuildScene = [this]() { render_.RebuildScene(sim_); };
+            hooks.rebuildBoxes = [this]() { render_.RebuildLevelGeometry(sim_); };
+            hooks.rebuildFull  = [this]() { render_.RebuildFullLevel(sim_); };
+            hooks.sceneStats   = [this]() {
+                const auto& st = render_.SceneStats();
+                Json        j  = Json::Object();
+                j.Set("instances", Json(static_cast<double>(st.instances)));
+                j.Set("drawn", Json(static_cast<double>(st.drawn)));
+                j.Set("culledByDistance", Json(static_cast<double>(st.culledByDistance)));
+                j.Set("culledByPortal", Json(static_cast<double>(st.culledByPortal)));
+                j.Set("visibleRooms", Json(static_cast<double>(st.visibleRooms)));
+                j.Set("activeRoom", Json(st.activeRoom));
+                Json lods = Json::Array();
+                for (int k = 0; k < 6; ++k) lods.Push(Json(static_cast<double>(st.lodCounts[k])));
+                j.Set("lodCounts", std::move(lods));
+                return j;
+            };
+            liveEdit_ = std::make_unique<MapLiveEdit>(sim_, std::move(hooks));
+            liveEdit_->Mount(*devServer_);
+            devServer_->ServeDirectory("/workbench", std::string(LOCO_SOURCE_DIR) + "/tools/workbench");
+            std::string srvErr;
+            if (devServer_->Start(port, "127.0.0.1", &srvErr)) {
+                std::printf("## dev_server: listening on http://127.0.0.1:%u (MapLiveEdit + Workbench)\n", devServer_->Port());
+                std::fflush(stdout);
+            } else {
+                std::printf("## dev_server: disabled (%s)\n", srvErr.c_str());
+                std::fflush(stdout);
+                liveEdit_.reset();
+                devServer_.reset();
+            }
+        }
+    }
+#endif
     ready_ = true;
     return true;
 }
@@ -387,6 +429,9 @@ const char* GameLayer::LoadingWhat() const {
 
 void GameLayer::OnDetach() {
     const auto closing = std::chrono::steady_clock::now();
+    if (devServer_) devServer_->Stop();
+    liveEdit_.reset();
+    devServer_.reset();
     if (recorder_.IsOpen()) {
         int frames = recorder_.Frames();
         recorder_.Close();
@@ -3759,6 +3804,7 @@ void GameLayer::TraceFrame() {
 void GameLayer::OnUpdate(float ts) {
     se::Layer::OnUpdate(ts);
     if (!ready_ && !ContinueLoading()) return;
+    if (devServer_) devServer_->DrainMainThread();
     if (trace_) TraceFrame();
     struct Took {
         std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
@@ -5014,6 +5060,17 @@ void GameLayer::DrawHud() {
             text(origin.x + 18.0f, origin.y + y, IM_COL32(235, 235, 235, 230), l);
             y += 17.0f;
         }
+    }
+    if (const LevelScene* sc = sim_.GetLevel().scene.get()) {
+        const auto& st = render_.SceneStats();
+        char        milo[256];
+        std::snprintf(milo, sizeof milo,
+                      "Scene: %s  |  MILO Room: %s (%d visible)  |  Instances drawn: %d/%d  |  Culled: %d portal, %d LOD",
+                      sc->name.c_str(), st.activeRoom.empty() ? "exterior" : st.activeRoom.c_str(), st.visibleRooms,
+                      st.drawn, st.instances, st.culledByPortal, st.culledByDistance);
+        const float by = origin.y + io.DisplaySize.y - 56.0f;
+        dl->AddRectFilled({origin.x + 14.0f, by - 4.0f}, {origin.x + 760.0f, by + 20.0f}, IM_COL32(10, 14, 20, 180), 4.0f);
+        text(origin.x + 22.0f, by, IM_COL32(130, 235, 190, 255), milo);
     }
 }
 

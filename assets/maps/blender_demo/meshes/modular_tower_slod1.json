@@ -1,0 +1,22 @@
+{
+  "id": "modular_tower_slod1",
+  "source": "C:\\Users\\rapha\\OneDrive\\Documentos\\_PROJECTS\\ai_projects\\gta\\assets\\maps\\blender_demo\\demo.blend",
+  "materials": [
+    {
+      "name": "MetalTrim",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.3499999940395355,
+        0.3799999952316284,
+        0.41999998688697815,
+        1.0
+      ],
+      "metallic": 0.699999988079071,
+      "roughness": 0.3499999940395355
+    }
+  ],
+  "bones": {}
+}

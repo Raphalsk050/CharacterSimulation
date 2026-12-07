@@ -241,6 +241,11 @@ class Simulation : public ICharacterHost {
     const std::vector<NpcBrain>&                   Brains() const { return brains_; }  // index = character id - 1
     ThirdPersonCamera&                             Camera() { return camera_; }
     Level&                                         GetLevel() { return level_; }
+    // Data-driven scene physics management (also used by MapLiveEdit for live transforms/spawns).
+    int                                            BuildSceneInstanceBody(size_t index);
+    void                                           RemoveSceneInstanceBody(size_t index);
+    bool                                           UpdateSceneInstanceTransform(const std::string& guid, const glm::vec3& pos, const glm::quat& rot, const glm::vec3& scale);
+    bool                                           ReloadSceneFromDisk(std::string* error = nullptr);
     // Every edge of the level that can be climbed, mantled or vaulted (sim/ClimbSurvey.h); each is
     // marked on the level with a band.
     const std::vector<ClimbEdge>&                  ClimbEdges() const { return climbEdges_; }

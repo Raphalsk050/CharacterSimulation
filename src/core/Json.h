@@ -23,6 +23,7 @@ class Json {
     Json() = default;
     explicit Json(double v) : type_(Type::Number), num_(v) {}
     explicit Json(bool v) : type_(Type::Bool), bool_(v) {}
+    explicit Json(const char* v) : type_(Type::String), str_(v ? v : "") {}
     explicit Json(const std::string& v) : type_(Type::String), str_(v) {}
     static Json Object() {
         Json j;
