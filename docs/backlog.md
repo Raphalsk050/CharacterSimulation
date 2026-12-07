@@ -3,13 +3,6 @@
 O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
 teste que o prova).
 
-## Superfícies que quebram proceduralmente
-
-Superfícies que se partem pelo tiro e pelo impacto, em pedaços gerados na hora a partir do ponto
-atingido (vidro, madeira, placas), não peças quebradas prontas.
-
-Já existe o teste `shots_break` (tour 87-90): conferir se falta algo e tirar daqui.
-
 ## Todas as bolsas no mapa de testes
 
 Pôr todos os modelos de bolsa (`mochilas_fbx/`) no mapa de testes, para o personagem pegar.
