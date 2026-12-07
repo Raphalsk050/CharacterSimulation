@@ -54,7 +54,7 @@ if ($Only -contains "layout") {
     $log = Join-Path $dir "blender.log"
     $limit = if ($env:LOCO_TEST_LIMIT) { [int]$env:LOCO_TEST_LIMIT } else { 240 }
     $p = Start-Process -FilePath $Blender -PassThru -WindowStyle Minimized -RedirectStandardOutput $log -ArgumentList @(
-        "--factory-startup", "-p", "1920", "0", "1920", "1040",
+        "--factory-startup", "--enable-event-simulate", "-p", "1920", "0", "1920", "1040",
         "--python", "`"$(Join-Path $root 'tools\blender\tests\layout_gui.py')`"", "--", "`"$dir`"")
     if (-not $p.WaitForExit(($limit + 30) * 1000)) { $p.Kill(); "## blender-checks: layout hung, killed after $limit s" }
     Get-Content $log | Where-Object { $_ -match "^##|Traceback|Error|^  File" }

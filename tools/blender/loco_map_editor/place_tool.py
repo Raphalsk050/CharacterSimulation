@@ -263,8 +263,9 @@ class LOCO_OT_place_stroke(bpy.types.Operator):
         if event.type != "MOUSEMOVE":
             return {"RUNNING_MODAL"}
         region, rv3d = context.region, context.region_data
+        spacing = max(context.scene.loco.paint_spacing, 0.05)
         loc, n = surface_hit(context, region, rv3d, (event.mouse_region_x, event.mouse_region_y))
-        if loc is None or (self.last is not None and (loc - self.last).length < context.scene.loco.paint_spacing):
+        if loc is None or (self.last is not None and (loc - self.last).length < spacing):
             return {"RUNNING_MODAL"}
         item = self._item(context)
         if item is None:
@@ -274,8 +275,19 @@ class LOCO_OT_place_stroke(bpy.types.Operator):
             c = view3d_utils.location_3d_to_region_2d(region, rv3d, p)
             return surface_hit(context, region, rv3d, c) if c is not None else (p, n)
 
-        self.placed += len(paint_at(context, item, loc, n, ray=ray))
-        self.last = loc
+        # One every `spacing` along the way the mouse went, however far it went in one event (a
+        # quick drag left gaps of two spacings and more).
+        steps = [loc] if self.last is None else []
+        if self.last is not None:
+            way = loc - self.last
+            k = int(way.length / spacing)
+            for i in range(1, min(k, 500) + 1):
+                p = self.last + way * (i * spacing / way.length)
+                hit = ray(p)
+                steps.append(hit[0] if hit[0] is not None else p)
+        for p in steps:
+            self.placed += len(paint_at(context, item, p, n, ray=ray))
+            self.last = p
         return {"RUNNING_MODAL"}
 
 

@@ -10,6 +10,7 @@ import traceback
 from pathlib import Path
 
 import bpy
+from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "blender"))
@@ -108,6 +109,8 @@ def steps():
     check("Place / Paint tool can be made active", tool is not None and tool.idname == "loco.place_tool", tool.idname if tool else "none")
     check("tool header reads the Project area without errors", aid is None or isinstance(aid, str), f"label '{label}'")
     yield
+    yield from mouse_strokes(w, view)
+    sc = bpy.context.scene  # (undone: the scene is another object now)
     with bpy.context.temp_override(window=w, area=view, region=region(view)):
         bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
 
@@ -144,6 +147,97 @@ def steps():
     W = w.width
     outl = area("OUTLINER")
     check("Hierarchy about a sixth of the width", outl is not None and 0.12 < outl.width / W < 0.22, f"{outl.width / W:.2f}" if outl else "")
+
+
+def drag(w, pts, settle=1):
+    """Presses LMB at pts[0], moves through the rest and lets go at the last, one event a tick."""
+    x, y = pts[0]
+    w.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
+    yield
+    w.event_simulate(type="LEFTMOUSE", value="PRESS", x=x, y=y)
+    yield
+    for x, y in pts[1:]:
+        w.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
+        yield
+    w.event_simulate(type="LEFTMOUSE", value="RELEASE", x=x, y=y)
+    for _ in range(settle):
+        yield
+
+
+def top_view(view, at, distance):
+    """The viewport looking straight down at `at` (orthographic), `distance` across."""
+    r3d = view.spaces.active.region_3d
+    r3d.view_perspective = "ORTHO"
+    r3d.view_rotation = (1.0, 0.0, 0.0, 0.0)
+    r3d.view_location = at
+    r3d.view_distance = distance
+
+
+def mouse_strokes(w, view):
+    """The Place / Paint tool driven as a hand drives it: Blender's own events (--enable-event-simulate),
+    press, drag, let go, through the tool's keymap; then an undo, and a press with nothing picked."""
+    from bpy_extras import view3d_utils
+
+    if not bpy.app.use_event_simulate:
+        check("event simulation on (blender-checks.ps1 starts Blender with --enable-event-simulate)", False)
+        return
+    sc = bpy.context.scene
+    idx = next(i for i, it in enumerate(sc.loco_assets) if it.category == "PROPS")
+    sp = sc.loco
+    sp.asset_index = idx
+    sp.place_grid, sp.place_random_yaw, sp.place_random_scale, sp.place_align_normal = 0.0, False, 0.0, False
+    sp.paint_spacing, sp.paint_count, sp.paint_radius = 2.0, 1, 0.0
+    # Far from the map: nothing under the mouse but the ground plane (the cursor's height).
+    top_view(view, (600.0, 600.0, 0.0), 60.0)
+    with bpy.context.temp_override(window=w, area=view, region=region(view)):
+        bpy.ops.wm.tool_set_by_id(name="loco.place_tool")
+    yield
+    yield
+    rg = region(view)
+    r3d = view.spaces.active.region_3d
+    y = rg.y + rg.height // 2
+    pts = [(rg.x + rg.width // 4 + (rg.width // 2) * k // 24, y) for k in range(25)]
+    a = view3d_utils.region_2d_to_location_3d(rg, r3d, (pts[0][0] - rg.x, y - rg.y), Vector((0, 0, 0)))
+    b = view3d_utils.region_2d_to_location_3d(rg, r3d, (pts[-1][0] - rg.x, y - rg.y), Vector((0, 0, 0)))
+    length = (b - a).length
+    # (The map came in by script, with no undo step of its own; from the menu it has one.)
+    with bpy.context.temp_override(window=w, area=view, region=rg):
+        bpy.ops.ed.undo_push(message="Before the stroke")
+    yield
+    before = {o.name for o in sc.objects}
+    yield from drag(w, pts, settle=2)
+    made = [o for o in sc.objects if o.name not in before]
+    want = length / sp.paint_spacing + 1.0
+    print(f"## mouse stroke: {length:.1f} m dragged, {len(made)} placed (about {want:.0f} wanted)", flush=True)
+    check("a drag with the mouse paints copies along it", abs(len(made) - want) <= 1.5, f"{len(made)} for {length:.1f} m")
+    xs = sorted(o.location.x for o in made)
+    gaps = [q - p for p, q in zip(xs, xs[1:])]
+    check("... one every spacing (2 m), however quick the drag", bool(gaps) and min(gaps) >= sp.paint_spacing - 0.05 and max(gaps) <= sp.paint_spacing + 0.05,
+          f"{min(gaps):.2f}..{max(gaps):.2f} m" if gaps else "")
+    low = [min((o.matrix_world @ Vector(c)).z for c in o.bound_box) for o in made]
+    check("... on the line the mouse went along, standing on the ground",
+          all(abs(o.location.y - a.y) < 0.2 for o in made) and all(abs(z) < 0.05 for z in low),
+          f"y {max(abs(o.location.y - a.y) for o in made):.2f}, bottom {min(low):.2f}..{max(low):.2f}" if made else "")
+    check("... the first where it was pressed", bool(made) and abs(xs[0] - a.x) < 0.2, f"{xs[0]:.2f} vs {a.x:.2f}" if made else "")
+    # One stroke is one undo step.
+    w.event_simulate(type="Z", value="PRESS", ctrl=True, x=pts[-1][0], y=y)
+    yield
+    w.event_simulate(type="Z", value="RELEASE", ctrl=True, x=pts[-1][0], y=y)
+    yield
+    yield
+    sc = bpy.context.scene
+    left = [o for o in sc.objects if o.name not in before]
+    check("Ctrl+Z takes the whole stroke back", not left, f"{len(left)} left: {[o.name for o in left][:5]}")
+    check("... and nothing before it", len(sc.objects) == len(before), f"{len(sc.objects)} objects, {len(before)} before")
+    # Nothing picked: a press places nothing (and says so).
+    sc.loco.asset_index = len(sc.loco_assets) + 5
+    before = {o.name for o in sc.objects}
+    yield from drag(w, pts[:3], settle=2)
+    stray = [o for o in sc.objects if o.name not in before]
+    check("with nothing picked a press places nothing", not stray, f"{len(stray)} placed")
+    with bpy.context.temp_override(window=w, area=view, region=region(view)):
+        bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
+    yield
 
 
 _gen = None
