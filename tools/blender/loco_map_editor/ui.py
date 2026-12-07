@@ -7,6 +7,7 @@ from bpy_extras.io_utils import ImportHelper
 
 from . import assets_browser, exporter, importer, live_edit, thumbs
 from .props import ensure_guid, new_guid
+from .util import clear_problems, problem_lines, reload_addon_modules, safe_execute
 
 GRID_PAGE_SIZE = 12
 
@@ -18,6 +19,7 @@ class LOCO_OT_refresh_assets(bpy.types.Operator):
 
     force_thumbs: bpy.props.BoolProperty(name="Force Rebuild Thumbs", default=False)
 
+    @safe_execute
     def execute(self, context):
         thumbs.clear_preview_cache()
         count = assets_browser.scan_project_assets(context.scene, build_thumbs=True, force_thumbs=self.force_thumbs)
@@ -33,6 +35,7 @@ class LOCO_OT_render_fbx_thumb(bpy.types.Operator):
 
     asset_index: bpy.props.IntProperty(default=-1)
 
+    @safe_execute
     def execute(self, context):
         scene = context.scene
         idx = self.asset_index if self.asset_index >= 0 else scene.loco.asset_index
@@ -52,6 +55,7 @@ class LOCO_OT_place_asset(bpy.types.Operator):
 
     asset_index: bpy.props.IntProperty(default=-1)
 
+    @safe_execute
     def execute(self, context):
         scene = context.scene
         idx = self.asset_index if self.asset_index >= 0 else scene.loco.asset_index
@@ -85,6 +89,7 @@ class LOCO_OT_asset_page(bpy.types.Operator):
 
     delta: bpy.props.IntProperty(default=1)
 
+    @safe_execute
     def execute(self, context):
         scene = context.scene
         indices = assets_browser.filtered_asset_indices(scene)
@@ -129,6 +134,7 @@ class LOCO_OT_upgrade_real_models(bpy.types.Operator):
     bl_label = "Upgrade to Real 3D Models"
     bl_description = "Replace boxy Car, NPC, PlayerSpawn, and Nature proxies in this scene with the real 3D game models"
 
+    @safe_execute
     def execute(self, context):
         res = assets_browser.upgrade_scene_proxies_to_real(context.scene)
         self.report({"INFO"}, f"Upgraded to real 3D models: {res['cars']} cars, {res['npcs']} characters, {res['plants']} plants")
@@ -140,6 +146,7 @@ class LOCO_OT_export_scene(bpy.types.Operator):
     bl_label = "Export Scene (REX)"
     bl_description = "Export scene.json + .wmesh meshes + textures for LocoLab"
 
+    @safe_execute
     def execute(self, context):
         scene = context.scene
         res = exporter.export_scene(scene, scene.loco.export_dir)
@@ -165,6 +172,7 @@ class LOCO_OT_import_scene(bpy.types.Operator, ImportHelper):
     filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
     clear_scene: bpy.props.BoolProperty(name="Clear Current Scene", default=True)
 
+    @safe_execute
     def execute(self, context):
         res = importer.import_scene_json_to_blender(context.scene, self.filepath, clear_scene=self.clear_scene)
         assets_browser.scan_project_assets(bpy.context.scene, build_thumbs=True)
@@ -181,6 +189,7 @@ class LOCO_OT_new_guid(bpy.types.Operator):
     bl_label = "Regenerate GUID"
     bl_description = "Assign a fresh persistent UUID to the active object"
 
+    @safe_execute
     def execute(self, context):
         obj = context.active_object
         if obj:
@@ -193,6 +202,7 @@ class LOCO_OT_create_milo_room(bpy.types.Operator):
     bl_label = "Add MILO Room"
     bl_description = "Create a wireframe bounding volume tagged as a MILO Room"
 
+    @safe_execute
     def execute(self, context):
         bpy.ops.mesh.primitive_cube_add(size=6.0, location=context.scene.cursor.location)
         obj = context.active_object
@@ -211,6 +221,7 @@ class LOCO_OT_create_milo_portal(bpy.types.Operator):
     bl_label = "Add MILO Portal"
     bl_description = "Create a 4-vertex portal quad linking two MILO rooms (or exterior)"
 
+    @safe_execute
     def execute(self, context):
         bpy.ops.mesh.primitive_plane_add(size=2.2, location=context.scene.cursor.location, rotation=(1.5707963, 0.0, 0.0))
         obj = context.active_object
@@ -231,6 +242,7 @@ class LOCO_OT_create_lod_proxy(bpy.types.Operator):
     ratio: bpy.props.FloatProperty(name="Ratio", default=0.35, min=0.02, max=0.95)
     level: bpy.props.StringProperty(name="Level", default="LOD")
 
+    @safe_execute
     def execute(self, context):
         src = context.active_object
         if not src or src.type != "MESH":
@@ -258,6 +270,7 @@ class LOCO_OT_live_toggle(bpy.types.Operator):
     bl_label = "Connect / Disconnect Live Edit"
     bl_description = "Connect Blender to a running loco_lab dev server on port 7890"
 
+    @safe_execute
     def execute(self, context):
         scene = context.scene
         if scene.loco.live_enabled:
@@ -276,6 +289,7 @@ class LOCO_OT_live_reload(bpy.types.Operator):
     bl_label = "Export & Reload Game"
     bl_description = "Export scene.json and ask loco_lab to hot-reload keeping player position"
 
+    @safe_execute
     def execute(self, context):
         try:
             exporter.export_scene(context.scene, context.scene.loco.export_dir)
@@ -291,12 +305,48 @@ class LOCO_OT_launch_game(bpy.types.Operator):
     bl_label = "Launch Game with Map (Live)"
     bl_description = "Export this map, launch loco_lab.exe directly on it, and auto-connect MapLiveEdit"
 
+    @safe_execute
     def execute(self, context):
         scene = context.scene
         res = exporter.export_scene(scene, scene.loco.export_dir)
         ok, msg = live_edit.launch_game_with_map(scene, res["scene_file"])
         self.report({"INFO"} if ok else {"ERROR"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class LOCO_OT_clear_problems(bpy.types.Operator):
+    bl_idname = "loco.clear_problems"
+    bl_label = "Clear Problems"
+    bl_description = "Empty the problem list"
+
+    def execute(self, context):
+        clear_problems()
+        return {"FINISHED"}
+
+
+class LOCO_OT_reload_addon(bpy.types.Operator):
+    bl_idname = "loco.reload_addon"
+    bl_label = "Reload Add-on"
+    bl_description = "Re-read the add-on's files from disk (after editing them) without restarting Blender"
+
+    def execute(self, context):
+        bpy.app.timers.register(_deferred_reload, first_interval=0.05)
+        return {"FINISHED"}
+
+
+def _deferred_reload():
+    import importlib
+    import sys
+
+    try:
+        pkg = sys.modules.get(__package__)
+        pkg.unregister()
+        reload_addon_modules(__package__)
+        importlib.import_module(__package__).register()
+        print("## loco_map_editor: reloaded", flush=True)
+    except Exception as exc:
+        print(f"## loco_map_editor: reload failed: {exc}", flush=True)
+    return None
 
 
 # ------------------------------------------------------------------
@@ -575,7 +625,35 @@ class LOCO_PT_object(bpy.types.Panel):
             layout.prop(lp, "label_text")
 
 
+class LOCO_PT_problems(bpy.types.Panel):
+    bl_label = "Problems"
+    bl_idname = "LOCO_PT_problems"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "LocoLab"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(problem_lines())
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon="ERROR")
+
+    def draw(self, context):
+        layout = self.layout
+        lines = problem_lines()
+        col = layout.column(align=True)
+        for ln in lines[-12:]:
+            col.label(text=ln)
+        if len(lines) > 12:
+            col.label(text=f"... {len(lines) - 12} more (see the system console)")
+        layout.operator("loco.clear_problems", icon="TRASH")
+
+
 CLASSES = (
+    LOCO_OT_clear_problems,
+    LOCO_OT_reload_addon,
+    LOCO_PT_problems,
     LOCO_OT_refresh_assets,
     LOCO_OT_render_fbx_thumb,
     LOCO_OT_place_asset,

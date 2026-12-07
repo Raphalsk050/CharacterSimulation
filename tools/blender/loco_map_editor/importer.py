@@ -20,6 +20,7 @@ from .assets_browser import (
     build_npc_proxy_object,
     find_project_root,
     get_or_make_material,
+    use_object_color,
 )
 from .coords import (
     blender_light_rot_from_game_dir,
@@ -30,10 +31,30 @@ from .coords import (
     scale_to_blender,
 )
 from .props import PROP_PRESET_ITEMS, ensure_guid
-from .wmesh import import_wmesh_object, sanitize_id
+from .util import problem
+from .wmesh import import_wmesh_object, mesh_signature, sanitize_id
 
 _PROP_LOOKUP = {p[0]: p for p in PROP_SPECS}
 _VALID_PROP_PRESETS = {p[0] for p in PROP_PRESET_ITEMS}
+
+
+_SURFACES = {"concrete", "asphalt", "brick", "wood", "metal", "stone", "plaster", "paint", "floor", "slab", "grain", "fabric", "rubber", "cast", "grass", "water"}
+
+
+def _bounds_box_mesh(name: str, lo_g, hi_g):
+    """A box mesh in archetype-local space spanning the game-space bounds (stand-in for a missing mesh)."""
+    lo_b = pos_to_blender(lo_g)
+    hi_b = pos_to_blender(hi_g)
+    mn = Vector((min(lo_b.x, hi_b.x), min(lo_b.y, hi_b.y), min(lo_b.z, hi_b.z)))
+    mx = Vector((max(lo_b.x, hi_b.x), max(lo_b.y, hi_b.y), max(lo_b.z, hi_b.z)))
+    size = mx - mn
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((mn + mx) * 0.5) @ Matrix.Diagonal((max(size.x, 0.01), max(size.y, 0.01), max(size.z, 0.01), 1.0)))
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(get_or_make_material("LocoMissingMesh", (0.9, 0.1, 0.6), roughness=0.9))
+    return me
 
 
 def _get_or_create_collection(parent_col, name: str):
@@ -66,25 +87,22 @@ def _unit_mesh(shape: str):
 
 
 def _shared_box_material(b: dict):
-    col = b.get("color", [0.55, 0.55, 0.55])
+    """One material per surface/glass/glow; the box's own colour lives in obj.color (exact, per object)."""
     glow = b.get("glow", [0.0, 0.0, 0.0])
     glass = bool(b.get("glass", False))
     surf = b.get("surface", "concrete")
     met = float(b.get("metallic", -1.0))
     rough = float(b.get("roughness", -1.0))
-
-    r_key = f"{int(col[0]*255)}_{int(col[1]*255)}_{int(col[2]*255)}"
-    g_key = f"{int(min(glow[0],9)*10)}_{int(min(glow[1],9)*10)}_{int(min(glow[2],9)*10)}"
-    mname = f"LocoBox_{surf}_{r_key}_{g_key}_{'G' if glass else 'S'}"
+    g_key = f"{glow[0]:.2f}_{glow[1]:.2f}_{glow[2]:.2f}"
+    mname = f"LocoBox_{surf}_{g_key}_{'G' if glass else 'S'}_{met:.2f}_{rough:.2f}"
     mat = bpy.data.materials.get(mname)
     if mat is not None:
         return mat
-
     eff_met = met if met >= 0.0 else (0.85 if surf == "metal" else 0.0)
     eff_rough = rough if rough >= 0.0 else (0.12 if glass else 0.38 if surf == "metal" else 0.72)
-    alpha = 0.35 if glass else 1.0
-    col_vis = (0.45, 0.78, 0.92) if glass else col
-    return get_or_make_material(mname, col_vis, metallic=eff_met, roughness=eff_rough, alpha=alpha, glow=glow)
+    mat = get_or_make_material(mname, (0.8, 0.8, 0.8), metallic=eff_met, roughness=eff_rough, alpha=0.35 if glass else 1.0, glow=glow)
+    use_object_color(mat)
+    return mat
 
 
 def _classify_test_level_area(pos_g, is_test_level: bool, cols: dict):
@@ -127,7 +145,12 @@ def _load_car_meta_cache(project_root: Path) -> dict:
 def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True) -> dict:
     """Imports a LocoLab scene.json file into the given Blender scene."""
     jpath = Path(bpy.path.abspath(json_path)).resolve()
-    data = json.loads(jpath.read_text(encoding="utf-8"))
+    if not jpath.is_file():
+        raise FileNotFoundError(f"scene file not found: {jpath}")
+    try:
+        data = json.loads(jpath.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{jpath.name} is not valid JSON (line {exc.lineno}: {exc.msg})")
     base_dir = jpath.parent
     project_root = find_project_root(scene)
 
@@ -197,26 +220,41 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
     ps_obj.rotation_quaternion = blender_rot_from_game_yaw(pyaw)
 
     # 2. Static Archetype Instances (.wmesh)
+    # The archetype record (LOD chain, collider, distances) is kept on the mesh datablock and reused
+    # by the exporter while the mesh stays as imported, so nothing the editor does not show is lost.
     arch_map = {a["id"]: a for a in data.get("archetypes", []) if a.get("id")}
     arch_mesh_cache = {}
     inst_count = 0
     for inst in data.get("instances", []):
         aid = inst.get("archetype", "")
         arch = arch_map.get(aid)
-        if not arch or not arch.get("lods"):
-            continue
-        hd_rel = arch["lods"][0].get("mesh", "")
-        wpath = base_dir / hd_rel
-        if not wpath.is_file():
+        iname = inst.get("name", aid) or aid or "instance"
+        if not arch:
+            problem(f"instance '{iname}': archetype '{aid}' is not in the file; skipped")
             continue
         tcol = _classify_test_level_area(inst.get("pos", [0, 0, 0]), is_test_level, cols)
         if aid not in arch_mesh_cache:
-            o = import_wmesh_object(wpath, name=inst.get("name", aid), location=pos_to_blender(inst.get("pos", [0, 0, 0])), collection=tcol)
-            arch_mesh_cache[aid] = o.data
-        else:
-            o = bpy.data.objects.new(inst.get("name", aid), arch_mesh_cache[aid])
-            o.location = pos_to_blender(inst.get("pos", [0, 0, 0]))
-            tcol.objects.link(o)
+            hd_rel = arch["lods"][0].get("mesh", "") if arch.get("lods") else ""
+            wpath = base_dir / hd_rel if hd_rel else None
+            me = None
+            if wpath is not None and wpath.is_file():
+                try:
+                    o_tmp = import_wmesh_object(wpath, name=aid, collection=tcol)
+                    me = o_tmp.data
+                    bpy.data.objects.remove(o_tmp, do_unlink=True)
+                except Exception as exc:
+                    problem(f"archetype '{aid}': could not read {wpath.name} ({exc}); using its bounds as a box")
+            else:
+                problem(f"archetype '{aid}': mesh file missing ({wpath or 'no LOD'}); using its bounds as a box")
+            if me is None:
+                me = _bounds_box_mesh(f"Missing_{aid}", arch.get("boundsMin", [-0.5, 0, -0.5]), arch.get("boundsMax", [0.5, 1, 0.5]))
+            me["loco_arch"] = json.dumps(arch)
+            me["loco_src_dir"] = str(base_dir)
+            me["loco_sig"] = mesh_signature(me)
+            arch_mesh_cache[aid] = me
+        o = bpy.data.objects.new(iname, arch_mesh_cache[aid])
+        o.location = pos_to_blender(inst.get("pos", [0, 0, 0]))
+        tcol.objects.link(o)
         o.rotation_mode = "QUATERNION"
         o.rotation_quaternion = quat_to_blender(inst.get("rot", [0, 0, 0, 1]))
         o.scale = scale_to_blender(inst.get("scale", [1, 1, 1]))
@@ -229,9 +267,24 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
         o.loco.collide = bool(inst.get("collide", True))
         o.loco.climbable = bool(inst.get("climbable", True))
         o.loco.cast_shadows = bool(inst.get("castShadows", True))
-        o.loco.surface = arch.get("surface", "concrete")
+        o.loco.surface = arch.get("surface", "concrete") if arch.get("surface", "concrete") in _SURFACES else "concrete"
+        if arch.get("lods"):
+            o.loco.lod_distance = float(arch["lods"][0].get("distance", 0.0))
         o.hide_render = not bool(inst.get("visible", True))
         inst_count += 1
+
+    # 2b. Occluders
+    for oi, oc in enumerate(data.get("occluders", [])):
+        obj = bpy.data.objects.new(oc.get("name", f"Occluder_{oi:03d}"), _unit_mesh("box"))
+        obj.location = pos_to_blender(oc.get("center", [0, 0, 0]))
+        obj.rotation_mode = "QUATERNION"
+        obj.rotation_quaternion = quat_to_blender(oc.get("rot", [0, 0, 0, 1]))
+        obj.scale = scale_to_blender(oc.get("half", [0.5, 0.5, 0.5]))
+        obj.display_type = "WIRE"
+        obj.hide_render = True
+        cols["volumes"].objects.link(obj)
+        obj.loco.role = "OCCLUDER"
+        obj.loco.guid = oc.get("guid", "") or ensure_guid(obj)
 
     # 3. Primitive Boxes (LevelBox) — shared unit meshes + per-object materials!
     box_count = 0
@@ -249,6 +302,8 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
         tcol.objects.link(obj)
         obj.material_slots[0].link = "OBJECT"
         obj.material_slots[0].material = _shared_box_material(b)
+        bc = b.get("color", [0.55, 0.55, 0.55])
+        obj.color = (float(bc[0]), float(bc[1]), float(bc[2]), 1.0)
 
         lp = obj.loco
         lp.guid = b.get("guid", "") or f"box_{bi}"
@@ -288,7 +343,7 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
         intensity = float(l.get("intensity", 6.0))
         ld.energy = intensity * 40.0
         if ltype == "SPOT":
-            ld.spot_size = min(math.pi, 2.0 * cone)
+            ld.spot_size = min(math.pi, math.radians(2.0 * cone))  # the game's cone is the half angle in degrees
         obj = bpy.data.objects.new(f"Light_{li:02d}_{ltype}", ld)
         obj.location = pos_to_blender(l.get("pos", [0, 0, 0]))
         obj.rotation_mode = "QUATERNION"

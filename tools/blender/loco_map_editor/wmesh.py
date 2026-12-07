@@ -322,3 +322,91 @@ def import_wmesh_object(wmesh_path: Path, name: str = "", location=(0.0, 0.0, 0.
     target_col = collection or bpy.context.collection or bpy.context.scene.collection
     target_col.objects.link(obj)
     return obj
+
+
+def mesh_signature(me) -> str:
+    """Hash of what an export of this mesh depends on: vertices, faces, UVs and material settings.
+
+    Used to skip re-exporting meshes that did not change (incremental export) and to keep the
+    archetype record of an imported mesh (LOD chain, collider) while it stays the same.
+    """
+    import hashlib
+
+    h = hashlib.blake2b(digest_size=16)
+    if me is None:
+        return ""
+    nv = len(me.vertices)
+    co = np.empty(nv * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    h.update(np.round(co, 5).tobytes())
+    nl = len(me.loops)
+    vi = np.empty(nl, dtype=np.int32)
+    me.loops.foreach_get("vertex_index", vi)
+    h.update(vi.tobytes())
+    np_ = len(me.polygons)
+    mi = np.empty(np_, dtype=np.int32)
+    me.polygons.foreach_get("material_index", mi)
+    h.update(mi.tobytes())
+    if me.uv_layers.active is not None and nl:
+        uv = np.empty(nl * 2, dtype=np.float32)
+        me.uv_layers.active.data.foreach_get("uv", uv)
+        h.update(np.round(uv, 5).tobytes())
+    for mat in me.materials:
+        if mat is None:
+            h.update(b"none")
+            continue
+        h.update(mat.name.encode("utf-8"))
+        bsdf = _principled(mat)
+        if bsdf is not None:
+            for key in ("Base Color", "Metallic", "Roughness", "Alpha"):
+                sock = bsdf.inputs.get(key)
+                if sock is None:
+                    continue
+                img = _linked_image(sock)
+                if img is not None:
+                    h.update(f"{key}:{img.name}:{img.size[0]}x{img.size[1]}".encode("utf-8"))
+                else:
+                    dv = sock.default_value
+                    vals = list(dv) if hasattr(dv, "__len__") else [dv]
+                    h.update(np.round(np.array(vals, dtype=np.float32), 4).tobytes())
+            nimg = _linked_image(bsdf.inputs.get("Normal"))
+            if nimg is not None:
+                h.update(f"N:{nimg.name}".encode("utf-8"))
+    return h.hexdigest()
+
+
+def copy_mesh_files(src_dir: Path, dst_dir: Path, rel: str) -> bool:
+    """Copies <src>/<rel> (.wmesh) with its .json and the textures the .json names into <dst>.
+
+    Returns False when the source .wmesh is missing.
+    """
+    import shutil
+
+    src = Path(src_dir) / rel
+    dst = Path(dst_dir) / rel
+    if not src.is_file():
+        return False
+    try:
+        if src.resolve() == dst.resolve():
+            return True
+    except OSError:
+        pass
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    sj = src.with_suffix(".json")
+    if sj.is_file():
+        shutil.copy2(sj, dst.with_suffix(".json"))
+        try:
+            meta = json.loads(sj.read_text(encoding="utf-8"))
+            for m in meta.get("materials", []):
+                for key in ("albedo", "normal", "arm"):
+                    t = m.get(key, "")
+                    if t:
+                        ts = src.parent / t
+                        if ts.is_file():
+                            td = dst.parent / t
+                            td.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(ts, td)
+        except Exception:
+            pass
+    return True

@@ -288,6 +288,20 @@ def get_or_make_material(name: str, color=(0.6, 0.6, 0.6), metallic=0.0, roughne
     return mat
 
 
+def use_object_color(mat):
+    """Feeds the object's own colour (obj.color) into the material's base colour."""
+    if mat is None or not mat.node_tree or mat.get("loco_object_color"):
+        return mat
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None or "Base Color" not in bsdf.inputs:
+        return mat
+    info = mat.node_tree.nodes.new("ShaderNodeObjectInfo")
+    info.location = (bsdf.location.x - 260, bsdf.location.y)
+    mat.node_tree.links.new(info.outputs["Color"], bsdf.inputs["Base Color"])
+    mat["loco_object_color"] = True
+    return mat
+
+
 def build_car_proxy_object(car_id: str, meta: dict, location, collection=None, name="", project_root: Path = None):
     """Creates a CAR_SPAWN object using the REAL 3D car.bin model (falling back to box proxy if missing)."""
     root = project_root or find_project_root(getattr(bpy.context, "scene", None))

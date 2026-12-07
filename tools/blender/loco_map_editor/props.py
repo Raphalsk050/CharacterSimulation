@@ -295,7 +295,7 @@ class LocoObjectProps(bpy.types.PropertyGroup):
     box_glass: BoolProperty(name="Glass Pane", default=False)
     box_shade: BoolProperty(name="Shade Only", default=False)
     box_bevel: FloatProperty(name="Bevel (m)", default=0.0, min=0.0, max=1.0)
-    box_glow: FloatVectorProperty(name="Glow (HDR)", size=3, default=(0.0, 0.0, 0.0), min=0.0, max=50.0)
+    box_glow: FloatVectorProperty(name="Glow (HDR)", size=3, default=(0.0, 0.0, 0.0), min=0.0, max=1000.0)
     box_metallic: FloatProperty(name="Metallic Override", default=-1.0, min=-1.0, max=1.0)
     box_roughness: FloatProperty(name="Roughness Override", default=-1.0, min=-1.0, max=1.0)
     box_clear_coat: FloatProperty(name="Clear Coat", default=0.0, min=0.0, max=1.0)
@@ -339,7 +339,7 @@ class LocoObjectProps(bpy.types.PropertyGroup):
     panel_kind: EnumProperty(name="Panel Kind", items=PANEL_KIND_ITEMS, default="glass")
     panel_held: IntProperty(name="Held Edges Mask", default=15, min=0, max=15)
     panel_color: FloatVectorProperty(name="Panel Color", size=3, subtype="COLOR", default=(0.45, 0.32, 0.2), min=0.0, max=1.0)
-    panel_strength: FloatProperty(name="Strength", default=0.0, min=0.0, max=100.0)
+    panel_strength: FloatProperty(name="Strength", description="-1 = the kind's default", default=0.0, min=-1.0, max=100.0)
 
     # Spawn fields
     car_model: EnumProperty(name="Car Model", items=CAR_MODEL_ITEMS, default="hatchback", update=_on_car_visual_change)

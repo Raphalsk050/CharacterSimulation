@@ -11,6 +11,7 @@ Exports a Blender scene into LocoLab's scene.json + meshes/*.wmesh + textures/:
 """
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -24,7 +25,8 @@ from .coords import (
     pos_to_game,
 )
 from .props import deduplicate_guids, ensure_guid
-from .wmesh import export_object_wmesh, sanitize_id
+from .util import problem
+from .wmesh import copy_mesh_files, export_object_wmesh, mesh_signature, sanitize_id
 
 LOD_ORDER = {"HD": 0, "LOD": 1, "SLOD1": 2, "SLOD2": 3, "SLOD3": 4, "SLOD4": 5}
 
@@ -53,6 +55,9 @@ def _local_half_extents_game(obj):
 
 def _object_base_color(obj, fallback=(0.55, 0.55, 0.55)):
     mat = None
+    slot_mat = obj.material_slots[0].material if obj.material_slots else None
+    if slot_mat is not None and slot_mat.get("loco_object_color"):
+        return [float(obj.color[0]), float(obj.color[1]), float(obj.color[2])]
     if obj.material_slots and obj.material_slots[0].material:
         mat = obj.material_slots[0].material
     elif obj.type == "MESH" and obj.data and obj.data.materials and obj.data.materials[0]:
@@ -117,9 +122,52 @@ def _auto_room_for_point(pos_g, rooms_list):
     return ""
 
 
+def _reuse_archetype(obj, arch_id, out_dir, lod_children, collider_children):
+    """Returns the stored archetype record of obj's mesh when the mesh is unchanged, else None.
+
+    Imported meshes carry the record from the file (LOD chain, collider, distances); meshes this
+    exporter wrote carry the record of that export. Either way the files are copied to out_dir when
+    they live elsewhere, so an unchanged mesh is never exported again.
+    """
+    me = obj.data if obj.type == "MESH" else None
+    if me is None or "loco_arch" not in me or lod_children.get(obj.name) or collider_children.get(obj.name):
+        return None
+    mode = me.get("loco_collider_mode", "AUTO")
+    if obj.loco.collider != mode:
+        return None
+    try:
+        if me.get("loco_sig", "") != mesh_signature(me):
+            return None
+        arch = json.loads(me["loco_arch"])
+    except Exception:
+        return None
+    src_dir = Path(me.get("loco_src_dir", "") or out_dir)
+    rels = [l.get("mesh", "") for l in arch.get("lods", []) if l.get("mesh")]
+    col = arch.get("collider", {})
+    if col.get("mesh") and col.get("mesh") != "@hd":
+        rels.append(col["mesh"])
+    for rel in rels:
+        if not copy_mesh_files(src_dir, out_dir, rel) and not (out_dir / rel).is_file():
+            if me.name.startswith("Missing_"):
+                problem(f"archetype '{arch_id}': {rel} is still missing; the scene keeps pointing at it")
+                continue
+            return None
+    arch["id"] = arch_id
+    arch["surface"] = obj.loco.surface
+    arch["climbable"] = bool(obj.loco.climbable)
+    if arch.get("lods"):
+        arch["lods"][0]["distance"] = float(obj.loco.lod_distance)
+    return arch
+
+
 def export_scene(scene, out_dir_path: str) -> dict:
     """Runs the full REX export pipeline and writes scene.json + meshes/*.wmesh."""
     started = time.time()
+    # World matrices of objects made through bpy.data are stale until the view layer updates.
+    try:
+        bpy.context.view_layer.update()
+    except Exception:
+        pass
     deduplicate_guids(scene)
 
     out_dir = Path(bpy.path.abspath(out_dir_path)).resolve()
@@ -279,8 +327,14 @@ def export_scene(scene, out_dir_path: str) -> dict:
     warnings = []
     total_tris = 0
 
+    reused = 0
     for obj in instances_src:
         arch_id = _archetype_key(obj)
+        if arch_id not in archetypes_map:
+            kept = _reuse_archetype(obj, arch_id, out_dir, lod_children, collider_children)
+            if kept is not None:
+                archetypes_map[arch_id] = kept
+                reused += 1
         if arch_id not in archetypes_map:
             hd_rel = f"meshes/{arch_id}_hd.wmesh"
             lo, hi, tris = export_object_wmesh(obj, out_dir / hd_rel, export_textures, max_tex)
@@ -357,6 +411,17 @@ def export_scene(scene, out_dir_path: str) -> dict:
                 "lods": lods,
                 "collider": collider,
             }
+            if tris <= 0:
+                problem(f"'{obj.name}': mesh has no triangles; exported empty")
+            elif not lod_children.get(obj.name) and not proxies and obj.data is not None and obj.data.library is None:
+                # Remember what was written so the next export can skip this mesh while it is unchanged.
+                try:
+                    obj.data["loco_arch"] = json.dumps(archetypes_map[arch_id])
+                    obj.data["loco_src_dir"] = str(out_dir)
+                    obj.data["loco_sig"] = mesh_signature(obj.data)
+                    obj.data["loco_collider_mode"] = obj.loco.collider
+                except Exception:
+                    pass
 
         pos, rot, scale = matrix_to_game_trs(obj.matrix_world)
         room = obj.loco.room_name.strip()
@@ -445,7 +510,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         rot_b = obj.matrix_world.to_quaternion()
         cone_rad = 0.0
         if ld.type == "SPOT":
-            cone_rad = float(ld.spot_size) * 0.5
+            cone_rad = math.degrees(float(ld.spot_size) * 0.5)  # the game reads the half angle in degrees
         elif ld.type == "SUN":
             continue
         ovr = float(obj.loco.light_intensity_override)
@@ -688,6 +753,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         "npcs": len(npcs_out),
         "plants": len(plants_out),
         "triangles": total_tris,
+        "reused_meshes": reused,
         "warnings": warnings,
         "seconds": round(time.time() - started, 3),
     }
