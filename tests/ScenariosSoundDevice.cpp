@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <engine/audio/Audio.h>
@@ -519,6 +520,39 @@ void SoundDeviceSteps(Simulation&, Report& r) {
     const StepLook g = LookAtStep(ringing.data(), ringing.size(), rate);
     r.Near("a step that rings on: cut 0.22 s past its peak, under the next step", static_cast<float>(g.end) / rate, 0.22f, 0.02f, "s");
     r.True("nothing at all: nothing measured", LookAtStep(late.data(), 10, rate).end == 0);
+
+    // HighPass (the cloth pack's rumble, 2026-12-07): a 50 Hz hum and a 1 kHz tone, one second each.
+    auto tone = [&](float hz) {
+        std::vector<int16_t> x(static_cast<size_t>(rate));
+        for (size_t i = 0; i < x.size(); ++i) x[i] = static_cast<int16_t>(std::lround(16000.0f * std::sin(6.2831853f * hz * static_cast<float>(i) / rate)));
+        return x;
+    };
+    auto level = [](const std::vector<int16_t>& x) {  // dB of its second half (the filter settled)
+        double s = 0.0;
+        for (size_t i = x.size() / 2; i < x.size(); ++i) s += double(x[i]) * x[i];
+        return static_cast<float>(10.0 * std::log10(s / double(std::max<size_t>(x.size() / 2, 1)) + 1e-12));
+    };
+    for (const auto& [hz, want, tol, what] : {std::tuple{50.0f, -38.2f, 1.0f, "a 50 Hz hum under a 150 Hz high-pass: 38 dB down (24 an octave, 1.58 octaves)"},
+                                             std::tuple{300.0f, 0.0f, 0.5f, "a 300 Hz tone (an octave over): kept"},
+                                             std::tuple{1000.0f, 0.0f, 0.2f, "a 1 kHz tone: kept"}}) {
+        auto       x  = tone(hz);
+        const auto in = level(x);
+        HighPass(x, rate, 150.0f);
+        r.Near(what, level(x) - in, want, tol, "dB");
+    }
+    auto       hum = tone(50.0f);
+    const auto was = hum;
+    HighPass(hum, rate, 0.0f);
+    r.True("high-pass at 0 Hz: nothing done", hum == was);
+    HighPass(hum, rate, 0.6f * rate);
+    r.True("high-pass over what the rate holds: nothing done", hum == was);
+    std::vector<int16_t> none;
+    HighPass(none, rate, 150.0f);
+    r.True("high-pass on nothing: nothing", none.empty());
+    std::vector<int16_t> loud(static_cast<size_t>(rate / 10), 32767);  // (a step to full scale: no wrap round)
+    HighPass(loud, rate, 150.0f);
+    r.Min("a full-scale step through it: its start still at the top (clamped, not wrapped round)", static_cast<float>(loud[0]), 30000.0f);
+    r.Max("... and it settles to nothing (a high-pass passes no constant)", std::abs(static_cast<float>(loud.back())), 200.0f);
 }
 
 // Walking the terrain demo's path, as the game hears it: the director's sounds through the game's
@@ -615,6 +649,38 @@ void SoundDeviceWalk(Simulation&, Report& r) {
     std::printf("##   0.2-0.35 s after a step, against the step: as played %.1f dB (%d steps), no cloth %.1f dB, concrete set %.1f dB, cloth alone %.1f dB\n", a.first, a.second, b.first,
                 c.first, e.first);
     r.Max("as played: a step is over before the next (0.2-0.35 s on, against the step)", a.first, -20.0f, "dB");
+    // The hum at the end of each step (2026-12-07): what is under 150 Hz 0.2-0.35 s on, against the
+    // step. (The cloth pack's rumble rang on there; the steps themselves are over.)
+    auto lowOnly = [](std::vector<float> lr) {
+        for (int ch = 0; ch < 2; ++ch)
+            for (const float q : {0.5412f, 1.3066f}) {  // (a 4th-order Butterworth low-pass at 150 Hz)
+                const float w = 6.2831853f * 150.0f / kRate, cw = std::cos(w), al = std::sin(w) / (2.0f * q), a0 = 1.0f + al;
+                const float b0 = 0.5f * (1.0f - cw) / a0, b1 = (1.0f - cw) / a0, a1 = -2.0f * cw / a0, a2 = (1.0f - al) / a0;
+                float x1 = 0.0f, x2 = 0.0f, y1 = 0.0f, y2 = 0.0f;
+                for (size_t i = static_cast<size_t>(ch); i < lr.size(); i += 2) {
+                    const float y = b0 * lr[i] + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+                    x2 = x1, x1 = lr[i], y2 = y1, y1 = y, lr[i] = y;
+                }
+            }
+        return lr;
+    };
+    Mixed lowPlayed = played;
+    lowPlayed.lr    = lowOnly(played.lr);
+    double step = 0.0, hum = 0.0;
+    int    heard = 0;
+    for (size_t k = 0; k + 1 < played.steps.size(); ++k) {
+        if (played.steps[k + 1] - played.steps[k] < 0.36f) continue;
+        auto rms = [&](const std::vector<float>& lr, float from, float to) {
+            const size_t i0 = static_cast<size_t>(from * kRate), i1 = std::min(lr.size() / 2, static_cast<size_t>(to * kRate));
+            double       s  = 0.0;
+            for (size_t i = i0; i < i1; ++i) s += double(lr[i * 2]) * lr[i * 2] + double(lr[i * 2 + 1]) * lr[i * 2 + 1];
+            return i1 > i0 ? std::sqrt(s / double(i1 - i0)) : 0.0;
+        };
+        step += rms(played.lr, played.steps[k], played.steps[k] + 0.06f), hum += rms(lowPlayed.lr, played.steps[k] + 0.2f, played.steps[k] + 0.35f), ++heard;
+    }
+    const float humDb = heard ? static_cast<float>(20.0 * std::log10(std::max(hum, 1e-9) / std::max(step, 1e-9))) : 0.0f;
+    std::printf("##   under 150 Hz 0.2-0.35 s after a step, against the step: %.1f dB (%d steps)\n", humDb, heard);
+    r.Max("no hum after a step: under 150 Hz 0.2-0.35 s on, against the step (-24 with the rumble)", humDb, -35.0f, "dB");
     write("walk_as_played", played.lr), write("walk_no_cloth", noCloth.lr), write("walk_concrete_set", concrete.lr), write("walk_cloth_alone", cloth.lr);
     audio.Shutdown();
 }

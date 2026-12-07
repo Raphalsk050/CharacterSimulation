@@ -377,7 +377,14 @@ bool GameLayer::ContinueLoading() {
     {
         const bool        scripted = dev_.demo || !dev_.captureDir.empty() || !dev_.record.empty() || dev_.quitAt > 0.0f;
         const std::string asked    = Env("LOCO_AUDIO");
-        if (asked == "1" || (asked != "0" && !scripted)) {
+        // (LOCO_AUDIO_WAV=<file.wav>: what would be heard mixed into memory and written there at
+        // the end, nothing played; LOCO_AUDIO_HRTF=1/0 as headphones would have it.)
+        if (const std::string wav = Env("LOCO_AUDIO_WAV"); !wav.empty()) {
+            SE_LOAD_SCOPE("audio: init");
+            const std::string hrtf = Env("LOCO_AUDIO_HRTF");
+            audio_.InitRecording(AssetPath("sounds"), wav, hrtf == "1" ? 1 : hrtf == "0" ? 0 : -1);
+            if (const std::string volume = Env("LOCO_VOLUME"); !volume.empty()) audio_.SetVolume(ParseFloat(volume, 0.8f));
+        } else if (asked == "1" || (asked != "0" && !scripted)) {
             SE_LOAD_SCOPE("audio: init");
             audio_.Init(AssetPath("sounds"));
             if (const std::string volume = Env("LOCO_VOLUME"); !volume.empty()) audio_.SetVolume(ParseFloat(volume, 0.8f));

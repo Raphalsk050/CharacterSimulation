@@ -17,6 +17,12 @@ namespace {
 
 constexpr int kVoices  = 46;  // sounds at once, besides the cars
 constexpr int kEngines = 6;   // cars heard at once (three voices each: low, high, tyres)
+// What a recording of a kind has nothing of under it (Hz): there the packs hold a microphone's
+// rumble, that outlasts the sound and is heard as a hum at its end (2026-12-07: the last 0.1 s of a
+// concrete step 86% under 70 Hz, its body 1.6%; cloth 15 to 77% under 150 Hz). 0: kept as it is.
+constexpr float kStepFloorHz  = 80.0f;   // a shoe on the ground: its body is over this
+constexpr float kLandFloorHz  = 50.0f;   // a body's weight coming down: lower
+constexpr float kClothFloorHz = 150.0f;  // a cloth rustle
 constexpr int kRate    = 48000;
 // The cars' loops hold their voices: a shot never takes the engine from under a car.
 constexpr int kLoopPriority = 10;
@@ -277,6 +283,45 @@ float AirLowpass(float cutoff) {
     return std::clamp(1.0f / std::sqrt(1.0f + r * r), 0.05f, 1.0f);
 }
 
+void HighPass(std::vector<int16_t>& samples, int rate, float hz) {
+    if (hz <= 0.0f || rate <= 0 || samples.empty() || hz >= 0.45f * static_cast<float>(rate)) return;
+    std::vector<float> x(samples.begin(), samples.end());
+    // Butterworth, 4th order: two biquads (the RBJ cookbook's high-pass) with the Q of its two pole pairs.
+    for (const float q : {0.5412f, 1.3066f}) {
+        const float w = kTwoPi * hz / static_cast<float>(rate), cw = std::cos(w), al = std::sin(w) / (2.0f * q), a0 = 1.0f + al;
+        const float b0 = 0.5f * (1.0f + cw) / a0, b1 = -(1.0f + cw) / a0, a1 = -2.0f * cw / a0, a2 = (1.0f - al) / a0;
+        float x1 = 0.0f, x2 = 0.0f, y1 = 0.0f, y2 = 0.0f;
+        for (float& v : x) {
+            const float y = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1, x1 = v, y2 = y1, y1 = y, v = y;
+        }
+    }
+    for (size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<int16_t>(std::lround(std::clamp(x[i], -32768.0f, 32767.0f)));
+}
+
+// Of a recording (mono): the part LookAtStep says is the step, its cut ends faded.
+static se::PcmData CutStep(const se::PcmData& mono, const StepLook& look) {
+    se::PcmData cut;
+    cut.channels = 1, cut.sampleRate = mono.sampleRate;
+    const size_t end = std::min(look.end, mono.samples.size());
+    if (look.start >= end) return cut;
+    cut.samples.assign(mono.samples.begin() + static_cast<long>(look.start), mono.samples.begin() + static_cast<long>(end));
+    // (a fade in where its start was cut, 3 ms; out over its last third, 15 to 90 ms, squared so
+    // the cut tail goes quiet early)
+    const size_t in  = look.start > 0 ? static_cast<size_t>(mono.sampleRate / 333) : 0;
+    const size_t out = std::clamp(cut.samples.size() / 3, static_cast<size_t>(mono.sampleRate / 66), static_cast<size_t>(mono.sampleRate * 9 / 100));
+    for (size_t j = 0; j < cut.samples.size(); ++j) {
+        float v = 1.0f;
+        if (j < in) v = static_cast<float>(j) / static_cast<float>(in);
+        if (j + out > cut.samples.size()) {
+            const float f = static_cast<float>(cut.samples.size() - j) / static_cast<float>(out);
+            v             = std::min(v, f * f);
+        }
+        cut.samples[j] = static_cast<int16_t>(std::lround(cut.samples[j] * v));
+    }
+    return cut;
+}
+
 StepLook LookAtStep(const int16_t* mono, size_t frames, int rate) {
     StepLook l;
     const size_t w = static_cast<size_t>(std::max(rate / 200, 1));  // 5 ms
@@ -405,6 +450,12 @@ struct Audio::Impl {
     bool      muted      = false;
     int       recordings = 0;
     Dice      dice;
+    // InitRecording: the file, the HRTF asked for, the mix so far, the part of a sample owed.
+    std::string          recordTo;
+    int                  recordHrtf = -1;
+    std::vector<int16_t> recorded;
+    double               recordOwed = 0.0;
+    std::vector<float>   recordBlock;
 
     static se::AudioSystem* Sys() { return se::AudioSystem::GetAudioSystem(); }
     static bool InWater(Cue c) { return c == Cue::SplashBig || c == Cue::SplashSmall || c == Cue::BulletPlip || c == Cue::Wade || c == Cue::Bubbles; }
@@ -477,13 +528,34 @@ struct Audio::Impl {
 Audio::Audio() : impl_(std::make_unique<Impl>()) {}
 Audio::~Audio() { Shutdown(); }
 
+constexpr int kRecordRate = 48000;
+
+bool Audio::InitRecording(const std::string& soundsDir, const std::string& wavPath, int hrtf) {
+    Shutdown();
+    if (se::AudioSystem::GetAudioSystem()) {
+        std::printf("## audio: an AudioSystem is already running: not recorded\n");
+        return Open(soundsDir);
+    }
+    impl_->recordTo = wavPath, impl_->recordHrtf = hrtf;
+    return Open(soundsDir);
+}
+
 bool Audio::Init(const std::string& soundsDir) {
     Shutdown();
+    return Open(soundsDir);
+}
+
+bool Audio::Open(const std::string& soundsDir) {
     Impl& a = *impl_;
     if (!se::AudioSystem::GetAudioSystem()) {
         se::AudioOptions o;
         o.voices = kVoices + kEngines * 3;
+        if (!a.recordTo.empty()) {
+            o.loopback = true, o.loopbackRate = kRecordRate;
+            o.hrtf = a.recordHrtf == 1 ? se::HrtfMode::On : a.recordHrtf == 0 ? se::HrtfMode::Off : se::HrtfMode::Auto;
+        }
         if (!se::AudioSystem::Initialise(o)) {
+            a.recordTo.clear();
             std::printf("## audio: no sound device (or no OpenAL32.dll): silent\n");
             return false;
         }
@@ -502,6 +574,25 @@ bool Audio::Init(const std::string& soundsDir) {
         std::sort(files.begin(), files.end());
         for (const auto& f : files) {
             const std::string name = f.generic_string();
+            // Steps, scrapes and cloth: the rumble under them taken out (kStepFloorHz), and cut where
+            // the step is over (LookAtStep), as the surface pack below. A landing: the rumble only.
+            const Cue   cue   = static_cast<Cue>(c);
+            const bool  land  = cue == Cue::Jump || cue == Cue::Land;
+            const float floor = cue == Cue::Cloth ? kClothFloorHz : land ? kLandFloorHz : IsFootCue(cue) ? kStepFloorHz : 0.0f;
+            if (floor > 0.0f) {
+                se::PcmData pcm;
+                if (!se::DecodeWavFile(name, pcm)) continue;
+                se::MixToMono(pcm);
+                ++a.recordings;
+                HighPass(pcm.samples, pcm.sampleRate, floor);
+                if (!land) {
+                    const StepLook look = LookAtStep(pcm.samples.data(), pcm.Frames(), pcm.sampleRate);
+                    if (look.end <= look.start) continue;
+                    pcm = CutStep(pcm, look);
+                }
+                if (const se::AudioClip* clip = a.Made(name, pcm)) a.bank[c].push_back(clip);
+                continue;
+            }
             if (const se::AudioClip* clip = se::AudioManager::Load(name, true)) {
                 a.bank[c].push_back(clip), a.names.push_back(name), ++a.recordings;
             }
@@ -550,6 +641,7 @@ bool Audio::Init(const std::string& soundsDir) {
                     se::MixToMono(r.pcm);
                     ++a.recordings;
                     if (r.pcm.Seconds() < 0.08f || r.pcm.Seconds() > 2.0f) continue;
+                    HighPass(r.pcm.samples, r.pcm.sampleRate, kStepFloorHz);
                     r.look = LookAtStep(r.pcm.samples.data(), r.pcm.Frames(), r.pcm.sampleRate);
                     if (r.look.end < r.look.start + static_cast<size_t>(r.pcm.sampleRate / 25)) continue;  // (under 40 ms left)
                     reads.push_back(std::move(r));
@@ -571,23 +663,7 @@ bool Audio::Init(const std::string& soundsDir) {
                     unlike += (unlike.empty() ? "" : ", ") + p.parent_path().filename().string() + "/" + p.stem().string();
                     continue;
                 }
-                se::PcmData cut;
-                cut.channels = 1, cut.sampleRate = r.pcm.sampleRate;
-                cut.samples.assign(r.pcm.samples.begin() + static_cast<long>(r.look.start), r.pcm.samples.begin() + static_cast<long>(r.look.end));
-                // (a fade in where its start was cut, 3 ms; out over its last third, 15 to 90 ms,
-                // squared so the cut tail goes quiet early)
-                const size_t in  = r.look.start > 0 ? static_cast<size_t>(r.pcm.sampleRate / 333) : 0;
-                const size_t out = std::clamp(cut.samples.size() / 3, static_cast<size_t>(r.pcm.sampleRate / 66), static_cast<size_t>(r.pcm.sampleRate * 9 / 100));
-                for (size_t j = 0; j < cut.samples.size(); ++j) {
-                    float v = 1.0f;
-                    if (j < in) v = static_cast<float>(j) / static_cast<float>(in);
-                    if (j + out > cut.samples.size()) {
-                        const float f = static_cast<float>(cut.samples.size() - j) / static_cast<float>(out);
-                        v             = std::min(v, f * f);
-                    }
-                    cut.samples[j] = static_cast<int16_t>(std::lround(cut.samples[j] * v));
-                }
-                if (const se::AudioClip* clip = a.Made(r.name, cut)) {
+                if (const se::AudioClip* clip = a.Made(r.name, CutStep(r.pcm, r.look))) {
                     a.groundSet[g][k].push_back(clip), ++perGround[g];
                     a.groundGain[g][k].push_back(std::clamp(std::pow(10.0f, (middle - r.look.level) / 20.0f), 0.3f, 3.0f));
                 }
@@ -628,11 +704,27 @@ bool Audio::Init(const std::string& soundsDir) {
     std::printf("## audio: %d recordings from %s; '%s' %d Hz, %d voices, HRTF %s\n", a.recordings, soundsDir.c_str(), sys->DeviceName().c_str(), sys->SampleRate(), sys->Stats().voices,
                 sys->HrtfActive() ? "on" : "off");
     if (a.recordings == 0) std::printf("## audio: no recordings there (scripts\\sounds.ps1 puts them): engines and knocks only\n");
+    if (!a.recordTo.empty()) std::printf("## audio: mixing into memory, to %s at the end (nothing heard)\n", a.recordTo.c_str());
     return true;
 }
 
 void Audio::Shutdown() {
     Impl& a = *impl_;
+    if (!a.recordTo.empty() && !a.recorded.empty()) {
+        std::vector<uint8_t> w;
+        auto put = [&](uint32_t v, int n) { for (int k = 0; k < n; ++k) w.push_back(static_cast<uint8_t>(v >> (8 * k))); };
+        const uint32_t bytes = static_cast<uint32_t>(a.recorded.size() * 2);
+        w.insert(w.end(), {'R', 'I', 'F', 'F'}), put(36 + bytes, 4), w.insert(w.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        put(16, 4), put(1, 2), put(2, 2), put(kRecordRate, 4), put(kRecordRate * 4, 4), put(4, 2), put(16, 2);
+        w.insert(w.end(), {'d', 'a', 't', 'a'}), put(bytes, 4);
+        if (FILE* f = std::fopen(a.recordTo.c_str(), "wb")) {
+            std::fwrite(w.data(), 1, w.size(), f), std::fwrite(a.recorded.data(), 2, a.recorded.size(), f), std::fclose(f);
+            std::printf("## audio: %.1f s mixed, written to %s\n", static_cast<double>(a.recorded.size() / 2) / kRecordRate, a.recordTo.c_str());
+        } else {
+            std::printf("## audio: cannot write %s\n", a.recordTo.c_str());
+        }
+    }
+    a.recordTo.clear(), a.recorded.clear(), a.recordOwed = 0.0, a.recordHrtf = -1;
     if (Impl::Sys()) {
         for (auto& car : a.cars) a.StopCar(car);
         if (a.deepId) Impl::Sys()->Stop(a.deepId);
@@ -660,7 +752,18 @@ void Audio::Play(const std::vector<Sound>& sounds) {
 }
 
 void Audio::Update(float dt) {
-    if (Ready()) Impl::Sys()->Update(dt);
+    if (!Ready()) return;
+    Impl& a = *impl_;
+    Impl::Sys()->Update(dt);
+    if (a.recordTo.empty() || dt <= 0.0f) return;
+    // The frame's worth of sound, as a sound card would have played it meanwhile.
+    a.recordOwed += static_cast<double>(dt) * kRecordRate;
+    const int frames = static_cast<int>(a.recordOwed);
+    a.recordOwed -= frames;
+    if (frames <= 0) return;
+    a.recordBlock.resize(static_cast<size_t>(frames) * 2);
+    if (!Impl::Sys()->Render(a.recordBlock.data(), frames)) return;
+    for (float v : a.recordBlock) a.recorded.push_back(static_cast<int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)));
 }
 
 void Audio::Engines(const std::vector<EngineSound>& engines) {

@@ -44,6 +44,9 @@ struct StepLook {
     float  active   = 0.0f;     // s within 20 dB of its peak
 };
 StepLook LookAtStep(const int16_t* mono, size_t frames, int rate);
+// Takes what is under `hz` out of a recording (Butterworth, 4th order: 24 dB an octave), in place.
+// 0, or `hz` past the top of what the rate holds: nothing done.
+void HighPass(std::vector<int16_t>& samples, int rate, float hz);
 // The ones of a set that are not like the rest (by timbre, by how long they last), from the set's
 // median: true to leave out. Fewer than 4: none. Never more than half.
 std::vector<bool> OddOnesOut(const std::vector<StepLook>& set);
@@ -57,6 +60,10 @@ class Audio {
     ~Audio();
     // False: no device, or nothing to play. `soundsDir`: the folder with one folder a cue.
     bool Init(const std::string& soundsDir);
+    // Instead of the sound card: what the game would play mixed into memory, a frame's worth after
+    // each Update, and written to `wavPath` (stereo, 48 kHz, 16 bit) at Shutdown. Nothing is heard.
+    // `hrtf` 1 on, 0 off, -1 as OpenAL decides (as a sound card would).
+    bool InitRecording(const std::string& soundsDir, const std::string& wavPath, int hrtf = -1);
     void Shutdown();
     bool Ready() const;
 
@@ -80,6 +87,7 @@ class Audio {
     int   Playing() const;     // voices sounding now
 
    private:
+    bool Open(const std::string& soundsDir);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
