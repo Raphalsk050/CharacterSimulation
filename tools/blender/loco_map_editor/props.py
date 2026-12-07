@@ -486,6 +486,19 @@ class LocoSceneProps(bpy.types.PropertyGroup):
     live_pull_outgoing: BoolProperty(name="Pull Game Changes", default=True)
     live_status: StringProperty(name="Status", default="Disconnected")
 
+    # Play (Ctrl+P)
+    play_spawn: EnumProperty(
+        name="Player Starts",
+        items=[
+            ("CURSOR", "At 3D Cursor", "Player starts on the 3D cursor"),
+            ("VIEW", "Under Viewport", "Player starts on the ground under the viewport camera, facing where it looks"),
+            ("MAP", "Map's Spawn", "Player starts at the map's Player Spawn"),
+        ],
+        default="CURSOR",
+    )
+    play_monitor: IntProperty(name="Monitor", description="Monitor the game window opens on (0 = wherever Windows puts it)", default=2, min=0, max=8)
+    play_state: StringProperty(name="Game", default="STOPPED")
+
 
 CLASSES = (LocoAssetItem, LocoObjectProps, LocoSceneProps)
 

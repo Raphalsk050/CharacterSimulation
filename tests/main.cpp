@@ -276,6 +276,7 @@ int RunWeaponTools(int argc, char** argv);
 int RunIslandsPerf(int argc, char** argv);
 int RunTextureCheck(int argc, char** argv);
 
+int        RunServeScene(int argc, char** argv);
 static int RunDumpLevel(int argc, char** argv) {
     if (argc < 4) {
         std::puts("usage: loco_tests dump-level <animation|city|police|range|water|forest|vehicle|flat> <out.json>");
@@ -308,6 +309,7 @@ int main(int argc, char** argv) {
     SetUnhandledExceptionFilter(PrintCrash);
 #endif
     if (argc > 1 && std::strcmp(argv[1], "dump-level") == 0) return RunDumpLevel(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "serve-scene") == 0) return RunServeScene(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "weapons") == 0) return RunWeaponTools(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) return RunPerfSweep(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "islands_perf") == 0) return RunIslandsPerf(argc, argv);

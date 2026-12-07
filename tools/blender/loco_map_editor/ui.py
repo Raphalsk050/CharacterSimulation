@@ -5,7 +5,7 @@ from pathlib import Path
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
-from . import assets_browser, exporter, importer, live_edit, thumbs
+from . import assets_browser, exporter, importer, live_edit, play, thumbs
 from .props import ensure_guid, new_guid
 from .util import clear_problems, problem_lines, reload_addon_modules, safe_execute
 
@@ -69,15 +69,7 @@ class LOCO_OT_place_asset(bpy.types.Operator):
             self.report({"WARNING"}, f"Could not place {item.label}")
             return {"CANCELLED"}
 
-        # If Live Edit is active: INSTANCE meshes & CLOUD volumes sync live in 50ms via 20 Hz loop (zero reload!).
-        if scene.loco.live_enabled and scene.loco.asset_auto_live_reload and obj.loco.role not in ("INSTANCE", "CLOUD"):
-            try:
-                exporter.export_scene(scene, scene.loco.export_dir)
-                live_edit.trigger_reload(scene, keep_player=True)
-            except Exception as exc:
-                self.report({"WARNING"}, f"Placed {obj.name}, live reload warning: {exc}")
-                return {"FINISHED"}
-
+        # With live sync on, the next tick sends it (in place, or by a reload for spawn roles).
         self.report({"INFO"}, f"Placed {obj.name} ({obj.loco.role})")
         return {"FINISHED"}
 
@@ -277,10 +269,8 @@ class LOCO_OT_live_toggle(bpy.types.Operator):
             live_edit.stop_live_edit(scene)
             self.report({"INFO"}, "MapLiveEdit disconnected")
         else:
-            if live_edit.start_live_edit(scene):
-                self.report({"INFO"}, f"MapLiveEdit connected to {scene.loco.live_host}:{scene.loco.live_port}")
-            else:
-                self.report({"ERROR"}, scene.loco.live_status)
+            live_edit.start_live_edit(scene)
+            self.report({"INFO"}, f"Live sync on; connects to {scene.loco.live_host}:{scene.loco.live_port} when the game answers")
         return {"FINISHED"}
 
 
@@ -291,27 +281,50 @@ class LOCO_OT_live_reload(bpy.types.Operator):
 
     @safe_execute
     def execute(self, context):
-        try:
-            exporter.export_scene(context.scene, context.scene.loco.export_dir)
-            live_edit.trigger_reload(context.scene, keep_player=True)
-            self.report({"INFO"}, "Exported and reloaded scene in loco_lab")
-        except Exception as exc:
-            self.report({"ERROR"}, f"Reload failed: {exc}")
+        exporter.export_scene(context.scene, context.scene.loco.export_dir)
+        live_edit.trigger_reload(context.scene, keep_player=True)
+        self.report({"INFO"}, "Exported; the game reloads the map")
         return {"FINISHED"}
 
 
 class LOCO_OT_launch_game(bpy.types.Operator):
     bl_idname = "loco.launch_game"
-    bl_label = "Launch Game with Map (Live)"
-    bl_description = "Export this map, launch loco_lab.exe directly on it, and auto-connect MapLiveEdit"
+    bl_label = "Play / Stop"
+    bl_description = "Export what changed and play this map in loco_lab (live sync on); stops the game when it runs"
+
+    spawn: bpy.props.StringProperty(default="")
 
     @safe_execute
     def execute(self, context):
         scene = context.scene
-        res = exporter.export_scene(scene, scene.loco.export_dir)
-        ok, msg = live_edit.launch_game_with_map(scene, res["scene_file"])
+        if play.running():
+            self.report({"INFO"}, play.stop(scene))
+            return {"FINISHED"}
+        ok, msg = play.start(scene, context, self.spawn)
         self.report({"INFO"} if ok else {"ERROR"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class LOCO_OT_pause_game(bpy.types.Operator):
+    bl_idname = "loco.pause_game"
+    bl_label = "Pause / Resume Game"
+    bl_description = "Pause or resume the running game"
+
+    @safe_execute
+    def execute(self, context):
+        self.report({"INFO"}, play.toggle_pause(context.scene))
+        return {"FINISHED"}
+
+
+class LOCO_OT_game_view_back(bpy.types.Operator):
+    bl_idname = "loco.game_view_back"
+    bl_label = "Bring Game View Back"
+    bl_description = "Put the viewport where the game camera is and the 3D cursor on the player"
+
+    @safe_execute
+    def execute(self, context):
+        self.report({"INFO"}, live_edit.bring_game_view_back(context.scene, context))
+        return {"FINISHED"}
 
 
 class LOCO_OT_clear_problems(bpy.types.Operator):
@@ -447,7 +460,7 @@ class LOCO_PT_asset_browser(bpy.types.Panel):
 
 
 class LOCO_PT_live_edit(bpy.types.Panel):
-    bl_label = "MapLiveEdit & Play (Port 7890)"
+    bl_label = "Play & Live Sync"
     bl_idname = "LOCO_PT_live_edit"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -456,20 +469,33 @@ class LOCO_PT_live_edit(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         sp = context.scene.loco
-        layout.operator("loco.launch_game", icon="PLAY_SOUND")
-        layout.separator()
+        running = play.running()
         row = layout.row(align=True)
+        row.scale_y = 1.4
+        row.operator("loco.launch_game", text="Stop (Ctrl+P)" if running else "Play (Ctrl+P)", icon="SNAP_FACE" if running else "PLAY")
+        sub = row.row(align=True)
+        sub.enabled = running
+        sub.operator("loco.pause_game", text="", icon="PAUSE")
+        row = layout.row(align=True)
+        row.prop(sp, "play_spawn", text="")
+        row.prop(sp, "play_monitor")
+        layout.label(text=sp.live_status, icon="LINKED" if sp.live_enabled else "UNLINKED")
+        row = layout.row(align=True)
+        label = "Disconnect" if sp.live_enabled else "Connect to Running Game"
+        row.operator("loco.live_toggle", text=label, icon="CANCEL" if sp.live_enabled else "PLUGIN")
+        row = layout.row(align=True)
+        row.prop(sp, "live_sync_camera", text="Game Camera Follows View")
+        row = layout.row(align=True)
+        row.prop(sp, "live_pull_outgoing", text="Pull Game Edits")
+        row.prop(sp, "asset_auto_live_reload", text="Reload on Spawn Edits")
+        row = layout.row(align=True)
+        row.operator("loco.live_reload", icon="FILE_REFRESH", text="Export & Reload")
+        row.operator("loco.game_view_back", icon="VIEW_CAMERA", text="Game View Back")
+        box = layout.box()
+        box.prop(sp, "game_exe")
+        row = box.row(align=True)
         row.prop(sp, "live_host", text="")
         row.prop(sp, "live_port", text="")
-        label = "Disconnect Live Edit" if sp.live_enabled else "Connect Live Edit"
-        icon = "CANCEL" if sp.live_enabled else "PLAY"
-        layout.operator("loco.live_toggle", text=label, icon=icon)
-        layout.label(text=f"Status: {sp.live_status}")
-        row = layout.row(align=True)
-        row.prop(sp, "live_sync_camera", text="Sync Cam")
-        row.prop(sp, "live_pull_outgoing", text="Pull Edits")
-        layout.operator("loco.live_reload", icon="FILE_REFRESH")
-        layout.prop(sp, "game_exe")
 
 
 class LOCO_PT_scene(bpy.types.Panel):
@@ -669,6 +695,8 @@ CLASSES = (
     LOCO_OT_live_toggle,
     LOCO_OT_live_reload,
     LOCO_OT_launch_game,
+    LOCO_OT_pause_game,
+    LOCO_OT_game_view_back,
     LOCO_PT_asset_browser,
     LOCO_PT_live_edit,
     LOCO_PT_scene,

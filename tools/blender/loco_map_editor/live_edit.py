@@ -1,18 +1,19 @@
-"""MapLiveEdit bidirectional HTTP REST client (Blender <-> loco_lab on port 7890).
+"""Live sync Blender <-> loco_lab (dev server, port 7890).
 
-Uses only Python standard library (urllib.request / json) and Blender's non-blocking
-depsgraph_update_post handler + 20 Hz bpy.app.timers full-diff loop so:
-- Moving, rotating, or scaling objects never drops the final resting position on mouse release.
-- Hiding/unhiding (H), Undo/Redo (Ctrl+Z), Duplicating (Shift+D), Adding new meshes (Shift+A),
-  editing mesh geometry in Edit Mode, Deleting (X), Lights, and MILO Portals all sync live!
+What the main thread does each tick (every 30 ms while connected):
+- reads finished replies from the network thread (netsync.LINK);
+- builds updates only for objects Blender reported as changed (depsgraph handler), plus a cheap
+  presence pass when the number of objects changes (create, duplicate, delete);
+- sends them in one batch. Instances, boxes, lights, clouds and portals change in place in the
+  game; everything else (spawns, NPCs, cars, props, zones...) is exported and the game reloads the
+  map keeping the player where it is, 0.4 s after the last such edit.
+
+Game -> Blender: GET /scene/outgoing every 100 ms (transforms other tools pushed to the game) and
+"Bring Game View Back" (game camera and player to the viewport and the 3D cursor).
 """
 
-import json
 import math
-import os
-import subprocess
-import urllib.error
-import urllib.request
+import time
 from pathlib import Path
 
 import bpy
@@ -27,333 +28,287 @@ from .coords import (
     scale_to_blender,
 )
 from .exporter import _archetype_key, _local_half_extents_game, _object_base_color, _world_bounds_game
-from .props import deduplicate_guids, ensure_guid
+from .netsync import LINK
+from .props import ensure_guid, new_guid
+from .util import guarded, problem
 from .wmesh import export_object_wmesh
 
-_last_sent = {}          # guid -> last synced state snapshot
-_server_guids = set()    # instance guids currently known on the game server
-_server_box_guids = set()  # box guids currently known on the game server
-_server_cloud_guids = set()  # cloud guids currently known on the game server
-_server_archetypes = set()
-_server_base_dir = ""
-_dirty_geometry = set()  # object names whose mesh geometry changed in Edit Mode
-_suppress_push = False
-_timer_running = False
-_last_cam_sent = None
-_tick_counter = 0
+LIVE_KINDS = ("BOX", "PORTAL", "CLOUD")
+# Roles the game cannot change in place yet: an edit exports the map and reloads it.
+RELOAD_ROLES = {
+    "PROP_SPAWN", "NPC_SPAWN", "CAR_SPAWN", "PLAYER_SPAWN", "PLANT", "ZONE", "WATER", "PANEL",
+    "MARKER", "LABEL", "TELEPORT_PAD", "FIXTURE", "DECAL", "OCCLUDER", "ROOM",
+}
+RELOAD_DELAY = 0.4
+TICK = 0.03
 
 
-def _base_url(scene) -> str:
-    return f"http://{scene.loco.live_host}:{int(scene.loco.live_port)}"
+class _State:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.known = {}  # guid -> snapshot last sent
+        self.kind_of = {}  # guid -> "instance" | "box" | "light" | "cloud" | "portal"
+        self.server_inst = set()
+        self.server_box = set()
+        self.server_cloud = set()
+        self.server_light = set()
+        self.server_arch = set()
+        self.base_dir = ""
+        self.dirty = set()  # object names changed since the last tick
+        self.geom_dirty = set()
+        self.full_scan = True
+        self.obj_count = -1
+        self.present = set()
+        self.reload_at = 0.0
+        self.reload_busy = False
+        self.catalog_ok = False
+        self.suppress = False
+        self.timer = False
+        self.next_outgoing = 0.0
+        self.last_cam = None
+        self.lat_ms = []  # recent edit -> applied latencies
+        self.batches = 0
+        self.tick_ms = 0.0
 
 
-def http_json(scene, method: str, path: str, payload=None, timeout: float = 0.5):
-    url = _base_url(scene) + path
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw) if raw.strip() else {}
+S = _State()
 
 
-def test_connection(scene) -> tuple:
-    global _server_base_dir
-    try:
-        res = http_json(scene, "GET", "/health", timeout=0.6)
-        _server_base_dir = res.get("baseDir", "") or ""
-        scene.loco.live_status = f"Connected ({res.get('level', 'ok')})"
-        return True, res
-    except Exception as exc:
-        scene.loco.live_status = f"Offline: {exc}"
-        return False, None
+# ---------------------------------------------------------------- snapshots and payloads
 
-
-def _round_list(vals, digits=4):
+def _r(vals, digits=4):
     return tuple(round(float(v), digits) for v in vals)
 
 
-def _is_synced_instance(obj) -> bool:
-    return obj.type == "MESH" and obj.loco.role == "INSTANCE" and obj.loco.lod_level == "HD"
+def _val(v):
+    if isinstance(v, (bool, int, float, str)):
+        return v
+    try:
+        return tuple(round(float(x), 4) for x in v)
+    except Exception:
+        return getattr(v, "name", str(v))
 
 
-def _is_object_visible(obj) -> bool:
-    return bool(obj.visible_get() and not obj.hide_render)
+def _visible(obj) -> bool:
+    try:
+        return bool(obj.visible_get() and not obj.hide_render)
+    except Exception:
+        return not obj.hide_render
 
 
-def _snapshot_object(obj):
-    pos, rot, scale = matrix_to_game_trs(obj.matrix_world)
+def live_kind(obj) -> str:
+    """'instance', 'box', 'light', 'cloud', 'portal', 'reload' (role edited by reloading) or ''."""
+    role = obj.loco.role
+    if role == "IGNORE":
+        return ""
     if obj.type == "LIGHT":
+        return "light" if obj.data.type != "SUN" else ""
+    if role == "INSTANCE":
+        return "instance" if obj.type == "MESH" and obj.loco.lod_level == "HD" else ""
+    if role == "BOX":
+        return "box"
+    if role == "CLOUD":
+        return "cloud"
+    if role == "PORTAL":
+        return "portal"
+    if role in RELOAD_ROLES:
+        return "reload"
+    return ""
+
+
+def snapshot(obj, kind):
+    pos, rot, scale = matrix_to_game_trs(obj.matrix_world)
+    lp = obj.loco
+    if kind == "light":
         ld = obj.data
-        return (
-            "light",
-            _round_list(pos),
-            _round_list(ld.color, 3),
-            round(max(0.5, float(ld.energy) / 40.0), 3),
-            round(float(obj.loco.light_range), 3),
-            _round_list(blender_light_dir_to_game(obj.matrix_world.to_quaternion()), 3),
-        )
-    if obj.loco.role == "PORTAL":
-        return (
-            "portal",
-            bool(obj.loco.portal_enabled),
-            round(float(obj.loco.portal_fade), 2),
-            bool(obj.loco.portal_one_way),
-        )
-    if obj.loco.role == "CLOUD":
+        cone = math.degrees(float(ld.spot_size) * 0.5) if ld.type == "SPOT" else 0.0
+        return ("light", _r(pos), _r(ld.color, 3), round(float(ld.energy), 2), round(float(lp.light_range), 3),
+                _r(blender_light_dir_to_game(obj.matrix_world.to_quaternion()), 3), round(cone, 2), round(float(lp.light_haze), 2))
+    if kind == "portal":
+        return ("portal", bool(lp.portal_enabled), round(float(lp.portal_fade), 2), bool(lp.portal_one_way))
+    if kind == "cloud":
         lo, hi = _world_bounds_game(obj)
-        lp = obj.loco
-        return (
-            "cloud",
-            bool(lp.cloud_bank),
-            _round_list(lo, 3),
-            _round_list(hi, 3),
-            round(float(lp.cloud_coverage), 3),
-            round(float(lp.cloud_density), 4),
-            round(float(lp.cloud_billow), 2),
-            _round_list(lp.cloud_wind, 3),
-            round(float(lp.cloud_seed), 3),
-            bool(obj.visible_get()),
-        )
-    if obj.loco.role == "BOX":
+        return ("cloud", bool(lp.cloud_bank), _r(lo, 3), _r(hi, 3), round(float(lp.cloud_coverage), 3),
+                round(float(lp.cloud_density), 4), round(float(lp.cloud_billow), 2), _r(lp.cloud_wind, 3),
+                round(float(lp.cloud_seed), 3), bool(obj.visible_get()))
+    if kind == "box":
         lh = _local_half_extents_game(obj)
         half = [lh[i] * scale[i] for i in range(3)]
-        return (
-            "box",
-            _round_list(pos),
-            _round_list(rot),
-            _round_list(half),
-            _round_list(_object_base_color(obj), 3),
-            _is_object_visible(obj),
-            bool(obj.loco.collide),
-            bool(obj.loco.climbable),
-        )
-    return (
-        obj.loco.role,
-        _archetype_key(obj) if obj.type == "MESH" else "",
-        _round_list(pos),
-        _round_list(rot),
-        _round_list(scale),
-        round(float(obj.loco.lod_bias), 3),
-        round(float(obj.loco.lod_dist_override), 3),
-        _is_object_visible(obj),
-        bool(obj.loco.collide),
-        bool(obj.loco.cast_shadows),
-        obj.loco.room_name.strip(),
-    )
+        return ("box", _r(pos), _r(rot), _r(half), _r(_object_base_color(obj), 3), _visible(obj),
+                bool(lp.collide), bool(lp.climbable), lp.surface, bool(lp.box_walkway))
+    if kind == "instance":
+        return ("instance", _archetype_key(obj), _r(pos), _r(rot), _r(scale), round(float(lp.lod_bias), 3),
+                round(float(lp.lod_dist_override), 3), _visible(obj), bool(lp.collide), bool(lp.cast_shadows),
+                lp.room_name.strip())
+    # reload roles: transform plus every property the exporter reads
+    props = tuple((k, _val(getattr(lp, k))) for k in type(lp).__annotations__.keys() if k != "guid")
+    return ("reload", lp.role, _r(pos), _r(rot), _r(scale), props)
 
 
-def _build_update_payload(obj):
+def payload(obj, kind):
     guid = ensure_guid(obj)
     pos, rot, scale = matrix_to_game_trs(obj.matrix_world)
-    if obj.type == "LIGHT":
+    lp = obj.loco
+    if kind == "light":
         ld = obj.data
+        ovr = float(lp.light_intensity_override)
+        intensity = ovr if ovr > 0.0 and abs(float(ld.energy) - ovr * 40.0) < 0.05 else max(0.05, float(ld.energy) / 40.0)
         return {
-            "kind": "light",
-            "guid": guid,
-            "pos": pos,
+            "kind": "light", "guid": guid, "pos": pos,
             "color": [float(ld.color[0]), float(ld.color[1]), float(ld.color[2])],
-            "intensity": max(0.5, float(ld.energy) / 40.0),
-            "range": float(obj.loco.light_range),
+            "intensity": intensity, "range": float(lp.light_range),
             "dir": blender_light_dir_to_game(obj.matrix_world.to_quaternion()),
+            "cone": math.degrees(float(ld.spot_size) * 0.5) if ld.type == "SPOT" else 0.0,
+            "haze": float(lp.light_haze),
         }
-    if obj.loco.role == "PORTAL":
-        return {
-            "kind": "portal",
-            "guid": guid,
-            "enabled": bool(obj.loco.portal_enabled),
-            "fadeDistance": float(obj.loco.portal_fade),
-            "oneWay": bool(obj.loco.portal_one_way),
-        }
-    if obj.loco.role == "CLOUD":
+    if kind == "portal":
+        return {"kind": "portal", "guid": guid, "enabled": bool(lp.portal_enabled),
+                "fadeDistance": float(lp.portal_fade), "oneWay": bool(lp.portal_one_way)}
+    if kind == "cloud":
         lo, hi = _world_bounds_game(obj)
-        lp = obj.loco
         return {
-            "kind": "cloud",
-            "guid": guid,
-            "bank": bool(lp.cloud_bank),
+            "kind": "cloud", "guid": guid, "bank": bool(lp.cloud_bank),
             "min": lo if lp.cloud_bank else [0.0, float(lo[1]) if lo[1] > 100.0 else 950.0, 0.0],
             "max": hi if lp.cloud_bank else [0.0, float(hi[1]) if hi[1] > 200.0 else 2100.0, 0.0],
-            "coverage": float(lp.cloud_coverage),
-            "density": float(lp.cloud_density),
-            "billow": float(lp.cloud_billow),
-            "wind": [float(lp.cloud_wind[0]), float(lp.cloud_wind[1]), float(lp.cloud_wind[2])],
-            "seed": float(lp.cloud_seed),
-            "visible": bool(obj.visible_get()),
+            "coverage": float(lp.cloud_coverage), "density": float(lp.cloud_density),
+            "billow": float(lp.cloud_billow), "wind": [float(x) for x in lp.cloud_wind],
+            "seed": float(lp.cloud_seed), "visible": bool(obj.visible_get()),
         }
-    if obj.loco.role == "BOX":
+    if kind == "box":
         lh = _local_half_extents_game(obj)
-        half = [lh[i] * scale[i] for i in range(3)]
         return {
-            "kind": "box",
-            "guid": guid,
-            "pos": pos,
-            "rot": rot,
-            "half": half,
-            "color": _object_base_color(obj),
-            "visible": _is_object_visible(obj),
-            "collide": bool(obj.loco.collide),
-            "climbable": bool(obj.loco.climbable),
+            "kind": "box", "guid": guid, "pos": pos, "rot": rot,
+            "half": [lh[i] * scale[i] for i in range(3)], "color": _object_base_color(obj),
+            "visible": _visible(obj), "collide": bool(lp.collide), "climbable": bool(lp.climbable),
+            "surface": lp.surface, "walkway": bool(lp.box_walkway),
         }
     return {
-        "kind": "instance",
-        "guid": guid,
-        "name": obj.name,
-        "pos": pos,
-        "rot": rot,
-        "scale": scale,
-        "lodBias": float(obj.loco.lod_bias),
-        "lodDistOverride": float(obj.loco.lod_dist_override),
-        "visible": _is_object_visible(obj),
-        "collide": bool(obj.loco.collide),
-        "castShadows": bool(obj.loco.cast_shadows),
-        "room": obj.loco.room_name.strip(),
+        "kind": "instance", "guid": guid, "name": obj.name, "pos": pos, "rot": rot, "scale": scale,
+        "lodBias": float(lp.lod_bias), "lodDistOverride": float(lp.lod_dist_override),
+        "visible": _visible(obj), "collide": bool(lp.collide), "castShadows": bool(lp.cast_shadows),
+        "room": lp.room_name.strip(),
     }
 
 
-def _export_dir_for_live(scene) -> Path:
-    if _server_base_dir:
-        return Path(_server_base_dir)
+# ---------------------------------------------------------------- archetypes and spawns
+
+def _export_dir(scene) -> Path:
+    if S.base_dir:
+        return Path(S.base_dir)
     return Path(bpy.path.abspath(scene.loco.export_dir)).resolve()
 
 
-def _register_archetype_live(scene, obj) -> str:
-    """Exports obj's mesh to <baseDir>/meshes/<arch>_hd.wmesh and registers it via POST /scene/archetype."""
+def _send_archetype(scene, obj) -> str:
     arch_id = _archetype_key(obj)
-    out_dir = _export_dir_for_live(scene)
-    rel_mesh = f"meshes/{arch_id}_hd.wmesh"
-    lo, hi, tris = export_object_wmesh(
-        obj, out_dir / rel_mesh, bool(scene.loco.export_textures), int(scene.loco.max_texture_size)
-    )
+    rel = f"meshes/{arch_id}_hd.wmesh"
+    lo, hi, tris = export_object_wmesh(obj, _export_dir(scene) / rel, bool(scene.loco.export_textures), int(scene.loco.max_texture_size))
     if tris <= 0:
+        problem(f"'{obj.name}': mesh has no triangles; not sent to the game")
         return ""
-    payload = {
-        "id": arch_id,
-        "source": obj.library.filepath if obj.library else "",
-        "surface": obj.loco.surface,
-        "climbable": bool(obj.loco.climbable),
-        "boundsMin": lo,
-        "boundsMax": hi,
-        "lods": [{"level": "HD", "mesh": rel_mesh, "distance": float(obj.loco.lod_distance)}],
+    LINK.send("POST", "/scene/archetype", {
+        "id": arch_id, "source": obj.library.filepath if obj.library else "", "surface": obj.loco.surface,
+        "climbable": bool(obj.loco.climbable), "boundsMin": lo, "boundsMax": hi,
+        "lods": [{"level": "HD", "mesh": rel, "distance": float(obj.loco.lod_distance)}],
         "collider": {"kind": "none" if not obj.loco.collide else "mesh", "mesh": "@hd"},
-    }
-    http_json(scene, "POST", "/scene/archetype", payload, timeout=2.0)
-    _server_archetypes.add(arch_id)
+    }, tag="archetype", timeout=3.0)
+    S.server_arch.add(arch_id)
     return arch_id
 
 
-def _spawn_instance_live(scene, obj):
-    guid = ensure_guid(obj)
+def _send_spawn(scene, obj, t0):
     arch_id = _archetype_key(obj)
-    if arch_id not in _server_archetypes:
-        if not _register_archetype_live(scene, obj):
-            return False
-    pos, rot, scale = matrix_to_game_trs(obj.matrix_world)
-    payload = {
-        "guid": guid,
-        "name": obj.name,
-        "archetype": arch_id,
-        "pos": pos,
-        "rot": rot,
-        "scale": scale,
-        "lodBias": float(obj.loco.lod_bias),
-        "lodDistOverride": float(obj.loco.lod_dist_override),
-        "room": obj.loco.room_name.strip(),
-        "visible": _is_object_visible(obj),
-        "collide": bool(obj.loco.collide),
-        "climbable": bool(obj.loco.climbable),
-        "castShadows": bool(obj.loco.cast_shadows),
-    }
-    http_json(scene, "POST", "/scene/spawn", payload, timeout=1.0)
-    _server_guids.add(guid)
-    _last_sent[guid] = _snapshot_object(obj)
-    return True
-
-
-def _refresh_server_catalog(scene):
-    global _server_guids, _server_box_guids, _server_cloud_guids, _server_archetypes
-    data = http_json(scene, "GET", "/scene", timeout=1.5)
-    _server_guids = {inst.get("guid", "") for inst in data.get("instances", []) if inst.get("guid")}
-    _server_box_guids = {b.get("guid", "") for b in data.get("boxes", []) if b.get("guid")}
-    _server_cloud_guids = {c.get("guid", "") for c in data.get("clouds", []) if c.get("guid")}
-    _server_archetypes = {a.get("id", "") for a in data.get("archetypes", []) if a.get("id")}
-
-
-def push_all_transforms(scene) -> int:
-    """Syncs scene objects with the running game (spawns missing instances, seeds baseline for boxes)."""
-    deduplicate_guids(scene)
-    _refresh_server_catalog(scene)
-    updates = []
-    spawned = 0
-    for obj in scene.objects:
-        if _is_synced_instance(obj):
-            guid = ensure_guid(obj)
-            if guid not in _server_guids:
-                if _spawn_instance_live(scene, obj):
-                    spawned += 1
-                continue
-            _last_sent[guid] = _snapshot_object(obj)
-            updates.append(_build_update_payload(obj))
-        elif obj.type == "LIGHT" or obj.loco.role in ("PORTAL", "CLOUD"):
-            guid = ensure_guid(obj)
-            if obj.loco.role == "CLOUD":
-                _server_cloud_guids.add(guid)
-            _last_sent[guid] = _snapshot_object(obj)
-            updates.append(_build_update_payload(obj))
-        elif obj.loco.role == "BOX":
-            guid = ensure_guid(obj)
-            _last_sent[guid] = _snapshot_object(obj)
-    if updates:
-        http_json(scene, "POST", "/scene/update", {"updates": updates}, timeout=1.5)
-    return len(updates) + spawned
-
-
-def trigger_reload(scene, keep_player: bool = False):
-    path = "/scene/reload?keepPlayer=1" if keep_player else "/scene/reload"
-    res = http_json(scene, "POST", path, {}, timeout=5.0)
-    _refresh_server_catalog(scene)
-    _last_sent.clear()
-    for obj in scene.objects:
-        if _is_synced_instance(obj) or obj.type == "LIGHT" or obj.loco.role in ("BOX", "PORTAL", "CLOUD"):
-            _last_sent[ensure_guid(obj)] = _snapshot_object(obj)
-    return res
-
-
-def _push_viewport_camera(scene):
-    global _last_cam_sent
-    for area in bpy.context.screen.areas if bpy.context.screen else []:
-        if area.type != "VIEW_3D":
-            continue
-        rv3d = area.spaces.active.region_3d
-        if rv3d is None:
-            continue
-        inv = rv3d.view_matrix.inverted()
-        eye_b = inv.translation
-        fwd_b = (inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
-        eye_g = pos_to_game(eye_b)
-        fwd_g = pos_to_game(fwd_b)
-        yaw = math.atan2(fwd_g[0], fwd_g[2])
-        pitch = math.asin(max(-0.99, min(0.99, fwd_g[1])))
-        sig = (*_round_list(eye_g, 3), round(yaw, 4), round(pitch, 4))
-        if sig == _last_cam_sent:
-            return
-        _last_cam_sent = sig
-        http_json(scene, "POST", "/camera", {"pos": eye_g, "yaw": yaw, "pitch": pitch}, timeout=0.25)
+    if arch_id not in S.server_arch and not _send_archetype(scene, obj):
         return
+    body = payload(obj, "instance")
+    body.pop("kind", None)
+    body["archetype"] = arch_id
+    body["climbable"] = bool(obj.loco.climbable)
+    LINK.send("POST", "/scene/spawn", body, tag="spawn", context=(t0, 1))
+    S.server_inst.add(body["guid"])
 
 
-def _pull_outgoing(scene):
-    global _suppress_push
-    res = http_json(scene, "GET", "/scene/outgoing", timeout=0.25)
-    changes = res.get("changes", [])
+# ---------------------------------------------------------------- the tick
+
+def _presence_pass(scene):
+    """Runs when the object count changed: finds new, duplicated and deleted objects."""
+    seen = {}
+    present = set()
+    sel = set()
+    try:
+        sel = {o.name for o in bpy.context.selected_objects}
+    except Exception:
+        pass
+    for obj in scene.objects:
+        kind = live_kind(obj)
+        if not kind:
+            continue
+        g = obj.loco.guid
+        if not g or (g in seen and (obj.name in sel or seen[g] not in sel)):
+            # Shift+D / Ctrl+D copies the GUID: the copy (the selected one) gets its own.
+            g = obj.loco.guid = new_guid()
+        elif g in seen:
+            other = scene.objects.get(seen[g])
+            if other is not None:
+                other.loco.guid = new_guid()
+                S.dirty.add(other.name)
+        seen[g] = obj.name
+        present.add(g)
+        if g not in S.known:
+            S.dirty.add(obj.name)
+    deleted = [g for g in S.present if g not in present]
+    S.present = present
+    return deleted
+
+
+def _apply_replies(scene):
+    for rep in LINK.poll():
+        if rep.tag == "connected":
+            S.catalog_ok = False
+            LINK.send("GET", "/scene", tag="catalog", timeout=5.0)
+            scene.loco.live_status = "Connected, reading the game's map..."
+        elif rep.tag == "disconnected":
+            S.catalog_ok = False
+            scene.loco.live_status = "Game closed or not answering; reconnecting..."
+        elif rep.tag == "catalog" and rep.ok:
+            d = rep.data
+            S.server_inst = {i.get("guid", "") for i in d.get("instances", []) if i.get("guid")}
+            S.server_box = {b.get("guid", "") for b in d.get("boxes", []) if b.get("guid")}
+            S.server_cloud = {c.get("guid", "") for c in d.get("clouds", []) if c.get("guid")}
+            S.server_light = {l.get("guid", "") for l in d.get("lights", []) if l.get("guid")}
+            S.server_arch = {a.get("id", "") for a in d.get("archetypes", []) if a.get("id")}
+            S.base_dir = LINK.last_health.get("baseDir", "") or ""
+            S.known.clear()
+            S.full_scan = True
+            S.catalog_ok = True
+        elif rep.tag == "outgoing" and rep.ok:
+            _apply_outgoing(scene, rep.data.get("changes", []))
+        elif rep.tag == "reload":
+            S.reload_busy = False
+            if rep.ok:
+                LINK.send("GET", "/scene", tag="catalog", timeout=5.0)
+            else:
+                problem(f"game reload failed: {rep.error}")
+        elif rep.tag in ("update", "spawn") and rep.context:
+            t0, n = rep.context
+            if rep.ok:
+                S.lat_ms.append((rep.done_at - t0) * 1000.0)
+                S.lat_ms = S.lat_ms[-50:]
+            elif rep.status:
+                problem(f"game refused {rep.tag}: {rep.error}")
+        elif not rep.ok and rep.status and rep.tag not in ("health",):
+            problem(f"game refused {rep.tag}: {rep.error}")
+
+
+def _apply_outgoing(scene, changes):
     if not changes:
         return
-    by_guid = {obj.loco.guid: obj for obj in scene.objects if obj.loco.guid}
-    _suppress_push = True
+    by_guid = {o.loco.guid: o for o in scene.objects if o.loco.guid}
+    S.suppress = True
     try:
         for ch in changes:
-            guid = ch.get("guid", "")
-            obj = by_guid.get(guid)
+            obj = by_guid.get(ch.get("guid", ""))
             if obj is None:
                 continue
             if "pos" in ch:
@@ -363,192 +318,269 @@ def _pull_outgoing(scene):
                 obj.rotation_quaternion = quat_to_blender(ch["rot"])
             if "scale" in ch:
                 obj.scale = scale_to_blender(ch["scale"])
-            _last_sent[guid] = _snapshot_object(obj)
+            kind = live_kind(obj)
+            if kind:
+                bpy.context.view_layer.update()
+                S.known[obj.loco.guid] = snapshot(obj, kind)
     finally:
-        _suppress_push = False
+        S.suppress = False
 
 
-def _sync_diff_tick(scene):
-    """Full diff pass executed at 20 Hz on Blender's main thread. Never drops final gizmo positions."""
-    global _dirty_geometry
-    deduplicate_guids(scene)
+def tick(scene, now=None):
+    """One sync pass. Public so the headless checks can drive it without Blender's timers."""
+    now = time.perf_counter() if now is None else now
+    t_start = time.perf_counter()
+    _apply_replies(scene)
+    if not LINK.online or not S.catalog_ok:
+        S.dirty.clear()
+        return
+    deleted = []
+    count = len(scene.objects)
+    if S.full_scan or count != S.obj_count:
+        deleted = _presence_pass(scene)
+        S.obj_count = count
+    if S.full_scan:
+        S.dirty.update(o.name for o in scene.objects if live_kind(o))
+        S.full_scan = False
 
-    # 1. Re-export any meshes whose geometry was edited (e.g. leaving Edit Mode).
-    if _dirty_geometry and bpy.context.mode == "OBJECT":
-        names = list(_dirty_geometry)
-        _dirty_geometry.clear()
-        for name in names:
+    # Mesh edits: re-send the archetype (all instances using it change in the game).
+    if S.geom_dirty and bpy.context.mode == "OBJECT":
+        for name in list(S.geom_dirty):
             obj = scene.objects.get(name)
-            if obj and _is_synced_instance(obj):
-                _register_archetype_live(scene, obj)
+            if obj is not None and live_kind(obj) == "instance":
+                _send_archetype(scene, obj)
+        S.geom_dirty.clear()
 
-    # 2. Diff all live objects: spawn newly added/duplicated ones, update changed ones.
     updates = []
-    present_instance_guids = set()
-    present_box_guids = set()
-    present_cloud_guids = set()
-    for obj in scene.objects:
-        if _is_synced_instance(obj):
-            guid = ensure_guid(obj)
-            present_instance_guids.add(guid)
-            if guid not in _server_guids:
-                _spawn_instance_live(scene, obj)
-                continue
-            snap = _snapshot_object(obj)
-            if _last_sent.get(guid) != snap:
-                _last_sent[guid] = snap
-                updates.append(_build_update_payload(obj))
-        elif obj.type == "LIGHT" or obj.loco.role in ("BOX", "PORTAL", "CLOUD"):
-            guid = ensure_guid(obj)
-            if obj.loco.role == "BOX":
-                present_box_guids.add(guid)
-            elif obj.loco.role == "CLOUD":
-                present_cloud_guids.add(guid)
-            snap = _snapshot_object(obj)
-            if _last_sent.get(guid) != snap:
-                _last_sent[guid] = snap
-                if obj.loco.role == "CLOUD":
-                    _server_cloud_guids.add(guid)
-                updates.append(_build_update_payload(obj))
-
-    # 3. Delete instances, boxes, or clouds that vanished from the Blender scene (X / Delete).
-    deleted = [g for g in list(_server_guids) if g not in present_instance_guids]
-    deleted_boxes = [g for g in list(_server_box_guids) if g not in present_box_guids]
-    deleted_clouds = [g for g in list(_server_cloud_guids) if g not in present_cloud_guids]
+    needs_reload = False
+    names = list(S.dirty)
+    S.dirty.clear()
+    for name in names:
+        obj = scene.objects.get(name)
+        if obj is None:
+            continue
+        kind = live_kind(obj)
+        if not kind:
+            continue
+        guid = ensure_guid(obj)
+        snap = snapshot(obj, kind)
+        if S.known.get(guid) == snap:
+            continue
+        first = guid not in S.known
+        S.known[guid] = snap
+        S.kind_of[guid] = kind
+        if kind == "reload":
+            if not first:
+                needs_reload = True
+            continue
+        if kind == "instance" and guid not in S.server_inst:
+            _send_spawn(scene, obj, now)
+            continue
+        updates.append(payload(obj, kind))
+        if kind == "box":
+            S.server_box.add(guid)
+        elif kind == "cloud":
+            S.server_cloud.add(guid)
+        elif kind == "light":
+            S.server_light.add(guid)
 
     if updates:
-        http_json(scene, "POST", "/scene/update", {"updates": updates}, timeout=0.5)
-    for g in deleted:
-        try:
-            http_json(scene, "DELETE", f"/scene/entity/{g}", timeout=0.35)
-        except urllib.error.HTTPError:
-            pass
-        _server_guids.discard(g)
-        _last_sent.pop(g, None)
-    for g in deleted_boxes:
-        try:
-            http_json(scene, "DELETE", f"/scene/entity/{g}", timeout=0.35)
-        except urllib.error.HTTPError:
-            pass
-        _server_box_guids.discard(g)
-        _last_sent.pop(g, None)
-    for g in deleted_clouds:
-        try:
-            http_json(scene, "DELETE", f"/scene/entity/{g}", timeout=0.35)
-        except urllib.error.HTTPError:
-            pass
-        _server_cloud_guids.discard(g)
-        _last_sent.pop(g, None)
+        LINK.send("POST", "/scene/update", {"updates": updates}, tag="update", context=(now, len(updates)))
+        S.batches += 1
 
-    if updates or deleted or deleted_boxes or deleted_clouds:
-        scene.loco.live_status = f"Live ({len(_server_guids)}m / {len(_server_box_guids)}b)"
+    for g in deleted:
+        kind = S.kind_of.pop(g, "")
+        S.known.pop(g, None)
+        if kind in ("instance", "box", "cloud"):
+            LINK.send("DELETE", f"/scene/entity/{g}", tag="delete")
+            S.server_inst.discard(g)
+            S.server_box.discard(g)
+            S.server_cloud.discard(g)
+        elif kind:
+            needs_reload = True  # lights and reload roles go away with a reload
+
+    if needs_reload and scene.loco.asset_auto_live_reload:
+        S.reload_at = now + RELOAD_DELAY
+    if S.reload_at and now >= S.reload_at and not S.reload_busy:
+        S.reload_at = 0.0
+        _reload_now(scene)
+
+    if scene.loco.live_pull_outgoing and now >= S.next_outgoing:
+        S.next_outgoing = now + 0.1
+        LINK.send("GET", "/scene/outgoing", tag="outgoing", coalesce="outgoing", timeout=0.5)
+    if scene.loco.live_sync_camera:
+        _push_viewport_camera()
+
+    S.tick_ms = (time.perf_counter() - t_start) * 1000.0
+    if S.lat_ms:
+        avg = sum(S.lat_ms) / len(S.lat_ms)
+        scene.loco.live_status = f"Live: {avg:.0f} ms to the game (last {S.lat_ms[-1]:.0f}), tick {S.tick_ms:.1f} ms"
+    else:
+        scene.loco.live_status = "Live"
+
+
+def _reload_now(scene):
+    from . import exporter
+
+    try:
+        exporter.export_scene(scene, str(_export_dir(scene)))
+    except Exception as exc:
+        problem(f"export for the game reload failed: {exc}")
+        return
+    S.reload_busy = True
+    LINK.send("POST", "/scene/reload?keepPlayer=1", {}, tag="reload", timeout=20.0)
+
+
+def _push_viewport_camera():
+    screen = bpy.context.screen
+    if screen is None:
+        return
+    for area in screen.areas:
+        if area.type != "VIEW_3D":
+            continue
+        rv3d = area.spaces.active.region_3d
+        if rv3d is None:
+            continue
+        inv = rv3d.view_matrix.inverted()
+        eye_g = pos_to_game(inv.translation)
+        fwd_g = pos_to_game((inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized())
+        yaw = math.atan2(fwd_g[0], fwd_g[2])
+        pitch = math.asin(max(-0.99, min(0.99, fwd_g[1])))
+        sig = (*_r(eye_g, 3), round(yaw, 4), round(pitch, 4))
+        if sig != S.last_cam:
+            S.last_cam = sig
+            LINK.send("POST", "/camera", {"pos": eye_g, "yaw": yaw, "pitch": pitch}, tag="camera", coalesce="camera", timeout=0.5)
+        return
+
+
+# ---------------------------------------------------------------- Blender hooks
+
+@guarded
+def _live_timer():
+    scene = bpy.context.scene
+    if scene is None or not scene.loco.live_enabled:
+        S.timer = False
+        return None
+    if not S.suppress:
+        tick(scene)
+    return TICK
 
 
 def on_depsgraph_update(scene, depsgraph):
-    deduplicate_guids(scene)
-    if _suppress_push or not scene.loco.live_enabled:
+    if S.suppress or not getattr(scene, "loco", None) or not scene.loco.live_enabled:
         return
     for upd in depsgraph.updates:
-        if upd.is_updated_geometry and isinstance(upd.id, bpy.types.Object):
-            _dirty_geometry.add(upd.id.name)
+        idb = upd.id
+        if isinstance(idb, bpy.types.Object):
+            S.dirty.add(idb.name)
+            if upd.is_updated_geometry and idb.type == "MESH":
+                S.geom_dirty.add(idb.name)
+        elif isinstance(idb, bpy.types.Light):
+            for o in scene.objects:
+                if o.type == "LIGHT" and o.data == idb:
+                    S.dirty.add(o.name)
+        elif isinstance(idb, bpy.types.Scene):
+            pass
 
 
-def _live_timer():
-    global _timer_running, _tick_counter
-    scene = bpy.context.scene
-    if scene is None or not scene.loco.live_enabled:
-        _timer_running = False
-        return None
-    _tick_counter += 1
-    try:
-        if not _suppress_push:
-            _sync_diff_tick(scene)
-        if scene.loco.live_sync_camera:
-            _push_viewport_camera(scene)
-        if scene.loco.live_pull_outgoing and (_tick_counter % 3 == 0):
-            _pull_outgoing(scene)
-    except Exception as exc:
-        scene.loco.live_status = f"Sync error: {exc}"
-    return 0.05  # 20 Hz live sync
+@bpy.app.handlers.persistent
+def _on_undo(*_args):
+    S.full_scan = True
+
+
+@bpy.app.handlers.persistent
+def _on_load(*_args):
+    stop_live_edit(None)
+    S.reset()
 
 
 def start_live_edit(scene) -> bool:
-    global _timer_running
-    ok, _ = test_connection(scene)
-    if not ok:
-        scene.loco.live_enabled = False
-        return False
+    """Starts syncing; returns at once. The network thread connects (and reconnects) by itself."""
+    S.reset()
     scene.loco.live_enabled = True
-    try:
-        push_all_transforms(scene)
-        scene.loco.live_status = f"Live ({len(_server_guids)} insts synced)"
-    except Exception as exc:
-        scene.loco.live_status = f"Sync error: {exc}"
-    if not _timer_running:
-        _timer_running = True
-        bpy.app.timers.register(_live_timer, first_interval=0.05)
+    scene.loco.live_status = "Connecting..."
+    LINK.start(scene.loco.live_host, scene.loco.live_port, watch=True)
+    if not S.timer:
+        S.timer = True
+        bpy.app.timers.register(_live_timer, first_interval=TICK)
     return True
 
 
 def stop_live_edit(scene):
-    scene.loco.live_enabled = False
-    scene.loco.live_status = "Disconnected"
+    LINK.stop()
+    if scene is not None:
+        scene.loco.live_enabled = False
+        scene.loco.live_status = "Disconnected"
 
 
-_game_proc = None
-_wait_connect_tries = 0
+def test_connection(scene) -> tuple:
+    LINK.host, LINK.port = scene.loco.live_host, int(scene.loco.live_port)
+    try:
+        _, res = LINK.request_now("GET", "/health", timeout=0.6)
+        scene.loco.live_status = f"Game answers ({res.get('level', 'ok')})"
+        return True, res
+    except Exception as exc:
+        scene.loco.live_status = f"Offline: {exc}"
+        return False, None
 
 
-def _auto_connect_timer():
-    global _wait_connect_tries
-    scene = bpy.context.scene
-    if scene is None:
-        return None
-    if scene.loco.live_enabled:
-        return None
-    _wait_connect_tries += 1
-    ok, _ = test_connection(scene)
-    if ok:
-        start_live_edit(scene)
-        return None
-    if _wait_connect_tries > 90:  # ~45 s max wait for initial load
-        scene.loco.live_status = "Timed out waiting for game"
-        return None
-    scene.loco.live_status = f"Starting game... ({_wait_connect_tries})"
-    return 0.5
+def trigger_reload(scene, keep_player: bool = True):
+    """Asks the game to reload the exported map now (the caller exported it)."""
+    if not LINK.online:
+        return {}
+    S.reload_busy = True
+    LINK.send("POST", "/scene/reload?keepPlayer=1" if keep_player else "/scene/reload", {}, tag="reload", timeout=20.0)
+    return {}
 
 
-def launch_game_with_map(scene, scene_json_path: str) -> tuple:
-    """Launches loco_lab.exe on the exported scene.json and auto-connects MapLiveEdit."""
-    global _game_proc, _wait_connect_tries
-    exe = Path(bpy.path.abspath(scene.loco.game_exe))
-    if not exe.is_file():
-        return False, f"loco_lab.exe not found at {exe}"
+def bring_game_view_back(scene, context) -> str:
+    """Game camera to the viewport, player position to the 3D cursor."""
+    _, st = LINK.request_now("GET", "/game/state", timeout=1.0)
+    p = pos_to_blender(st.get("player", [0, 0, 0]))
+    scene.cursor.location = p
+    cam = pos_to_blender(st.get("cameraPos", [0, 0, 0]))
+    yaw = float(st.get("yaw", 0.0))
+    pitch = float(st.get("pitch", 0.0))
+    fwd_g = [math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch)]
+    fwd_b = Vector(pos_to_blender(fwd_g))
+    for area in (context.screen.areas if context.screen else []):
+        if area.type == "VIEW_3D":
+            rv3d = area.spaces.active.region_3d
+            rot = fwd_b.to_track_quat("-Z", "Z")
+            rv3d.view_rotation = rot
+            rv3d.view_location = cam + fwd_b * rv3d.view_distance
+            break
+    return f"player at {p.x:.1f} {p.y:.1f} {p.z:.1f}"
 
-    # Working directory is <build_root>/run (beside RelWithDebInfo/) so engine assets resolve cleanly.
-    run_dir = exe.parent.parent / "run"
-    if not run_dir.is_dir():
-        run_dir = exe.parent
 
-    env = os.environ.copy()
-    env["LOCO_SCENE"] = str(Path(scene_json_path).resolve())
-    env["LOCO_DEV_SERVER"] = "1"
-    env["LOCO_DEV_PORT"] = str(int(scene.loco.live_port))
-
-    # Stop previous live connection while the new instance boots.
-    stop_live_edit(scene)
-    _game_proc = subprocess.Popen([str(exe)], cwd=str(run_dir), env=env)
-    _wait_connect_tries = 0
-    scene.loco.live_status = "Launching loco_lab..."
-    bpy.app.timers.register(_auto_connect_timer, first_interval=1.0)
-    return True, f"Launched {exe.name} with {Path(scene_json_path).name}"
+def stats() -> dict:
+    lat = sorted(S.lat_ms)
+    return {
+        "online": LINK.online, "batches": S.batches, "tick_ms": S.tick_ms,
+        "lat_avg_ms": sum(lat) / len(lat) if lat else 0.0,
+        "lat_max_ms": lat[-1] if lat else 0.0, "lat_count": len(lat),
+    }
 
 
 def register():
     if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
+    for h in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _on_undo not in h:
+            h.append(_on_undo)
+    if _on_load not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_on_load)
 
 
 def unregister():
+    LINK.stop()
     if on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph_update)
+    for h in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _on_undo in h:
+            h.remove(_on_undo)
+    if _on_load in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_on_load)
+    if bpy.app.timers.is_registered(_live_timer):
+        bpy.app.timers.unregister(_live_timer)
+    S.timer = False

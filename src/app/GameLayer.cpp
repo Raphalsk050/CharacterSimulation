@@ -359,6 +359,18 @@ bool GameLayer::ContinueLoading() {
         return false;
     }
     if (!dev_.teleport.empty()) sim_.TeleportPlayerTo(dev_.teleport);
+    // LOCO_SPAWN=x,y,z[,yaw]: start the player there (the map editor's Play puts the player at the
+    // 3D cursor or under the viewport camera). yaw in radians, 0 facing +Z.
+    if (const std::string at = Env("LOCO_SPAWN"); !at.empty()) {
+        float v[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        int   n    = std::sscanf(at.c_str(), "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]);
+        if (n >= 3) {
+            sim_.TeleportPlayer({v[0], v[1], v[2]}, n >= 4 ? v[3] : sim_.Camera().Yaw());
+            std::printf("## spawn: player at %.2f %.2f %.2f (LOCO_SPAWN)\n", v[0], v[1], v[2]);
+        } else {
+            std::printf("## spawn: LOCO_SPAWN='%s' is not x,y,z[,yaw]; ignored\n", at.c_str());
+        }
+    }
     // The loudspeaker. (Not on a run made by a script: those are looked at, not listened to.
     // LOCO_AUDIO=1 for one that is; =0 for none at all. LOCO_VOLUME=0..1.)
     {
@@ -401,6 +413,9 @@ bool GameLayer::ContinueLoading() {
                 j.Set("lodCounts", std::move(lods));
                 return j;
             };
+            hooks.setPaused = [this](bool p) { state_.paused = p; };
+            hooks.isPaused  = [this]() { return state_.paused; };
+            hooks.quit      = []() { se::Application::Get().Close(); };
             liveEdit_ = std::make_unique<MapLiveEdit>(sim_, std::move(hooks));
             liveEdit_->Mount(*devServer_);
             devServer_->ServeDirectory("/workbench", std::string(LOCO_SOURCE_DIR) + "/tools/workbench");

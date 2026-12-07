@@ -633,6 +633,160 @@ void SceneTestLevelBlend(Simulation& sim, Report& r) {
     }
 }
 
+// Live creation from Blender while the game runs: a new box and a new light appear, the pause and
+// quit routes reach the game loop, and bad requests are refused without changing the level.
+void SceneLiveCreateAndControl(Simulation& sim, Report& r) {
+    SimOptions opt = sim.Options();
+    opt.level      = "scene:maps/blender_demo/scene.json";
+    opt.spawnNpcs = opt.spawnProps = opt.spawnCars = false;
+    std::string err;
+    r.True("live create sim init ok", sim.Init(opt, &err));
+    if (!sim.GetLevel().scene) return;
+    DevServer           server;
+    bool                paused = false, quitAsked = false;
+    int                 boxRebuilds = 0;
+    LiveEditRenderHooks hooks;
+    hooks.rebuildBoxes = [&]() { ++boxRebuilds; };
+    hooks.setPaused    = [&](bool p) { paused = p; };
+    hooks.isPaused     = [&]() { return paused; };
+    hooks.quit         = [&]() { quitAsked = true; };
+    MapLiveEdit live(sim, std::move(hooks));
+    live.Mount(server);
+    r.True("live create server started", server.Start(0, "127.0.0.1", &err));
+    const uint16_t port = server.Port();
+    auto call = [&](const std::string& method, const std::string& path, const std::string& body, int& status, std::string& resp) {
+        std::atomic<bool> done{false};
+        bool              ok = false;
+        std::thread       t([&] {
+            ok = HttpClientRequest("127.0.0.1", port, method, path, body, status, resp);
+            done.store(true, std::memory_order_release);
+        });
+        while (!done.load(std::memory_order_acquire)) {
+            server.DrainMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        t.join();
+        return ok;
+    };
+    int         status = 0;
+    std::string resp;
+    Json        j;
+    const size_t boxes0 = sim.GetLevel().boxes.size(), lights0 = sim.GetLevel().lights.size();
+
+    // A box made in Blender: it exists, collides at its top and the renderer is told.
+    const std::string addBox = "{\"updates\":[{\"kind\":\"box\",\"guid\":\"box-live-new\",\"pos\":[30,1,30],\"rot\":[0,0,0,1],\"half\":[1,1,1],\"color\":[0.2,0.4,0.8]}]}";
+    r.True("live new box HTTP ok", call("POST", "/scene/update", addBox, status, resp) && status == 200);
+    r.True("live new box added", sim.GetLevel().boxes.size() == boxes0 + 1);
+    r.True("live new box told the renderer", boxRebuilds >= 1);
+    RayHit hit;
+    sim.Physics().Raycast({30.0f, 6.0f, 30.0f}, {30.0f, -1.0f, 30.0f}, hit, Layer::Static);
+    r.True("live new box collides", hit.hit);
+    r.Near("live new box top y", hit.hit ? hit.point.y : -9.0f, 2.0f, 0.03f, "m");
+    // Moving it again uses the same record (no second box).
+    const std::string moveBox = "{\"updates\":[{\"kind\":\"box\",\"guid\":\"box-live-new\",\"pos\":[30,2,30],\"rot\":[0,0,0,1],\"half\":[1,1,1]}]}";
+    r.True("live new box move HTTP ok", call("POST", "/scene/update", moveBox, status, resp) && status == 200);
+    r.True("live new box still one record", sim.GetLevel().boxes.size() == boxes0 + 1);
+    RayHit hit2;
+    sim.Physics().Raycast({30.0f, 6.0f, 30.0f}, {30.0f, -1.0f, 30.0f}, hit2, Layer::Static);
+    r.Near("live moved box top y", hit2.hit ? hit2.point.y : -9.0f, 3.0f, 0.03f, "m");
+    r.True("live new box delete HTTP ok", call("DELETE", "/scene/entity/box-live-new", "", status, resp) && status == 200);
+    RayHit miss;
+    sim.Physics().Raycast({30.0f, 6.0f, 30.0f}, {30.0f, -1.0f, 30.0f}, miss, Layer::Static);
+    r.True("live deleted new box no longer collides", !miss.hit || miss.point.y < 0.5f);
+
+    // A light made in Blender.
+    const std::string addLight = "{\"updates\":[{\"kind\":\"light\",\"guid\":\"light-live-new\",\"pos\":[0,3,0],\"color\":[1,0.9,0.8],\"intensity\":4,\"range\":9,\"cone\":30,\"dir\":[0,-1,0]}]}";
+    r.True("live new light HTTP ok", call("POST", "/scene/update", addLight, status, resp) && status == 200);
+    r.True("live new light added", sim.GetLevel().lights.size() == lights0 + 1);
+    r.Near("live new light cone (degrees)", sim.GetLevel().lights.empty() ? 0.0f : sim.GetLevel().lights.back().cone, 30.0f, 1e-3f, "deg");
+
+    // Unhappy paths: broken JSON, unknown entity, update without guid.
+    r.True("bad JSON refused with 400", call("POST", "/scene/update", "{not json", status, resp) && status == 400);
+    r.True("delete of unknown guid is 404", call("DELETE", "/scene/entity/no-such-thing", "", status, resp) && status == 404);
+    r.True("update without guid applies nothing",
+           call("POST", "/scene/update", "{\"updates\":[{\"kind\":\"box\",\"pos\":[0,0,0]}]}", status, resp) && Json::Parse(resp, j) && j["applied"].Int() == 0);
+    r.True("level unchanged by refused requests", sim.GetLevel().boxes.size() == boxes0 + 1 && sim.GetLevel().lights.size() == lights0 + 1);
+
+    // Game control: pause toggles, explicit value, state, quit.
+    r.True("pause toggles on", call("POST", "/game/pause", "", status, resp) && status == 200 && paused);
+    r.True("pause set false", call("POST", "/game/pause", "{\"paused\":false}", status, resp) && status == 200 && !paused);
+    r.True("game state reports the player", call("GET", "/game/state", "", status, resp) && Json::Parse(resp, j) && j["player"].Items().size() == 3);
+    r.True("quit reaches the game loop", call("POST", "/game/quit", "", status, resp) && status == 200 && quitAsked);
+    server.Stop();
+
+    // Without game hooks (headless server) pause is refused, not ignored.
+    DevServer   bare;
+    MapLiveEdit liveBare(sim);
+    liveBare.Mount(bare);
+    r.True("bare server started", bare.Start(0, "127.0.0.1", &err));
+    const uint16_t barePort = bare.Port();
+    std::atomic<bool> done{false};
+    bool              ok = false;
+    std::thread       t([&] {
+        ok = HttpClientRequest("127.0.0.1", barePort, "POST", "/game/pause", "", status, resp);
+        done.store(true);
+    });
+    while (!done.load()) {
+        bare.DrainMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    t.join();
+    r.True("pause without a game loop is 503", ok && status == 503);
+    bare.Stop();
+}
+
+}  // namespace
+
+// loco_tests serve-scene <scene.json> [port] [seconds]: a headless game holding the map with the
+// live-edit server, for the Blender add-on's sync checks (tools/blender/tests/live_sync.py).
+// Prints "## serve-scene ready port=N" and then, per applied request batch, nothing; ends after
+// [seconds] (default 120) or on POST /game/quit.
+int RunServeScene(int argc, char** argv) {
+    using namespace loco;
+    if (argc < 3) {
+        std::puts("usage: loco_tests serve-scene <scene.json> [port] [seconds]");
+        return 1;
+    }
+    Simulation sim;
+    SimOptions opt;
+    opt.level      = std::string("scene:") + argv[2];
+    opt.spawnNpcs  = false;
+    opt.spawnProps = false;
+    opt.spawnCars  = false;
+    std::string err;
+    if (!sim.Init(opt, &err)) {
+        std::printf("## FAIL serve-scene init: %s\n", err.c_str());
+        return 1;
+    }
+    const int   port    = argc > 3 ? std::atoi(argv[3]) : 7890;
+    const float seconds = argc > 4 ? static_cast<float>(std::atof(argv[4])) : 120.0f;
+    bool        quit = false, paused = false;
+    DevServer   server;
+    LiveEditRenderHooks hooks;
+    hooks.setPaused = [&](bool p) { paused = p; };
+    hooks.isPaused  = [&]() { return paused; };
+    hooks.quit      = [&]() { quit = true; };
+    MapLiveEdit live(sim, std::move(hooks));
+    live.Mount(server);
+    if (!server.Start(static_cast<uint16_t>(port), "127.0.0.1", &err)) {
+        std::printf("## FAIL serve-scene: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("## serve-scene ready port=%u boxes=%zu instances=%zu\n", server.Port(), sim.GetLevel().boxes.size(),
+                sim.GetLevel().scene ? sim.GetLevel().scene->instances.size() : size_t(0));
+    std::fflush(stdout);
+    // A game frame at 60 Hz: drain the requests once per frame, as GameLayer does.
+    const auto start = std::chrono::steady_clock::now();
+    while (!quit && std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count() < seconds) {
+        server.DrainMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    server.Stop();
+    std::printf("## serve-scene stopped (%s)\n", quit ? "quit" : "time");
+    return 0;
+}
+
+namespace {
 }  // namespace
 
 std::vector<kit::Scenario> SceneScenarios() {
@@ -642,6 +796,7 @@ std::vector<kit::Scenario> SceneScenarios() {
         {"scene_lod_interiors", SceneLodAndInteriors},
         {"scene_blender_demo", SceneBlenderDemo},
         {"scene_live_edit_http", SceneLiveEditHttp},
+        {"scene_live_create", SceneLiveCreateAndControl},
         {"scene_test_level_blend", SceneTestLevelBlend},
     };
 }

@@ -45,7 +45,8 @@ int main() {
     }
 
     se::Application app(spec);
-    if (scripted) {
+    // LOCO_MONITOR=n also places a window opened by hand (the map editor's Play asks for monitor 2).
+    if (scripted || !Env("LOCO_MONITOR").empty()) {
         auto*         window   = static_cast<GLFWwindow*>(app.GetWindow().GetNativeWindow());
         int           count    = 0;
         GLFWmonitor** monitors = glfwGetMonitors(&count);

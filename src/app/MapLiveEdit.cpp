@@ -74,6 +74,15 @@ void MapLiveEdit::Mount(DevServer& server) {
     server.Route("POST", "/camera", [&server, this](const HttpRequest& req) {
         return server.ExecuteOnMainThread([this, req] { return HandleSetCamera(req); });
     });
+    server.Route("GET", "/game/state", [&server, this](const HttpRequest& req) {
+        return server.ExecuteOnMainThread([this, req] { return HandleGameState(req); });
+    });
+    server.Route("POST", "/game/pause", [&server, this](const HttpRequest& req) {
+        return server.ExecuteOnMainThread([this, req] { return HandleGamePause(req); });
+    });
+    server.Route("POST", "/game/quit", [&server, this](const HttpRequest& req) {
+        return server.ExecuteOnMainThread([this, req] { return HandleGameQuit(req); });
+    });
     server.Route("GET", "/scene/outgoing", [this](const HttpRequest& req) { return HandleGetOutgoing(req); });
     server.Route("POST", "/scene/outgoing", [this](const HttpRequest& req) { return HandlePostOutgoing(req); });
 }
@@ -126,8 +135,15 @@ bool MapLiveEdit::ApplySingleUpdate(const Json& item, std::string& outGuid) {
     if (!sc) return false;
 
     if (kind == "light") {
-        const int li = sc->FindLightIndex(guid);
-        if (li < 0 || static_cast<size_t>(li) >= lvl.lights.size()) return false;
+        int li = sc->FindLightIndex(guid);
+        if (li < 0) {
+            // A light made in Blender while the game runs.
+            if (sc->lightGuids.size() != lvl.lights.size()) return false;
+            lvl.lights.push_back(LevelLight{});
+            sc->lightGuids.push_back(guid);
+            li = static_cast<int>(lvl.lights.size()) - 1;
+        }
+        if (static_cast<size_t>(li) >= lvl.lights.size()) return false;
         LevelLight& l = lvl.lights[static_cast<size_t>(li)];
         if (item.Has("pos")) l.pos = ReadVec3(item["pos"], l.pos);
         if (item.Has("color")) l.color = ReadVec3(item["color"], l.color);
@@ -180,10 +196,23 @@ bool MapLiveEdit::ApplySingleUpdate(const Json& item, std::string& outGuid) {
     }
 
     if (kind == "box") {
-        const int bi = sc->FindBoxIndex(guid);
-        if (bi < 0 || static_cast<size_t>(bi) >= lvl.boxes.size()) return false;
-        LevelBox& b = lvl.boxes[static_cast<size_t>(bi)];
+        int  bi          = sc->FindBoxIndex(guid);
         bool rebuildBody = false;
+        if (bi < 0) {
+            // A box made (or duplicated) in Blender while the game runs.
+            if (sc->boxGuids.size() != lvl.boxes.size()) return false;
+            LevelBox nb;
+            nb.half    = {0.5f, 0.5f, 0.5f};
+            nb.surface = SurfaceFromName(item["surface"].Str("concrete"));
+            nb.walkway = item["walkway"].Bool(false);
+            lvl.boxes.push_back(nb);
+            sc->boxGuids.push_back(guid);
+            bi          = static_cast<int>(lvl.boxes.size()) - 1;
+            rebuildBody = true;
+        }
+        if (static_cast<size_t>(bi) >= lvl.boxes.size()) return false;
+        LevelBox& b = lvl.boxes[static_cast<size_t>(bi)];
+        if (b.body < 0 && b.collide && b.visible) rebuildBody = true;
         if (item.Has("pos")) b.center = ReadVec3(item["pos"], b.center);
         if (item.Has("rot")) b.rot = ReadQuat(item["rot"], b.rot);
         if (item.Has("half")) {
@@ -495,6 +524,38 @@ HttpResponse MapLiveEdit::HandleSetCamera(const HttpRequest& req) {
     Json res = Json::Object();
     res.Set("ok", Json(true));
     return HttpResponse::Json(res.Dump());
+}
+
+HttpResponse MapLiveEdit::HandleGameState(const HttpRequest&) {
+    Json j = Json::Object();
+    j.Set("ok", Json(true));
+    j.Set("paused", Json(hooks_.isPaused ? hooks_.isPaused() : false));
+    j.Set("player", WriteVec3(sim_.Player().Position()));
+    j.Set("cameraPos", WriteVec3(sim_.Camera().Position()));
+    j.Set("yaw", Json(sim_.Camera().Yaw()));
+    j.Set("pitch", Json(sim_.Camera().Pitch()));
+    if (const LevelScene* sc = sim_.GetLevel().scene.get()) j.Set("revision", Json(static_cast<double>(sc->revision)));
+    return HttpResponse::Json(j.Dump());
+}
+
+HttpResponse MapLiveEdit::HandleGamePause(const HttpRequest& req) {
+    if (!hooks_.setPaused || !hooks_.isPaused) return HttpResponse::Error(503, "no game loop to pause");
+    Json body;
+    bool want = !hooks_.isPaused();
+    if (!req.body.empty() && Json::Parse(req.body, body) && body.IsObject() && body.Has("paused")) want = body["paused"].Bool(want);
+    hooks_.setPaused(want);
+    Json j = Json::Object();
+    j.Set("ok", Json(true));
+    j.Set("paused", Json(hooks_.isPaused()));
+    return HttpResponse::Json(j.Dump());
+}
+
+HttpResponse MapLiveEdit::HandleGameQuit(const HttpRequest&) {
+    if (!hooks_.quit) return HttpResponse::Error(503, "no game loop to quit");
+    hooks_.quit();
+    Json j = Json::Object();
+    j.Set("ok", Json(true));
+    return HttpResponse::Json(j.Dump());
 }
 
 HttpResponse MapLiveEdit::HandleGetOutgoing(const HttpRequest&) {
