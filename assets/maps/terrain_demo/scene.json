@@ -1,0 +1,76 @@
+{
+  "formatVersion": 1,
+  "name": "terrain_demo",
+  "source": "",
+  "finished": true,
+  "playerSpawn": [
+    -34.0,
+    -0.020966138690710068,
+    30.0
+  ],
+  "playerYaw": -0.7853981633974483,
+  "sunAngles": [
+    45.0,
+    -35.0
+  ],
+  "archetypes": [],
+  "instances": [],
+  "interiors": [],
+  "occluders": [],
+  "boxes": [],
+  "lights": [],
+  "zones": [],
+  "portals": [],
+  "fixtures": [],
+  "decals": [],
+  "clouds": [],
+  "plants": [],
+  "terrain": [
+    {
+      "guid": "5f517c3b-f2b0-430d-add1-173657475659",
+      "name": "Valley",
+      "corner": [
+        -40.0,
+        -40.0
+      ],
+      "columns": 161,
+      "rows": 161,
+      "spacing": 0.5,
+      "heights": "terrain/5f517c3b-f2b0-430d-add1-173657475659.r32",
+      "range": [
+        -1.7770556211471558,
+        11.539130210876465
+      ],
+      "layers": [
+        {
+          "role": "ground.leafy_grass",
+          "tile": 3.0
+        },
+        {
+          "role": "ground.forest_floor",
+          "tile": 3.0
+        },
+        {
+          "role": "ground.mossy_rock",
+          "tile": 5.0
+        },
+        {
+          "role": "ground.mud",
+          "tile": 3.0
+        },
+        {
+          "role": "ground.forest_litter",
+          "tile": 3.0
+        }
+      ],
+      "weights": "terrain/5f517c3b-f2b0-430d-add1-173657475659.w8"
+    }
+  ],
+  "panels": [],
+  "water": [],
+  "props": [],
+  "cars": [],
+  "npcs": [],
+  "markers": [],
+  "labels": []
+}

@@ -384,6 +384,7 @@ class LOCO_MT_add(bpy.types.Menu):
     bl_idname = "LOCO_MT_add"
 
     def draw(self, context):
+        self.layout.operator("loco.terrain_add", text="Terrain (Landscape)", icon="MESH_GRID")
         for aid, label, icon in ADD_ITEMS:
             self.layout.operator("loco.add_asset", text=label, icon=icon).asset_id = aid
 

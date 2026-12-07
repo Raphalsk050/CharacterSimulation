@@ -6,7 +6,9 @@
 #include <string>
 
 #include "engine/renderer/LayeredMaterial.h"
+#include "world/Level.h"
 #include "world/Nature.h"
+#include "world/TerrainPaint.h"
 
 namespace loco {
 
@@ -138,6 +140,39 @@ std::shared_ptr<se::LayeredMaterial> MakeForestGround(const std::vector<uint8_t>
     d.blendDepth = 0.2f;
     if (paintSize == d.size && paint.size() == static_cast<size_t>(paintSize * paintSize * 4)) d.paint = paint, d.paintRect = rect;
     else std::printf("## ground layers: the forest's paint is %d texels a side, not %d: left out\n", paintSize, d.size);
+    return Make(d);
+}
+
+std::shared_ptr<se::LayeredMaterial> MakeTerrainGround(const LevelHeightfield& f) {
+    if (EnvIs("LOCO_GROUND_LAYERS", "0")) return nullptr;
+    se::LayeredMaterialDesc d;
+    d.blendDepth = 0.2f;
+    if (f.layers.empty()) {
+        se::MaterialLayerDesc grass, soil, rock;
+        if (!FromRole("ground.leafy_grass", grass) || !FromRole("ground.forest_soil", soil) || !FromRole("ground.rock", rock)) return nullptr;
+        grass.tile = 3.0f, grass.base = 1.0f;
+        soil.tile = 4.0f, soil.patches = 0.3f, soil.noise = 0.5f, soil.noiseScale = 0.05f;
+        rock.tile = 6.0f, rock.slopeHi = 0.74f, rock.slopeSoft = 0.08f, rock.noise = 0.35f, rock.triplanar = true;
+        d.layers = {grass, soil, rock};
+        return Make(d);
+    }
+    const int n = std::min(static_cast<int>(f.layers.size()), LevelHeightfield::kLayers);
+    for (int k = 0; k < n; ++k) {
+        se::MaterialLayerDesc l;
+        // (A set not there: drawn grey, so the layers over it still lie where they were painted.)
+        if (!FromRole(f.layers[k].role.c_str(), l)) l.name = f.layers[k].role;
+        l.tile = std::max(f.layers[k].tile, 0.1f);
+        if (k == 0) l.base = 1.0f;
+        else {
+            // Wholly where painted wholly, none where not: the noise only wanders the edge a little
+            // (its reach is 3 x noise of the edge's width, which is the paint's whole range).
+            l.paint = k, l.paintSoft = 0.5f, l.paintLevel = 0.5f, l.noise = 0.1f;
+        }
+        d.layers.push_back(l);
+    }
+    if (TerrainPaint(f, d.size, d.paint, d.paint2))
+        d.paintRect = {f.corner.x, f.corner.y, static_cast<float>(f.columns - 1) * f.spacing, static_cast<float>(f.rows - 1) * f.spacing};
+    else if (n > 1) std::printf("## ground layers: terrain with %d layers and no weights: the first alone\n", n);
     return Make(d);
 }
 

@@ -145,6 +145,8 @@ struct LevelScene {
     std::vector<std::string>    boxGuids;    // parallel to Level::boxes
     std::vector<std::string>    lightGuids;  // parallel to Level::lights
     std::vector<std::string>    cloudGuids;  // parallel to Level::clouds
+    // What was left out while loading, and why (a height map whose file is missing or short).
+    std::vector<std::string>    problems;
     uint64_t                    revision = 1;
 
     const SceneArchetype* FindArchetype(const std::string& id) const;

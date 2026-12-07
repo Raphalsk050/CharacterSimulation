@@ -93,7 +93,7 @@ void WaterRender::Init(const Level& L) {
         if (!f.heights || f.columns < 2 || f.rows < 2) continue;
         // A forest floor: its own layers, painted where the level says (the trail, the mud).
         std::shared_ptr<se::TextureMaterial> look = s.groundLook;
-        if (f.look == "forest") {
+        if (f.look == "forest" || f.look == "terrain") {
             look                   = std::make_shared<se::TextureMaterial>();
             look->Shading          = se::TextureMaterial::kShadingTerrain;
             look->RoughnessFactor  = 0.9f;
@@ -105,7 +105,7 @@ void WaterRender::Init(const Level& L) {
             look->ShadingParams[5] = {0.0f, 0.0f, 0.0f, 0.0f};      // no caustics
             static const std::vector<uint8_t> none;
             const glm::vec4 rect{f.corner.x, f.corner.y, static_cast<float>(f.columns - 1) * f.spacing, static_cast<float>(f.rows - 1) * f.spacing};
-            UseGroundLayers(*look, MakeForestGround(f.paint ? *f.paint : none, f.paintSize, rect));
+            UseGroundLayers(*look, f.look == "forest" ? MakeForestGround(f.paint ? *f.paint : none, f.paintSize, rect) : MakeTerrainGround(f));
         }
         s.groundLooks.push_back(look);
         Mesh m;

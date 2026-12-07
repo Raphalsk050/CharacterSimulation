@@ -110,6 +110,7 @@ def steps():
     check("tool header reads the Project area without errors", aid is None or isinstance(aid, str), f"label '{label}'")
     yield
     yield from mouse_strokes(w, view)
+    yield from terrain_strokes(w, view)
     sc = bpy.context.scene  # (undone: the scene is another object now)
     with bpy.context.temp_override(window=w, area=view, region=region(view)):
         bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
@@ -149,19 +150,32 @@ def steps():
     check("Hierarchy about a sixth of the width", outl is not None and 0.12 < outl.width / W < 0.22, f"{outl.width / W:.2f}" if outl else "")
 
 
-def drag(w, pts, settle=1):
-    """Presses LMB at pts[0], moves through the rest and lets go at the last, one event a tick."""
+def drag(w, pts, settle=1, shift=False, end="RELEASE"):
+    """Presses LMB at pts[0] (with Shift if asked), moves through the rest and lets go at the last,
+    one event a tick. end="ESC" presses Esc there instead of letting go."""
     x, y = pts[0]
     w.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
     yield
-    w.event_simulate(type="LEFTMOUSE", value="PRESS", x=x, y=y)
+    w.event_simulate(type="LEFTMOUSE", value="PRESS", x=x, y=y, shift=shift)
     yield
     for x, y in pts[1:]:
         w.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
         yield
+    if end == "ESC":
+        w.event_simulate(type="ESC", value="PRESS", x=x, y=y)
+        yield
+        w.event_simulate(type="ESC", value="RELEASE", x=x, y=y)
+        yield
     w.event_simulate(type="LEFTMOUSE", value="RELEASE", x=x, y=y)
     for _ in range(settle):
         yield
+
+
+def key(w, kind, x, y, **mods):
+    w.event_simulate(type=kind, value="PRESS", x=x, y=y, **mods)
+    yield
+    w.event_simulate(type=kind, value="RELEASE", x=x, y=y, **mods)
+    yield
 
 
 def top_view(view, at, distance):
@@ -235,6 +249,138 @@ def mouse_strokes(w, view):
     yield from drag(w, pts[:3], settle=2)
     stray = [o for o in sc.objects if o.name not in before]
     check("with nothing picked a press places nothing", not stray, f"{len(stray)} placed")
+    with bpy.context.temp_override(window=w, area=view, region=region(view)):
+        bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
+    yield
+
+
+def far_rows_of(a, cy):
+    """The rows of a grid more than 3.5 m (7 rows) from row cy."""
+    import numpy as np
+
+    return np.concatenate([a[:max(0, cy - 7)], a[cy + 8:]])
+
+
+def terrain_strokes(w, view):
+    """The Terrain Sculpt tool driven with the mouse: a raise along a line, Shift lowers, [ ] size,
+    Esc puts a stroke back, Ctrl+Z takes one back, a press off the terrain does nothing."""
+    import numpy as np
+    from bpy_extras import view3d_utils
+
+    from loco_map_editor import terrain
+
+    if not bpy.app.use_event_simulate:
+        return
+    sc = bpy.context.scene
+    sc.cursor.location = (900.0, 900.0, 0.0)
+    rg = region(view)
+    with bpy.context.temp_override(window=w, area=view, region=rg):
+        bpy.ops.loco.terrain_add(size_x=40.0, size_y=40.0, spacing=0.5)
+    t = bpy.context.view_layer.objects.active
+    name = t.name
+    sp = sc.loco
+    sp.terrain_mode, sp.terrain_radius, sp.terrain_strength, sp.terrain_hardness = "RAISE", 3.0, 0.5, 0.0
+    top_view(view, (900.0, 900.0, 0.0), 60.0)
+    with bpy.context.temp_override(window=w, area=view, region=rg):
+        bpy.ops.wm.tool_set_by_id(name="loco.terrain_sculpt")
+        tool = bpy.context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
+        bpy.ops.ed.undo_push(message="Terrain added")
+    check("Terrain Sculpt tool can be made active", tool is not None and tool.idname == "loco.terrain_sculpt", tool.idname if tool else "none")
+    yield
+    yield
+    r3d = view.spaces.active.region_3d
+
+    def px(wx, wy):
+        p = view3d_utils.location_3d_to_region_2d(rg, r3d, Vector((wx, wy, 0.0)))
+        return int(rg.x + p.x), int(rg.y + p.y)
+
+    def obj():
+        return bpy.data.objects.get(name)
+
+    # A raise along y = 900 from x 888 to 912.
+    line = [px(888.0 + k, 900.0) for k in range(25)]
+    yield from key(w, "RIGHT_BRACKET", *line[0])
+    r_big = sp.terrain_radius
+    yield from key(w, "LEFT_BRACKET", *line[0])
+    check("] makes the brush bigger, [ smaller", abs(r_big - 3.75) < 1e-4 and abs(sp.terrain_radius - 3.0) < 1e-4, f"{r_big:.2f}, {sp.terrain_radius:.2f}")
+    w.event_simulate(type="MOUSEMOVE", value="NOTHING", x=line[0][0], y=line[0][1])
+    yield
+    check("the brush circle follows the mouse over the terrain", terrain._hover.get("obj") == name and terrain._hover.get("loc") is not None)
+    yield from drag(w, line, settle=2)
+    h = terrain.heights(obj())
+    # Rows run along -y: row of y = 900 is (corner y - 900) / 0.5; columns from x.
+    cy = int(round((obj().location.y - 900.0) / 0.5))
+    c0, c1 = int(round((888.0 - obj().location.x) / 0.5)), int(round((912.0 - obj().location.x) / 0.5))
+    under = h[cy, c0:c1 + 1]
+    far_rows = far_rows_of(h, cy)
+    print(f"## terrain stroke: under the line {float(under.min()):.3f}..{float(under.max()):.3f} m", flush=True)
+    check("a drag raises the ground all along the line", float(under.min()) > 0.03, f"{float(under.min()):.3f}..{float(under.max()):.3f} m")
+    check("... nothing more than the radius away from it", float(np.abs(far_rows).max()) == 0.0 and float(np.abs(h[:, :c0 - 7]).max()) == 0.0
+          and float(np.abs(h[:, c1 + 8:]).max()) == 0.0, f"{float(np.abs(far_rows).max()):.4f}")
+    raised = h.copy()
+
+    # Shift lowers.
+    yield from drag(w, line[8:17], settle=2, shift=True)
+    h2 = terrain.heights(obj())
+    check("Shift + drag lowers it", float(h2[cy, c0 + 20]) < float(raised[cy, c0 + 20]) - 0.03, f"{float(raised[cy, c0 + 20]):.3f} to {float(h2[cy, c0 + 20]):.3f}")
+    lowered = h2.copy()
+
+    # Esc in the middle of a stroke puts it back.
+    yield from drag(w, line[:10], settle=2, end="ESC")
+    check("Esc during a stroke puts the ground back", np.array_equal(terrain.heights(obj()), lowered))
+
+    # A press off the terrain changes nothing.
+    off = [px(960.0, 960.0), px(961.0, 960.0)]
+    yield from drag(w, off, settle=2)
+    check("a press off the terrain changes nothing", np.array_equal(terrain.heights(obj()), lowered))
+
+    # Ctrl+Z: the last stroke (the lowering) goes, the raise stays.
+    yield from key(w, "Z", *line[-1], ctrl=True)
+    yield
+    h3 = terrain.heights(obj()) if obj() is not None else None
+    check("Ctrl+Z takes the last stroke back, the one before stays", h3 is not None and float(np.abs(h3 - raised).max()) < 1e-5,
+          f"{float(np.abs(h3 - raised).max()):.5f}" if h3 is not None else "terrain gone")
+    yield from key(w, "Z", *line[-1], ctrl=True)
+    yield
+    h4 = terrain.heights(obj()) if obj() is not None else None
+    check("... and again: flat as it was added", h4 is not None and float(np.abs(h4).max()) == 0.0)
+
+    # ---- Terrain Paint: rock along the same line over grass
+    t = obj()
+    for o in bpy.context.scene.objects:
+        o.select_set(False)
+    t.select_set(True)
+    bpy.context.view_layer.objects.active = t
+    with bpy.context.temp_override(window=w, area=view, region=rg):
+        bpy.ops.loco.terrain_layer_add("EXEC_DEFAULT", role="ground.leafy_grass", tile=3.0)
+        bpy.ops.loco.terrain_layer_add("EXEC_DEFAULT", role="ground.rock", tile=6.0)
+        bpy.ops.wm.tool_set_by_id(name="loco.terrain_paint")
+        tool = bpy.context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
+        bpy.ops.ed.undo_push(message="Layers added")
+    check("Terrain Paint tool can be made active, layer 1 (rock) picked", tool is not None and tool.idname == "loco.terrain_paint"
+          and obj().loco.terrain_layer_index == 1, tool.idname if tool else "none")
+    yield
+    yield from drag(w, line, settle=2)
+    wt = terrain.weights(obj())
+    along = wt[cy, c0:c1 + 1, 1]
+    print(f"## terrain paint: rock along the line {float(along.min()):.2f}..{float(along.max()):.2f}", flush=True)
+    check("a drag paints rock all along the line", float(along.min()) > 0.3, f"{float(along.min()):.2f}..{float(along.max()):.2f}")
+    check("... grass everywhere further than the radius", float(np.abs(far_rows_of(wt[..., 1], cy)).max()) == 0.0)
+    check("... weights still summing to 1", float(np.abs(wt.sum(-1) - 1.0).max()) < 1e-4)
+    painted = wt.copy()
+    yield from drag(w, line[8:17], settle=2, shift=True)
+    wt2 = terrain.weights(obj())
+    check("Shift + drag takes rock off, grass back", float(wt2[cy, c0 + 20, 1]) < float(painted[cy, c0 + 20, 1]) - 0.1,
+          f"{float(painted[cy, c0 + 20, 1]):.2f} to {float(wt2[cy, c0 + 20, 1]):.2f}")
+    yield from drag(w, line[:10], settle=2, end="ESC")
+    check("Esc during a paint stroke puts it back", float(np.abs(terrain.weights(obj()) - wt2).max()) == 0.0)
+    obj().loco.terrain_layer_index = 7
+    yield from drag(w, line[:5], settle=2)
+    check("no layer picked (index past the list): a press paints nothing", float(np.abs(terrain.weights(obj()) - wt2).max()) == 0.0)
+    obj().loco.terrain_layer_index = 1
+    yield from key(w, "Z", *line[-1], ctrl=True)
+    yield
+    check("Ctrl+Z takes the last paint stroke back", obj() is not None and float(np.abs(terrain.weights(obj()) - painted).max()) < 1e-5)
     with bpy.context.temp_override(window=w, area=view, region=region(view)):
         bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
     yield

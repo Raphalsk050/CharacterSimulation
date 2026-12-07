@@ -24,6 +24,7 @@ from .coords import (
     matrix_to_game_trs,
     pos_to_game,
 )
+from . import terrain
 from .props import deduplicate_guids, ensure_guid
 from .util import problem
 from .wmesh import copy_mesh_files, export_object_wmesh, mesh_signature, sanitize_id
@@ -219,6 +220,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
     decals_src = []
     clouds_src = []
     plants_src = []
+    terrain_src = []
     props_src = []
     cars_src = []
     npcs_src = []
@@ -268,6 +270,9 @@ def export_scene(scene, out_dir_path: str) -> dict:
             clouds_src.append(obj)
         elif role == "PLANT":
             plants_src.append(obj)
+        elif role == "TERRAIN":
+            if obj.type == "MESH":
+                terrain_src.append(obj)
         elif role == "PROP_SPAWN":
             props_src.append(obj)
         elif role == "PLAYER_SPAWN":
@@ -721,6 +726,12 @@ def export_scene(scene, out_dir_path: str) -> dict:
             "yaw": game_yaw_from_blender_rot(obj.matrix_world.to_quaternion()),
         })
 
+    terrain_out = []
+    for obj in terrain_src:
+        entry = terrain.export_terrain(obj, out_dir, ensure_guid(obj), warnings)
+        if entry is not None:
+            terrain_out.append(entry)
+
     labels_out = []
     for obj in labels_src:
         pos, _, _ = matrix_to_game_trs(obj.matrix_world)
@@ -750,6 +761,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         "decals": decals_out,
         "clouds": clouds_out,
         "plants": plants_out,
+        "terrain": terrain_out,
         "panels": panels_out,
         "water": water_out,
         "props": props_out,
@@ -774,6 +786,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         "cars": len(cars_out),
         "npcs": len(npcs_out),
         "plants": len(plants_out),
+        "terrain": len(terrain_out),
         "triangles": total_tris,
         "reused_meshes": reused,
         "warnings": warnings,

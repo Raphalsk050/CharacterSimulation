@@ -85,6 +85,7 @@ ROLE_ITEMS = [
     ("NPC_SPAWN", "NPC Spawn", "NPC or police officer spawn point"),
     ("PROP_SPAWN", "Physics Prop / Weapon", "Dynamic physics prop or weapon pickup (PropLibrary)"),
     ("PLANT", "Nature Plant / Rock", "Instanced nature model from assets/nature.json (LevelPlant)"),
+    ("TERRAIN", "Terrain (Landscape)", "Height-map ground shaped with the Terrain tools (LevelHeightfield)"),
     ("TELEPORT_PAD", "Teleport Pad", "Walk-on teleport pad (LevelPortal)"),
     ("ZONE", "Lighting / Fog Zone", "Zone volume controlling lighting, sky, fog, probes & reflections"),
     ("CLOUD", "Volumetric Cloud Bank", "Volumetric cloud bank or sky cloud layer"),
@@ -285,6 +286,13 @@ def _on_npc_visual_change(self, context):
         pass
 
 
+class LocoTerrainLayer(bpy.types.PropertyGroup):
+    """One material of a terrain: a nature ground set (assets/nature.json ground.*) and its repeat."""
+
+    role: StringProperty(name="Ground Set", default="ground.leafy_grass")
+    tile: FloatProperty(name="Repeat Every (m)", default=4.0, min=0.1, max=100.0)
+
+
 class LocoObjectProps(bpy.types.PropertyGroup):
     guid: StringProperty(
         name="GUID",
@@ -413,6 +421,13 @@ class LocoObjectProps(bpy.types.PropertyGroup):
 
     prop_preset: EnumProperty(name="Prop Preset", items=PROP_PRESET_ITEMS, default="crate")
     plant_role: StringProperty(name="Nature Role", default="model.tree.wide_1")
+    # Terrain: the grid it was made as (terrain.py); not to be edited by hand.
+    terrain_columns: IntProperty(name="Columns", default=0, min=0)
+    terrain_rows: IntProperty(name="Rows", default=0, min=0)
+    terrain_spacing: FloatProperty(name="Vertex Every (m)", default=0.5, min=0.0)
+    # Its materials, the first under all; how much of each lies where: the mesh's loco_w0 / loco_w1.
+    terrain_layers: CollectionProperty(type=LocoTerrainLayer)
+    terrain_layer_index: IntProperty(name="Layer Painted", default=0, min=0)
     plant_variant: IntProperty(name="Variant", default=0, min=0, max=16)
 
     portal_target: StringProperty(name="Destination Marker/Level", default="")
@@ -597,6 +612,17 @@ class LocoSceneProps(bpy.types.PropertyGroup):
     paint_radius: FloatProperty(name="Radius (m)", default=1.5, min=0.0, max=100.0)
     paint_count: IntProperty(name="Copies per Dab", default=1, min=1, max=64)
 
+    # Terrain brushes (terrain.py)
+    terrain_mode: EnumProperty(name="Brush", items=[
+        ("RAISE", "Raise / Lower", "Raise the ground under the brush (Shift: lower it)"),
+        ("SMOOTH", "Smooth", "Even out bumps under the brush"),
+        ("FLATTEN", "Flatten", "Bring the ground to the height where the stroke began"),
+        ("NOISE", "Noise", "Roughen the ground (Shift: the other way)"),
+    ], default="RAISE")
+    terrain_radius: FloatProperty(name="Radius (m)", default=4.0, min=0.25, max=500.0)
+    terrain_strength: FloatProperty(name="Strength", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
+    terrain_hardness: FloatProperty(name="Hardness", description="0: a soft dome; 1: full strength to the edge", default=0.0, min=0.0, max=1.0, subtype="FACTOR")
+
     # Debug drawing
     show_collision: BoolProperty(name="Collision", description="Outline what the game collides with", default=False, update=_overlay_dirty)
     show_volumes: BoolProperty(name="Volumes", description="Zones, rooms, water, clouds, occluders", default=True, update=_overlay_dirty)
@@ -618,7 +644,7 @@ class LocoSceneProps(bpy.types.PropertyGroup):
         return self.show_collision or self.show_volumes or self.show_lights or self.show_spawns or self.show_nav
 
 
-CLASSES = (LocoAssetItem, LocoObjectProps, LocoSceneProps)
+CLASSES = (LocoAssetItem, LocoTerrainLayer, LocoObjectProps, LocoSceneProps)
 
 
 def register():

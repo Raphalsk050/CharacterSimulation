@@ -38,6 +38,197 @@ def item_by(scene, pred):
     return -1, None
 
 
+def terrain_checks(work: Path):
+    """Landscape: the grid, every brush, scene.json both ways, and what is refused."""
+    import numpy as np
+
+    from loco_map_editor import exporter, importer, live_edit, terrain, util
+
+    ctx = bpy.context
+    ctx.scene.cursor.location = (10.0, -20.0, 0.0)
+    r = bpy.ops.loco.terrain_add(size_x=64.0, size_y=32.0, spacing=0.5)
+    t = ctx.view_layer.objects.active
+    g = terrain.grid_of(t) if t else None
+    check("Add Terrain makes a 129 x 65 grid, a vertex every 0.5 m", r == {"FINISHED"} and g == (129, 65, 0.5), f"{g}")
+    check("... centred on the 3D cursor, flat, nothing to fix", t is not None and abs(t.location.x - (10.0 - 32.0)) < 1e-4
+          and abs(t.location.y - (-20.0 + 16.0)) < 1e-4 and float(np.abs(terrain.heights(t)).max()) == 0.0 and terrain.check(t) == [],
+          f"{tuple(round(v, 3) for v in t.location) if t else None}")
+    check("... its faces point up", t is not None and all(p.normal.z > 0.99 for p in list(t.data.polygons)[:50]))
+    r = bpy.ops.loco.terrain_add(size_x=2048.0, size_y=10.0, spacing=0.25)
+    check("a terrain past 4097 vertices a side is refused", r == {"CANCELLED"})
+
+    # Brushes on a plain array (row, column; 0.5 m).
+    h = np.zeros((41, 41), dtype=np.float32)
+    terrain.apply_brush(h, 0.5, (20, 20), 4.0, "RAISE", 1.0)
+    ring = [h[20, 20 + k] for k in (0, 4, 8, 9)]
+    check("Raise: 1 m at the middle, less outwards, nothing at the radius and past it", abs(h[20, 20] - 1.0) < 1e-5
+          and ring[0] > ring[1] > ring[2] == 0.0 and ring[3] == 0.0 and float(h[:, :12].max()) == 0.0, f"{[round(float(v), 3) for v in ring]}")
+    check("... round: the same at the same distance every way", abs(h[20, 24] - h[24, 20]) < 1e-6 and abs(h[20, 16] - h[16, 20]) < 1e-6)
+    terrain.apply_brush(h, 0.5, (20, 20), 4.0, "RAISE", -1.0)
+    check("Shift (negative) takes it back to flat", float(np.abs(h).max()) < 1e-5)
+    hh = h.copy()
+    terrain.apply_brush(hh, 0.5, (20, 20), 4.0, "RAISE", 1.0, hard=1.0)
+    check("hardness 1: full strength out to the radius", abs(hh[20, 27] - 1.0) < 1e-5 and hh[20, 29] == 0.0, f"{hh[20, 27]:.3f}")
+    spike = np.zeros((41, 41), dtype=np.float32)
+    spike[20, 20] = 2.0
+    terrain.apply_brush(spike, 0.5, (20, 20), 3.0, "SMOOTH", 1.0)
+    check("Smooth: a spike comes down, its neighbours up", spike[20, 20] < 0.6 and spike[20, 21] > 0.05, f"{spike[20, 20]:.3f} / {spike[20, 21]:.3f}")
+    slope = np.tile(np.arange(41, dtype=np.float32) * 0.1, (41, 1))
+    before = slope.copy()
+    terrain.apply_brush(slope, 0.5, (20, 20), 4.0, "SMOOTH", 1.0)
+    check("Smooth leaves an even slope as it is", float(np.abs(slope - before).max()) < 1e-4, f"{float(np.abs(slope - before).max()):.5f}")
+    bumpy = np.random.default_rng(3).normal(0.0, 0.3, (41, 41)).astype(np.float32)
+    keep = bumpy.copy()
+    terrain.apply_brush(bumpy, 0.5, (20, 20), 4.0, "FLATTEN", 1.0, target=1.5)
+    check("Flatten: the middle goes to the stroke's height", abs(bumpy[20, 20] - 1.5) < 1e-4 and np.array_equal(bumpy[:, :11], keep[:, :11]), f"{bumpy[20, 20]:.3f}")
+    n1 = np.zeros((41, 41), dtype=np.float32)
+    n2 = np.zeros((41, 41), dtype=np.float32)
+    terrain.apply_brush(n1, 0.5, (20, 20), 6.0, "NOISE", 0.5, origin=(3.0, 4.0))
+    terrain.apply_brush(n2, 0.5, (20, 20), 6.0, "NOISE", 0.5, origin=(3.0, 4.0))
+    check("Noise: bumps up and down inside, none outside, the same in the same place", float(n1.max()) > 0.02 and float(n1.min()) < -0.02
+          and float(np.abs(n1[:, :7]).max()) == 0.0 and np.array_equal(n1, n2), f"{float(n1.min()):.3f}..{float(n1.max()):.3f}")
+    edge = np.zeros((41, 41), dtype=np.float32)
+    w = terrain.apply_brush(edge, 0.5, (0, 0), 4.0, "RAISE", 1.0)
+    check("a dab over the corner changes only what is on the grid", w is not None and w[0] == 0 and w[2] == 0 and abs(edge[0, 0] - 1.0) < 1e-5)
+    check("a dab off the grid changes nothing", terrain.apply_brush(edge, 0.5, (-50, -50), 4.0, "RAISE", 1.0) is None)
+
+    # On the terrain: write, read back, live sync sees it.
+    sc = ctx.scene
+    snap0 = live_edit.snapshot(t, live_edit.live_kind(t))
+    hm = terrain.heights(t)
+    rc = terrain.to_grid(t, Vector((t.location.x + 16.0, t.location.y - 8.0, 0.0)))
+    terrain.apply_brush(hm, 0.5, rc, 5.0, "RAISE", 2.0)
+    terrain.set_heights(t, hm)
+    check("heights written to the mesh read back the same", np.array_equal(terrain.heights(t), hm))
+    check("height under a point is the raised ground", abs(terrain.height_at(t, hm, (t.location.x + 16.0, t.location.y - 8.0)) - 2.0) < 1e-4)
+    check("live sync reloads the map after a stroke", live_edit.live_kind(t) == "reload" and live_edit.snapshot(t, "reload") != snap0)
+
+    # Materials: layers and their weights.
+    w = np.zeros((41, 41, 8), dtype=np.float32)
+    w[..., 0] = 1.0
+    terrain.paint_weights(w, 0.5, (20, 20), 4.0, 2, 1.0)
+    check("Paint: layer 2 wholly at the middle, none past the radius", abs(w[20, 20, 2] - 1.0) < 1e-6 and w[20, 28, 2] == 0.0
+          and float(w[:, :12, 2].max()) == 0.0 and 0.0 < w[20, 24, 2] < 1.0, f"{w[20, 24, 2]:.3f} halfway")
+    check("... every vertex's weights still sum to 1", float(np.abs(w.sum(-1) - 1.0).max()) < 1e-5)
+    half = float(w[20, 24, 2])
+    terrain.paint_weights(w, 0.5, (20, 20), 4.0, 2, 1.0, erase=True)
+    check("Shift takes it off: the middle back to layer 0, less of it further out", w[20, 20, 2] < 1e-6 and abs(w[20, 20, 0] - 1.0) < 1e-6
+          and float(w[20, 24, 2]) < 0.5 * half and float(np.abs(w.sum(-1) - 1.0).max()) < 1e-5, f"{half:.3f} to {float(w[20, 24, 2]):.3f}")
+    w2 = np.zeros((41, 41, 8), dtype=np.float32)
+    w2[..., 0], w2[..., 3] = 0.25, 0.75
+    terrain.paint_weights(w2, 0.5, (20, 20), 4.0, 3, 1.0, erase=True)
+    check("taking off a layer gives its ground to the others as they lie", abs(w2[20, 20, 0] - 1.0) < 1e-6 and w2[20, 20, 3] < 1e-6)
+    w3 = np.zeros((41, 41, 8), dtype=np.float32)
+    w3[..., 0] = 1.0
+    terrain.paint_weights(w3, 0.5, (20, 20), 4.0, 0, 1.0, erase=True)
+    check("the first layer alone cannot be taken off (nothing to give it to)", float(np.abs(w3[..., 0] - 1.0).max()) < 1e-6)
+    check("a dab on a layer past 8 changes nothing", terrain.paint_weights(w3, 0.5, (20, 20), 4.0, 9, 1.0) is None)
+    rnd = np.random.default_rng(5).random((30, 30, 8)).astype(np.float32)
+    rnd /= rnd.sum(-1, keepdims=True)
+    b = terrain.weight_bytes(rnd).reshape(30, 30, 8).astype(np.float32)
+    check("weights as bytes: 255 a vertex, each within one of its share", np.all(b.sum(-1) == 255) and float(np.abs(b / 255.0 - rnd).max()) <= 1.0 / 255.0 + 1e-6)
+    zero = terrain.weight_bytes(np.zeros((2, 2, 8), dtype=np.float32), 3).reshape(-1, 8)
+    check("... none painted: all on the first layer", np.all(zero[:, 0] == 255))
+
+    ctx.view_layer.objects.active = t
+    roles = list(terrain.ground_sets().keys())
+    check("ground sets read from nature.json", len(roles) >= 8 and "ground.leafy_grass" in roles, f"{len(roles)}")
+    for role in ("ground.leafy_grass", "ground.forest_soil", "ground.rock"):
+        r = bpy.ops.loco.terrain_layer_add("EXEC_DEFAULT", role=role, tile=3.0)
+    lp = t.loco
+    check("three layers added, the last picked", r == {"FINISHED"} and [l.role for l in lp.terrain_layers] == ["ground.leafy_grass", "ground.forest_soil", "ground.rock"]
+          and lp.terrain_layer_index == 2)
+    wt = terrain.weights(t)
+    check("weights start all on the first layer", terrain.has_weights(t) and float(np.abs(wt[..., 0] - 1.0).max()) == 0.0)
+    mat = t.data.materials[0] if t.data.materials else None
+    pics = [n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE"] if mat else []
+    check("Blender shows each layer's picture, mixed by the weights", mat is not None and len(pics) == sum(1 for r_ in ("ground.leafy_grass", "ground.forest_soil", "ground.rock") if terrain.ground_colour_map(r_))
+          and any(n.type == "VERTEX_COLOR" and n.layer_name == "loco_w1" for n in mat.node_tree.nodes), f"{len(pics)} pictures")
+    snap1 = live_edit.snapshot(t, "reload")
+    lp.terrain_layers[1].tile = 7.0
+    check("live sync reloads when a layer changes", live_edit.snapshot(t, "reload") != snap1)
+    wt = terrain.weights(t)
+    terrain.paint_weights(wt, 0.5, (30, 60), 3.0, 2, 1.0)   # rock round (30, 60)
+    terrain.paint_weights(wt, 0.5, (30, 20), 3.0, 1, 0.5)   # half soil round (30, 20)
+    terrain.set_weights(t, wt)
+    check("painted weights written to the mesh read back the same", float(np.abs(terrain.weights(t) - wt).max()) < 1e-6)
+    lp.terrain_layer_index = 1
+    r = bpy.ops.loco.terrain_layer_remove()
+    after = terrain.weights(t)
+    check("removing layer 1: its ground to layer 0, rock moves to 1", r == {"FINISHED"} and [l.role for l in lp.terrain_layers] == ["ground.leafy_grass", "ground.rock"]
+          and abs(after[30, 60, 1] - 1.0) < 1e-6 and abs(after[30, 20, 0] - 1.0) < 1e-5 and float(after[..., 2:].max()) == 0.0)
+    r = bpy.ops.loco.terrain_layer_add("EXEC_DEFAULT", role="ground.forest_soil", tile=4.0)
+    terrain.paint_weights(after, 0.5, (30, 20), 3.0, 2, 0.5)
+    terrain.set_weights(t, after)
+    for k in range(5):
+        bpy.ops.loco.terrain_layer_add("EXEC_DEFAULT", role="ground.mud")
+    check("at most 8 layers", len(lp.terrain_layers) == 8 and not bpy.ops.loco.terrain_layer_add.poll())
+    while len(lp.terrain_layers) > 3:
+        lp.terrain_layer_index = len(lp.terrain_layers) - 1
+        bpy.ops.loco.terrain_layer_remove()
+    painted = terrain.weights(t)
+
+    # scene.json and back, in a scene of its own.
+    ts = bpy.data.scenes.new("TerrainOnly")
+    t.location.z = 1.25
+    ts.collection.objects.link(t)
+    res = exporter.export_scene(ts, str(work / "terrain_out"))
+    out = json.loads(Path(res["scene_file"]).read_text())
+    te = (out.get("terrain") or [None])[0]
+    raw = np.fromfile(str(work / "terrain_out" / te["heights"]), dtype="<f4") if te else np.zeros(0)
+    check("export writes the terrain entry and its heights file", te is not None and te["columns"] == 129 and te["rows"] == 65
+          and te["spacing"] == 0.5 and raw.size == 129 * 65, f"{raw.size}")
+    wraw = np.fromfile(str(work / "terrain_out" / te["weights"]), dtype=np.uint8).reshape(65, 129, 8) if te and te.get("weights") else None
+    check("export writes the layers and their weights, 8 bytes a vertex summing to 255", te is not None and [l["role"] for l in te.get("layers", [])]
+          == ["ground.leafy_grass", "ground.rock", "ground.forest_soil"] and wraw is not None and np.all(wraw.astype(int).sum(-1) == 255)
+          and wraw[30, 60, 1] == 255 and abs(int(wraw[30, 20, 2]) - 128) <= 1, f"{te.get('layers') if te else None}")
+    check("... corner in game axes, heights with the object's height", te is not None and abs(te["corner"][0] - t.location.x) < 1e-4
+          and abs(te["corner"][1] + t.location.y) < 1e-4 and abs(float(raw.max()) - 3.25) < 1e-4 and abs(te["range"][0] - 1.25) < 1e-4,
+          f"{te['corner'] if te else None} max {float(raw.max()) if raw.size else 0:.3f}")
+    imp = bpy.data.scenes.new("TerrainImport")
+    importer.import_scene_json_to_blender(imp, res["scene_file"], clear_scene=True)
+    back = next((o for o in imp.objects if o.loco.role == "TERRAIN"), None)
+    check("import into a second scene leaves the first one alone", not any(o.loco.role == "TERRAIN" and o != t for o in sc.objects))
+    check("import gives the same terrain back", back is not None and terrain.grid_of(back) == (129, 65, 0.5)
+          and float(np.abs(terrain.heights(back) + back.location.z - raw.reshape(65, 129)).max()) < 1e-4
+          and abs(back.location.x - t.location.x) < 1e-4 and abs(back.location.y - t.location.y) < 1e-4 and back.loco.guid == te["guid"])
+    check("... with its layers and weights (to a 255th)", back is not None and [l.role for l in back.loco.terrain_layers] == [l.role for l in t.loco.terrain_layers]
+          and float(np.abs(terrain.weights(back) - painted).max()) <= 1.0 / 255.0 + 1e-6 and back.data.materials and back.data.materials[0].name.startswith("LocoTerrain_"))
+    util.clear_problems()
+    nw = terrain.import_terrain(ctx, dict(te, weights="terrain/none.w8"), work / "terrain_out", imp.collection)
+    check("weights file missing: terrain and layers kept, all on the first, a problem line", nw is not None and len(nw.loco.terrain_layers) == 3
+          and float(np.abs(terrain.weights(nw)[..., 0] - 1.0).max()) == 0.0 and any("weights" in p for p in util.problem_lines()))
+
+    # Refused: turned, scaled, cut, missing or wrong file.
+    t.rotation_euler.z = 0.3
+    warns = exporter.export_scene(ts, str(work / "terrain_turned"))["warnings"]
+    out = json.loads((work / "terrain_turned" / "scene.json").read_text())
+    check("a turned terrain is not exported, with a warning", out["terrain"] == [] and any("turned" in x for x in warns), f"{warns[:1]}")
+    t.rotation_euler.z = 0.0
+    t.scale.x = 2.0
+    check("a scaled terrain is named as scaled", any("scaled" in x for x in terrain.check(t)))
+    t.scale.x = 1.0
+    cut = back.data
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(cut)
+    bm.verts.ensure_lookup_table()
+    bmesh.ops.delete(bm, geom=[bm.verts[5]], context="VERTS")
+    bm.to_mesh(cut)
+    bm.free()
+    check("a terrain with a vertex removed is no longer a grid", terrain.grid_of(back) is None and any("not the grid" in x for x in terrain.check(back)))
+    util.clear_problems()
+    bad = dict(te, heights="terrain/nothing.r32")
+    check("missing heights file: no terrain, a problem line", terrain.import_terrain(ctx, bad, work / "terrain_out", imp.collection) is None
+          and any("missing" in p for p in util.problem_lines()))
+    (work / "terrain_out" / "terrain" / "short.r32").write_bytes(b"\0" * 400)
+    check("heights file of the wrong size: no terrain, a problem line", terrain.import_terrain(ctx, dict(te, heights="terrain/short.r32"), work / "terrain_out", imp.collection) is None
+          and any("100 heights" in p for p in util.problem_lines()))
+    for s in (imp, ts):
+        bpy.data.scenes.remove(s)
+    bpy.data.objects.remove(t, do_unlink=True)
+
+
 def main():
     work = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
     if work.exists():
@@ -408,6 +599,8 @@ def main():
     check("Fit Probe Box only for zones", bpy.ops.loco.fit_probe_box.poll() is False)
     for o in (zone, water):
         bpy.data.objects.remove(o, do_unlink=True)
+
+    terrain_checks(work)
 
     # ---------------- operators never raise into Blender
     r = bpy.ops.loco.import_scene("EXEC_DEFAULT", filepath=str(work / "nothing_here.json"))

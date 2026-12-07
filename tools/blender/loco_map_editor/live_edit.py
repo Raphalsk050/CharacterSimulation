@@ -37,7 +37,7 @@ LIVE_KINDS = ("BOX", "PORTAL", "CLOUD")
 # Roles the game cannot change in place yet: an edit exports the map and reloads it.
 RELOAD_ROLES = {
     "PROP_SPAWN", "NPC_SPAWN", "CAR_SPAWN", "PLAYER_SPAWN", "PLANT", "ZONE", "WATER", "PANEL",
-    "MARKER", "LABEL", "TELEPORT_PAD", "FIXTURE", "DECAL", "OCCLUDER", "ROOM",
+    "MARKER", "LABEL", "TELEPORT_PAD", "FIXTURE", "DECAL", "OCCLUDER", "ROOM", "TERRAIN",
 }
 RELOAD_DELAY = 0.4
 TICK = 0.03
@@ -145,7 +145,8 @@ def snapshot(obj, kind):
                 lp.room_name.strip())
     # reload roles: transform plus every property the exporter reads
     props = tuple((k, _val(getattr(lp, k))) for k in type(lp).__annotations__.keys() if k != "guid")
-    return ("reload", lp.role, _r(pos), _r(rot), _r(scale), props)
+    shape = (int(obj.data.get("loco_rev", 0)), tuple((l.role, round(float(l.tile), 3)) for l in lp.terrain_layers)) if lp.role == "TERRAIN" and obj.type == "MESH" else 0
+    return ("reload", lp.role, _r(pos), _r(rot), _r(scale), props, shape)
 
 
 def payload(obj, kind):

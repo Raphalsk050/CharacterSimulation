@@ -230,6 +230,13 @@ struct LevelClouds {
 class IslandMap;  // world/Islands.h
 struct LevelScene;  // world/SceneFormat.h
 
+// One material of a terrain painted in Blender: a nature ground set (assets/nature.json's ground.*
+// roles) and how many metres one repeat of its textures covers.
+struct LevelGroundLayer {
+    std::string role;
+    float       tile = 4.0f;
+};
+
 // Ground made from a height map (a beach, a basin under water): `columns` x `rows` heights, x
 // fastest, `spacing` m apart, the first at `corner` (x, z). It collides as Bullet's heightfield
 // (each square split from (x, z+1) to (x+1, z)) and is drawn as open ground: dry and wet sand,
@@ -246,6 +253,12 @@ struct LevelHeightfield {
     std::string                           look;
     std::shared_ptr<std::vector<uint8_t>> paint;
     int                                   paintSize = 0;
+    // Look "terrain" (shaped and painted in Blender, world/SceneFormat): its materials, the first
+    // under all, and how much of each lies at each vertex: kLayers bytes a vertex, one a layer,
+    // summing to 255, x fastest (world/TerrainPaint). No layers: grass, rock where steep.
+    static constexpr int                  kLayers = 8;
+    std::vector<LevelGroundLayer>         layers;
+    std::shared_ptr<std::vector<uint8_t>> weights;
     bool Covers(float x, float z) const {
         const float fx = (x - corner.x) / spacing, fz = (z - corner.y) / spacing;
         return heights && fx >= 0.0f && fz >= 0.0f && fx <= static_cast<float>(columns - 1) && fz <= static_cast<float>(rows - 1);

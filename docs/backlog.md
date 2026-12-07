@@ -29,6 +29,12 @@ agora o padrão, o fuzil ainda falha em 41 checagens, entre elas braço e antebr
 (correndo, andando com a câmera girando), o fuzil na cintura (cano no chão, cano balançando) e o
 fuzil agachado.
 
+Estado (2026-12-07): `weapon_draw_holster` falha em 15 checagens; 4 delas são do braço girando:
+antebraço 12,4° andando com a câmera girando e 12,7° correndo com ela girando (o da arma, sempre
+0,12 s depois de começar a sacar), antebraço do outro braço 15,1° correndo com a câmera girando e
+14,2° no sprint (sempre 0,72 s depois, quando a mão de apoio pega o fuzil). Já falhava antes da
+câmera nova (igual com `LOCO_CAMERA_MOTION=0`). Parado para fazer as ferramentas de terreno.
+
 ## Cobertura mais rápida e dinâmica
 
 Entrar, sair e trocar de cobertura mais rápido, com menos espera entre os estados.
@@ -82,6 +88,16 @@ Melhorar a renderização da engine, principalmente a iluminação global.
 ## Editor de missões
 
 Editor completo de missões.
+
+## Terreno no editor: relevo, pintura de material e de vegetação
+
+Pedido em 2026-12-07: no Blender, criar landscape (esculpir o relevo com pincel), pintar os
+materiais do chão com mistura entre eles para fazer qualquer tipo de terreno, e pintar vegetação
+(grama, plantas, árvores) com pincel. O jogo carrega tudo do mapa exportado.
+
+Estado (2026-12-07): relevo e pintura de material feitos (Terrain Sculpt e Terrain Paint no Blender,
+até 8 camadas por terreno, `scene_terrain`, mapa `assets/maps/terrain_demo`). Falta a pintura de
+vegetação.
 
 ## Editor de mapas e pipeline de conteúdo
 

@@ -12,11 +12,11 @@ bl_info = {
 
 import bpy
 
-from . import asset_library, assets_browser, editor_layout, inspector, keymap, live_edit, overlay, place_tool, props, thumbs, tools_panel, ui
+from . import asset_library, assets_browser, editor_layout, inspector, keymap, live_edit, overlay, place_tool, props, terrain, thumbs, tools_panel, ui
 from .util import guarded
 
 # ui first (operators the keymap points at), keymap last.
-MODULES = (props, ui, place_tool, tools_panel, inspector, asset_library, live_edit, overlay, keymap, editor_layout)
+MODULES = (props, ui, place_tool, terrain, tools_panel, inspector, asset_library, live_edit, overlay, keymap, editor_layout)
 
 
 @guarded

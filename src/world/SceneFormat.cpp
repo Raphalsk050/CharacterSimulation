@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1160,6 +1161,54 @@ bool LoadSceneFromJson(const Json& root, const std::string& baseDir, Level& outL
         p.shadows = jpl["shadows"].Bool(true);
         if (!p.role.empty()) outLevel.plants.push_back(std::move(p));
     }
+
+    // Terrain: ground from a height map shaped in Blender (tools/blender/loco_map_editor/terrain.py).
+    // Its heights file: raw little-endian float32, columns x rows, x fastest, rows along +z.
+    for (const Json& jt : root["terrain"].Items()) {
+        LevelHeightfield f;
+        f.corner          = ReadVec2(jt["corner"]);
+        f.columns         = jt["columns"].Int(0);
+        f.rows            = jt["rows"].Int(0);
+        f.spacing         = jt["spacing"].Float(0.0f);
+        f.look            = jt["look"].Str("terrain");
+        const std::string name = jt["name"].Str("terrain");
+        const std::string path = sc->ResolvePath(jt["heights"].Str());
+        if (f.columns < 2 || f.rows < 2 || f.columns > 4097 || f.rows > 4097 || !(f.spacing > 0.0f) || !std::isfinite(f.spacing)) {
+            sc->problems.push_back("terrain " + name + ": grid " + std::to_string(f.columns) + " x " + std::to_string(f.rows) + " every " + std::to_string(f.spacing) + " m: left out");
+            continue;
+        }
+        const size_t  n = static_cast<size_t>(f.columns) * static_cast<size_t>(f.rows);
+        std::ifstream in(path, std::ios::binary);
+        auto          h = std::make_shared<std::vector<float>>(n);
+        if (in) in.read(reinterpret_cast<char*>(h->data()), static_cast<std::streamsize>(n * sizeof(float)));
+        if (!in || static_cast<size_t>(in.gcount()) != n * sizeof(float) || in.peek() != std::char_traits<char>::eof()) {
+            sc->problems.push_back("terrain " + name + ": " + path + " missing or not " + std::to_string(n) + " heights: left out");
+            continue;
+        }
+        size_t bad = 0;
+        for (float& v : *h)
+            if (!std::isfinite(v)) v = 0.0f, ++bad;
+        if (bad) sc->problems.push_back("terrain " + name + ": " + std::to_string(bad) + " heights not numbers, set to 0");
+        f.heights = std::move(h);
+        // Its materials (nature ground sets) and how much of each at each vertex (8 bytes a vertex).
+        for (const Json& jl : jt["layers"].Items()) f.layers.push_back({jl["role"].Str(), jl["tile"].Float(4.0f)});
+        if (static_cast<int>(f.layers.size()) > LevelHeightfield::kLayers) {
+            sc->problems.push_back("terrain " + name + ": " + std::to_string(f.layers.size()) + " layers, the first 8 kept");
+            f.layers.resize(LevelHeightfield::kLayers);
+        }
+        if (const std::string wrel = jt["weights"].Str(); !wrel.empty()) {
+            const size_t  bytes = n * LevelHeightfield::kLayers;
+            const std::string wpath = sc->ResolvePath(wrel);
+            std::ifstream win(wpath, std::ios::binary);
+            auto          w = std::make_shared<std::vector<uint8_t>>(bytes);
+            if (win) win.read(reinterpret_cast<char*>(w->data()), static_cast<std::streamsize>(bytes));
+            if (!win || static_cast<size_t>(win.gcount()) != bytes || win.peek() != std::char_traits<char>::eof())
+                sc->problems.push_back("terrain " + name + ": " + wpath + " missing or not " + std::to_string(bytes) + " bytes: drawn with its first layer");
+            else f.weights = std::move(w);
+        }
+        outLevel.fields.push_back(std::move(f));
+    }
+    for (const std::string& p : sc->problems) std::fprintf(stderr, "## scene: %s\n", p.c_str());
 
     // Markers & labels
     for (const Json& jm : root["markers"].Items()) {

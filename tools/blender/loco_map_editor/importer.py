@@ -13,7 +13,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import real_models
+from . import real_models, terrain
 from .assets_browser import (
     PROP_SPECS,
     build_car_proxy_object,
@@ -58,7 +58,8 @@ def _bounds_box_mesh(name: str, lo_g, hi_g):
 
 
 def _get_or_create_collection(parent_col, name: str):
-    existing = bpy.data.collections.get(name)
+    # Only this scene's own: one of that name in another scene would take the import there.
+    existing = parent_col.children.get(name)
     if existing is not None:
         return existing
     col = bpy.data.collections.new(name)
@@ -702,8 +703,13 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
         o.loco.cast_shadows = bool(pl.get("shadows", True))
         ensure_guid(o)
 
+    # 18. Terrain (height map + the grid it was shaped on)
+    for te in data.get("terrain", []):
+        terrain.import_terrain(bpy.context, te, base_dir, cols["root"])
+
     return {
         "map_name": map_name,
+        "terrain": len(data.get("terrain", [])),
         "instances": inst_count,
         "boxes": box_count,
         "lights": light_count,

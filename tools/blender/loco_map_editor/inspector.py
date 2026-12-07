@@ -134,6 +134,17 @@ def draw_role_fields(layout, obj):
     elif role == "PLANT":
         layout.prop(lp, "plant_role")
         layout.prop(lp, "plant_variant")
+    elif role == "TERRAIN":
+        from . import terrain
+        g = terrain.grid_of(obj) if obj.type == "MESH" else None
+        if g:
+            layout.label(text=f"{g[0]} x {g[1]} vertices, one every {g[2]:g} m ({(g[0] - 1) * g[2]:g} x {(g[1] - 1) * g[2]:g} m)")
+        for p in (terrain.check(obj) if obj.type == "MESH" else ["not a mesh"]):
+            layout.label(text=p, icon="ERROR")
+        row = layout.row(align=True)
+        row.operator("wm.tool_set_by_id", text="Sculpt", icon="SCULPTMODE_HLT").name = "loco.terrain_sculpt"
+        row.operator("wm.tool_set_by_id", text="Paint", icon="BRUSH_DATA").name = "loco.terrain_paint"
+        terrain.draw_layers(layout, obj)
     elif role == "TELEPORT_PAD":
         layout.prop(lp, "marker_name")
         layout.prop(lp, "portal_target")
