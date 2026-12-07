@@ -11,6 +11,43 @@
 #include "engine/Application.h"
 #include "engine/core/LoadProfile.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+#undef near
+#undef far
+// A crash prints where it happened (function, file and line of each frame), as loco_tests does:
+// the log says where, not only the exit code.
+static LONG WINAPI PrintCrash(EXCEPTION_POINTERS* ep) {
+    HANDLE proc = GetCurrentProcess();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(proc, nullptr, TRUE);
+    std::printf("## CRASH 0x%08lx at %p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+    CONTEXT      ctx = *ep->ContextRecord;
+    STACKFRAME64 f{};
+    f.AddrPC.Offset = ctx.Rip, f.AddrPC.Mode = AddrModeFlat;
+    f.AddrFrame.Offset = ctx.Rbp, f.AddrFrame.Mode = AddrModeFlat;
+    f.AddrStack.Offset = ctx.Rsp, f.AddrStack.Mode = AddrModeFlat;
+    for (int i = 0; i < 24 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, GetCurrentThread(), &f, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
+        char         buf[sizeof(SYMBOL_INFO) + 256] = {};
+        SYMBOL_INFO* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO), sym->MaxNameLen = 255;
+        DWORD64         off  = 0;
+        DWORD           loff = 0;
+        IMAGEHLP_LINE64 line{};
+        line.SizeOfStruct = sizeof line;
+        const bool named  = SymFromAddr(proc, f.AddrPC.Offset, &off, sym);
+        const bool lined  = SymGetLineFromAddr64(proc, f.AddrPC.Offset, &loff, &line);
+        std::printf("##   %2d %s  %s:%lu\n", i, named ? sym->Name : "?", lined ? line.FileName : "?", lined ? line.LineNumber : 0UL);
+    }
+    std::fflush(stdout);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 namespace {
 std::string Env(const char* name) {
     char*       value = nullptr;
@@ -22,6 +59,9 @@ std::string Env(const char* name) {
 }  // namespace
 
 int main() {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(PrintCrash);
+#endif
     const auto                   started = std::chrono::steady_clock::now();
     se::ApplicationSpecification spec;
     spec.Name            = "Locomotion Lab";
