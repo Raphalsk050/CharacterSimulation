@@ -3,12 +3,15 @@
 param(
     [string]$Config = "RelWithDebInfo",
     [string[]]$Target = @("loco_lab", "loco_tests"),
-    [string]$BuildDir = "C:\dev\_build\gta-loco"
+    [string]$BuildDir = "C:\dev\_build\gta-loco",
+    # MSVC toolset version for a new build folder, e.g. 14.44 (the Vulkan SDK's glslang needs 14.44's STL).
+    [string]$Toolset = ""
 )
 $src = Split-Path -Parent $PSScriptRoot
 New-Item -ItemType Directory -Force $BuildDir | Out-Null
 # Always re-run the configure step: it is quick and it picks up new source files.
-cmake -S $src -B $BuildDir -G "Visual Studio 17 2022" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" 2>&1 | Out-File -Encoding utf8 "$BuildDir\configure.log"
+$tool = if ($Toolset) { @("-T", "v143,version=$Toolset") } else { @() }
+cmake -S $src -B $BuildDir -G "Visual Studio 17 2022" @tool "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" 2>&1 | Out-File -Encoding utf8 "$BuildDir\configure.log"
 if ($LASTEXITCODE -ne 0) { Get-Content "$BuildDir\configure.log" -Tail 30; "CONFIGURE FAILED"; exit 1 }
 $log = "$BuildDir\build.log"
 cmake --build $BuildDir --config $Config --target $Target --parallel 2>&1 | Out-File -Encoding utf8 $log
