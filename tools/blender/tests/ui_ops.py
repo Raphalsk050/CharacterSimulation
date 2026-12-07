@@ -226,6 +226,30 @@ def main():
     check("play spawn at the 3D cursor in game axes", sp_ is not None and abs(sp_[0] - 2.0) < 1e-4 and abs(sp_[2] - 3.0) < 1e-4 and abs(sp_[1] - 0.52) < 1e-4, f"{sp_}")
     check("play spawn MAP leaves the map's own", play._spawn_point(scene, ctx, "MAP") is None)
 
+    # ---------------- importing over the scene empties it in place, the session stays as it was
+    # (it used to reload factory settings: add-ons off, keymap and preferences gone, timers dead)
+    def sentinel():
+        return 60.0
+
+    bpy.app.timers.register(sentinel, first_interval=60.0)
+    keys_before = len(keymap.keymap_items())
+    bpy.context.preferences.view.ui_scale = 1.25
+    other = bpy.data.scenes.new("Other")
+    keep_obj = bpy.data.objects.new("KeptInOther", None)
+    other.collection.objects.link(keep_obj)
+    bpy.context.scene.collection.objects.link(keep_obj)
+    scene_before = bpy.context.scene.name
+    importer.import_scene_json_to_blender(bpy.context.scene, str(ROOT / "assets/maps/blender_demo/scene.json"), clear_scene=True)
+    check("import keeps timers running", bpy.app.timers.is_registered(sentinel))
+    check("import keeps the Unity keymap", len(keymap.keymap_items()) == keys_before and keys_before > 0, f"{len(keymap.keymap_items())} of {keys_before}")
+    check("import keeps preferences", abs(bpy.context.preferences.view.ui_scale - 1.25) < 1e-6)
+    check("import keeps the scene and the add-on's data on it", bpy.context.scene.name == scene_before and hasattr(bpy.context.scene, "loco"))
+    check("import leaves other scenes' objects", "KeptInOther" in other.objects and "KeptInOther" not in bpy.context.scene.objects)
+    check("import replaced the scene's contents", "Car_00_sports" in bpy.context.scene.objects and "Block" not in bpy.context.scene.objects)
+    bpy.app.timers.unregister(sentinel)
+    bpy.context.preferences.view.ui_scale = 1.0
+    bpy.data.scenes.remove(other)
+
     # ---------------- missing files are problems, not exceptions
     util.clear_problems()
     broken = work / "broken"

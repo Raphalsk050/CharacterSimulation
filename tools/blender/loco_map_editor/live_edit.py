@@ -496,6 +496,14 @@ def _on_load(*_args):
     S.reset()
 
 
+@bpy.app.handlers.persistent
+def _on_load_post(*_args):
+    """A file saved with live sync on picks it up again (it connects when the game answers)."""
+    scene = bpy.context.scene
+    if scene is not None and getattr(scene, "loco", None) is not None and scene.loco.live_enabled and not bpy.app.background:
+        start_live_edit(scene)
+
+
 def start_live_edit(scene) -> bool:
     """Starts syncing; returns at once. The network thread connects (and reconnects) by itself."""
     S.reset()
@@ -572,6 +580,8 @@ def register():
             h.append(_on_undo)
     if _on_load not in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.append(_on_load)
+    if _on_load_post not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_load_post)
 
 
 def unregister():
@@ -583,6 +593,8 @@ def unregister():
             h.remove(_on_undo)
     if _on_load in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_on_load)
+    if _on_load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load_post)
     if bpy.app.timers.is_registered(_live_timer):
         bpy.app.timers.unregister(_live_timer)
     S.timer = False

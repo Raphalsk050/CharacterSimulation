@@ -142,6 +142,28 @@ def _load_car_meta_cache(project_root: Path) -> dict:
     return cache
 
 
+def clear_scene_contents(scene):
+    """Empties this scene in place: its objects and collections go, unused data is purged.
+
+    Not a file reload (wm.read_factory_settings): that reset the session to factory settings,
+    turning add-ons off (this one too), dropping the keymap and preferences and killing timers.
+    Objects and collections also used by another scene stay there.
+    """
+    others = [s for s in bpy.data.scenes if s != scene]
+    in_other = {o.name for s in others for o in s.objects}
+    for coll in list(scene.collection.children_recursive):
+        if any(coll.name in {c.name for c in s.collection.children_recursive} for s in others):
+            continue
+        bpy.data.collections.remove(coll)
+    for obj in list(scene.collection.objects) + [o for o in bpy.data.objects if o.users == 0]:
+        if obj.name in in_other:
+            if obj.name in scene.collection.objects:
+                scene.collection.objects.unlink(obj)
+        else:
+            bpy.data.objects.remove(obj, do_unlink=True)
+    bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=False, do_recursive=True)
+
+
 def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True) -> dict:
     """Imports a LocoLab scene.json file into the given Blender scene."""
     jpath = Path(bpy.path.abspath(json_path)).resolve()
@@ -155,8 +177,7 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
     project_root = find_project_root(scene)
 
     if clear_scene:
-        bpy.ops.wm.read_factory_settings(use_empty=True)
-        scene = bpy.context.scene
+        clear_scene_contents(scene)
 
     map_name = data.get("name", jpath.stem) or "imported_map"
     is_test_level = map_name in ("test_level", "animation")
