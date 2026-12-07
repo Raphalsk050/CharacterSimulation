@@ -827,6 +827,9 @@ PlayerControls GameLayer::TourControls(float t) {
         // Cover (segment 93; cover_ scenarios): the cover row, a high wall with the rifle, a low one
         // (up over it, blind, over it), then the pistol at another high one.
         {39.0f, "", "Cobertura (Q)"},
+        // Every bag of the bag pack (segment 94; bags_all): on the night yard's workbench, each put
+        // on, seen from behind and put down.
+        {57.0f, "", "Todas as bolsas: as 12 na bancada do galpao; cada uma vestida e tirada"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -3397,6 +3400,50 @@ PlayerControls GameLayer::TourControls(float t) {
             if (at(6.9f) || at(23.9f)) {
                 const int bag = p->WornBag();
                 std::printf("## duffel at %.1f s: worn %d, wore %d, dropped %d\n", lt, bag, sim_.Happened("wore", "loot_bag"), sim_.Happened("dropped_bag"));
+                std::fflush(stdout);
+            }
+            break;
+        }
+        case 94: {  // every bag of the pack on the night yard's workbench: each put on, seen from behind, put down
+            const glm::vec3                 yard{kNightYardX, 0.0f, kNightYardZ};
+            const std::vector<std::string>& models = PropLibrary::BagModels();
+            if (lt < 3.0f) {
+                if (at(0.0f)) sim_.TeleportPlayer(yard + glm::vec3(0.0f, 0.0f, 47.5f), 0.0f);
+                char cam[160];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", yard.x, 2.6f, yard.z + 47.2f, yard.x, 1.0f, yard.z + 51.0f);
+                dev_.camera = cam;
+                break;
+            }
+            const int   n  = std::min(static_cast<int>((lt - 3.0f) / 4.5f), static_cast<int>(models.size()) - 1);
+            const float t0 = 3.0f + 4.5f * static_cast<float>(n);
+            int         bag = -1;
+            for (size_t i = 0; i < sim_.Props().size(); ++i) {
+                const Prop& pr = sim_.Props()[i];
+                if (pr.def.model == models[static_cast<size_t>(n)] && pr.def.bag > 0 && !pr.inBag &&
+                    glm::length(Flatten(sim_.Physics().GetPose(pr.body).pos - yard)) < 80.0f) bag = static_cast<int>(i);
+            }
+            if (bag < 0) break;
+            const glm::vec3 bp   = sim_.Physics().GetPose(sim_.Props()[static_cast<size_t>(bag)].body).pos;
+            const float     side = (bp.z - yard.z) < 51.0f ? -1.0f : 1.0f;
+            if (at(t0)) {
+                const glm::vec3 feet{bp.x, 0.0f, bp.z + side * 0.95f};
+                sim_.TeleportPlayer(feet, YawOf(Flatten(bp - feet)));
+            }
+            if (lt < t0 + 2.0f) {
+                char cam[160];
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", bp.x + 1.6f, 1.7f, bp.z + side * 1.6f, bp.x, 1.0f, bp.z);
+                dev_.camera = cam;
+                c.interact = at(t0 + 0.5f);
+            } else {
+                const glm::vec3 back = p->Position() - p->Forward() * 1.6f + glm::vec3(0.0f, 1.55f, 0.0f);
+                char            cam[160];
+                const glm::vec3 to = p->Position() + glm::vec3(0.0f, 1.15f, 0.0f);
+                std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", back.x, back.y, back.z, to.x, to.y, to.z);
+                dev_.camera = cam;
+                c.drop = at(t0 + 4.2f);
+            }
+            if (at(t0 + 4.0f)) {
+                std::printf("## bag %d %s: worn %d\n", n, models[static_cast<size_t>(n)].c_str(), p->WornBag());
                 std::fflush(stdout);
             }
             break;

@@ -3,10 +3,6 @@
 O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
 teste que o prova).
 
-## Todas as bolsas no mapa de testes
-
-Pôr todos os modelos de bolsa (`mochilas_fbx/`) no mapa de testes, para o personagem pegar.
-
 ## Alça da bolsa sem física
 
 Tirar a física da alça de vez: só o modelo preso ao personagem, sempre na posição certa.

@@ -54,16 +54,55 @@ PropDef Mug() {
     return d;
 }
 
+namespace {
+// The bag pack's models as baked (scriptsake-props.ps1): the box round the body of each (the
+// sling of the back duffels reaches past it toward the wearer) and the colour drawn without it.
+struct BagModel {
+    const char* model;
+    glm::vec3   half;
+    glm::vec3   color;
+};
+const BagModel kBagModels[] = {
+    {"duffel_heavy_black", {0.31f, 0.20f, 0.145f}, {0.10f, 0.13f, 0.10f}},
+    {"duffel_closed_black", {0.31f, 0.19f, 0.15f}, {0.10f, 0.10f, 0.11f}},
+    {"duffel_open_black", {0.31f, 0.18f, 0.15f}, {0.10f, 0.10f, 0.11f}},
+    {"duffel_closed_olive", {0.30f, 0.22f, 0.15f}, {0.33f, 0.36f, 0.22f}},
+    {"duffel_open_olive", {0.30f, 0.21f, 0.15f}, {0.33f, 0.36f, 0.22f}},
+    {"duffel_tactical_black", {0.31f, 0.21f, 0.145f}, {0.10f, 0.10f, 0.11f}},
+    {"duffel_tactical_camo", {0.31f, 0.21f, 0.145f}, {0.35f, 0.37f, 0.27f}},
+    {"duffel_tactical_green", {0.31f, 0.20f, 0.145f}, {0.18f, 0.30f, 0.18f}},
+    {"duffel_tactical_red", {0.31f, 0.21f, 0.145f}, {0.45f, 0.10f, 0.08f}},
+    {"holdall_closed_olive", {0.30f, 0.20f, 0.18f}, {0.33f, 0.36f, 0.22f}},
+    {"holdall_open_olive", {0.31f, 0.18f, 0.165f}, {0.33f, 0.36f, 0.22f}},
+    {"backpack_navy", {0.17f, 0.24f, 0.21f}, {0.10f, 0.14f, 0.30f}},
+};
+}  // namespace
+
+const std::vector<std::string>& BagModels() {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> v;
+        for (const BagModel& b : kBagModels) v.emplace_back(b.model);
+        return v;
+    }();
+    return names;
+}
+
 PropDef LootBag() {
+    return LootBag(kBagModels[0].model);
+}
+
+PropDef LootBag(const std::string& model) {
+    const BagModel* m = &kBagModels[0];
+    for (const BagModel& b : kBagModels) {
+        if (model == b.model) m = &b;
+    }
     PropDef d;
     d.name      = "loot_bag";
-    // The heavy black duffel of the bag pack, lying across the back on its sling: its box is the
-    // body of it (the sling reaches past it toward the wearer).
-    d.model     = "duffel_heavy_black";
-    d.shape     = BoxShape(0.31f, 0.20f, 0.145f);
+    d.model     = m->model;
+    d.shape     = BoxShape(m->half.x, m->half.y, m->half.z);
     d.mass      = 2.0f;
     d.carry     = CarryKind::OneHand;
-    d.color     = {0.10f, 0.13f, 0.10f};
+    d.color     = m->color;
     d.roughness = 0.9f;
     d.harm      = 0.0f;
     d.bag       = 8;

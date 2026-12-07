@@ -638,11 +638,56 @@ void BagJump(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
+// Every bag of the bag pack on the night yard's workbench (world/Level.cpp, AddNightYard): each
+// drawn from its own baked model, each put on from beside the bench and worn on the back.
+void BagsAll(Simulation& sim, Report& r) {
+    const glm::vec3                 yard{kNightYardX, 0.0f, kNightYardZ};
+    const std::vector<std::string>& models = PropLibrary::BagModels();
+    int                             found  = 0;
+    for (const std::string& model : models) {
+        for (const Prop& p : sim.Props()) found += (p.def.model == model && p.def.bag > 0 && glm::distance(Flatten(sim.Physics().GetPose(p.body).pos), Flatten(yard)) < 80.0f) ? 1 : 0;
+    }
+    r.Near("bags of the pack on the workbench", static_cast<float>(found), static_cast<float>(models.size()), 0.0f);
+    r.True("twelve models in the pack", models.size() == 12);
+    for (const std::string& model : models) {
+        r.prefix = model;
+        sim.Reset();
+        int bag = -1;
+        for (size_t i = 0; i < sim.Props().size(); ++i) {
+            const Prop& p = sim.Props()[i];
+            if (p.def.model == model && p.def.bag > 0 && glm::distance(Flatten(sim.Physics().GetPose(p.body).pos), Flatten(yard)) < 80.0f) bag = static_cast<int>(i);
+        }
+        r.True("on the workbench", bag >= 0);
+        if (bag < 0) continue;
+        const glm::vec3 at = sim.Physics().GetPose(sim.Props()[static_cast<size_t>(bag)].body).pos;
+        r.True("drawn from its baked model (made by bake-props.ps1)", PropBakes::Get(model).status == WeaponBake::Fresh);
+        // Beside the bench on the near side of its row, looking at the bag.
+        const float     side = (at.z - yard.z) < 51.0f ? -1.0f : 1.0f;
+        const glm::vec3 feet{at.x, 0.0f, at.z + side * 0.95f};
+        sim.TeleportPlayer(feet, YawOf(Flatten(at - feet)));
+        Run(sim, 0.5f, nullptr);
+        for (int i = 0; i < 20; ++i) {
+            const glm::vec3 d = at - sim.Camera().Position();
+            sim.Camera().SetAngles(YawOf(d), std::atan2(d.y, glm::length(Flatten(d))));
+            sim.Step(PlayerControls{}, kDt);
+        }
+        r.True("by it: the interact key would put it on", sim.InteractPrompt() == "Put the bag on");
+        Use(sim);
+        Run(sim, 2.2f, nullptr);
+        r.True("put on: this bag is worn", sim.Player().WornBag() == bag);
+        Run(sim, 1.0f, nullptr);
+        const Prop& worn = sim.Props()[static_cast<size_t>(bag)];
+        r.Max("... on the back (from the chest)", glm::distance(sim.Physics().GetPose(worn.body).pos, sim.Player().ChestWorld()), 0.6f, "m");
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> ItemScenarios() {
     return {
         {"items", Items},
         {"bag_jump", BagJump},
+        {"bags_all", BagsAll},
     };
 }

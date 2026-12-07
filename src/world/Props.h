@@ -147,6 +147,10 @@ PropDef Barrel();
 PropDef Cone();
 PropDef Mug();        // a mug of coffee: three sips
 PropDef LootBag();    // a duffel bag worn on the back: eight pieces of loot
+// The same bag drawn from another baked model of the bag pack (assets/props/recipes.json), with
+// that model's box and colour; an unknown model gives the heavy black duffel.
+PropDef LootBag(const std::string& model);
+const std::vector<std::string>& BagModels();  // every bag model, the heavy black duffel first
 PropDef GoldBar();    // loot
 PropDef CashStack();
 PropDef Watch();

@@ -4,8 +4,168 @@
       "id": "duffel_heavy_black",
       "source": "money_duffel_back_heavy_black.fbx",
       "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_heavy_black.fbx), its own textures.",
-      "offset": [0.0, 0.11, 0.128],
-      "strapBeyond": [0.22, 0.17],
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_closed_black",
+      "source": "money_duffel_back_closed_black.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_closed_black.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_open_black",
+      "source": "money_duffel_back_open_black.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_open_black.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_closed_olive",
+      "source": "money_duffel_back_closed_olive.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_closed_olive.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_open_olive",
+      "source": "money_duffel_back_open_olive.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_open_olive.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_tactical_black",
+      "source": "money_duffel_back_tactical_black.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_tactical_black.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_tactical_camo",
+      "source": "money_duffel_back_tactical_camo.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_tactical_camo.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_tactical_green",
+      "source": "money_duffel_back_tactical_green.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_tactical_green.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "duffel_tactical_red",
+      "source": "money_duffel_back_tactical_red.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_back_tactical_red.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.11,
+        0.128
+      ],
+      "strapBeyond": [
+        0.22,
+        0.17
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "holdall_closed_olive",
+      "source": "money_duffel_closed_olive.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_closed_olive.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "holdall_open_olive",
+      "source": "money_duffel_open_olive.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/money_duffel_open_olive.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "roughness": 0.85
+    },
+    {
+      "id": "backpack_navy",
+      "source": "backpack_back_navy.fbx",
+      "credit": "From the user's bag pack (mochilas_fbx/backpack_back_navy.fbx), its own textures.",
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "roughness": 0.85
     }
   ]

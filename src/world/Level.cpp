@@ -1216,6 +1216,12 @@ void AddNightYard(Level& L, const glm::vec3& O) {
         b.Span(P(p.x - 1.0f, 0.0f, p.z - 0.8f), P(p.x + 1.0f, 1.6f, p.z + 0.8f), {0.30f, 0.24f, 0.15f}, Surface::Wood);
     }
     b.Span(P(-3.0f, 0.0f, 50.0f), P(3.0f, 0.9f, 52.0f), {0.28f, 0.28f, 0.30f}, Surface::Metal);  // a workbench
+    // Every bag of the bag pack on the workbench, two rows of six, each one to pick up and wear.
+    const std::vector<std::string>& bags = PropLibrary::BagModels();
+    for (size_t i = 0; i < bags.size(); ++i) {
+        const PropDef bag = PropLibrary::LootBag(bags[i]);
+        b.Prop(bag, P(-2.5f + static_cast<float>(i % 6), 0.9f + bag.shape.half.y + 0.01f, 50.5f + static_cast<float>(i / 6)));
+    }
 
     // --- Lamp posts: sodium yellow, each a lit head and a lamp ----------------------------------
     for (const glm::vec3& p : {glm::vec3(-25.0f, 0.0f, 15.5f), glm::vec3(-8.0f, 0.0f, 35.0f), glm::vec3(7.5f, 0.0f, 14.5f), glm::vec3(25.0f, 0.0f, 37.0f), glm::vec3(-26.0f, 0.0f, 50.0f)}) {
