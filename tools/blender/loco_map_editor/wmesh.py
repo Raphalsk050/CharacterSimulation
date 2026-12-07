@@ -115,7 +115,8 @@ def _extract_material(mat, index: int, meshes_dir: Path, mesh_id: str, export_te
 def export_object_wmesh(obj, out_wmesh: Path, export_textures: bool = True, max_tex: int = 1024):
     """Exports a Blender MESH object in its local space (converted to LocoLab Y-up) to .wmesh + .json.
 
-    Returns (bounds_min, bounds_max, triangle_count).
+    Vectorised with numpy: corners with the same vertex, normal and UV are shared inside each
+    material chunk. Returns (bounds_min, bounds_max, triangle_count).
     """
     depsgraph = bpy.context.evaluated_depsgraph_get()
     eval_obj = obj.evaluated_get(depsgraph)
@@ -125,57 +126,83 @@ def export_object_wmesh(obj, out_wmesh: Path, export_textures: bool = True, max_
 
     try:
         mesh.calc_loop_triangles()
-        normals = [n.vector.copy() for n in mesh.corner_normals]
-        uv_layer = mesh.uv_layers.active.data if mesh.uv_layers.active else None
-
+        nt = len(mesh.loop_triangles)
         mesh_id = sanitize_id(out_wmesh.stem)
         meshes_dir = out_wmesh.parent
         meshes_dir.mkdir(parents=True, exist_ok=True)
 
         materials = []
         mat_map = {}
+        slot_to_mat = []
         for slot_idx, mat in enumerate(mesh.materials):
             key = mat.name if mat else f"slot_{slot_idx}"
             if key not in mat_map:
                 mat_map[key] = len(materials)
                 materials.append(_extract_material(mat, len(materials), meshes_dir, mesh_id, export_textures, max_tex))
+            slot_to_mat.append(mat_map[key])
         if not materials:
             materials.append(_extract_material(None, 0, meshes_dir, mesh_id, False, max_tex))
-
-        chunks = {}  # mat_idx -> (verts, indices, dedup_map)
-        lo = [1e30, 1e30, 1e30]
-        hi = [-1e30, -1e30, -1e30]
-
-        for tri in mesh.loop_triangles:
-            mslot = mesh.materials[tri.material_index] if tri.material_index < len(mesh.materials) else None
-            mkey = mslot.name if mslot else f"slot_{tri.material_index}"
-            midx = mat_map.get(mkey, 0)
-            verts, indices, keys = chunks.setdefault(midx, ([], [], {}))
-            for loop_idx in tri.loops:
-                vi = mesh.loops[loop_idx].vertex_index
-                p = pos_to_game(mesh.vertices[vi].co)
-                n = dir_to_game(normals[loop_idx])
-                uv = (float(uv_layer[loop_idx].uv[0]), float(uv_layer[loop_idx].uv[1])) if uv_layer else (0.0, 0.0)
-                k = (vi, round(n[0], 4), round(n[1], 4), round(n[2], 4), round(uv[0], 5), round(uv[1], 5))
-                if k not in keys:
-                    keys[k] = len(verts)
-                    verts.append((*p, *n, uv[0], uv[1]))
-                    for axis in range(3):
-                        lo[axis] = min(lo[axis], p[axis])
-                        hi[axis] = max(hi[axis], p[axis])
-                indices.append(keys[k])
-
-        if not chunks:
+        if nt == 0:
             return [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0
 
-        ordered = sorted(chunks.items())
+        tri_loops = np.empty(nt * 3, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("loops", tri_loops)
+        tri_mat = np.empty(nt, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("material_index", tri_mat)
+        nl = len(mesh.loops)
+        loop_vi = np.empty(nl, dtype=np.int32)
+        mesh.loops.foreach_get("vertex_index", loop_vi)
+        nv = len(mesh.vertices)
+        co = np.empty(nv * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", co)
+        co = co.reshape(nv, 3)
+        cn = np.empty(nl * 3, dtype=np.float32)
+        mesh.corner_normals.foreach_get("vector", cn)
+        cn = cn.reshape(nl, 3)
+        if mesh.uv_layers.active is not None:
+            uv = np.empty(nl * 2, dtype=np.float32)
+            mesh.uv_layers.active.data.foreach_get("uv", uv)
+            uv = uv.reshape(nl, 2)
+        else:
+            uv = np.zeros((nl, 2), dtype=np.float32)
+
+        lut = np.array(slot_to_mat if slot_to_mat else [0], dtype=np.int32)
+        corner_mat = np.repeat(lut[np.clip(tri_mat, 0, len(lut) - 1)], 3)
+        vi = loop_vi[tri_loops]
+        # Blender Z-up -> game Y-up: (x, y, z) -> (x, z, -y)
+        pos_b = co[vi]
+        pos_g = np.stack([pos_b[:, 0], pos_b[:, 2], -pos_b[:, 1]], axis=1)
+        nb = cn[tri_loops]
+        n_g = np.stack([nb[:, 0], nb[:, 2], -nb[:, 1]], axis=1)
+        nlen = np.linalg.norm(n_g, axis=1, keepdims=True)
+        n_g = np.where(nlen > 1e-8, n_g / np.maximum(nlen, 1e-8), n_g)
+        uvc = uv[tri_loops]
+
+        key = np.stack([
+            corner_mat.astype(np.int64), vi.astype(np.int64),
+            np.round(n_g[:, 0] * 1e4).astype(np.int64), np.round(n_g[:, 1] * 1e4).astype(np.int64),
+            np.round(n_g[:, 2] * 1e4).astype(np.int64),
+            np.round(uvc[:, 0] * 1e5).astype(np.int64), np.round(uvc[:, 1] * 1e5).astype(np.int64),
+        ], axis=1)
+        lo = pos_g.min(axis=0).tolist()
+        hi = pos_g.max(axis=0).tolist()
+
+        chunks = []
+        for midx in np.unique(corner_mat):
+            sel = np.nonzero(corner_mat == midx)[0]
+            uniq, first, inverse = np.unique(key[sel], axis=0, return_index=True, return_inverse=True)
+            src = sel[first]
+            verts = np.concatenate([pos_g[src], n_g[src], uvc[src]], axis=1).astype(np.float32)
+            indices = inverse.reshape(-1).astype(np.uint32)
+            chunks.append((int(midx), verts, indices))
+
         with open(out_wmesh, "wb") as f:
             f.write(b"WMSH")
-            f.write(struct.pack("<III", 2, 0, len(ordered)))
-            for midx, (verts, indices, _) in ordered:
+            f.write(struct.pack("<III", 2, 0, len(chunks)))
+            for midx, verts, indices in chunks:
                 f.write(struct.pack("<BBHII", 0, midx, 0, len(verts), len(indices)))
-                f.write(struct.pack(f"<{len(verts) * 8}f", *[c for v in verts for c in v]))
-                f.write(struct.pack(f"<{len(indices)}I", *indices))
+                f.write(verts.tobytes())
+                f.write(indices.tobytes())
 
         meta = {
             "id": mesh_id,
@@ -183,11 +210,8 @@ def export_object_wmesh(obj, out_wmesh: Path, export_textures: bool = True, max_
             "materials": materials,
             "bones": {},
         }
-        out_meta = out_wmesh.with_suffix(".json")
-        out_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-
-        tri_count = sum(len(indices) // 3 for _, (_, indices, _) in ordered)
-        return lo, hi, tri_count
+        out_wmesh.with_suffix(".json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return lo, hi, int(sum(len(ix) // 3 for _, _, ix in chunks))
     finally:
         eval_obj.to_mesh_clear()
 
@@ -244,76 +268,83 @@ def _build_material_from_meta(mat_entry: dict, base_dir: Path, prefix: str):
 
 
 def import_wmesh_object(wmesh_path: Path, name: str = "", location=(0.0, 0.0, 0.0), collection=None):
-    """Reads a binary .wmesh v2 (+ optional sidecar .json) and returns a new Blender MESH Object."""
+    """Reads a binary .wmesh v2 (+ optional sidecar .json) and returns a new Blender MESH Object.
+
+    Built with foreach_set (no per-vertex Python), keeps every triangle, and keeps the file's
+    normals as custom split normals so the model shades as in the game.
+    """
     wmesh_path = Path(wmesh_path)
     raw = wmesh_path.read_bytes()
     if len(raw) < 16 or raw[:4] != b"WMSH":
-        raise ValueError(f"Invalid wmesh header: {wmesh_path}")
+        raise ValueError(f"not a .wmesh file: {wmesh_path}")
     version, _hash, chunk_count = struct.unpack_from("<III", raw, 4)
     if version != 2:
-        raise ValueError(f"Unsupported wmesh version {version}: {wmesh_path}")
+        raise ValueError(f"unsupported .wmesh version {version}: {wmesh_path}")
 
-    meta_path = wmesh_path.with_suffix(".json")
     meta = {}
+    meta_path = wmesh_path.with_suffix(".json")
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except Exception:
             meta = {}
-
     mesh_name = name or sanitize_id(wmesh_path.stem)
     materials_meta = meta.get("materials", [])
 
     offset = 16
-    bm = bmesh.new()
-    uv_layer = bm.loops.layers.uv.new("UVMap")
+    pos_all, nrm_all, uv_all, tri_all, mat_all = [], [], [], [], []
     used_mats = []
     mat_idx_map = {}
-
+    vbase = 0
     for _ in range(chunk_count):
         if offset + 12 > len(raw):
             break
         _piece, mat_idx, _pad, nv, ni = struct.unpack_from("<BBHII", raw, offset)
         offset += 12
-        vbytes = nv * 8 * 4
-        ibytes = ni * 4
-        if offset + vbytes + ibytes > len(raw):
+        if offset + nv * 32 + ni * 4 > len(raw):
             break
-        vfloats = struct.unpack_from(f"<{nv * 8}f", raw, offset)
-        offset += vbytes
-        indices = struct.unpack_from(f"<{ni}I", raw, offset)
-        offset += ibytes
-
+        v = np.frombuffer(raw, dtype=np.float32, count=nv * 8, offset=offset).reshape(nv, 8)
+        offset += nv * 32
+        ix = np.frombuffer(raw, dtype=np.uint32, count=ni, offset=offset).reshape(-1, 3).astype(np.int64)
+        offset += ni * 4
+        ok = (ix < nv).all(axis=1) & (ix[:, 0] != ix[:, 1]) & (ix[:, 1] != ix[:, 2]) & (ix[:, 0] != ix[:, 2])
+        ix = ix[ok]
         if mat_idx not in mat_idx_map:
             mat_idx_map[mat_idx] = len(used_mats)
             entry = materials_meta[mat_idx] if mat_idx < len(materials_meta) else {}
             used_mats.append(_build_material_from_meta(entry, wmesh_path.parent, mesh_name))
-        local_slot = mat_idx_map[mat_idx]
-
-        bm_verts = []
-        uvs = []
-        for vi in range(nv):
-            base = vi * 8
-            p_b = pos_to_blender((vfloats[base], vfloats[base + 1], vfloats[base + 2]))
-            bm_verts.append(bm.verts.new(p_b))
-            uvs.append((vfloats[base + 6], vfloats[base + 7]))
-
-        for t in range(0, ni, 3):
-            a, b, c = indices[t], indices[t + 1], indices[t + 2]
-            if a >= nv or b >= nv or c >= nv or a == b or b == c or a == c:
-                continue
-            try:
-                face = bm.faces.new((bm_verts[a], bm_verts[b], bm_verts[c]))
-                face.material_index = local_slot
-                face.loops[0][uv_layer].uv = uvs[a]
-                face.loops[1][uv_layer].uv = uvs[b]
-                face.loops[2][uv_layer].uv = uvs[c]
-            except ValueError:
-                pass  # duplicate triangle in source bake
+        # game Y-up -> Blender Z-up: (x, y, z) -> (x, -z, y)
+        pos_all.append(np.stack([v[:, 0], -v[:, 2], v[:, 1]], axis=1))
+        nrm_all.append(np.stack([v[:, 3], -v[:, 5], v[:, 4]], axis=1))
+        uv_all.append(v[:, 6:8])
+        tri_all.append(ix + vbase)
+        mat_all.append(np.full(len(ix), mat_idx_map[mat_idx], dtype=np.int32))
+        vbase += nv
 
     me = bpy.data.meshes.new(mesh_name)
-    bm.to_mesh(me)
-    bm.free()
+    if pos_all:
+        pos = np.concatenate(pos_all).astype(np.float32)
+        nrm = np.concatenate(nrm_all).astype(np.float32)
+        uvs = np.concatenate(uv_all).astype(np.float32)
+        tris = np.concatenate(tri_all)
+        mats = np.concatenate(mat_all)
+        nt = len(tris)
+        me.vertices.add(len(pos))
+        me.vertices.foreach_set("co", pos.ravel())
+        me.loops.add(nt * 3)
+        me.loops.foreach_set("vertex_index", tris.astype(np.int32).ravel())
+        me.polygons.add(nt)
+        me.polygons.foreach_set("loop_start", np.arange(0, nt * 3, 3, dtype=np.int32))
+        me.polygons.foreach_set("loop_total", np.full(nt, 3, dtype=np.int32))
+        me.polygons.foreach_set("material_index", mats)
+        me.polygons.foreach_set("use_smooth", np.ones(nt, dtype=bool))
+        uvl = me.uv_layers.new(name="UVMap")
+        uvl.data.foreach_set("uv", uvs[tris.ravel()].ravel())
+        me.update(calc_edges=True)
+        try:
+            me.normals_split_custom_set_from_vertices(nrm.tolist())
+        except Exception:
+            pass
     for m in used_mats:
         me.materials.append(m)
 

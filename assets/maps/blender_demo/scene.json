@@ -403,7 +403,7 @@
   ],
   "instances": [
     {
-      "guid": "6e0ca80c-7b96-4da1-a4e9-83d713780da9",
+      "guid": "c6844e3c-f44a-4d03-8e66-82414e57639a",
       "name": "PlazaAndRamp",
       "archetype": "plaza_ramp",
       "pos": [
@@ -430,7 +430,7 @@
       "castShadows": true
     },
     {
-      "guid": "7698da18-d9ba-4189-ac68-224859fe8da8",
+      "guid": "438f0479-69e3-4bb0-a074-50c689d8ab73",
       "name": "ModularTower_A",
       "archetype": "modular_tower",
       "pos": [
@@ -457,7 +457,7 @@
       "castShadows": true
     },
     {
-      "guid": "44a37b83-5193-4d03-9845-320fcf57ec92",
+      "guid": "370aa52a-178f-4a0f-981b-761b6cf13160",
       "name": "ModularTower_B",
       "archetype": "modular_tower",
       "pos": [
@@ -484,7 +484,7 @@
       "castShadows": true
     },
     {
-      "guid": "d8f5fe96-a69a-4b51-a06e-605467122782",
+      "guid": "75ca86cc-fab6-4c9e-8132-c7ec36f1981b",
       "name": "DemoHouse_Shell",
       "archetype": "demo_house_shell",
       "pos": [
@@ -511,7 +511,7 @@
       "castShadows": true
     },
     {
-      "guid": "80bc9aba-f7f1-47b8-bebd-a8966cb6030e",
+      "guid": "6aebc6a2-f2b9-4f94-91c1-305b098206a3",
       "name": "House_Sofa",
       "archetype": "house_sofa",
       "pos": [
@@ -536,10 +536,10 @@
       "collide": true,
       "climbable": true,
       "castShadows": true,
-      "room": "02d78c97-0e86-4d66-a9fd-a468aa5616fe"
+      "room": "d40c0fcc-5640-4e64-ac25-99d91deef100"
     },
     {
-      "guid": "5dfd88ff-ea5b-4392-abe8-43b217a9d835",
+      "guid": "9b212c43-fcf9-4228-8306-803538c6474d",
       "name": "House_CoffeeTable",
       "archetype": "house_coffee_table",
       "pos": [
@@ -564,10 +564,10 @@
       "collide": true,
       "climbable": true,
       "castShadows": true,
-      "room": "02d78c97-0e86-4d66-a9fd-a468aa5616fe"
+      "room": "d40c0fcc-5640-4e64-ac25-99d91deef100"
     },
     {
-      "guid": "3ad031d8-6657-434d-bc65-402d590e0c38",
+      "guid": "a13de160-9868-4418-8973-07f5cafaebbf",
       "name": "House_TvStand",
       "archetype": "house_tv_stand",
       "pos": [
@@ -592,10 +592,10 @@
       "collide": true,
       "climbable": true,
       "castShadows": true,
-      "room": "02d78c97-0e86-4d66-a9fd-a468aa5616fe"
+      "room": "d40c0fcc-5640-4e64-ac25-99d91deef100"
     },
     {
-      "guid": "28532095-cf3d-455d-9a26-ec17f1babe7c",
+      "guid": "594b7fd5-498d-4a42-8e3b-f4f5df1d1166",
       "name": "House_Rug",
       "archetype": "house_rug",
       "pos": [
@@ -620,10 +620,10 @@
       "collide": false,
       "climbable": true,
       "castShadows": false,
-      "room": "02d78c97-0e86-4d66-a9fd-a468aa5616fe"
+      "room": "d40c0fcc-5640-4e64-ac25-99d91deef100"
     },
     {
-      "guid": "b8d74a0c-927f-44a3-8c4b-00cd68b7a4d8",
+      "guid": "8fdea759-e92b-4a1e-a4a4-d33d01d5aaf0",
       "name": "House_Bed",
       "archetype": "house_bed",
       "pos": [
@@ -648,10 +648,10 @@
       "collide": true,
       "climbable": true,
       "castShadows": true,
-      "room": "98c7a708-e72b-4006-b65f-b40dbd7c133f"
+      "room": "95f21ba3-d564-4fd7-a608-a844a2d2b498"
     },
     {
-      "guid": "a159b6b4-5632-49a3-931c-8d5f1d75aff9",
+      "guid": "8a030f4f-cf52-4b12-9556-5ca3ad335b2f",
       "name": "House_Nightstand",
       "archetype": "house_nightstand",
       "pos": [
@@ -676,10 +676,10 @@
       "collide": true,
       "climbable": true,
       "castShadows": true,
-      "room": "98c7a708-e72b-4006-b65f-b40dbd7c133f"
+      "room": "95f21ba3-d564-4fd7-a608-a844a2d2b498"
     },
     {
-      "guid": "db259218-da13-466a-a8cb-97a16e7cc55f",
+      "guid": "43f1c80c-6d48-4421-9f46-cdcd9b605608",
       "name": "House_Wardrobe",
       "archetype": "house_wardrobe",
       "pos": [
@@ -704,10 +704,10 @@
       "collide": true,
       "climbable": false,
       "castShadows": true,
-      "room": "98c7a708-e72b-4006-b65f-b40dbd7c133f"
+      "room": "95f21ba3-d564-4fd7-a608-a844a2d2b498"
     },
     {
-      "guid": "894bb1c0-0a4a-4ac8-899c-7c25d3b74fa1",
+      "guid": "3659fdcb-ab90-4995-9866-06a5fabd0c1f",
       "name": "House_Desk",
       "archetype": "house_desk",
       "pos": [
@@ -732,34 +732,7 @@
       "collide": true,
       "climbable": true,
       "castShadows": true,
-      "room": "98c7a708-e72b-4006-b65f-b40dbd7c133f"
-    },
-    {
-      "guid": "83e88ef0-53f2-4360-95cf-00e546670965",
-      "name": "DemoHouse_Shell.001",
-      "archetype": "demo_house_shell",
-      "pos": [
-        2.500929832458496,
-        0.0,
-        -10.0
-      ],
-      "rot": [
-        0.0,
-        0.0,
-        0.0,
-        1.0
-      ],
-      "scale": [
-        1.0,
-        1.0,
-        1.0
-      ],
-      "lodBias": 1.0,
-      "lodDistOverride": 0.0,
-      "visible": true,
-      "collide": true,
-      "climbable": false,
-      "castShadows": true
+      "room": "95f21ba3-d564-4fd7-a608-a844a2d2b498"
     }
   ],
   "interiors": [
@@ -778,7 +751,7 @@
       ],
       "rooms": [
         {
-          "guid": "02d78c97-0e86-4d66-a9fd-a468aa5616fe",
+          "guid": "d40c0fcc-5640-4e64-ac25-99d91deef100",
           "name": "LivingRoom",
           "min": [
             -11.899999618530273,
@@ -793,7 +766,7 @@
           "timecycle": "int_house_living"
         },
         {
-          "guid": "98c7a708-e72b-4006-b65f-b40dbd7c133f",
+          "guid": "95f21ba3-d564-4fd7-a608-a844a2d2b498",
           "name": "Bedroom",
           "min": [
             -11.899999618530273,
@@ -810,28 +783,28 @@
       ],
       "portals": [
         {
-          "guid": "2ac5329a-8753-41bf-b833-7f0812261890",
+          "guid": "e9509926-4283-4151-bcfb-0b07cbece3f5",
           "name": "Portal_FrontDoor",
           "roomA": "",
-          "roomB": "02d78c97-0e86-4d66-a9fd-a468aa5616fe",
+          "roomB": "d40c0fcc-5640-4e64-ac25-99d91deef100",
           "corners": [
             [
-              -10.864945411682129,
+              -10.799999237060547,
               0.0,
               -4.050000190734863
             ],
             [
-              -9.064946174621582,
+              -9.0,
               0.0,
               -4.050000190734863
             ],
             [
-              -9.064946174621582,
+              -9.0,
               2.4000000953674316,
               -4.050000190734863
             ],
             [
-              -10.864945411682129,
+              -10.799999237060547,
               2.4000000953674316,
               -4.050000190734863
             ]
@@ -841,28 +814,28 @@
           "oneWay": false
         },
         {
-          "guid": "ed8d3858-6e9c-4ce5-82a9-eba0253d9945",
+          "guid": "c24954b7-4eec-4225-a940-41535727a781",
           "name": "Portal_FrontWindow",
           "roomA": "",
-          "roomB": "02d78c97-0e86-4d66-a9fd-a468aa5616fe",
+          "roomB": "d40c0fcc-5640-4e64-ac25-99d91deef100",
           "corners": [
             [
-              2.894620180130005,
+              -7.600000381469727,
               0.8999999761581421,
               -4.050000190734863
             ],
             [
-              5.294620513916016,
+              -5.199999809265137,
               0.8999999761581421,
               -4.050000190734863
             ],
             [
-              5.294620513916016,
+              -5.199999809265137,
               2.1999998092651367,
               -4.050000190734863
             ],
             [
-              2.894620180130005,
+              -7.600000381469727,
               2.1999998092651367,
               -4.050000190734863
             ]
@@ -872,10 +845,10 @@
           "oneWay": false
         },
         {
-          "guid": "7d80174d-2fcf-49a2-95cb-a33f297fe004",
+          "guid": "d063cd69-2eec-4aee-b041-39e235f0f41b",
           "name": "Portal_HallDoor",
-          "roomA": "02d78c97-0e86-4d66-a9fd-a468aa5616fe",
-          "roomB": "98c7a708-e72b-4006-b65f-b40dbd7c133f",
+          "roomA": "d40c0fcc-5640-4e64-ac25-99d91deef100",
+          "roomB": "95f21ba3-d564-4fd7-a608-a844a2d2b498",
           "corners": [
             [
               -10.600000381469727,
@@ -901,44 +874,13 @@
           "fadeDistance": 35.0,
           "enabled": true,
           "oneWay": false
-        },
-        {
-          "guid": "6638f27a-74b0-4473-9ec0-e55ea1f23073",
-          "name": "Portal_FrontDoor.001",
-          "roomA": "",
-          "roomB": "02d78c97-0e86-4d66-a9fd-a468aa5616fe",
-          "corners": [
-            [
-              -0.2705678343772888,
-              0.0,
-              -4.050000190734863
-            ],
-            [
-              1.5294320583343506,
-              0.0,
-              -4.050000190734863
-            ],
-            [
-              1.5294320583343506,
-              2.4000000953674316,
-              -4.050000190734863
-            ],
-            [
-              -0.2705678343772888,
-              2.4000000953674316,
-              -4.050000190734863
-            ]
-          ],
-          "fadeDistance": 45.0,
-          "enabled": true,
-          "oneWay": false
         }
       ]
     }
   ],
   "occluders": [
     {
-      "guid": "26094aee-06d2-4b96-8404-e14846a76761",
+      "guid": "cca07ce3-c295-4253-93c1-da1325efee0c",
       "name": "Occluder_TowerA",
       "kind": "box",
       "center": [
@@ -962,7 +904,7 @@
   "boxes": [],
   "lights": [
     {
-      "guid": "c0875acc-6e36-41e4-917a-0f81b78ed8b8",
+      "guid": "c49b7962-84a5-4773-a28f-bad6432cd10c",
       "pos": [
         -7.800000190734863,
         2.950000047683716,
@@ -984,7 +926,7 @@
       "haze": 1.0
     },
     {
-      "guid": "7f8f15f8-2b59-49aa-8990-4c38e89c1ff5",
+      "guid": "5c580ea7-9fb4-47af-8e54-f1a33c6ae5a8",
       "pos": [
         -7.800000190734863,
         2.950000047683716,
@@ -1006,7 +948,7 @@
       "haze": 1.0
     },
     {
-      "guid": "2ede81cc-ee21-4a8f-87ff-3c85a87585ca",
+      "guid": "d8f35b21-6c79-4d0b-a644-27e37dcd0861",
       "pos": [
         0.0,
         4.5,
@@ -1028,6 +970,12 @@
       "haze": 1.0
     }
   ],
+  "zones": [],
+  "portals": [],
+  "fixtures": [],
+  "decals": [],
+  "clouds": [],
+  "plants": [],
   "panels": [
     {
       "name": "House_FrontWindow",
@@ -1048,7 +996,13 @@
       ],
       "thickness": 0.014000000432133675,
       "kind": "glass",
-      "held": 15
+      "color": [
+        0.44999998807907104,
+        0.3199999928474426,
+        0.20000000298023224
+      ],
+      "held": 15,
+      "strength": 0.0
     },
     {
       "name": "Terrace_Glass",
@@ -1069,10 +1023,17 @@
       ],
       "thickness": 0.019999999552965164,
       "kind": "glass",
-      "held": 15
+      "color": [
+        0.44999998807907104,
+        0.3199999928474426,
+        0.20000000298023224
+      ],
+      "held": 15,
+      "strength": 0.0
     }
   ],
   "water": [],
+  "props": [],
   "cars": [
     {
       "car": "sports",
@@ -1114,5 +1075,6 @@
       ],
       "yaw": -3.1415925661670165
     }
-  ]
+  ],
+  "labels": []
 }

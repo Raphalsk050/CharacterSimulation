@@ -44,6 +44,56 @@ def _make_pbr_mat(name: str, color=(0.6, 0.6, 0.6), metallic=0.0, roughness=0.55
 
 
 # ------------------------------------------------------------------
+# Disk cache: a model built once (glTF/FBX import is slow) is saved to
+# %LOCALAPPDATA%/loco_map_editor/cache/<mesh>.blend (outside OneDrive: it holds hundreds of MB)
+# and appended next time, while its source file is unchanged.
+# ------------------------------------------------------------------
+
+def _cache_dir() -> Path:
+    import os
+
+    base = os.environ.get("LOCO_MODEL_CACHE") or os.path.join(os.environ.get("LOCALAPPDATA", str(Path.home())), "loco_map_editor", "cache")
+    return Path(base)
+
+
+def _stamp(src: Path) -> str:
+    try:
+        st = src.stat()
+        return f"{st.st_size}:{int(st.st_mtime)}:v2"
+    except OSError:
+        return ""
+
+
+def cache_load(mesh_name: str, src: Path):
+    try:
+        blend = _cache_dir() / f"{mesh_name}.blend"
+        stamp_file = blend.with_suffix(".stamp")
+        if not blend.is_file() or not stamp_file.is_file() or stamp_file.read_text() != _stamp(src):
+            return None
+        with bpy.data.libraries.load(str(blend), link=False) as (src_data, dst_data):
+            if mesh_name not in src_data.meshes:
+                return None
+            dst_data.meshes = [mesh_name]
+        me = bpy.data.meshes.get(mesh_name)
+        if me is not None:
+            me.use_fake_user = False
+        return me
+    except Exception:
+        return None
+
+
+def cache_save(me, src: Path):
+    try:
+        d = _cache_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        blend = d / f"{me.name}.blend"
+        bpy.data.libraries.write(str(blend), {me}, fake_user=True, compress=True)
+        blend.with_suffix(".stamp").write_text(_stamp(src))
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------
 # 1. Real 3D Vehicles (car.bin + car.json + tex_*.png)
 # ------------------------------------------------------------------
 
@@ -216,6 +266,9 @@ def load_ybot_mesh(project_root: Path):
     fbx_path = project_root / "assets" / "characters" / "ybot" / "Y_Bot.fbx"
     if not fbx_path.is_file():
         return None
+    disk = cache_load(mesh_name, fbx_path)
+    if disk is not None:
+        return disk
 
     before_objs = set(bpy.data.objects.keys())
     before_meshes = set(bpy.data.meshes.keys())
@@ -296,6 +349,7 @@ def load_ybot_mesh(project_root: Path):
     me.materials.append(_make_pbr_mat("LocoYBot_BodyDefault", (0.80, 0.79, 0.76), roughness=0.55))
     me.materials.append(_make_pbr_mat("LocoYBot_JointDefault", (0.36, 0.35, 0.34), metallic=0.2, roughness=0.45))
     me.update()
+    cache_save(me, fbx_path)
     return me
 
 
@@ -329,6 +383,9 @@ def load_nature_mesh(gltf_path: Path, role: str):
         return cached
     if not gltf_path or not gltf_path.is_file():
         return None
+    disk = cache_load(mesh_name, gltf_path)
+    if disk is not None:
+        return disk
 
     before_objs = set(bpy.data.objects.keys())
     before_meshes = set(bpy.data.meshes.keys())
@@ -421,4 +478,5 @@ def load_nature_mesh(gltf_path: Path, role: str):
     for m in merged_mats:
         me.materials.append(m)
     me.update()
+    cache_save(me, gltf_path)
     return me
