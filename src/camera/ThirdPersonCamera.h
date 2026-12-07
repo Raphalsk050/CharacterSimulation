@@ -41,6 +41,11 @@ struct CameraTarget {
     bool  vehicle = false;
     float vehicleYaw = 0.0f, vehicleSpeed = 0.0f, vehicleLength = 4.4f;  // heading, signed forward speed, size
     float vehicleMoved = -1.0f;  // s: what the car was moved by in this step, when not dt (the physics steps in 1/240 s)
+    // In cover: level, along the wall, the way out past the end it looks to. The camera goes over
+    // the shoulder on that side of the picture when the look is meant (coverMeant: looking out, or
+    // the stick along the wall) or just taken; else it stays on the side it is on.
+    bool      inCover = false, coverMeant = false;
+    glm::vec3 coverOpen{0.0f};
 };
 
 class ThirdPersonCamera {
@@ -59,6 +64,7 @@ class ThirdPersonCamera {
     float            Pitch() const { return pitch_; }
     float            Fov() const { return fov_; }
     float            Distance() const { return currentDistance_; }
+    float            Shoulder() const { return shoulder_; }  // m right of the pivot (< 0: over the left shoulder)
     const glm::vec3& Pivot() const { return pivot_; }
     void             SetAngles(float yaw, float pitch) {
         yaw_   = yaw;
@@ -73,6 +79,8 @@ class ThirdPersonCamera {
     glm::vec3 carPivot_{0.0f}, carPivotVel_{0.0f}, carGoal_{0.0f};
     float     currentDistance_ = 3.4f, distanceVel_ = 0.0f, fov_ = 62.0f, fovVel_ = 0.0f;
     float     shoulder_ = 0.48f, shoulderVel_ = 0.0f, height_ = 1.5f, heightVel_ = 0.0f;
+    float     side_ = 1.0f;  // which shoulder: 1 right, -1 left
+    bool      wasInCover_ = false;
     glm::vec3 pivot_{0.0f}, pivotVel_{0.0f}, position_{0.0f, 2.0f, -3.0f};
 };
 

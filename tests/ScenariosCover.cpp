@@ -11,6 +11,8 @@
 //         cover_lost        the wall taken away while it slides along it
 //         cover_hurt        shot in cover (a few rounds, then one that knocks it down), killed there
 //         cover_switch      the weapon changed in cover: none, pistol, rifle
+//         cover_shoulder    aimed from either end of high cover: the camera over the shoulder on the
+//                           open side; the stick toward the closed side; along the wall; back after
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -460,11 +462,92 @@ void Switch(Simulation& sim, Report& r) {
     sim.Physics().RemoveBody(wall);
 }
 
+// Aimed from the end of high cover: the camera over the shoulder on that end's side of the picture.
+void Shoulder(Simulation& sim, Report& r) {
+    struct Case {
+        const char* name;
+        float       slide;    // stick along the wall first (+1 right, -1 left, as the camera sees it)
+        float       stick;    // stick held while aiming
+        float       turn;     // deg the camera is turned before aiming (90: it looks along the wall)
+        int         wantSide; // the end it should look out of (0 left, 1 right)
+    };
+    const Case cases[] = {
+        {"right end", 1.0f, 0.0f, 0.0f, 1},
+        {"left end", -1.0f, 0.0f, 0.0f, 0},
+        {"right end, stick to the closed side", 1.0f, -1.0f, 0.0f, 1},
+        {"left end, stick to the closed side", -1.0f, 1.0f, 0.0f, 0},
+        {"left end, camera along the wall", -1.0f, 0.0f, 90.0f, 0},
+    };
+    for (const Case& k : cases) {
+        r.prefix        = k.name;
+        const int  wall = IntoLongWall(sim, r, 2.2f, 4.0f, WeaponModel::Rifle);
+        Character& p    = sim.Player();
+        ThirdPersonCamera& cam = sim.Camera();
+        Run(sim, 2.0f, [&](float) { return Move(0.0f, k.slide); });
+        Run(sim, 0.5f, nullptr);
+        if (k.turn != 0.0f) {
+            Run(sim, 0.5f, [&](float) {
+                PlayerControls c;
+                c.lookYaw = Radians(k.turn) / 0.5f * kDt;
+                return c;
+            });
+            Run(sim, 0.3f, nullptr);
+        }
+        const glm::vec3 spot  = p.Position();
+        const glm::vec3 t     = glm::cross(kUp, p.Cover().normal);
+        const glm::vec3 open  = k.wantSide == 1 ? t : -t;
+        const float     before = cam.Shoulder();
+        // The open end's side as the camera sees it (seen from along the wall: the side it had).
+        const float seen = glm::dot(open, cam.FlatRight());
+        const float want = std::abs(seen) > 0.25f ? (seen > 0.0f ? 1.0f : -1.0f) : (before >= 0.0f ? 1.0f : -1.0f);
+        bool        peeked = false, stillIn = true;
+        int         flips = 0, side = -1;
+        float       shoulder = 0.0f, out = 0.0f, inWall = 0.0f, lastSign = before >= 0.0f ? 1.0f : -1.0f;
+        Run(sim, 1.5f, [&](float) {
+            PlayerControls c = Move(0.0f, k.stick);
+            c.aim            = true;
+            return c;
+        }, nullptr, [&](float tt) {
+            peeked |= p.Cover().phase == CoverPhase::Peek;
+            stillIn = stillIn && p.InCover();
+            if (p.Cover().phase == CoverPhase::Peek) side = p.Cover().side;
+            const float sg = cam.Shoulder() >= 0.0f ? 1.0f : -1.0f;
+            if (std::abs(cam.Shoulder()) > 0.05f && sg != lastSign) ++flips, lastSign = sg;
+            if (tt > 1.0f) {
+                shoulder = cam.Shoulder();
+                out      = std::max(out, glm::dot(p.Position() - spot, open));
+                inWall   = std::max(inWall, p.Metrics().muzzleInWall);
+            }
+        });
+        // Let go, then off the wall: back over the right shoulder.
+        Run(sim, 2.0f, nullptr);
+        const float held = cam.Shoulder();
+        sim.Step(Press(), kDt);
+        Run(sim, 2.0f, nullptr);
+        const bool  left  = !p.InCover();
+        const float after = cam.Shoulder();
+        std::printf("##   %-38s peeked %d out of the %s end (want %s), out %.2f m, shoulder %+.2f m (want %s) after %d flips, muzzle in the wall %.3f | let go %+.2f, off the wall %d %+.2f\n", k.name,
+                    peeked && stillIn, side == 1 ? "right" : side == 0 ? "left" : "no", k.wantSide == 1 ? "right" : "left", out, shoulder, want > 0.0f ? "right" : "left", flips, inWall, held, left, after);
+        r.True("looked out, still in cover", peeked && stillIn);
+        r.True("... out of the open end", side == k.wantSide);
+        r.Min("... out past it", out, 0.3f, "m");
+        r.Min("camera on the open end's side", shoulder * want, 0.3f, "m");
+        r.Max("... changed side at most once", static_cast<float>(flips), 1.0f, "");
+        r.Max("... muzzle in the wall", inWall, 0.03f, "m");
+        r.Min("let go: still on that side", held * want, 0.2f, "m");
+        r.True("off the wall", left);
+        r.Min("... over the right shoulder again", after, 0.2f, "m");
+        sim.Physics().RemoveBody(wall);
+    }
+    r.prefix.clear();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> CoverScenarios() {
     return {
         {"cover_take", Take},       {"cover_slide", Slide},   {"cover_peek", Peek}, {"cover_leave", Leave},
         {"cover_refused", Refused}, {"cover_lost", Lost},     {"cover_hurt", Hurt}, {"cover_switch", Switch},
+        {"cover_shoulder", Shoulder},
     };
 }

@@ -3,10 +3,6 @@
 O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
 teste que o prova).
 
-## Cobertura: ombro certo ao mirar
-
-Ao mirar da cobertura, escolher sempre o ombro do lado aberto da borda.
-
 ## Câmera com mais movimento
 
 A câmera precisa de mais movimento para parecer real.

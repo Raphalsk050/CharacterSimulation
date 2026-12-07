@@ -7,6 +7,8 @@ void ThirdPersonCamera::Reset(const glm::vec3& feet, float yaw) {
     pitch_           = -0.12f;
     height_          = tuning.pivotHeight;
     shoulder_        = tuning.shoulder;
+    side_            = 1.0f;
+    wasInCover_      = false;
     currentDistance_ = tuning.distance;
     leaveDistance_   = 0.0f;
     followingCar_    = false;
@@ -52,6 +54,17 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     float wantHeight   = t.aiming ? (t.crouched ? tuning.crouchPivotHeight + 0.08f : tuning.aimPivotHeight) : t.crouched ? tuning.crouchPivotHeight : tuning.pivotHeight;
     float wantDistance = t.aiming ? tuning.aimDistance : t.crouched ? tuning.crouchDistance : tuning.distance;
     float wantShoulder = t.aiming ? tuning.aimShoulder : tuning.shoulder;
+    // In cover, over the shoulder on the open end's side, so what is round the end shows past the
+    // body, not behind it. Seen from along the wall either side is as good: kept as it was. (Not
+    // on every turn of the body: back from a look round the end, the step in is a slide the other
+    // way, and the camera crossed to the other shoulder and back.)
+    if (!t.inCover) side_ = 1.0f;
+    else if (t.coverMeant || !wasInCover_) {
+        const float d = glm::dot(t.coverOpen, FlatRight());
+        if (std::abs(d) > 0.25f) side_ = d > 0.0f ? 1.0f : -1.0f;
+    }
+    wasInCover_ = t.inCover;
+    wantShoulder *= side_;
     float wantFov      = t.aiming ? tuning.aimFov : t.sprinting ? tuning.sprintFov : tuning.fov;
     if (t.vehicle) {
         wantHeight   = tuning.carPivotHeight;
@@ -108,11 +121,12 @@ void ThirdPersonCamera::Update(const CameraTarget& t, float yawDelta, float pitc
     // Shoulder offset first (it must not poke through a wall either), then pull back.
     glm::vec3 side = pivot_;
     RayHit    hit;
-    float     shoulder = shoulder_;
-    if (world.SweepSphere(pivot_, pivot_ + right * (shoulder_ + tuning.probeRadius), tuning.probeRadius, hit, Layer::Static, t.ignoreBody)) {
-        shoulder = std::max(0.0f, hit.fraction * (shoulder_ + tuning.probeRadius) - tuning.probeRadius);
+    const float sign     = shoulder_ < 0.0f ? -1.0f : 1.0f;
+    float       shoulder = std::abs(shoulder_);
+    if (world.SweepSphere(pivot_, pivot_ + right * (sign * (shoulder + tuning.probeRadius)), tuning.probeRadius, hit, Layer::Static, t.ignoreBody)) {
+        shoulder = std::max(0.0f, hit.fraction * (shoulder + tuning.probeRadius) - tuning.probeRadius);
     }
-    side += right * shoulder;
+    side += right * (sign * shoulder);
 
     // Pulled in before the first wide thing between it and the pivot (a wall, a car, the old
     // gnarled tree). A thin one (tuning.thinWidth: a trunk, a post) hides only a strip of the

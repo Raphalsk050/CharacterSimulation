@@ -1637,6 +1637,13 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
         ct.sprinting   = controls.sprint && glm::length(Flatten(player.Velocity())) > 4.2f;
         ct.recoilPitch = player.RecoilPitch();
         ct.ignoreBody  = player.Mover().BodyId();
+        if (player.InCover()) {
+            const glm::vec3 t     = glm::cross(kUp, player.Cover().normal);
+            const glm::vec3 stick = camera_.FlatRight() * controls.move.x + camera_.FlatForward() * controls.move.y;
+            ct.inCover            = true;
+            ct.coverOpen          = player.Cover().side == 1 ? t : -t;
+            ct.coverMeant         = player.Cover().phase == CoverPhase::Peek || std::abs(glm::dot(stick, t)) > 0.3f;
+        }
         if (player.State() == BodyState::Ragdoll || player.State() == BodyState::Dead) {
             ct.feet = player.GetRagdoll().BoneWorld(Ragdoll::Pelvis).pos - kUp * 0.9f;
         }

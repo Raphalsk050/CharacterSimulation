@@ -318,6 +318,9 @@ void Character::UpdateCoverIntent(const CharacterInput& in, float dt) {
     const bool aim   = armed && (in.aim || in.fire);
     if (cover_.phase == CoverPhase::Hold || cover_.phase == CoverPhase::Move) {
         if (!aim || reloadTime_ >= 0.0f) return;
+        // Aimed toward the closed side of high cover with the other end in reach: out past that end.
+        auto open = [&](int s) { return cover_.edge[s] >= 0.0f && cover_.edge[s] <= 0.65f; };
+        if (!cover_.low && !open(cover_.side) && open(1 - cover_.side)) cover_.side = 1 - cover_.side;
         const float end = cover_.edge[cover_.side];
         if (!cover_.low && (end < 0.0f || end > 0.65f)) {
             // Nothing to look round here: aimed, it steps off the wall to aim as anywhere.

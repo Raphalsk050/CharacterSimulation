@@ -830,6 +830,9 @@ PlayerControls GameLayer::TourControls(float t) {
         // Every bag of the bag pack (segment 94; bags_all): on the night yard's workbench, each put
         // on, seen from behind and put down.
         {57.0f, "", "Todas as bolsas: as 12 na bancada do galpao; cada uma vestida e tirada"},
+        // Cover's shoulder (segment 95; cover_shoulder): aimed out of each end of a high wall, the
+        // camera over the shoulder on that end's side; off the wall, back over the right one.
+        {17.0f, "", "Cobertura: a camera vai para o ombro do lado aberto"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -3401,6 +3404,41 @@ PlayerControls GameLayer::TourControls(float t) {
                 const int bag = p->WornBag();
                 std::printf("## duffel at %.1f s: worn %d, wore %d, dropped %d\n", lt, bag, sim_.Happened("wore", "loot_bag"), sim_.Happened("dropped_bag"));
                 std::fflush(stdout);
+            }
+            break;
+        }
+        case 95: {  // cover's shoulder: out of the right end, then the left, then off the wall
+            struct Beat {
+                float       from;
+                const char* what;
+            };
+            static const Beat beats[] = {{0.0f, "rifle, parede de 2,2 m"},
+                                         {1.5f, "Q: costas na parede"},
+                                         {3.0f, "olha para a direita"},
+                                         {4.5f, "mirar: sai pela direita, camera no ombro direito"},
+                                         {7.0f, "soltou"},
+                                         {8.5f, "olha para a esquerda"},
+                                         {10.0f, "mirar: sai pela esquerda, camera no ombro esquerdo"},
+                                         {12.5f, "soltou"},
+                                         {14.0f, "Q: sai da parede, camera volta ao ombro direito"}};
+            const char* what = beats[0].what;
+            for (const Beat& b : beats) {
+                if (lt >= b.from) what = b.what;
+            }
+            caption_ = std::string(kSegments[index].caption) + "   |   " + what;
+            if (at(0.05f)) {
+                sim_.TeleportPlayerTo("cover2_2");
+                sim_.Camera().SetAngles(kPi, -0.12f);
+                sim_.GiveWeapon(*p, WeaponModel::Rifle, true);
+            }
+            c.cover = at(1.5f) || at(14.0f);
+            if (lt >= 3.0f && lt < 3.6f) c.move = {1.0f, 0.0f};
+            if (lt >= 8.5f && lt < 9.3f) c.move = {-1.0f, 0.0f};
+            c.aim = (lt >= 4.5f && lt < 7.0f) || (lt >= 10.0f && lt < 12.5f);
+            if ((lt >= 5.5f && lt < 6.7f) || (lt >= 11.0f && lt < 12.2f)) c.fire = taps(0.4f);
+            if (at(6.5f) || at(12.0f) || at(16.5f)) {
+                std::printf("## shoulder %.1f s: in cover %d, looks %s, peek %d, camera shoulder %+.2f m%c", lt, p->InCover() ? 1 : 0, p->Cover().side == 1 ? "right" : "left",
+                            p->Cover().phase == CoverPhase::Peek ? 1 : 0, sim_.Camera().Shoulder(), 10);
             }
             break;
         }
