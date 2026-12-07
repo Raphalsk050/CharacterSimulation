@@ -1,6 +1,7 @@
 // The loudspeaker (see Audio.h), on the engine's sound (se::AudioSystem, OpenAL Soft underneath).
 #include "app/Audio.h"
 
+#include <engine/audio/Acoustics.h>
 #include <engine/audio/Audio.h>
 #include <engine/audio/AudioManager.h>
 #include <engine/audio/AudioSystem.h>
@@ -275,6 +276,11 @@ se::PcmData MakeDeep(Dice& dice) {
 
 }  // namespace
 
+glm::vec3 AirBands(float metres) {
+    const se::acoustics::Bands g = se::acoustics::AirGains(metres);
+    return {g[se::acoustics::kLow], g[se::acoustics::kMid], g[se::acoustics::kHigh]};
+}
+
 float AirLowpass(float cutoff) {
     if (cutoff <= 0.0f) return 1.0f;
     // OpenAL's low-pass is a shelf at 5 kHz: everything above it is turned down by one gain. Give
@@ -479,7 +485,8 @@ struct Audio::Impl {
         }
         if (set->empty()) return;
         const CueInfo& info = Info(s.cue);
-        const Heard    h    = Hear(glm::distance(s.pos, ear), info.ref);
+        const float    dist = glm::distance(s.pos, ear);
+        const Heard    h    = Hear(dist, info.ref);
         const float    gain = std::min(info.gain * ground * s.gain * h.gain * OccludedGain(s.occluded), 1.5f);
         if (gain < 0.003f) return;
         // One of its recordings, not the one it played last.
@@ -492,9 +499,11 @@ struct Audio::Impl {
         d.position  = s.pos;
         d.volume    = levels ? std::min(gain * (*levels)[static_cast<size_t>(which)], 1.5f) : gain;
         d.pitch     = std::clamp(s.pitch * (1.0f + info.jitter * (dice.Next() * 2.0f - 1.0f)), 0.25f, 4.0f);
-        // The air and a wall between both take the top: the lower of the two cut-offs.
-        const float wall = OccludedCutoff(s.occluded);
-        d.lowpass   = AirLowpass(h.cutoff <= 0.0f ? wall : wall <= 0.0f ? h.cutoff : std::min(h.cutoff, wall));
+        // The air takes the top over the way, by band (ISO 9613-1: a kilometre leaves the high
+        // 40 dB down, the low nearly all); a wall between takes more of it.
+        d.bands     = AirBands(dist);
+        d.sendBands = d.bands;
+        d.lowpass   = AirLowpass(OccludedCutoff(s.occluded));
         d.delay     = s.delay + h.delay;  // its own delay, and the way from there to the ear
         d.attenuate = false;              // Hear() has said how loud it arrives
         // A sound in the listener's space rings in it; one beyond a wall, less.
@@ -804,7 +813,8 @@ void Audio::Engines(const std::vector<EngineSound>& engines) {
         const float mix   = Saturate((rpm - 1400.0f) / 2600.0f);
         const float level = (e->on ? (0.30f + 0.55f * Saturate(e->throttle)) * h.gain * 0.55f : 0.0f) * (a.under > 0.0f ? 0.3f : 1.0f);
         // (heard from under water: faint and dull)
-        const float dull  = a.under > 0.0f ? std::min(AirLowpass(h.cutoff), AirLowpass(500.0f)) : AirLowpass(h.cutoff);
+        const float     dull = a.under > 0.0f ? AirLowpass(500.0f) : 1.0f;
+        const glm::vec3 air  = AirBands(glm::distance(e->pos, a.ear));
         sys->SetPosition(car.low, e->pos), sys->SetPosition(car.high, e->pos), sys->SetPosition(car.skid, e->pos);
         sys->SetPitch(car.low, std::clamp(rpm / 900.0f, 0.5f, 11.0f));
         sys->SetPitch(car.high, std::clamp(rpm / 3600.0f, 0.2f, 4.0f));
@@ -812,7 +822,7 @@ void Audio::Engines(const std::vector<EngineSound>& engines) {
         sys->SetVolume(car.high, level * std::sin(mix * kPi * 0.5f));
         sys->SetPitch(car.skid, std::clamp(0.8f + 0.02f * e->speed, 0.7f, 1.4f));
         sys->SetVolume(car.skid, Saturate(e->skid) * 0.5f * Hear(glm::distance(e->pos, a.ear), 12.0f).gain);
-        for (se::SoundId id : {car.low, car.high, car.skid}) sys->SetLowpass(id, dull);
+        for (se::SoundId id : {car.low, car.high, car.skid}) sys->SetLowpass(id, dull), sys->SetBands(id, air, air);
     }
     for (int k = 0; k < kEngines; ++k) {
         if (!used[k] && a.cars[k].car >= 0) a.StopCar(a.cars[k]);

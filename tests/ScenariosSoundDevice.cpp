@@ -323,7 +323,7 @@ void SoundDeviceReverb(Simulation&, Report& r) {
     auto after = [&](float gain, float decay, float send, float from, float to) {
         se::ReverbDesc room;
         room.gain = gain, room.decayTime = decay;
-        d->SetReverb(room);
+        d->SetReverb(room, true);
         Mix(*d, 0.05f);
         se::SoundDesc s;
         s.clip = click, s.position = {0.0f, 0.0f, -2.0f}, s.attenuate = false, s.reverbSend = send;
@@ -343,7 +343,7 @@ void SoundDeviceReverb(Simulation&, Report& r) {
     r.Min("decay 2 s against 0.3 s: more left half a second on", longRoom / std::max(shortRoom, 1e-7f), 5.0f);
     se::ReverbDesc none;
     none.gain = 0.0f;
-    d->SetReverb(none);
+    d->SetReverb(none, true);
 }
 
 // A step's end, through the reverberation the game gives the space round the listener (ReverbFor of
@@ -428,7 +428,7 @@ void SoundDeviceTail(Simulation& sim, Report& r) {
     };
     for (const Place& pl : places) {
         const Acoustics& a = pl.room;
-        d->SetReverb(ReverbFor(a));
+        d->SetReverb(ReverbFor(a), true);
         Mix(*d, 0.05f);
         se::SoundDesc s;
         s.clip = burst, s.position = {0.0f, -1.5f, -2.0f}, s.attenuate = false, s.reverbSend = 1.0f;
@@ -450,7 +450,7 @@ void SoundDeviceTail(Simulation& sim, Report& r) {
     }
     se::ReverbDesc none;
     none.gain = 0.0f;
-    d->SetReverb(none);
+    d->SetReverb(none, true);
 }
 
 // A set of footsteps made alike (LookAtStep, OddOnesOut), on made-up recordings: ten steps of
@@ -687,11 +687,16 @@ void SoundDeviceWalk(Simulation&, Report& r) {
 
 }  // namespace
 
+std::vector<kit::Scenario> AcousticsScenarios();  // (ScenariosAcoustics.cpp)
+
 std::vector<kit::Scenario> SoundDeviceScenarios() {
-    return {
+    std::vector<kit::Scenario> all = AcousticsScenarios();
+    for (auto& sc : std::vector<kit::Scenario>{
         {"sound_device_open", SoundDeviceOpen},         {"sound_device_pan", SoundDevicePan},   {"sound_device_distance", SoundDeviceDistance},
         {"sound_device_lowpass", SoundDeviceLowpass},   {"sound_device_time", SoundDeviceTime}, {"sound_device_voices", SoundDeviceVoices},
         {"sound_device_game", SoundDeviceGame},       {"sound_device_reverb", SoundDeviceReverb}, {"sound_device_tail", SoundDeviceTail},
         {"sound_device_walk", SoundDeviceWalk}, {"sound_device_steps", SoundDeviceSteps},
-    };
+         })
+        all.push_back(sc);
+    return all;
 }

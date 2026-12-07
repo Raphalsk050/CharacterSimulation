@@ -30,6 +30,8 @@ namespace loco {
 // How much of the treble OpenAL's low-pass lets through for air that has taken everything above
 // `cutoff` Hz (0: nothing taken).
 float AirLowpass(float cutoff);
+// What `metres` of air leave of the low, middle and high bands (se::acoustics::AirGains).
+glm::vec3 AirBands(float metres);
 
 // One recording of a footstep, measured to make a set of them alike (the surface pack is uneven:
 // a mud step that is a puddle's plop, a lead-in before the foot lands, a long hiss after it, levels
