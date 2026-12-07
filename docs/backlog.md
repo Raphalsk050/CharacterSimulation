@@ -3,13 +3,6 @@
 O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
 teste que o prova).
 
-## Decalques sumindo
-
-As marcas de tiro somem conforme a câmera se mexe ou quando há muitas. Revisar a lógica dos
-decalques: o que é descartado, quando, e o recorte pela câmera.
-
-Já existe o teste `shots_marks` (tour 87-90): conferir se falta algo e tirar daqui.
-
 ## Rastro dos tiros no caminho todo
 
 O rastro do tiro aparece só perto da bala. Deve ficar visível ao longo de todo o caminho, da arma ao
