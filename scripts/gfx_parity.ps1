@@ -23,7 +23,7 @@ if ($Check) {
 $ErrorActionPreference = "Stop"
 if ($Capture) {
     $env:LOCO_DUST = "0"; $env:LOCO_AUTOEXPOSURE = "0"; $env:LOCO_NIGHT_VISION = "0"
-    if ($Gfx -eq "gl") { Remove-Item env:SE_GFX -ErrorAction SilentlyContinue } else { $env:SE_GFX = $Gfx }
+    $env:SE_GFX = $Gfx  # the game runs on Vulkan unless SE_GFX=gl
     New-Item -ItemType Directory -Force $Capture | Out-Null
     & "$PSScriptRoot\run.ps1" -NoBuild -Gallery -Only $Only -Capture $Capture -BuildDir $BuildDir | Out-Null
     Remove-Item env:SE_GFX -ErrorAction SilentlyContinue
