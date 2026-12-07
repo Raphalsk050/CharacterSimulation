@@ -3,13 +3,6 @@
 O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
 teste que o prova).
 
-## Rastro dos tiros no caminho todo
-
-O rastro do tiro aparece só perto da bala. Deve ficar visível ao longo de todo o caminho, da arma ao
-ponto atingido, e sumir aos poucos.
-
-Já existe o teste `shots_trails` (tour 87-90): conferir se falta algo e tirar daqui.
-
 ## Superfícies que o tiro atravessa
 
 Tiro varando superfícies finas ou macias (madeira, chapa, vidro, porta de carro), com perda de
