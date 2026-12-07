@@ -82,6 +82,8 @@ $views = [ordered]@{
     "forest_ground"      = @("floresta_poca",      $gym, @(-3.6, 2.6, -17.0), @(-6.4, 0.0, -12.0), "forest")
     # ... and from above, the whole wood (its layout, the trail, the canopy's cover).
     "forest_above"       = @("spawn",              $gym, @(1.0, 62.0, 2.0), @(0.0, 0.0, 26.0), "forest")
+    # Down the city's middle street, its far end some 120 m off (what the sun's last cascade covers).
+    "city_street_long"   = @("spawn",              $gym, @(3.0, 1.7, 58.0), @(3.0, 1.0, -60.0), "city")
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
@@ -111,6 +113,7 @@ foreach ($name in $views.Keys) {
     $env:LOCO_QUIT_AT = $Seconds
     Push-Location "$BuildDir\run"
     try { $log = & $exe 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location }
+    $log | Set-Content (Join-Path $dir "log.txt")
     $frames = ($log | Where-Object { $_ -match '^## frames=' } | Select-Object -Last 1)
     $image  = ($log | Where-Object { $_ -match '^## image ' } | Select-Object -Last 1)
     $sun    = ($log | Where-Object { $_ -match '^## sun shadows gpu ' } | Select-Object -Last 1)

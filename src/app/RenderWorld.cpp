@@ -461,6 +461,18 @@ void RenderWorld::BuildLevel(Simulation& sim) {
     // (A street is seen further along than a room: the city's shadows reach twice as far.)
     // (The archipelago's palms throw their shadows across a beach seen from a bridge: further still.)
     se::Application::Get().GetRenderer().GetSceneRenderer().SetShadowDistance(sim.GetLevel().islands ? 220.0f : sim.GetLevel().finished ? 140.0f : 70.0f);
+    // (The sun's cascades stay at 100 m everywhere: the last one's sphere, round the view from 25 to
+    // 100 m, already reaches some 180 m down the middle of the screen. At 140 m and 220 m with the
+    // first cascade kept as fine, city_street_long and the islands' views were the same picture,
+    // and the last cascade's texel a third to twice as wide: SceneRenderer::SetCascadeDistance.)
+    // Light as it is in the finished places: the picture leaves in sRGB's own encoding and no
+    // specular peak is cut (SceneRenderer::SetPhysicalShading). The test level keeps the look it
+    // was tuned with. LOCO_PHYSICAL=0 or 1 forces either, to compare.
+    {
+        const char* v = std::getenv("LOCO_PHYSICAL");
+        physical_     = v && v[0] ? v[0] != '0' : sim.GetLevel().finished;
+        se::Application::Get().GetRenderer().GetSceneRenderer().SetPhysicalShading(physical_);
+    }
     // Boxes of one look (colour, surface, glow, shadow) are drawn as one mesh: the interiors are
     // made of many small parts (slats, ribs, shelves), and one draw call each made the frame slow.
     struct Group {
@@ -712,6 +724,9 @@ void RenderWorld::SetupLighting() {
     // world coordinates, so their origin says nothing about where they are. The level is small.
     renderer.SetFrustumCullingEnabled(false);
     renderer.SetOcclusionCullingEnabled(false);
+    // LOCO_CASTER_REACH=0: every caster in the sun's column drawn into each cascade again (to
+    // measure what drawing only those near enough up the sun's rays saves).
+    if (const char* reach = std::getenv("LOCO_CASTER_REACH")) renderer.SetCasterReachCulling(std::atoi(reach) != 0);
     // LOCO_PREPASS=0: cut-out foliage shaded layer by layer again, to measure what the depth pre-pass saves.
     if (const char* pre = std::getenv("LOCO_PREPASS")) renderer.SetCutoutDepthPrepass(std::atoi(pre) != 0);
 
@@ -1680,14 +1695,34 @@ void RenderWorld::SyncLights(Simulation& sim) {
             // else; with a fixed exposure, that exposure.
             const bool  eye  = settings.autoExposure && !fixedExposure;
             const float zone = zoneExposure_ > 0.0f ? zoneExposure_ : 1.0f;
-            tone->SetAutoExposure(eye, night_ ? 0.10f : 0.22f, night_ ? 0.8f : 0.45f, night_ ? 7.0f : 2.8f * std::max(zone, 1.0f));
+            // Light as it is: sRGB's encoding and Khronos PBR Neutral, which shows a lit colour as
+            // it is up to 0.76 and only compresses what is brighter. Against ACES on the city,
+            // beach and wood (2026-12-07): 1 to 1.3 stops more range, a third more colour, and
+            // no grey veil over the shade. LOCO_TONEMAP=<n> picks another (se::TonemapOperator).
+            tone->SetOutputSrgb(physical_);
+            static const int curve = [] {
+                const char* v = std::getenv("LOCO_TONEMAP");
+                return v && v[0] ? std::atoi(v) : -1;
+            }();
+            tone->SetOperator(curve >= 0 ? static_cast<se::TonemapOperator>(curve) : physical_ ? se::TonemapOperator::PbrNeutral : se::TonemapOperator::ACES);
+            // The key is the scene's mean brought to the screen. With that curve 0.22 lands near
+            // code 118, inside sunlit photos' 122-159 once the sky's share is in; a lit night
+            // street's photos sit at 54-77, key 0.08. The older gamma curve needed its own.
+            const float key = physical_ ? (night_ ? 0.08f : 0.22f) : (night_ ? 0.10f : 0.22f);
+            tone->SetAutoExposure(eye, key, night_ ? 0.8f : 0.45f, night_ ? 7.0f : 2.8f * std::max(zone, 1.0f));
             tone->SetExposure(0.898f * (eye ? 1.0f : zone));
         }
     }
     // The air of the place: what it scatters of the sun and the lamps (mist round a street lamp).
     const glm::vec3 airLight = night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : zoneAirLight_.x >= 0.0f ? zoneAirLight_ : glm::vec3(0.30f, 0.38f, 0.50f);
-    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ : 0.0f, airLight);
-    renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] : 0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
+    // LOCO_FOG_SCALE: the air's haze and fog times this (0: clear air), to measure what the air
+    // takes from a picture's contrast.
+    static const float fogScale = [] {
+        const char* v = std::getenv("LOCO_FOG_SCALE");
+        return v && v[0] ? static_cast<float>(std::atof(v)) : 1.0f;
+    }();
+    renderer.SetVolumetric(settings.volumetric ? zoneHaze_ * fogScale : 0.0f, airLight);
+    renderer.SetHeightFog(settings.volumetric ? zoneFog_[0] * fogScale : 0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
     // LOCO_AIR_KEEP: the share of the air kept from the frames before (se::VolumetricPass::Keep;
     // 0: each frame's alone, grainy, to compare).
     static const float airKeep = [] {

@@ -308,6 +308,7 @@ class RenderWorld {
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it
     bool                         night_ = false, nightVision_ = false, nightKnown_ = false;
     bool                         underwater_ = false;  // the camera under water (SyncLights)
+    bool                         physical_ = false;    // light as it is: sRGB output, uncut specular (BuildLevel)
     // The water's ripples and foam, as a texture each frame (Simulation::Ripples), and the lace of
     // the foam's bubbles (Nature "water.foam").
     uint32_t                     rippleTex_ = 0;

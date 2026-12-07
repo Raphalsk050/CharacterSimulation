@@ -127,7 +127,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_RECORD"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_RECORD"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -296,6 +296,16 @@ if (Wanted "forest_render") {
     $d = Changed $wood $fineShadow $whole 8
     Check "shadows from coarser levels: the same picture (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 2.0 "%"
     Check "... the sun's shadow maps cost less, ms (measured 5.5)" ($wood.SunMs - $fineShadow.SunMs) "<=" -2.0
+    # From 8 m a tree's shadow cast by its impostor card, turned to the sun, not by its 124k-250k
+    # leaf triangles (LodBatch::SetShadowCardFrom). The light on the ground stays dappled: its patches
+    # move, the brightness does not.
+    $leafShadow = Shot "forest_clearing" @{ LOCO_SHADOW_CARD = "0" } "9"
+    $cardShadow = Shot "forest_clearing" @{} "9"
+    NoErrors $cardShadow "forest_render, shadow cards"
+    Check "shadow cards: the sun's shadow maps cost less, ms (measured 8.9)" ($cardShadow.SunMs - $leafShadow.SunMs) "<=" -4.0
+    $low = @(0.0, 0.6, 1.0, 1.0)
+    Check "... the ground as bright, 0..255 (measured 2.7)" ([Math]::Abs((Mean $cardShadow $low)[3] - (Mean $leafShadow $low)[3])) "<=" 6.0
+    Check "... the whole picture as bright, 0..255 (measured 0.6)" ([Math]::Abs((Mean $cardShadow $whole)[3] - (Mean $leafShadow $whole)[3])) "<=" 5.0
     # The mist under the crowns was lit by the open sky: blue. Now grey-green (LevelZone::airLight).
     $mist = Mean $wood @(0.35, 0.25, 0.65, 0.45)
     Check "the mist among the trunks: blue over red (the open sky's was over 1.3)" ($mist[2] / [Math]::Max($mist[0], 1)) "<=" 1.15
@@ -356,17 +366,20 @@ if (Wanted "forest_ghosts") {
     # The impostors: two pictures each, the nearest views, were drawn in a lattice; now blended
     # (seImpostorNext). And they began at 4 to 7 m, where a card's flat grey crown shows: now from
     # four times a tree's half width at least (LodModel::SetImpostor, 8 to 14 m).
+    # (The leaves cast every tree's shadow in these: without impostors there is no card to cast it,
+    # and the cards' own shadow is checked in forest_render.)
     $models = Shot "forest_spawn" @{ LOCO_IMPOSTORS = "0" } "9"
     NoErrors $models "forest_ghosts, models only"
+    $leafLit = Shot "forest_spawn" @{ LOCO_SHADOW_CARD = "0" } "9"
     $crowns = @(0.0, 0.0, 1.0, 0.5)
-    $n = Sharp $still $crowns; $m = Sharp $models $crowns
+    $n = Sharp $leafLit $crowns; $m = Sharp $models $crowns
     Check "the crowns' fine noise, over the models' alone (1.33 with the lattice)" ($n / [Math]::Max($m, 1e-6)) "<=" 1.08
     # (At the fixed exposure the wood is dark, its crowns' brightness some 16: a step of 6 shows.)
-    $d = Changed $still $models $crowns 6
-    $near = Shot "forest_spawn" @{ LOCO_IMPOSTOR_DEPTH = "2" } "9"
+    $d = Changed $leafLit $models $crowns 6
+    $near = Shot "forest_spawn" @{ LOCO_IMPOSTOR_DEPTH = "2"; LOCO_SHADOW_CARD = "0" } "9"
     $dn = Changed $near $models $crowns 6
     "##        the crowns changed from models only (pixels): {0:N2} % from 4 half widths, {1:N2} % from 2" -f (($d[0] + $d[1]) * $pct), (($dn[0] + $dn[1]) * $pct)
-    Check "... the crowns as drawn with models only (changed pixels, measured 1.05)" (($d[0] + $d[1]) * $pct) "<=" 2.0 "%"
+    Check "... the crowns as drawn with models only (changed pixels, measured 1.79)" (($d[0] + $d[1]) * $pct) "<=" 2.0 "%"
     Check "... and impostors from 2 half widths do change them (the flat crowns: seen; 5.03)" (($dn[0] + $dn[1]) * $pct) ">=" 3.5 "%"
     "##        scene pass GPU: {0:N2} ms with impostors, {1:N2} from 2 half widths, {2:N2} with models only" -f $still.SceneMs, $near.SceneMs, $models.SceneMs
     Check "... impostors save GPU time in the scene pass, ms (measured 8 to 10)" ($still.SceneMs - $models.SceneMs) "<=" -4.0

@@ -440,6 +440,14 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         return v ? static_cast<float>(std::atof(v)) : -1.0f;
     }();
     if (shadowLod > 0.0f) s.batch.SetShadowLod(shadowLod);
+    // From 8 m a tree casts its impostor card's shadow instead of its leaves' (forest_clearing: the
+    // sun's shadow maps 12.1 ms -> 3.5 ms, the light on the ground as bright and as dappled). Nearer, the
+    // leaves cast it: the player stands in their shadow. LOCO_SHADOW_CARD: other metres (0: never).
+    static const float shadowCard = [] {
+        const char* v = std::getenv("LOCO_SHADOW_CARD");
+        return v && *v ? static_cast<float>(std::atof(v)) : 8.0f;
+    }();
+    s.batch.SetShadowCardFrom(shadowCard);
     for (size_t index = 0; index < s.plants.size(); ++index) {
         const Impl::Plant& p = s.plants[index];
         // What casts no shadow is not needed out of sight; what does may shade what is in it (the

@@ -1632,7 +1632,9 @@ Level BuildCityLevel() {
         LevelZone zone{"city", {-110.0f, -10.0f, -110.0f}, {110.0f, 90.0f, 110.0f}};
         zone.bands      = false;
         zone.openSky    = true;
-        zone.fogDensity = 0.0018f;
+        // A clear day's air: about 6 km seen (extinction 3.9 / visibility). 0.0018 (2 km, a hazy
+        // day) laid a grey veil over the street once the screen was sRGB-encoded.
+        zone.fogDensity = 0.0006f;
         zone.fogFalloff = 0.04f;
         L.zones.push_back(zone);
         LevelClouds c;  // fair-weather cumulus, a kilometre up
