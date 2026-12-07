@@ -724,6 +724,9 @@ void RenderWorld::SetupLighting() {
     // world coordinates, so their origin says nothing about where they are. The level is small.
     renderer.SetFrustumCullingEnabled(false);
     renderer.SetOcclusionCullingEnabled(false);
+    // LOCO_DEPTH_REUSE=0: the scene pass lays its own depth again (the cut-out pre-pass) instead
+    // of copying the G-buffer's, to measure what the copy saves.
+    if (const char* reuse = std::getenv("LOCO_DEPTH_REUSE")) renderer.SetDepthFromGBuffer(std::atoi(reuse) != 0);
     // LOCO_CASTER_REACH=0: every caster in the sun's column drawn into each cascade again (to
     // measure what drawing only those near enough up the sun's rays saves).
     if (const char* reach = std::getenv("LOCO_CASTER_REACH")) renderer.SetCasterReachCulling(std::atoi(reach) != 0);

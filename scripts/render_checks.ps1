@@ -127,7 +127,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_RECORD"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_RECORD"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -283,14 +283,21 @@ if (Wanted "forest_render") {
     $wood = Shot "forest_spawn" @{} "9"
     NoErrors $wood "forest_render"
     # Leaves were shaded once a layer: a crown's pixel ten times over. Laid into the depth first
-    # (SceneRenderer::SetCutoutDepthPrepass), each pixel once; the picture the same.
-    $noPre = Shot "forest_spawn" @{ LOCO_PREPASS = "0" } "9"
+    # (SceneRenderer::SetCutoutDepthPrepass), each pixel once; the picture the same. (The pre-pass
+    # is what runs when the G-buffer's depth is not taken: LOCO_DEPTH_REUSE=0 in both.)
+    $pre   = Shot "forest_spawn" @{ LOCO_DEPTH_REUSE = "0" } "9"
+    $noPre = Shot "forest_spawn" @{ LOCO_DEPTH_REUSE = "0"; LOCO_PREPASS = "0" } "9"
     NoErrors $noPre "forest_render, no pre-pass"
-    $d = Changed $wood $noPre $whole 6
+    $d = Changed $pre $noPre $whole 6
     Check "the depth pre-pass: the same picture (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 1.0 "%"
-    Cost "the depth pre-pass (it saves: under 0)" $wood $noPre
+    Cost "the depth pre-pass (it saves: under 0)" $pre $noPre
     # (The GPU's own time for the scene pass: the frame's swings by more when the machine is busy.)
-    Check "... it saves GPU time in the scene pass, ms (measured 6.4)" ($wood.SceneMs - $noPre.SceneMs) "<=" -2.0
+    Check "... it saves GPU time in the scene pass, ms (measured 6.4)" ($pre.SceneMs - $noPre.SceneMs) "<=" -2.0
+    # The G-buffer's depth copied into the scene pass's (SceneRenderer::SetDepthFromGBuffer): the
+    # leaves not laid into the depth a second time, the trunks and the ground shaded only where seen.
+    $d = Changed $wood $pre $whole 6
+    Check "depth from the G-buffer: the same picture (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 0.5 "%"
+    Check "... it saves GPU time in the scene pass, ms (measured 4.6)" ($wood.SceneMs - $pre.SceneMs) "<=" -2.0
     # The shadow cast by the level the tree would be drawn at four times as far (LodBatch::SetShadowLod).
     $fineShadow = Shot "forest_spawn" @{ LOCO_SHADOW_LOD = "1" } "9"
     $d = Changed $wood $fineShadow $whole 8
@@ -382,7 +389,7 @@ if (Wanted "forest_ghosts") {
     Check "... the crowns as drawn with models only (changed pixels, measured 1.79)" (($d[0] + $d[1]) * $pct) "<=" 2.0 "%"
     Check "... and impostors from 2 half widths do change them (the flat crowns: seen; 5.03)" (($dn[0] + $dn[1]) * $pct) ">=" 3.5 "%"
     "##        scene pass GPU: {0:N2} ms with impostors, {1:N2} from 2 half widths, {2:N2} with models only" -f $still.SceneMs, $near.SceneMs, $models.SceneMs
-    Check "... impostors save GPU time in the scene pass, ms (measured 8 to 10)" ($still.SceneMs - $models.SceneMs) "<=" -4.0
+    Check "... impostors save GPU time in the scene pass, ms (measured 8 to 10; 4.9 with the G-buffer's depth)" ($still.SceneMs - $models.SceneMs) "<=" -4.0
     # The air's light (god rays) was worked out again each frame with a fresh jitter: grain that
     # crawled. Now the jitter steps by the golden ratio and each frame keeps 0.9 of the frames before,
     # re-projected (VolumetricPass::Keep, volumetric_resolve.frag).
