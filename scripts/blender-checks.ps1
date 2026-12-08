@@ -6,9 +6,11 @@
 #   ui         add-on operators, keymap, placement and panels run in a headless Blender
 #   layout     the LocoLab workspace in a real window (monitor 2, minimised): editors, Inspector,
 #              Place / Paint tool, drop from the Project area; leaves locolab_layout.png in the work dir
+#   look       the terrain's look in Blender against the game's: where each painted layer of the
+#              terrain demo shows, drawn by both from the same cameras (tests\ground_look_game.py)
 #   -Quick     roundtrip on the small levels only
 param(
-    [string[]]$Only = @("roundtrip", "live", "ui", "layout"),
+    [string[]]$Only = @("roundtrip", "live", "ui", "layout", "look"),
     [switch]$Quick,
     [string]$Blender = "C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
     [string]$Build = "C:\dev\_build\gta-loco"
@@ -47,6 +49,9 @@ if ($Only -contains "live") {
 }
 if ($Only -contains "ui") {
     Invoke-Blender "ui" "tools\blender\tests\ui_ops.py" @((Join-Path $work "ui"))
+}
+if ($Only -contains "look") {
+    Invoke-Blender "look" "tools\blender\tests\ground_look_game.py" @((Join-Path $Build "RelWithDebInfo\loco_lab.exe"), (Join-Path $Build "run"), (Join-Path $work "look"))
 }
 if ($Only -contains "layout") {
     $dir = Join-Path $work "layout"

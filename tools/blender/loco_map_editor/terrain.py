@@ -30,6 +30,7 @@ from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
+from . import brush_tips, ground_look
 from .util import problem, safe_execute
 
 ROLE = "TERRAIN"
@@ -110,14 +111,7 @@ def ground_sets() -> dict:
 
 def ground_colour_map(role: str):
     """The colour picture of a ground set, or None (the set not downloaded)."""
-    folder = ground_sets().get(role)
-    if folder is None or not folder.is_dir():
-        return None
-    for f in sorted(folder.iterdir()):
-        n = f.name.lower()
-        if f.suffix.lower() in (".jpg", ".jpeg", ".png") and ("_diff_" in n or "_color" in n):
-            return f
-    return None
+    return ground_look.maps_of(ground_sets().get(role)).get("colour")
 
 
 def has_weights(obj) -> bool:
@@ -163,10 +157,11 @@ def set_weights(obj, w: np.ndarray):
 
 
 def paint_weights(w: np.ndarray, spacing: float, center_rc, radius: float, layer: int, amount: float,
-                  hard: float = 0.0, erase: bool = False):
+                  hard: float = 0.0, erase: bool = False, tip_mask=None):
     """One dab of layer `layer` on weights w (rows x columns x 8) in place, `amount` of the way at
     the middle (0..1). erase: takes that much of it off instead, given to the others as they lie
-    (to the first layer where there are none). Returns the window changed, or None."""
+    (to the first layer where there are none). tip_mask(rows, columns): the brush tip there, 0..1.
+    Returns the window changed, or None."""
     rows, cols, _ = w.shape
     rr = radius / spacing
     r0, r1 = max(0, int(math.floor(center_rc[0] - rr))), min(rows, int(math.ceil(center_rc[0] + rr)) + 1)
@@ -174,8 +169,19 @@ def paint_weights(w: np.ndarray, spacing: float, center_rc, radius: float, layer
     if r0 >= r1 or c0 >= c1 or radius <= 0.0 or not 0 <= layer < LAYERS:
         return None
     gr, gc = np.meshgrid(np.arange(r0, r1, dtype=np.float32), np.arange(c0, c1, dtype=np.float32), indexing="ij")
-    a = np.clip(falloff(np.sqrt((gr - center_rc[0]) ** 2 + (gc - center_rc[1]) ** 2) / max(rr, 1e-6), hard) * amount, 0.0, 1.0)
+    shape = falloff(np.sqrt((gr - center_rc[0]) ** 2 + (gc - center_rc[1]) ** 2) / max(rr, 1e-6), hard)
+    if tip_mask is not None:
+        shape = shape * np.clip(tip_mask(gr, gc), 0.0, 1.0)
     win = w[r0:r1, c0:c1]
+    if not erase and tip_mask is not None:
+        # With a tip the layer goes up to the tip's level there, never past it (as a brush's
+        # opacity): held, a soft clump stays soft and a patch keeps its edge.
+        cur = win[..., layer]
+        a = np.clip((shape - cur) * amount / np.maximum(1.0 - cur, 1e-6), 0.0, 1.0)
+        win *= (1.0 - a)[..., None]
+        win[..., layer] += a
+        return r0, r1, c0, c1
+    a = np.clip(shape * amount, 0.0, 1.0)
     if not erase:
         win *= (1.0 - a)[..., None]
         win[..., layer] += a
@@ -210,81 +216,34 @@ def remove_layer(obj, k: int):
     lp.terrain_layer_index = max(0, min(lp.terrain_layer_index, len(lp.terrain_layers) - 1))
 
 
-_DEBUG_COLOURS = [(0.45, 0.55, 0.25), (0.40, 0.30, 0.20), (0.50, 0.50, 0.52), (0.30, 0.22, 0.15),
-                  (0.78, 0.72, 0.58), (0.35, 0.45, 0.30), (0.60, 0.40, 0.30), (0.70, 0.70, 0.40)]
-
-
 def refresh_preview(obj):
-    """Its material in Blender: each layer's colour picture, mixed by the weights (the game lays
-    them by their relief too: this shows where each lies, not the blend's look)."""
-    lp = obj.loco
+    """Its material in Blender, worked out as the game draws the terrain (ground_look): each
+    layer's pictures, laid over those under it by the painted weights and coming up through them
+    by their relief."""
     name = f"LocoTerrain_{obj.name}"
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (900, 0)
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (650, 0)
-    bsdf.inputs["Roughness"].default_value = 0.9
-    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-    layers = list(lp.terrain_layers)[:LAYERS]
-    if not layers:
-        bsdf.inputs["Base Color"].default_value = (*_DEBUG_COLOURS[0], 1.0)
-    else:
-        coord = nt.nodes.new("ShaderNodeTexCoord")
-        coord.location = (-900, 0)
-        parts = []
-        for i in range(2):
-            ca = nt.nodes.new("ShaderNodeVertexColor")
-            ca.layer_name = W_ATTRS[i]
-            ca.location = (-300, -400 - 200 * i)
-            sep = nt.nodes.new("ShaderNodeSeparateColor")
-            sep.location = (-100, -400 - 200 * i)
-            nt.links.new(ca.outputs["Color"], sep.inputs["Color"])
-            parts += [sep.outputs[0], sep.outputs[1], sep.outputs[2], ca.outputs["Alpha"]]
-        total = None
-        for k, layer in enumerate(layers):
-            y = 300 - 220 * k
-            pic = ground_colour_map(layer.role)
-            if pic is not None:
-                mp = nt.nodes.new("ShaderNodeMapping")
-                mp.location = (-700, y)
-                s = 1.0 / max(layer.tile, 0.1)
-                mp.inputs["Scale"].default_value = (s, s, s)
-                nt.links.new(coord.outputs["Object"], mp.inputs["Vector"])
-                tex = nt.nodes.new("ShaderNodeTexImage")
-                tex.location = (-500, y)
-                tex.image = bpy.data.images.load(str(pic), check_existing=True)
-                nt.links.new(mp.outputs["Vector"], tex.inputs["Vector"])
-                colour = tex.outputs["Color"]
-            else:
-                rgb = nt.nodes.new("ShaderNodeRGB")
-                rgb.location = (-500, y)
-                rgb.outputs[0].default_value = (*_DEBUG_COLOURS[k], 1.0)
-                colour = rgb.outputs[0]
-            sc = nt.nodes.new("ShaderNodeVectorMath")
-            sc.operation = "SCALE"
-            sc.location = (100, y)
-            nt.links.new(colour, sc.inputs[0])
-            nt.links.new(parts[k], sc.inputs["Scale"])
-            if total is None:
-                total = sc.outputs[0]
-            else:
-                add = nt.nodes.new("ShaderNodeVectorMath")
-                add.operation = "ADD"
-                add.location = (300, y)
-                nt.links.new(total, add.inputs[0])
-                nt.links.new(sc.outputs[0], add.inputs[1])
-                total = add.outputs[0]
-        nt.links.new(total, bsdf.inputs["Base Color"])
+    layers = [(l.role, l.tile) for l in list(obj.loco.terrain_layers)[:LAYERS]]
+    ground_look.build(mat, layers, ground_sets(), W_ATTRS)
     me = obj.data
     if not me.materials:
         me.materials.append(mat)
     else:
         me.materials[0] = mat
     return mat
+
+
+def refresh_outdated() -> int:
+    """Builds again the material of every terrain whose material an older add-on built (a file
+    saved before the look changed); returns how many."""
+    n = 0
+    for obj in bpy.data.objects:
+        if not is_terrain(obj) or not obj.loco.terrain_layers:
+            continue
+        mat = obj.data.materials[0] if obj.data.materials else None
+        if mat is None or mat.get("loco_look") != ground_look.LOOK:
+            refresh_preview(obj)
+            n += 1
+    return n
 
 
 def _grid_mesh(name, cols, rows, sp, h=None):
@@ -361,6 +320,55 @@ def check(obj) -> list:
 # Brushes (numpy, on the window of the grid the brush covers)
 # ----------------------------------------------------------------------------------------------
 
+_pictures = {}
+
+
+def brush_picture(path):
+    """A brush picture as rows x columns of 0..1 (top row first; grey times alpha), or None."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    key = (str(path), path.stat().st_mtime)
+    if key not in _pictures:
+        img = bpy.data.images.load(str(path), check_existing=False)
+        try:
+            img.colorspace_settings.name = "Non-Color"
+            w, h = img.size
+            px = np.empty(w * h * 4, dtype=np.float32)
+            img.pixels.foreach_get(px)
+        finally:
+            bpy.data.images.remove(img)
+        px = px.reshape(h, w, 4)[::-1]
+        _pictures.clear()
+        _pictures[key] = (px[..., :3].mean(-1) * px[..., 3]).astype(np.float32)
+    return _pictures[key]
+
+
+def make_tip(scene, seed=None):
+    """The tip the scene's brush settings ask for. Patterns anchored to the ground (cloud,
+    patches, streaks) take the settings' Pattern number, so the brush's outline shows them where
+    the stroke lays them."""
+    sp = scene.loco
+    picture = None
+    if sp.terrain_tip == "IMAGE" and sp.terrain_tip_image not in ("", "NONE"):
+        from . import assets_browser
+
+        root = assets_browser.find_project_root(scene)
+        picture = brush_picture(Path(root) / "assets" / "brushes" / f"{sp.terrain_tip_image}.png") if root else None
+    return brush_tips.Tip(sp.terrain_tip, sp.terrain_tip_size, sp.terrain_tip_jitter, sp.terrain_tip_density,
+                          seed=sp.terrain_tip_seed if seed is None else seed, picture=picture)
+
+
+def tip_mask_at(tip, obj, loc, radius):
+    """The next dab's tip, as a function of the grid's (rows, columns), or None for a round one."""
+    if tip is None or tip.kind == "ROUND":
+        return None
+    tip.dab(radius)
+    org = obj.matrix_world.translation
+    sp = grid_of(obj)[2]
+    return lambda gr, gc: tip.mask(org.x + gc * sp, org.y - gr * sp, loc.x, loc.y, radius)
+
+
 def falloff(t: np.ndarray, hard: float) -> np.ndarray:
     """1 at the middle to 0 at the edge; `hard` 0 a smooth dome, 1 flat to the edge."""
     t = np.clip(t, 0.0, 1.0)
@@ -394,7 +402,7 @@ def _noise(xs: np.ndarray, ys: np.ndarray, scale: float) -> np.ndarray:
 
 
 def apply_brush(h: np.ndarray, spacing: float, center_rc, radius: float, mode: str, amount: float,
-                hard: float = 0.0, target: float = 0.0, origin=(0.0, 0.0)):
+                hard: float = 0.0, target: float = 0.0, origin=(0.0, 0.0), tip_mask=None):
     """One dab on heights h (rows x columns) in place. center_rc: (row, column), may be fractional;
     radius m; amount: m for RAISE (negative lowers), 0..1 of the way for SMOOTH / FLATTEN, m of
     bump for NOISE. Returns the (r0, r1, c0, c1) window it changed, or None."""
@@ -407,6 +415,8 @@ def apply_brush(h: np.ndarray, spacing: float, center_rc, radius: float, mode: s
     gr, gc = np.meshgrid(np.arange(r0, r1, dtype=np.float32), np.arange(c0, c1, dtype=np.float32), indexing="ij")
     t = np.sqrt((gr - center_rc[0]) ** 2 + (gc - center_rc[1]) ** 2) / max(rr, 1e-6)
     w = falloff(t, hard)
+    if tip_mask is not None:
+        w = w * tip_mask(gr, gc)
     win = h[r0:r1, c0:c1]
     if mode == "RAISE":
         win += w * amount
@@ -543,6 +553,7 @@ class LOCO_OT_terrain_stroke(bpy.types.Operator):
         self.last = loc.copy()
         self.coord = coord
         self.target = float(height_at(obj, self.h, loc) - obj.matrix_world.translation.z)
+        self.tip = make_tip(context.scene)
         self.clock = time.perf_counter()
         self.dirty = False
         self._dab(context, obj, loc, 1.0 / 30.0)
@@ -564,14 +575,15 @@ class LOCO_OT_terrain_stroke(bpy.types.Operator):
     def _dab(self, context, obj, loc, dt):
         sp = context.scene.loco
         rc = to_grid(obj, loc)
+        mask = tip_mask_at(self.tip, obj, loc, sp.terrain_radius)
         if self.paint:
             # Strength 1: all the way in a quarter of a second at the middle.
             changed = paint_weights(self.w, grid_of(obj)[2], rc, sp.terrain_radius, obj.loco.terrain_layer_index,
-                                    min(1.0, sp.terrain_strength * dt * 4.0), sp.terrain_hardness, erase=self.invert)
+                                    min(1.0, sp.terrain_strength * dt * 4.0), sp.terrain_hardness, erase=self.invert, tip_mask=mask)
         else:
             org = obj.matrix_world.translation
             changed = apply_brush(self.h, grid_of(obj)[2], rc, sp.terrain_radius, sp.terrain_mode, self._amount(context, dt),
-                                  sp.terrain_hardness, self.target, (org.x, org.y))
+                                  sp.terrain_hardness, self.target, (org.x, org.y), tip_mask=mask)
         if changed is not None:
             self.dirty = True
 
@@ -610,6 +622,8 @@ class LOCO_OT_terrain_stroke(bpy.types.Operator):
             if loc is not None:
                 # Dabs every quarter radius along the way the mouse went.
                 way = loc - self.last
+                if way.length > 1e-3:
+                    self.tip.direction = math.atan2(way.y, way.x)
                 step = max(0.25 * context.scene.loco.terrain_radius, 1e-3)
                 n = min(int(way.length / step), 200)
                 for i in range(1, n + 1):
@@ -813,7 +827,52 @@ def _draw_brush():
         b2 = batch_for_shader(shader, "LINE_STRIP", {"pos": inner})
         shader.uniform_float("color", (1.0, 1.0, 1.0, 0.4))
         b2.draw(shader)
+    dots = _tip_points(obj, loc, sp, h)
+    if dots:
+        gpu.state.point_size_set(3.0)
+        b3 = batch_for_shader(shader, "POINTS", {"pos": dots})
+        shader.uniform_float("color", (1.0, 1.0, 1.0, 0.55))
+        b3.draw(shader)
+        gpu.state.point_size_set(1.0)
     gpu.state.line_width_set(1.0)
+
+
+def draw_tip_settings(layout, sp):
+    layout.prop(sp, "terrain_tip", text="Tip")
+    tip = sp.terrain_tip
+    if tip == "ROUND":
+        return
+    if tip == "IMAGE":
+        layout.prop(sp, "terrain_tip_group", text="Folder")
+        layout.template_icon_view(sp, "terrain_tip_image", show_labels=True, scale=5.0, scale_popup=4.0)
+        layout.prop(sp, "terrain_tip_image", text="")
+    else:
+        layout.prop(sp, "terrain_tip_size", text="Pattern (m)")
+        layout.prop(sp, "terrain_tip_density", text="Cover")
+    layout.prop(sp, "terrain_tip_jitter", text="Jitter")
+    if tip in ("CLOUD", "PATCHES", "STREAKS"):
+        layout.prop(sp, "terrain_tip_seed", text="Pattern")
+
+
+def _tip_points(obj, loc, sp, h):
+    """Where the tip lays at least half, on the grid round the mouse (at most ~1600 points): drawn
+    over the terrain so the pattern is seen before painting."""
+    tip = make_tip(bpy.context.scene)
+    if tip.kind == "ROUND":
+        return []
+    cols, rows, spacing = grid_of(obj)
+    r = sp.terrain_radius
+    step = max(spacing, 2.0 * r / 40.0)
+    xs = np.arange(-r, r + 1e-6, step, dtype=np.float32)
+    gx, gy = np.meshgrid(xs + loc.x, xs + loc.y)
+    t = np.sqrt((gx - loc.x) ** 2 + (gy - loc.y) ** 2) / max(r, 1e-6)
+    tip.dab(r)
+    keep = falloff(t, sp.terrain_hardness) * tip.mask(gx, gy, loc.x, loc.y, r) >= 0.5
+    pts = []
+    for x, y in zip(gx[keep], gy[keep]):
+        z = height_at(obj, h, (float(x), float(y))) if h is not None else loc.z
+        pts.append((float(x), float(y), z + 0.06))
+    return pts
 
 
 class LOCO_TL_terrain_paint(bpy.types.WorkSpaceTool):
@@ -844,6 +903,7 @@ class LOCO_TL_terrain_paint(bpy.types.WorkSpaceTool):
         layout.prop(sp, "terrain_radius", text="Radius")
         layout.prop(sp, "terrain_strength", text="Strength")
         layout.prop(sp, "terrain_hardness", text="Hardness")
+        draw_tip_settings(layout, sp)
 
 
 class LOCO_TL_terrain_sculpt(bpy.types.WorkSpaceTool):
@@ -870,6 +930,7 @@ class LOCO_TL_terrain_sculpt(bpy.types.WorkSpaceTool):
         layout.prop(sp, "terrain_radius", text="Radius")
         layout.prop(sp, "terrain_strength", text="Strength")
         layout.prop(sp, "terrain_hardness", text="Hardness")
+        draw_tip_settings(layout, sp)
 
 
 CLASSES = (LOCO_OT_terrain_hover, LOCO_OT_terrain_radius, LOCO_OT_terrain_stroke, LOCO_OT_terrain_add,

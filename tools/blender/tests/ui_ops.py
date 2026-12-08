@@ -6,6 +6,7 @@ Usage: blender -b --factory-startup --python-exit-code 3 --python tools/blender/
 
 import json
 import math
+import os
 import random
 import shutil
 import sys
@@ -38,11 +39,296 @@ def item_by(scene, pred):
     return -1, None
 
 
+def ground_checks(check):
+    """The terrain's look in Blender against the engine's arithmetic, and its unhappy cases."""
+    from loco_map_editor import ground_look, terrain
+    import numpy as np
+
+    def engine_stretch(values):
+        # LayeredMaterial.cpp Stretch, line by line.
+        count = [0] * 256
+        for v in values:
+            count[v] += 1
+        total, acc, lo, hi = len(values), 0, 0, 255
+        for v in range(256):
+            acc += count[v]
+            if acc <= total // 100:
+                lo = v
+            if acc < total - total // 100:
+                hi = v + 1
+        return lo, max(hi, lo + 1)
+
+    rng = random.Random(11)
+    for label, values in (("a relief with a few outliers each way", [0] * 60 + [255] * 60 + [rng.randint(60, 190) for _ in range(9880)]),
+                          ("a flat relief (one value)", [97] * 10000)):
+        img = bpy.data.images.new(f"loco_test_relief_{len(values)}_{values[0]}", 100, 100)
+        px = []
+        for v in values:
+            px += [v / 255.0, 0.0, 0.0, 1.0]
+        img.pixels.foreach_set(px)
+        lo, hi = ground_look.relief_range(img)
+        e_lo, e_hi = engine_stretch(values)
+        check(f"relief stretched as the engine does: {label}", round(lo * 255) == e_lo and round(hi * 255) == e_hi, f"{round(lo * 255)}..{round(hi * 255)} engine {e_lo}..{e_hi}")
+        bpy.data.images.remove(img)
+    def engine_noise(x, y, size):
+        # LayeredMaterial.cpp NoisePicture at one texel, in plain Python.
+        def hsh(a, b, seed):
+            h = (a * 374761393 + b * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+            h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+            return ((h ^ (h >> 16)) & 0xFFFF) / 65535.0
+
+        def vn(u, v, period, seed):
+            i, j = math.floor(u), math.floor(v)
+            fu, fv = u - i, v - j
+            su, sv = fu * fu * (3 - 2 * fu), fv * fv * (3 - 2 * fv)
+            at = lambda a, b: hsh(a % period, b % period, seed)
+            x0 = at(i, j) + (at(i + 1, j) - at(i, j)) * su
+            x1 = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * su
+            return x0 + (x1 - x0) * sv
+
+        u, v = (x + 0.5) / size * 32, (y + 0.5) / size * 32
+        out = []
+        for c in range(3):
+            s_, a, w = 0.0, 0.5, 0.0
+            for o in range(3):
+                f = 1 << o
+                s_ += a * vn(u * f + 0.37 * o, v * f + 0.61 * o, 32 * f, 11 * c + o)
+                w, a = w + a, a * 0.5
+            out.append(min(max(int(s_ / w * 255 + 0.5), 0), 255))
+        out.append(min(max(int(vn(u, v, 32, 97) * 255 + 0.5), 0), 255))
+        return out
+
+    img = ground_look.noise_image()
+    N = ground_look.NOISE_SIZE
+    px = np.empty(N * N * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = np.rint(px.reshape(N, N, 4) * 255).astype(int)
+    spots = [(0, 0), (N - 1, N - 1), (17, 900), (512, 3), (777, 444)]
+    worst = max(int(np.abs(px[y, x] - np.array(engine_noise(x, y, N))).max()) for x, y in spots)
+    check("the engine's noise picture made in Blender, texel for texel (rows from v = 0, as uploaded)", tuple(img.size) == (N, N) and worst <= 1, f"worst {worst} of 255")
+    def glsl_hash8(x, y, seed):
+        # layered.glsl lyHash8, in plain Python.
+        h = (x * 374761393 + y * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+        h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+        return (h ^ (h >> 16)) & 255
+
+    hx = ground_look.hex_table_image()
+    hp = np.empty(64 * 64 * 4, dtype=np.float32)
+    hx.pixels.foreach_get(hp)
+    hp = np.rint(hp.reshape(64, 64, 4) * 255).astype(int)
+    bad = sum(int(hp[y, x, c] != glsl_hash8(x, y, c)) for x, y in ((0, 0), (63, 63), (5, 40), (40, 5), (17, 31)) for c in range(3))
+    check("the hexagons' random: the engine's hash, vertex for vertex", tuple(hx.size) == (64, 64) and bad == 0, f"{bad} of 15 differ")
+    check("... kept as a file (lost with the .blend otherwise)", ground_look.noise_file().is_file() and img.filepath and img.colorspace_settings.name == "Non-Color" and img.alpha_mode == "CHANNEL_PACKED")
+    sets = terrain.ground_sets()
+    mat = bpy.data.materials.new("loco_test_ground")
+    ground_look.build(mat, [], sets, terrain.W_ATTRS)
+    nodes = mat.node_tree.nodes
+    check("no layers: one plain colour, no pictures", not any(n.type == "TEX_IMAGE" and not any(x in n.image.name for x in ("ground_noise", "hex_cells")) for n in nodes) and len(nodes) < 12, f"{len(nodes)} nodes")
+    ground_look.build(mat, [("ground.not_there", 3.0)], sets, terrain.W_ATTRS)
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    check("a set not there: grey, no picture (as the game draws it)", not any(n.type == "TEX_IMAGE" and not any(x in n.image.name for x in ("ground_noise", "hex_cells")) for n in mat.node_tree.nodes) and bsdf.inputs["Base Color"].is_linked)
+    have = [r for r in ("ground.leafy_grass", "ground.rock") if ground_look.maps_of(sets.get(r))]
+    ground_look.build(mat, [("ground.not_there", 3.0)] + [(r, 4.0) for r in have], sets, terrain.W_ATTRS)
+    n1 = len(mat.node_tree.nodes)
+    pics = sum(1 for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and not any(x in n.image.name for x in ("ground_noise", "hex_cells")))
+    check("... the layers over it still read theirs", pics == sum(3 * len(ground_look.maps_of(sets.get(r))) for r in have), f"{pics}")
+    ground_look.build(mat, [("ground.not_there", 3.0)] + [(r, 4.0) for r in have], sets, terrain.W_ATTRS)
+    check("built again: the same nodes, none left over", len(mat.node_tree.nodes) == n1, f"{n1} then {len(mat.node_tree.nodes)}")
+    many = [(r, 3.0) for r in list(sets)[:10]]
+    ground_look.build(mat, many, sets, terrain.W_ATTRS)
+    pics = sum(1 for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and not any(x in n.image.name for x in ("ground_noise", "hex_cells")))
+    want = sum(3 * len(ground_look.maps_of(sets.get(r))) for r, _ in many[:8])
+    check("past 8 layers: the first 8 (the weights hold 8)", len(many) > 8 and pics == want, f"{len(many)} layers, {pics} pictures, want {want}")
+    bpy.data.materials.remove(mat)
+
+
+def brush_tip_checks(work: Path):
+    """The brush tips: each pattern's cover, edges and anchoring, laid by paint and sculpt; pictures."""
+    import numpy as np
+
+    from loco_map_editor import brush_tips, terrain
+
+    xs = np.arange(-20.0, 20.0, 0.25, dtype=np.float32)
+    gx, gy = np.meshgrid(xs, xs)
+    inside = gx ** 2 + gy ** 2 < 18.0 ** 2
+
+    def tip(kind, **kw):
+        t = brush_tips.Tip(kind, **kw)
+        t.dab(18.0)
+        return t, t.mask(gx, gy, 0.0, 0.0, 18.0)
+
+    _, m = tip("ROUND")
+    check("round tip: the circle alone (as before)", float(m.min()) == 1.0)
+    _, m = tip("NO_SUCH_TIP")
+    check("... an unknown tip is round", float(m.min()) == 1.0)
+    for kind in ("CLOUD", "PATCHES", "SPATTER", "STREAKS", "GRAIN"):
+        _, m = tip(kind, size=2.0, density=0.5)
+        check(f"{kind.lower()}: 0..1, not all one value", float(m.min()) >= 0.0 and float(m.max()) <= 1.0 and float(m[inside].std()) > 0.15,
+              f"mean {float(m[inside].mean()):.2f} sd {float(m[inside].std()):.2f}")
+    for kind in ("CLOUD", "PATCHES", "SPATTER", "STREAKS"):
+        lo = float((tip(kind, size=2.0, density=0.25)[1][inside] > 0.5).mean())
+        hi = float((tip(kind, size=2.0, density=0.75)[1][inside] > 0.5).mean())
+        check(f"{kind.lower()}: more cover, more of the circle laid", hi > lo + 0.15, f"{lo:.2f} at cover 0.25, {hi:.2f} at 0.75")
+    _, patches = tip("PATCHES", size=2.0, density=0.5)
+    _, cloud = tip("CLOUD", size=2.0, density=0.5)
+    mid = lambda a: float(((a > 0.1) & (a < 0.9))[inside].mean())
+    check("patches have sharp edges, clouds soft ones", mid(patches) < 0.12 and mid(cloud) > 2.0 * mid(patches), f"in between: patches {mid(patches):.2f}, clouds {mid(cloud):.2f}")
+    t = brush_tips.Tip("PATCHES", size=2.0, density=0.5, seed=4)
+    t.dab(6.0)
+    a = t.mask(gx, gy, -3.0, 0.0, 6.0)
+    t.dab(6.0)
+    b = t.mask(gx, gy, 3.0, 0.0, 6.0)
+    check("patches anchored to the ground: two dabs of a stroke lay the same patches (built up, not averaged)", float(np.abs(a - b).max()) < 1e-6)
+    other = brush_tips.Tip("PATCHES", size=2.0, density=0.5, seed=5)
+    other.dab(6.0)
+    check("... another Pattern number, other patches", float(np.abs(other.mask(gx, gy, 0, 0, 6.0) - a).mean()) > 0.1)
+    t, s1 = tip("SPATTER", size=2.0, density=0.5, seed=3)
+    t.dab(18.0)
+    s2 = t.mask(gx, gy, 0.0, 0.0, 18.0)
+    check("spatter: new drops each dab", float(np.abs(s1 - s2).mean()) > 0.05)
+    check("... all inside the circle (and a drop's width)", float(s1[gx ** 2 + gy ** 2 > (18.0 + 2.0) ** 2].max(initial=0.0)) == 0.0)
+    st = brush_tips.Tip("STREAKS", size=1.5, density=0.5, jitter=0.0)
+    st.direction = 0.0
+    st.dab(18.0)
+    m = st.mask(gx, gy, 0.0, 0.0, 18.0)
+    along, across = float(np.abs(np.diff(m, axis=1)).mean()), float(np.abs(np.diff(m, axis=0)).mean())
+    check("streaks run along the stroke (+x): smoother along it than across", along * 2.5 < across, f"change along {along:.3f}, across {across:.3f}")
+    st.direction = math.pi / 2
+    m2 = st.mask(gx, gy, 0.0, 0.0, 18.0)
+    check("... and turn with it (+y)", float(np.abs(np.diff(m2, axis=0)).mean()) * 2.5 < float(np.abs(np.diff(m2, axis=1)).mean()))
+
+    pic = np.zeros((64, 64), dtype=np.float32)
+    pic[:, :32] = 1.0  # white on the left
+    t = brush_tips.Tip("IMAGE", jitter=0.0, picture=pic)
+    t.dab(10.0)
+    m = t.mask(gx, gy, 0.0, 0.0, 10.0)
+    left, right = (gx > -8) & (gx < -1) & (np.abs(gy) < 5), (gx < 8) & (gx > 1) & (np.abs(gy) < 5)
+    check("picture tip: white lays, black does not, not turned without jitter", float(m[left].mean()) > 0.95 and float(m[right].mean()) < 0.05)
+    check("... nothing outside the picture's square", float(m[np.abs(gx) > 10.5].max(initial=0.0)) == 0.0)
+    t = brush_tips.Tip("IMAGE", jitter=1.0, picture=pic, seed=9)
+    turned = []
+    for _ in range(6):
+        t.dab(10.0)
+        turned.append(float(t.mask(gx, gy, 0.0, 0.0, 10.0)[left].mean()))
+    check("... turned at random with jitter", max(turned) - min(turned) > 0.3, f"{[round(v, 2) for v in turned]}")
+    check("... no picture: round", float(brush_tips.Tip("IMAGE", picture=None).mask(gx, gy, 0, 0, 10.0).min()) == 1.0)
+    png = work / "brush_half.png"
+    img = bpy.data.images.new("brush_half", 32, 16, alpha=True)
+    px = np.zeros((16, 32, 4), dtype=np.float32)
+    px[..., 3] = 1.0
+    px[8:, :, :3] = 1.0  # Blender rows from the bottom: the top half white
+    img.pixels.foreach_set(px.ravel())
+    img.filepath_raw, img.file_format = str(png), "PNG"
+    img.save()
+    bpy.data.images.remove(img)
+    grey = terrain.brush_picture(png)
+    check("a brush PNG read top row first (top half white)", grey is not None and grey.shape == (16, 32) and float(grey[:8].mean()) > 0.99 and float(grey[8:].mean()) < 0.01)
+    check("... a missing one: None", terrain.brush_picture(work / "nope.png") is None)
+
+    # A 16-bit picture (the relief stamps) keeps its fine steps: no terraces when sculpting with it.
+    import struct
+    import zlib
+
+    png16 = work / "brush_ramp16.png"
+    ramp = (np.linspace(0.0, 1.0, 2048) * 65535.0 + 0.5).astype(">u2")  # one 16-bit grey row, big-endian
+    raw = b"".join(b"\x00" + ramp.tobytes() for _ in range(2))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    png16.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2048, 2, 16, 0, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    sc = bpy.context.scene
+    g16 = terrain.brush_picture(png16)
+    steps = len(np.unique(np.round(g16[0] * 65535.0))) if g16 is not None else 0
+    check("a 16-bit brush PNG read with its fine steps (not cut to 256)", steps > 1000, f"{steps} levels")
+
+    # Pictures in folders of assets/brushes, picked by folder from thumbnails.
+    from loco_map_editor import props
+
+    proj = work / "brush_project"
+    (proj / "assets" / "weapons").mkdir(parents=True, exist_ok=True)
+    for rel in ("loose.png", "pinceladas/b1.png", "pinceladas/b2.png", "relevos/r1.png"):
+        p = proj / "assets" / "brushes" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(png, p)
+    names = [n for n, _ in brush_tips.brush_pictures(proj)]
+    check("brush pictures in folders, named by their path", names == ["loose", "pinceladas/b1", "pinceladas/b2", "relevos/r1"], f"{names}")
+    check("... one folder", [n for n, _ in brush_tips.brush_pictures(proj, "pinceladas")] == ["pinceladas/b1", "pinceladas/b2"])
+    check("... the loose ones", [n for n, _ in brush_tips.brush_pictures(proj, "")] == ["loose"])
+    check("... the folders", brush_tips.brush_groups(proj) == ["", "pinceladas", "relevos"], f"{brush_tips.brush_groups(proj)}")
+    check("... no project, no folder: none", brush_tips.brush_pictures(None) == [] and brush_tips.brush_groups(work / "nothing") == [])
+    sp = sc.loco
+    keep_root, keep_tip = sp.project_root, sp.terrain_tip
+    try:
+        sp.project_root = str(proj)
+        sp.terrain_tip = "IMAGE"
+        groups = [g[0] for g in props._brush_group_items(sp, bpy.context)]
+        check("the panel's folders: loose ones as '.', then each folder", groups == [".", "pinceladas", "relevos"], f"{groups}")
+        sp.terrain_tip_group = "pinceladas"
+        items = props._brush_picture_items(sp, bpy.context)
+        # (Without a window Blender gives the thumbnails no icon number yet: loaded is what can be seen.)
+        shown = all(i[3] > 0 for i in items) or bpy.app.background
+        check("... a folder shows its pictures with thumbnails", [i[0] for i in items] == ["pinceladas/b1", "pinceladas/b2"] and shown
+              and all(n in props.brush_previews() for n in ("pinceladas/b1", "pinceladas/b2")), f"{[(i[0], i[3]) for i in items]}")
+        check("... picking a folder picks its first picture", sp.terrain_tip_image == "pinceladas/b1", sp.terrain_tip_image)
+        sp.terrain_tip_image = "pinceladas/b2"
+        check("... the tip reads the picture from its folder", terrain.make_tip(sc).picture is not None and float(terrain.make_tip(sc).picture[:8].mean()) > 0.99)
+        sp.terrain_tip_group = "relevos"
+        check("... another folder: its own first picture", sp.terrain_tip_image == "relevos/r1", sp.terrain_tip_image)
+    finally:
+        sp.project_root, sp.terrain_tip = keep_root, keep_tip
+
+    # Laid by paint and sculpt.
+    w = np.zeros((81, 81, 8), dtype=np.float32)
+    w[..., 0] = 1.0
+    t = brush_tips.Tip("PATCHES", size=3.0, density=0.5, seed=2)
+    rows, cols = np.meshgrid(np.arange(81, dtype=np.float32), np.arange(81, dtype=np.float32), indexing="ij")
+    for _ in range(40):
+        t.dab(15.0)
+        terrain.paint_weights(w, 0.5, (40, 40), 15.0, 3, 0.2, hard=1.0, tip_mask=lambda gr, gc: t.mask(gc * 0.5, -gr * 0.5, 20.0, -20.0, 15.0))
+    m = t.mask(cols * 0.5, -rows * 0.5, 20.0, -20.0, 15.0)
+    core = (rows - 40) ** 2 + (cols - 40) ** 2 < 26 ** 2
+    on, off = core & (m > 0.99), core & (m < 0.01)
+    check("painted with patches: the layer whole in the patches, absent between them (not smeared)",
+          on.any() and off.any() and float(w[..., 3][on].min()) > 0.95 and float(w[..., 3][off].max()) < 0.05,
+          f"in {float(w[..., 3][on].min()):.2f}, between {float(w[..., 3][off].max()):.2f}")
+    check("... every vertex's weights still sum to 1", float(np.abs(w.sum(-1) - 1.0).max()) < 1e-5)
+    c = np.zeros((81, 81, 8), dtype=np.float32)
+    c[..., 0] = 1.0
+    ct = brush_tips.Tip("CLOUD", size=3.0, density=0.5, seed=2)
+    for _ in range(60):
+        ct.dab(15.0)
+        terrain.paint_weights(c, 0.5, (40, 40), 15.0, 1, 0.3, hard=1.0, tip_mask=lambda gr, gc: ct.mask(gc * 0.5, -gr * 0.5, 20.0, -20.0, 15.0))
+    cm = ct.mask(cols * 0.5, -rows * 0.5, 20.0, -20.0, 15.0)
+    soft = core & (cm > 0.3) & (cm < 0.7)
+    check("held, a cloud stays soft: its half-laid edge stays half (not filled in)", soft.any() and float(np.abs(c[..., 1][soft] - cm[soft]).max()) < 0.05)
+    g = np.zeros((81, 81, 8), dtype=np.float32)
+    g[..., 0] = 1.0
+    gt = brush_tips.Tip("GRAIN", density=0.3, seed=8)
+    fill = []
+    for i in range(30):
+        gt.dab(15.0)
+        terrain.paint_weights(g, 0.5, (40, 40), 15.0, 2, 0.3, hard=1.0, tip_mask=lambda gr, gc: gt.mask(gc * 0.5, -gr * 0.5, 20.0, -20.0, 15.0))
+        if i in (0, 29):
+            fill.append(float(g[..., 2][core].mean()))
+    check("grain: a first dab dusts, held it fills in (to its grains, 0.6..1 each)", fill[0] < 0.2 and fill[1] > 0.7, f"{fill[0]:.2f} then {fill[1]:.2f}")
+    h = np.zeros((81, 81), dtype=np.float32)
+    t = brush_tips.Tip("PATCHES", size=3.0, density=0.5, seed=2)
+    t.dab(15.0)
+    terrain.apply_brush(h, 0.5, (40, 40), 15.0, "RAISE", 1.0, hard=1.0, tip_mask=lambda gr, gc: t.mask(gc * 0.5, -gr * 0.5, 20.0, -20.0, 15.0))
+    check("sculpt with patches: raised in the patches only", float(h[on].min()) > 0.9 and float(h[off].max()) < 0.1)
+    h2 = np.zeros((81, 81), dtype=np.float32)
+    terrain.apply_brush(h2, 0.5, (40, 40), 15.0, "RAISE", 1.0, hard=1.0)
+    check("... round as before without a tip", float(h2[core].min()) > 0.99)
+    check("a dab of no radius changes nothing, with a tip too", terrain.paint_weights(w, 0.5, (40, 40), 0.0, 3, 1.0, tip_mask=lambda gr, gc: gr * 0) is None)
+
+
 def terrain_checks(work: Path):
     """Landscape: the grid, every brush, scene.json both ways, and what is refused."""
     import numpy as np
 
-    from loco_map_editor import exporter, importer, live_edit, terrain, util
+    from loco_map_editor import exporter, ground_look, importer, live_edit, terrain, util
 
     ctx = bpy.context
     ctx.scene.cursor.location = (10.0, -20.0, 0.0)
@@ -141,9 +427,21 @@ def terrain_checks(work: Path):
     wt = terrain.weights(t)
     check("weights start all on the first layer", terrain.has_weights(t) and float(np.abs(wt[..., 0] - 1.0).max()) == 0.0)
     mat = t.data.materials[0] if t.data.materials else None
-    pics = [n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE"] if mat else []
-    check("Blender shows each layer's picture, mixed by the weights", mat is not None and len(pics) == sum(1 for r_ in ("ground.leafy_grass", "ground.forest_soil", "ground.rock") if terrain.ground_colour_map(r_))
-          and any(n.type == "VERTEX_COLOR" and n.layer_name == "loco_w1" for n in mat.node_tree.nodes), f"{len(pics)} pictures")
+    pics = [n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and not any(x in n.image.name for x in ("ground_noise", "hex_cells"))] if mat else []
+    want = sum(3 * len(ground_look.maps_of(terrain.ground_sets().get(r_))) for r_ in ("ground.leafy_grass", "ground.forest_soil", "ground.rock"))
+    check("Blender reads each layer's pictures three times as the game does (hex tiled)", mat is not None and len(pics) == want and want > 0, f"{len(pics)} of {want}")
+    check("... as stored (no colour change: the game mixes the stored colours, then makes them linear)", all(n.image.colorspace_settings.name == "Non-Color" for n in pics))
+    check("... laid by the painted weights", any(n.type == "ATTRIBUTE" and n.attribute_name == "loco_w1" for n in mat.node_tree.nodes))
+    check("... their edges wandering by the engine's noise, not Blender's", not any(n.type == "TEX_NOISE" for n in mat.node_tree.nodes)
+          and sum(1 for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and "ground_noise" in n.image.name) == 3 + 2 + 1)
+    check("... each layer hex tiled: three hexagons round each point", sum(1 for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and "hex_cells" in n.image.name
+                                                                         and n.interpolation == "Closest") == 3 * 3)
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if mat else None
+    check("... with the relief's normal and the ARM's roughness, as in the game", bsdf is not None and bsdf.inputs["Normal"].is_linked and bsdf.inputs["Roughness"].is_linked)
+    ground_checks(check)
+    mat["loco_look"] = 1
+    check("a terrain built by an older add-on is built again (on load)", terrain.refresh_outdated() >= 1 and t.data.materials[0].get("loco_look") == ground_look.LOOK)
+    check("... once", terrain.refresh_outdated() == 0)
     snap1 = live_edit.snapshot(t, "reload")
     lp.terrain_layers[1].tile = 7.0
     check("live sync reloads when a layer changes", live_edit.snapshot(t, "reload") != snap1)
@@ -227,6 +525,82 @@ def terrain_checks(work: Path):
     for s in (imp, ts):
         bpy.data.scenes.remove(s)
     bpy.data.objects.remove(t, do_unlink=True)
+
+
+def thumb_checks(work: Path):
+    """Thumbnails rendered by Blender: the dropped object, framed, on a clear background; what
+    is no mesh, or broken, does not stop the rest; the drawn ones never overwrite them."""
+    import numpy as np
+
+    from loco_map_editor import assets_browser, thumb_render, thumbs
+
+    scene = bpy.context.scene
+    if len(scene.loco_assets) == 0:
+        assets_browser.scan_project_assets(scene, build_thumbs=False)
+    out = work / "thumbs"
+    shutil.rmtree(out, ignore_errors=True)
+    picks = [it for it in (item_by(scene, lambda i: i.asset_id == a)[1] for a in ("barrel", "weapon_rifle", "sedan", "light_point")) if it]
+    broken = scene.loco_assets.add()
+    broken.asset_id, broken.label, broken.category, broken.kind = "thumb_check_missing", "Missing", "ARCH", "wmesh"
+    broken.path = str(work / "no_such_model.wmesh")
+    n_objects, n_scenes = len(bpy.data.objects), len(bpy.data.scenes)
+    res = thumb_render.render_items(ROOT, picks + [scene.loco_assets[-1]], out_dir=out, force=True, log=lambda s: None)
+    scene.loco_assets.remove(len(scene.loco_assets) - 1)
+    check("thumbnails: barrel, rifle and sedan rendered", res["rendered"] == 3, f"{res}")
+    check("... a light (no mesh) skipped, its drawn icon kept", res["skipped"] == 1 and not (out / "light_point.png").exists())
+    check("... a missing model fails alone, the rest go on", res["failed"] == 1)
+    junk = work / "broken_model.wmesh"
+    junk.write_bytes(b"not a model")
+    bad = scene.loco_assets.add()
+    bad.asset_id, bad.label, bad.category, bad.kind, bad.path = "thumb_check_broken", "Broken", "ARCH", "wmesh", str(junk)
+    bad = scene.loco_assets[-1]
+    first = thumb_render.render_items(ROOT, [bad], out_dir=out, log=lambda s: None)
+    check("a model that cannot be read: failed, and remembered", first["failed"] == 1 and (out / "thumb_check_broken.failed").is_file())
+    check("... not tried again at the next start (89 weapons were, each time)", not thumb_render.wanted(ROOT, bad, out))
+    later = time.time() + 5.0
+    os.utime(junk, (later, later))
+    check("... tried again once its file changes", thumb_render.wanted(ROOT, bad, out))
+    scene.loco_assets.remove(len(scene.loco_assets) - 1)
+    check("... the open scene untouched (own scene, removed after)", len(bpy.data.objects) == n_objects and len(bpy.data.scenes) == n_scenes,
+          f"objects {n_objects}->{len(bpy.data.objects)}, scenes {n_scenes}->{len(bpy.data.scenes)}")
+    for aid in ("barrel", "weapon_rifle", "sedan"):
+        png = out / f"{aid}.png"
+        if not png.is_file():
+            check(f"{aid}: thumbnail written", False)
+            continue
+        img = bpy.data.images.load(str(png))
+        w, h = img.size
+        px = np.array(img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+        bpy.data.images.remove(img)
+        alpha = px[..., 3] > 0.5
+        cover = float(alpha.mean())
+        ys, xs = np.nonzero(alpha)
+        span = max(xs.max() - xs.min(), ys.max() - ys.min()) / w if len(xs) else 0.0
+        mid = ((xs.max() + xs.min()) / 2 / w - 0.5, (ys.max() + ys.min()) / 2 / h - 0.5) if len(xs) else (1.0, 1.0)
+        shade = float(px[..., :3][alpha].std()) if len(xs) else 0.0
+        check(f"{aid}: {w} x {h}, clear background, the asset {cover:.0%} of it", (w, h) == (thumb_render.SIZE,) * 2 and 0.03 < cover < 0.85)
+        check(f"... fills the frame ({span:.0%} on its long side), centred", 0.7 < span <= 1.0 and abs(mid[0]) < 0.06 and abs(mid[1]) < 0.06,
+              f"centre off by {mid[0]:+.2f}, {mid[1]:+.2f}")
+        check("... shaded, not one flat colour", shade > 0.03, f"spread {shade:.3f}")
+    # What needs rendering, and the drawn ones never over a rendered one.
+    sample = item_by(scene, lambda i: i.asset_id == "barrel")[1]
+    check("a rendered thumbnail is not rendered again", not thumb_render.wanted(ROOT, sample, out))
+    drawn = work / "thumbs_drawn"
+    shutil.rmtree(drawn, ignore_errors=True)
+    thumbs._render_triangles_to_png(*thumbs._procedural_icon_tris("prop", "barrel", {}), drawn / "barrel.png")
+    check("a drawn one (128 px) is", thumb_render.wanted(ROOT, sample, drawn) and thumbs.png_width(drawn / "barrel.png") == thumbs.THUMB_SIZE)
+    check("... and a light never is", not thumb_render.wanted(ROOT, item_by(scene, lambda i: i.asset_id == "light_point")[1], drawn))
+    real = thumbs.thumb_path_for(ROOT, "barrel")
+    saved = real.read_bytes() if real.is_file() else None
+    try:
+        real.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out / "barrel.png", real)
+        thumbs.generate_thumbnail(ROOT, sample, force=True)
+        check("a forced redraw keeps a rendered thumbnail", thumbs.png_width(real) == thumb_render.SIZE, f"{thumbs.png_width(real)} px")
+    finally:
+        if saved is not None:
+            real.write_bytes(saved)
+    check("no rendering Blender started from a headless one", not thumb_render.running())
 
 
 def foliage_checks(work: Path):
@@ -738,7 +1112,9 @@ def main():
         bpy.data.objects.remove(o, do_unlink=True)
 
     terrain_checks(work)
+    brush_tip_checks(work)
     foliage_checks(work)
+    thumb_checks(work)
 
     # ---------------- operators never raise into Blender
     r = bpy.ops.loco.import_scene("EXEC_DEFAULT", filepath=str(work / "nothing_here.json"))

@@ -267,7 +267,11 @@ def _convert_pending():
 def convert_dropped(context, scene, empty, by_id):
     aid = empty["loco_asset_id"]
     item = by_id.get(aid)
-    mw = empty.matrix_world.copy()
+    # Where the drop put it: its own transform. (matrix_world is not worked out again until the
+    # depsgraph next runs: read right after the drop it is still the library's, at the origin.)
+    mw = empty.matrix_basis.copy()
+    if empty.parent is not None:
+        mw = empty.parent.matrix_world @ empty.matrix_parent_inverse @ mw
     if item is None:
         problem(f"dropped asset '{aid}' is not in the catalog (rescan the assets)")
         empty["loco_converted"] = True

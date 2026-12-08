@@ -47,5 +47,7 @@ __pycache__/
 *.blend1
 *.blend[0-9]*
 /assets/.loco_thumbs/
+# Brush pictures from downloaded packs (scripts/brushes.py makes them): other people's files
+/assets/brushes/
 /assets/maps/test_level/test_level.blend
 /assets/maps/test_level/meshes/

@@ -130,6 +130,7 @@ def steps():
     real = bpy.context.view_layer.objects.active
     check("drop becomes the real asset without a click", not still and real is not None and real.type != "EMPTY", real.name if real else "none")
     check("dropped asset has its game role", real is not None and real.loco.role == "PROP_SPAWN", real.loco.role if real else "")
+    yield from real_drop(w, sc, item)
 
     # ---- picture for the docs
     shot = WORK / "locolab_layout.png"
@@ -149,6 +150,39 @@ def steps():
     W = w.width
     outl = area("OUTLINER")
     check("Hierarchy about a sixth of the width", outl is not None and 0.12 < outl.width / W < 0.22, f"{outl.width / W:.2f}" if outl else "")
+
+
+def real_drop(w, sc, item):
+    """A thumbnail dragged from the Project area into the viewport with the mouse: the asset lands
+    where the mouse lets go. (2026-12-07: it showed the right place while dragging and landed at the
+    origin: the drop's matrix_world is not worked out yet when the empty is turned into the asset.)"""
+    from bpy_extras import view3d_utils
+
+    assets, view = area("FILE_BROWSER", "ASSETS"), area("VIEW_3D")
+    params = assets.spaces.active.params
+    params.filter_search = item.label.split(" ")[0]
+    for _ in range(25):  # (the library's list is read in the background)
+        yield
+    ar, vr = region(assets), region(view)
+    tx, ty = vr.x + vr.width // 2 + 120, vr.y + vr.height // 2 - 60
+    rv3d = view.spaces.active.region_3d
+    o = view3d_utils.region_2d_to_origin_3d(vr, rv3d, (tx - vr.x, ty - vr.y))
+    d = view3d_utils.region_2d_to_vector_3d(vr, rv3d, (tx - vr.x, ty - vr.y))
+    hit, under, *_ = sc.ray_cast(bpy.context.evaluated_depsgraph_get(), o, d)
+    before = {ob.name for ob in sc.objects}
+    new = []
+    for fx, fy in ((70, 80), (60, 60), (90, 100)):  # (the first thumbnail, at the area's top left)
+        sx, sy = ar.x + fx, ar.y + ar.height - fy
+        line = [(int(sx + (tx - sx) * k / 14), int(sy + (ty - sy) * k / 14)) for k in range(15)]
+        yield from drag(w, line, settle=6)
+        new = [ob for ob in sc.objects if ob.name not in before]
+        if new:
+            break
+    params.filter_search = ""
+    real = [ob for ob in new if ob.type != "EMPTY"]
+    check("a thumbnail dragged into the view drops one asset", len(real) == 1 and len(new) == 1, str([ob.name for ob in new]))
+    gap = (real[0].matrix_world.translation.xy - under.xy).length if real and hit else 99.0
+    check("... where the mouse let go, not at the origin", gap < 0.3, f"{gap:.2f} m off; mouse over {tuple(round(v, 2) for v in under)}")
 
 
 def drag(w, pts, settle=1, shift=False, end="RELEASE"):

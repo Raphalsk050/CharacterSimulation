@@ -5,7 +5,7 @@ from pathlib import Path
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
-from . import assets_browser, exporter, importer, live_edit, play, thumbs
+from . import assets_browser, exporter, importer, live_edit, play, thumb_render, thumbs
 from .props import ensure_guid, new_guid
 from .util import clear_problems, problem_lines, reload_addon_modules, safe_execute
 
@@ -24,7 +24,8 @@ class LOCO_OT_refresh_assets(bpy.types.Operator):
         thumbs.clear_preview_cache()
         count = assets_browser.scan_project_assets(context.scene, build_thumbs=True, force_thumbs=self.force_thumbs)
         context.scene.loco.asset_page = 0
-        self.report({"INFO"}, f"Catalog ready: {count} project assets indexed")
+        rendering = thumb_render.start_background(assets_browser.find_project_root(context.scene), force=self.force_thumbs)
+        self.report({"INFO"}, f"Catalog ready: {count} project assets indexed" + ("; thumbnails rendering in the background" if rendering else ""))
         return {"FINISHED"}
 
 
@@ -43,8 +44,10 @@ class LOCO_OT_render_fbx_thumb(bpy.types.Operator):
             return {"CANCELLED"}
         item = scene.loco_assets[idx]
         root = assets_browser.find_project_root(scene)
-        thumbs.render_fbx_thumbnail(root, item)
-        self.report({"INFO"}, f"Rendered 3D thumbnail for {item.label}")
+        if not thumb_render.start_background(root, ids=[item.asset_id], force=True):
+            self.report({"INFO"}, "Thumbnails are already rendering; this one comes with them")
+            return {"FINISHED"}
+        self.report({"INFO"}, f"Rendering the thumbnail of {item.label} in the background")
         return {"FINISHED"}
 
 

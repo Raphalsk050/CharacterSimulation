@@ -1,7 +1,8 @@
-"""Fast 3D studio thumbnail generator and bpy.utils.previews cache for the LocoLab Asset Browser.
+"""Quick drawn thumbnails and the bpy.utils.previews cache for the LocoLab Asset Browser.
 
-Renders crisp 128x128 shaded 3D miniatures in pure NumPy + stdlib PNG (zero external deps,
-zero Blender scene mutation) for:
+The thumbnails shown are the ones thumb_render renders with Blender (256 px). Until those are
+written, and for entries that are no mesh (lights, zones, markers), this module draws a 128 px
+shaded miniature in NumPy + stdlib PNG (no Blender scene touched) for:
 - Binary .wmesh v2 files (weapons, duffel bag, architecture & furniture)
 - Vehicle car.bin + car.json models (all 9 real 3D car meshes)
 - Nature .gltf + .bin models (trees, shrubs, rocks, deadwood)
@@ -643,6 +644,18 @@ def _procedural_icon_tris(kind: str, asset_id: str, meta_dict: dict):
     ])
 
 
+RENDERED_SIZE = 256  # thumb_render's PNGs; the ones drawn here are THUMB_SIZE
+
+
+def png_width(path: Path) -> int:
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+        return struct.unpack(">I", head[16:20])[0] if head[:8] == b"\x89PNG\r\n\x1a\n" else 0
+    except OSError:
+        return 0
+
+
 def thumb_path_for(project_root: Path, asset_id: str) -> Path:
     safe = "".join(c if (c.isalnum() or c in "_-") else "_" for c in asset_id)
     return project_root / "assets" / ".loco_thumbs" / f"{safe}.png"
@@ -653,7 +666,8 @@ def generate_thumbnail(project_root: Path, item, force: bool = False) -> Path:
     out = thumb_path_for(project_root, item.asset_id)
     src_path = Path(item.path) if item.path else None
 
-    if out.is_file() and not force:
+    if out.is_file() and (not force or png_width(out) >= RENDERED_SIZE):
+        # (a rendered one is never drawn over: thumb_render renders it again when stale)
         if not src_path or not src_path.is_file() or out.stat().st_mtime >= src_path.stat().st_mtime:
             return out
 
@@ -718,62 +732,6 @@ def generate_thumbnail(project_root: Path, item, force: bool = False) -> Path:
         v, t, c = _procedural_icon_tris(kind, item.asset_id, meta_dict)
 
     _render_triangles_to_png(v, t, c, out, yaw_deg=yaw, pitch_deg=pitch, accent=accent)
-    return out
-
-
-def render_fbx_thumbnail(project_root: Path, item) -> Path:
-    """Imports an FBX into a temporary scene, renders its 3D thumbnail, and cleans up."""
-    out = thumb_path_for(project_root, item.asset_id)
-    src = Path(item.path)
-    if not src.is_file():
-        return out
-    before = set(bpy.data.objects.keys())
-    before_meshes = set(bpy.data.meshes.keys())
-    try:
-        bpy.ops.import_scene.fbx(filepath=str(src))
-        added = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before]
-        all_v, all_t, all_c = [], [], []
-        base = 0
-        for obj in added:
-            if obj.type != "MESH" or not obj.data:
-                continue
-            me = obj.data
-            me.calc_loop_triangles()
-            if not me.loop_triangles:
-                continue
-            mw = obj.matrix_world
-            verts = np.array([[p.x, p.z, -p.y] for p in (mw @ vert.co for vert in me.vertices)], dtype=np.float32)
-            tris = np.array([[lt.vertices[0], lt.vertices[1], lt.vertices[2]] for lt in me.loop_triangles], dtype=np.int32)
-            col = [0.64, 0.68, 0.76]
-            if me.materials and me.materials[0]:
-                dc = me.materials[0].diffuse_color
-                col = [float(dc[0]), float(dc[1]), float(dc[2])]
-            all_v.append(verts)
-            all_t.append(tris + base)
-            all_c.append(np.tile(np.array(col, dtype=np.float32), (len(tris), 1)))
-            base += len(verts)
-        if all_v:
-            _render_triangles_to_png(
-                np.concatenate(all_v, axis=0),
-                np.concatenate(all_t, axis=0),
-                np.concatenate(all_c, axis=0),
-                out,
-                yaw_deg=38.0,
-                pitch_deg=20.0,
-                accent=(0.32, 0.54, 0.84),
-            )
-    finally:
-        for n in list(bpy.data.objects.keys()):
-            if n not in before:
-                bpy.data.objects.remove(bpy.data.objects[n], do_unlink=True)
-        for n in list(bpy.data.meshes.keys()):
-            if n not in before_meshes:
-                bpy.data.meshes.remove(bpy.data.meshes[n], do_unlink=True)
-    # Invalidate cached preview so UI picks up new PNG immediately
-    _icon_cache.pop(item.asset_id, None)
-    pcoll = _ensure_pcoll()
-    if item.asset_id in pcoll:
-        del pcoll[item.asset_id]
     return out
 
 

@@ -90,12 +90,15 @@ def guarded(fn):
 # Order matters: modules first that others import from.
 SUBMODULES = (
     "util",
+    "brush_tips",
     "coords",
     "props",
     "wmesh",
     "thumbs",
+    "ground_look",
     "real_models",
     "assets_browser",
+    "thumb_render",
     "exporter",
     "importer",
     "netsync",

@@ -520,6 +520,59 @@ def _overlay_dirty(self, _context):
         pass
 
 
+def _tip_items():
+    from .brush_tips import TIPS
+
+    return [(k, label, desc) for k, label, desc in TIPS]
+
+
+_brush_previews = None
+
+
+def brush_previews():
+    """The thumbnails of the brush pictures (one collection, freed at unregister)."""
+    global _brush_previews
+    if _brush_previews is None:
+        import bpy.utils.previews
+
+        _brush_previews = bpy.utils.previews.new()
+    return _brush_previews
+
+
+def _brush_root(context):
+    from . import assets_browser
+
+    return assets_browser.find_project_root(context.scene) if context and context.scene else None
+
+
+def _brush_group_items(self, context):
+    from .brush_tips import brush_groups
+
+    items = [(g or ".", g or "(loose)", f"Pictures in assets/brushes/{g}") for g in brush_groups(_brush_root(context))]
+    _brush_group_items.keep = items or [(".", "(none)", "No PNG in assets/brushes")]
+    return _brush_group_items.keep
+
+
+def _brush_picture_items(self, context):
+    from .brush_tips import brush_pictures
+
+    group = getattr(self, "terrain_tip_group", ".") or "."
+    pcoll = brush_previews()
+    items = []
+    for i, (name, path) in enumerate(brush_pictures(_brush_root(context), "" if group == "." else group)):
+        icon = pcoll.get(name) or pcoll.load(name, str(path), "IMAGE")
+        items.append((name, name.rsplit("/", 1)[-1], str(path), icon.icon_id, i))
+    _brush_picture_items.keep = items or [("NONE", "(no PNG in assets/brushes)", "", 0, 0)]
+    return _brush_picture_items.keep
+
+
+def _brush_group_changed(self, context):
+    """A new folder: its first picture (the old one's number would point anywhere)."""
+    items = _brush_picture_items(self, context)
+    if items and items[0][0] != "NONE":
+        self.terrain_tip_image = items[0][0]
+
+
 class LocoSceneProps(bpy.types.PropertyGroup):
     map_name: StringProperty(
         name="Map Name",
@@ -638,6 +691,14 @@ class LocoSceneProps(bpy.types.PropertyGroup):
     terrain_radius: FloatProperty(name="Radius (m)", default=4.0, min=0.25, max=500.0)
     terrain_strength: FloatProperty(name="Strength", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
     terrain_hardness: FloatProperty(name="Hardness", description="0: a soft dome; 1: full strength to the edge", default=0.0, min=0.0, max=1.0, subtype="FACTOR")
+    terrain_tip: EnumProperty(name="Tip", description="What a dab lays inside its circle (paint and sculpt)", items=_tip_items(), default="ROUND")
+    terrain_tip_size: FloatProperty(name="Pattern (m)", description="How big the clumps, drops or marks are (the terrain keeps one value every 0.5 m: under 1 m reads as noise)",
+                                    default=2.0, min=0.5, max=50.0)
+    terrain_tip_density: FloatProperty(name="Cover", description="How much of the circle the pattern covers", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
+    terrain_tip_jitter: FloatProperty(name="Jitter", description="Random turn and size of each dab", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
+    terrain_tip_seed: IntProperty(name="Pattern", description="Which pattern of clumps, patches or streaks: another number, another pattern", default=1, min=1, max=9999)
+    terrain_tip_group: EnumProperty(name="Folder", description="Which folder of assets/brushes the pictures come from", items=_brush_group_items, update=_brush_group_changed)
+    terrain_tip_image: EnumProperty(name="Picture", description="A greyscale PNG in assets/brushes: white lays, black does not", items=_brush_picture_items)
 
     # Debug drawing
     show_collision: BoolProperty(name="Collision", description="Outline what the game collides with", default=False, update=_overlay_dirty)
@@ -672,6 +733,12 @@ def register():
 
 
 def unregister():
+    global _brush_previews
+    if _brush_previews is not None:
+        import bpy.utils.previews
+
+        bpy.utils.previews.remove(_brush_previews)
+        _brush_previews = None
     del bpy.types.Scene.loco_assets
     del bpy.types.Scene.loco
     del bpy.types.Object.loco
