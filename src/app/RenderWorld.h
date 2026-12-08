@@ -336,6 +336,8 @@ class RenderWorld {
         return !(v && v[0] == '0');
     }();
     double                       flashlightTime_ = -1.0;
+    bool                         torchFixed_ = false;  // LOCO_TORCH_FIX
+    glm::vec3                    torchFixAt_{0.0f}, torchFixDir_{0.0f, 0.0f, 1.0f};
     glm::vec3                    torchDir_{0.0f};
     std::vector<int>             boxOfBody_;  // the level's boxes by their bodies, for the torch's rays (BoxesByBody)
     size_t                       boxOfBodyFor_ = 0;

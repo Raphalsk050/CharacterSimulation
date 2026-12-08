@@ -45,6 +45,8 @@ struct PlayerControls {
     int       pickWeapon = -1;  // the weapon menu: a WeaponModel to take out (0 = None: put it away), -1 none (edge)
     int       gunLoad    = -1;  // the test gun: which of PropLibrary::GunLoads to fire from now on, -1 keep (edge)
     bool      ragdoll = false;  // debug: knock the player over
+    // Swimming (held): up towards the surface, down under it (from the surface: a dive).
+    bool      swimUp = false, swimDown = false;
     // Cars. `vehicle` is the get in / get out key. At the wheel, `move` drives (forward = gas,
     // back = brake then reverse, sideways = steer) unless these are given.
     bool  vehicle  = false;  // edge
@@ -284,6 +286,9 @@ class Simulation : public ICharacterHost {
     void                                           SetRippleFocus(const glm::vec3& p) { rippleFocus_ = p, rippleFocusSet_ = true; }
     // m of water over a point (below 0: above the surface; -1e9 where there is none).
     float                                          WaterDepth(const glm::vec3& p) const { return water_ ? water_->Depth(p) : -1e9f; }
+    // The surface over a point and the bottom under it (the level's ground, a deck, a car's roof;
+    // not what floats): for a character, whether it swims there (ICharacterHost).
+    bool                                           WaterAt(const glm::vec3& from, float& surface, float& bottom) override;
     // A car's engine drowned: water came in through its air intake (it will not start again).
     bool                                           CarDrowned(int car) const { return car >= 0 && car < static_cast<int>(carDrowned_.size()) && carDrowned_[static_cast<size_t>(car)]; }
     bool                                           TeleportPlayerTo(const std::string& marker);
@@ -363,10 +368,9 @@ class Simulation : public ICharacterHost {
     bool                                    rippleFocusSet_ = false;
     Level                                   level_;
     IslandGround                            ground_;
-    // People in water: under each, a pad only their capsule stands on, as deep under the surface
-    // as one treads water at (Layer::Walkway); how deep each one's feet were; drowned engines.
-    std::vector<int>                        floatPads_;
-    std::vector<float>                      feetWas_, floatTop_, diveTop_;
+    // People in water (they swim by themselves: CharacterSwim.cpp): how deep each one's feet were
+    // (for the splash going in); drowned engines.
+    std::vector<float>                      feetWas_;
     std::vector<double>                     splashedAt_;  // when each person last went into the water (a body's bones: one splash)
     // Over water too deep to stand in, a fall is the water's to brake, not the body's to land: each
     // one's own fall settings, kept while they are swapped for the water's.

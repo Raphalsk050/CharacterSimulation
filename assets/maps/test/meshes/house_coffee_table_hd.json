@@ -1,0 +1,22 @@
+{
+  "id": "house_coffee_table_hd",
+  "source": "C:\\Users\\rapha\\OneDrive\\Documentos\\_PROJECTS\\ai_projects\\gta\\assets\\maps\\test\\test.blend",
+  "materials": [
+    {
+      "name": "House_Coffee_Table_House_DarkWood",
+      "albedo": "",
+      "normal": "",
+      "arm": "",
+      "cutoff": 0.0,
+      "color": [
+        0.30000001192092896,
+        0.1899999976158142,
+        0.10999999940395355,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.5
+    }
+  ],
+  "bones": {}
+}

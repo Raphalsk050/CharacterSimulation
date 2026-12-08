@@ -16,6 +16,7 @@ const char* ToString(BodyState s) {
         case BodyState::GetUp: return "GetUp";
         case BodyState::Dead: return "Dead";
         case BodyState::Vehicle: return "Vehicle";
+        case BodyState::Swim: return "Swim";
     }
     return "?";
 }
@@ -146,6 +147,14 @@ void Character::Teleport(const glm::vec3& feet, float yaw) {
     if (state_ == BodyState::Vehicle) LeaveCar(false);
     carPhase_ = CarPhase::None;
     car_      = -1;
+    // Put somewhere by hand while swimming: on its feet there (in water again, it swims again).
+    if (state_ == BodyState::Swim) {
+        mover_.SetSwimming(false);
+        SetState(BodyState::Locomotion);
+    }
+    swimOnce_ = nullptr;
+    swimVel_  = glm::vec3(0.0f);
+    swimPitch_ = swimPitchVel_ = 0.0f;
     mover_.Teleport(feet);
     yaw_    = yaw;
     simYaw_ = yaw;
@@ -309,6 +318,13 @@ void Character::JumpHandOver(float dt) {
 
 void Character::SetState(BodyState s) {
     if (state_ == s) return;
+    // Out of the water whichever way (a climb out, knocked limp, stood up): the capsule is the
+    // standing one again, with its gravity.
+    if (state_ == BodyState::Swim) {
+        mover_.SetSwimming(false);
+        swim_.on = false;
+        swimOnce_ = nullptr;
+    }
     state_     = s;
     stateTime_ = 0.0f;
     if (s != BodyState::Locomotion) LeaveCover("off its feet");
@@ -1019,6 +1035,9 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
             coverVault_ = 0.0f;
         }
     }
+    // Swimming on top, jump at an edge in reach: up out of the water onto it, a climb as from the
+    // ground (the feet's point is the floor it is made from).
+    if (state_ == BodyState::Swim && !swim_.under && in.jump && twoHand_ < 0) TryTraverse(true);
     // A jump pressed on the way to something to climb waits a moment for the right distance.
     if (travWant_ > 0.0f) {
         travWant_ -= dt;
@@ -1033,6 +1052,11 @@ void Character::UpdateIntent(const CharacterInput& in, float dt) {
 // Motion model
 // --------------------------------------------------------------------------------------------
 void Character::UpdateMotion(const CharacterInput& in, float dt) {
+    if (state_ == BodyState::Swim) {
+        UpdateSwim(in, dt);
+        simYaw_ = yaw_;
+        return;
+    }
     glm::vec3 moveIn = Flatten(in.move);
     float     mag    = std::min(glm::length(moveIn), 1.0f);
     glm::vec3 dir    = mag > 1e-3f ? moveIn / glm::length(moveIn) : glm::vec3(0.0f);
@@ -1599,6 +1623,9 @@ void Character::UpdateRagdoll(float dt) {
     debug_.muscle = body_.State().strength;
     settleTime_   = ragdoll_.MaxSpeed() < 0.4f ? settleTime_ + dt : 0.0f;
     if (state_ != BodyState::Ragdoll) return;
+    // Limp in water too deep to stand in: once the worst is over, swimming again (there is no
+    // bottom to get up off).
+    if (RecoverIntoWater()) return;
     if (body_.WantsAnimation() || (body_.Mode() == BodyMode::Balance && ragdollTime_ > 9.0f)) {
         RecoverFromPhysics();
         return;
@@ -1894,7 +1921,16 @@ void Character::Update(const CharacterInput& inRaw, float dt) {
     if (inRaw.vehicle && carPhase_ == CarPhase::None && (state_ == BodyState::Locomotion || state_ == BodyState::Land)) StartEnterCar();
     const CharacterInput steered = carPhase_ == CarPhase::Approach ? ApproachCar(inRaw, dt) : inRaw;
     if (state_ == BodyState::Vehicle) return;  // arrived this tick: the sequence starts on the next one
-    const CharacterInput& in = steered;
+    // Into the water and out of it (CharacterSwim.cpp). Swimming, the hands are for swimming: no
+    // weapon up, nothing fired or picked up, no crouch, no cover.
+    UpdateWater(steered, dt);
+    CharacterInput in = steered;
+    if (state_ == BodyState::Swim) {
+        in.aim = in.fire = in.blindFire = in.crouch = in.dropAim = false;
+        in.interact = in.drop = in.throwItem = in.reload = in.cover = false;
+        in.equip     = -1;
+        in.coverHold = -1;
+    }
 
     UpdateIntent(in, dt);
     if (state_ == BodyState::Ragdoll || state_ == BodyState::Dead) return;  // a hit can arrive through input-driven events

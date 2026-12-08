@@ -62,6 +62,12 @@ $views = [ordered]@{
     # The lamp ruler: the strip under the lamp, and the cards behind it facing it.
     "lamp_floor"         = @("lab_lamp",       $labrow, @(84.0, 4.5, 4.5),   @(84.0, 0.0, 0.0))
     "lamp_cards"         = @("lab_lamp",       $labrow, @(80.6, 1.6, 2.6),   @(77.5, 1.0, 0.0))
+    # The torch room (AddLabGi): the same room from two eyes, the dark chamber behind its thin wall, and the player in it.
+    "gi_room_a"          = @("lab_gi",         $labrow, @(121.8, 2.6, -1.0), @(119.0, 0.0, -0.2))
+    "gi_room_b"          = @("lab_gi",         $labrow, @(118.1, 2.7, -1.9), @(120.6, 0.0, 0.3))
+    "gi_leak"            = @("lab_gi",         $labrow, @(124.6, 1.6, -1.6), @(122.6, 0.6, 0.6))
+    "gi_player"          = @("lab_gi_in",      $labrow, @(120.1, 1.3, -1.85), @(118.7, 0.9, -1.0))
+    "gi_spin"            = @("lab_gi_in",      $labrow, @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the player's own camera (for LOCO_SPIN)
     "bake_noise"         = @("bake_noise",     $bake,   @(0.45, 2.5, -1.55),  @(3.0, 0.9, 1.4))
     "bake_dark"          = @("bake_dark",      $bake,   @(7.45, 2.5, -1.55),  @(10.0, 0.9, 1.4))
     "bake_window"        = @("bake_window",    $bake,   @(14.45, 2.5, -1.55), @(17.0, 0.9, 1.4))
@@ -157,7 +163,8 @@ foreach ($name in $views.Keys) {
     $draws = ($log | Where-Object { $_ -match '^## draws avg' } | Select-Object -Last 1)
     if ($draws) { "    " + $draws.Substring(3) }
     # The level's reading points in view (the lab's rooms): radiance before the post, occlusion; the sun.
-    $log | Where-Object { $_ -match '^## (reading|sun) ' } | ForEach-Object { "    " + $_.Substring(3) }
+    # ... and, with the torch's bounce on, its patches summed by the game at each reading ("## torch": light falling there).
+    $log | Where-Object { $_ -match '^## (reading|sun|torch) ' } | ForEach-Object { "    " + $_.Substring(3) }
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }

@@ -1,17 +1,23 @@
 // ScenariosTorch.cpp - the torch and the light it sends on off what it falls on (world/Flashlight.h).
 //   torch_beam     the beam's profile as the shaders draw it; its cells hold all of its light
 //   torch_bounce   on walls of planes: a white wall sends on all that lands (times the light's
-//                  colour), a grey one half, a red one red; close up one or two lamps, further off
-//                  more, all facing out of the wall and in front of it; a corner lit on both sides
-//   torch_off_paths  the sky (nothing), off (fades, no pop), something that moves in the way
-//                  (nothing sent, the wall behind it dark), no lamps allowed, held still (steady),
-//                  swept across a door frame (the light on the floor changes over frames, not in
-//                  one: and without the fade it does jump, so the check can see a jump)
+//                  colour), a grey one half, a blue one blue; every patch facing out of its wall
+//                  and in front of it; the patches' light at a point against the lit wall summed
+//                  finely; the second bounce carrying the first wall's colour; each bounce in a
+//                  closed grey room half the one before
+//   torch_room     a closed room, far wall blue and right wall red: the patches' light at points
+//                  outside the beam against the light followed ray by ray from each point (three
+//                  bounces), in brightness and in colour; nothing on a wall's far side
+//   torch_off_paths  the sky (nothing), off, something that moves in the way (nothing sent, the
+//                  wall behind it dark), no bounce asked for, held still (the same patches every
+//                  frame, and from another torch held the same), swept across a door frame (the
+//                  light on the floor changes by small steps)
 //   torch_level    in the test level, through the physics: a wall's face by its colour as the
 //                  bake takes it, glass let through, the player's own body passed through, a prop
 //                  stopping it and sending nothing
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -66,27 +72,56 @@ FlashlightCast Planes(const std::vector<Plane>& planes) {
 
 float Mean(const glm::vec3& c) { return (c.x + c.y + c.z) / 3.0f; }
 
-// The light the lamps give a point facing `n` (the colours' mean), as the shaders give it
-// (point_lights.glsl, the bounce: by the cosine off the lamp's face, the patch's softening, the
-// window to the range).
-float LightAt(const Flashlight& f, const glm::vec3& x, const glm::vec3& n) {
-    float sum = 0.0f;
-    for (const BounceLamp& l : f.Lamps()) {
-        const glm::vec3 to = l.pos - x;
-        const float     d2 = glm::dot(to, to);
-        if (d2 >= l.range * l.range) continue;
-        const glm::vec3 dir  = to / std::sqrt(d2);
-        const float     fr   = d2 / (l.range * l.range);
-        const float     win  = std::clamp(1.0f - fr * fr, 0.0f, 1.0f);
-        const float     emit = std::max(glm::dot(l.face, -dir), 0.0f);
-        sum += Mean(l.color) * l.intensity * emit * win * win / (d2 + 0.04f) * std::max(glm::dot(n, dir), 0.0f);
-    }
-    return sum;
+// The room of AddLabGi, as planes: 4 x 3 x 4 m round the origin's column, the far wall (z 2)
+// blue, the right one (x 2) red, the rest pale.
+std::vector<Plane> Room() {
+    const glm::vec3 pale(0.7f), blue(0.08f, 0.16f, 0.80f), red(0.80f, 0.08f, 0.06f);
+    std::vector<Plane> room(6);
+    room[0].point = {0.0f, 0.0f, 0.0f}, room[0].normal = {0.0f, 1.0f, 0.0f}, room[0].albedo = pale;
+    room[1].point = {0.0f, 3.0f, 0.0f}, room[1].normal = {0.0f, -1.0f, 0.0f}, room[1].albedo = pale;
+    room[2].point = {-2.0f, 0.0f, 0.0f}, room[2].normal = {1.0f, 0.0f, 0.0f}, room[2].albedo = pale;
+    room[3].point = {2.0f, 0.0f, 0.0f}, room[3].normal = {-1.0f, 0.0f, 0.0f}, room[3].albedo = red;
+    room[4].point = {0.0f, 0.0f, 2.0f}, room[4].normal = {0.0f, 0.0f, -1.0f}, room[4].albedo = blue;
+    room[5].point = {0.0f, 0.0f, -2.0f}, room[5].normal = {0.0f, 0.0f, 1.0f}, room[5].albedo = pale;
+    for (int i = 0; i < 6; ++i) room[static_cast<size_t>(i)].surface = i;
+    return room;
 }
 
-// Steady: the same beam long enough for every patch to have faded in.
-void Settle(Flashlight& f, const glm::vec3& pos, const glm::vec3& dir, const FlashlightCast& cast) {
-    for (int i = 0; i < 60; ++i) f.Update(pos, dir, true, 1.0f / 60.0f, cast);
+// The beam's own light falling on a face at x looking along n (each colour), nothing in the way.
+glm::vec3 BeamLight(const Flashlight& f, const glm::vec3& eye, const glm::vec3& ahead, const glm::vec3& x, const glm::vec3& n) {
+    const glm::vec3 to = x - eye;
+    const float     d2 = glm::dot(to, to);
+    const glm::vec3 w  = to / std::sqrt(d2);
+    const float     fr = d2 / (f.Settings().range * f.Settings().range), win = std::clamp(1.0f - fr * fr, 0.0f, 1.0f);
+    return f.Settings().color * (f.Settings().intensity * f.Profile(glm::dot(w, ahead)) * std::max(glm::dot(n, -w), 0.0f) * win * win / d2);
+}
+
+// The light a face at p looking along n gets from what the beam lights, followed ray by ray:
+// `rays` of them spread by the cosine, each on for three bounces of the beam's light.
+glm::vec3 Followed(const Flashlight& f, const glm::vec3& eye, const glm::vec3& ahead, const FlashlightCast& cast, const glm::vec3& p, const glm::vec3& n, int rays) {
+    uint32_t   seed = 12345u;
+    const auto rnd  = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 16777216.0f;
+    };
+    const auto spread = [&](const glm::vec3& up) {
+        const glm::vec3 t = glm::normalize(glm::cross(up, std::abs(up.y) < 0.95f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f)));
+        const glm::vec3 b = glm::cross(up, t);
+        const float     u = rnd(), phi = 2.0f * kPi * rnd(), r = std::sqrt(u);
+        return t * (r * std::cos(phi)) + b * (r * std::sin(phi)) + up * std::sqrt(1.0f - u);
+    };
+    glm::dvec3 sum(0.0);
+    for (int i = 0; i < rays; ++i) {
+        glm::vec3 at = p + n * 0.01f, up = n, carried(1.0f);
+        for (int bounce = 1; bounce <= 3; ++bounce) {
+            FlashlightHit hit;
+            if (!cast(at, at + spread(up) * 60.0f, hit) || !hit.sends) break;
+            carried *= hit.albedo;
+            sum += glm::dvec3(carried * BeamLight(f, eye, ahead, hit.point, hit.normal));
+            at = hit.point + hit.normal * 0.01f, up = hit.normal;
+        }
+    }
+    return glm::vec3(sum / static_cast<double>(rays));
 }
 
 void TorchBeam(Simulation&, Report& r) {
@@ -113,7 +148,7 @@ void TorchBeam(Simulation&, Report& r) {
     whole *= 2.0 * kPi * s.intensity;
     r.Info("the beam's light (intensity x sr)", static_cast<float>(whole));
     r.Near("the cells' light over the beam's", f.BeamFlux() / static_cast<float>(whole), 1.0f, 0.003f);
-    r.Near("cells", static_cast<float>(f.Cells()), 15.0f, 0.0f);
+    r.Near("cells", static_cast<float>(f.Cells()), 59.0f, 0.0f);
 }
 
 void TorchBounce(Simulation&, Report& r) {
@@ -124,68 +159,148 @@ void TorchBounce(Simulation&, Report& r) {
     {
         Plane w;
         w.point = {0.0f, 0.0f, 3.0f}, w.normal = {0.0f, 0.0f, -1.0f}, w.albedo = glm::vec3(1.0f);
-        Settle(f, eye, ahead, Planes({w}));
+        f.Update(eye, ahead, true, Planes({w}));
         r.Near("white wall 3 m: the beam's light landed over all of it", f.FluxLanded() / f.BeamFlux(), 1.0f, 0.01f);
-        r.Near("white wall 3 m: sent over landed, over the light's colour", f.FluxSent() / f.FluxLanded() / Mean(tint), 1.0f, 0.005f);
+        r.Near("white wall 3 m: sent over landed, over the light's colour", f.FluxSent(1) / f.FluxLanded() / Mean(tint), 1.0f, 0.005f);
         bool facing = true, before = true;
-        for (const BounceLamp& l : f.Lamps()) {
+        for (const BouncePatch& l : f.Patches()) {
             facing = facing && glm::dot(l.face, glm::vec3(0.0f, 0.0f, -1.0f)) > 0.999f;
             before = before && l.pos.z < 3.0f - 0.04f;
         }
-        r.True("white wall 3 m: every lamp faces out of the wall", facing);
-        r.True("white wall 3 m: every lamp in front of it", before);
-        r.Info("white wall 3 m: lamps", static_cast<float>(f.Lamps().size()));
+        r.True("white wall 3 m: every patch faces out of the wall", facing);
+        r.True("white wall 3 m: every patch in front of it", before);
+        r.Near("white wall 3 m: patches (a wall alone: one bounce)", static_cast<float>(f.Patches().size()), static_cast<float>(f.Cells()), 0.0f);
+        // The patches' light at a point, against the lit wall summed finely (each 1 cm of it
+        // sending what the beam gives it). The patches end at their range: a little less.
+        const auto fine = [&](const glm::vec3& p, const glm::vec3& n) {
+            double sum = 0.0;
+            constexpr int   kSide = 500;
+            constexpr float kHalf = 2.5f;
+            const float     cell  = 2.0f * kHalf / kSide;
+            for (int i = 0; i < kSide; ++i)
+                for (int j = 0; j < kSide; ++j) {
+                    const glm::vec3 x(-kHalf + (i + 0.5f) * cell, 1.5f - kHalf + (j + 0.5f) * cell, 3.0f);
+                    const glm::vec3 to = x - p;
+                    const float     d2 = glm::dot(to, to);
+                    const glm::vec3 w  = to / std::sqrt(d2);
+                    const float     in = glm::dot(n, w), out = glm::dot(glm::vec3(0.0f, 0.0f, -1.0f), -w);
+                    if (in <= 0.0f || out <= 0.0f) continue;
+                    sum += Mean(BeamLight(f, eye, ahead, x, {0.0f, 0.0f, -1.0f})) / kPi * in * out / d2 * cell * cell;
+                }
+            return static_cast<float>(sum);
+        };
+        const struct {
+            const char* name;
+            glm::vec3   p, n;
+            float       within;
+        } points[] = {
+            {"facing the wall 1.5 m from it, on the beam's axis", {0.0f, 1.5f, 1.5f}, {0.0f, 0.0f, 1.0f}, 0.10f},
+            {"facing the wall 2.5 m from it, 1.5 m aside", {1.5f, 1.5f, 0.5f}, {0.0f, 0.0f, 1.0f}, 0.10f},
+            {"a floor 1.5 m under the axis, 1 m from the wall", {0.0f, 0.0f, 2.0f}, {0.0f, 1.0f, 0.0f}, 0.12f},
+            {"a floor 1.5 m under the axis, 0.4 m from the wall", {0.0f, 0.0f, 2.6f}, {0.0f, 1.0f, 0.0f}, 0.15f},
+            {"a side wall 2 m aside, 1 m from the wall", {-2.0f, 1.5f, 2.0f}, {1.0f, 0.0f, 0.0f}, 0.12f},
+        };
+        for (const auto& q : points) r.Near((std::string("white wall 3 m: patches over the wall summed finely, ") + q.name).c_str(), Mean(PatchLight(f.Patches(), q.p, q.n)) / fine(q.p, q.n), 1.0f, q.within);
+        r.Near("white wall 3 m: no light for a face turned away from it", Mean(PatchLight(f.Patches(), {0.0f, 1.5f, 1.5f}, {0.0f, 0.0f, -1.0f})), 0.0f, 0.0f);
+        r.Near("white wall 3 m: none behind the wall", Mean(PatchLight(f.Patches(), {0.0f, 1.5f, 4.0f}, {0.0f, 0.0f, -1.0f})), 0.0f, 0.0f);
     }
     // Grey: half.
     {
         Plane w;
         w.point = {0.0f, 0.0f, 3.0f}, w.albedo = glm::vec3(0.5f);
-        f.Clear();
-        Settle(f, eye, ahead, Planes({w}));
-        r.Near("grey wall: sent over landed, over the light's colour", f.FluxSent() / f.FluxLanded() / Mean(tint), 0.5f, 0.003f);
+        f.Update(eye, ahead, true, Planes({w}));
+        r.Near("grey wall: sent over landed, over the light's colour", f.FluxSent(1) / f.FluxLanded() / Mean(tint), 0.5f, 0.003f);
     }
-    // Red: red light.
+    // Blue: blue light, by the wall's colour times the torch's.
     {
         Plane w;
-        w.point = {0.0f, 0.0f, 3.0f}, w.albedo = {0.7f, 0.08f, 0.06f};
-        f.Clear();
-        Settle(f, eye, ahead, Planes({w}));
+        w.point = {0.0f, 0.0f, 3.0f}, w.albedo = {0.08f, 0.16f, 0.80f};
+        f.Update(eye, ahead, true, Planes({w}));
         float worst = 1e9f;
-        for (const BounceLamp& l : f.Lamps()) worst = std::min(worst, l.color.x / std::max(l.color.y, 1e-6f));
-        r.Min("red wall: each lamp's red over its green", worst, 7.0f);
+        for (const BouncePatch& l : f.Patches()) worst = std::min(worst, l.intensity.z / std::max(l.intensity.x, 1e-9f));
+        r.Near("blue wall: each patch's blue over its red, over the wall's times the light's", worst / (0.80f * tint.z / (0.08f * tint.x)), 1.0f, 1e-3f);
     }
-    // Close up: one or two lamps; further off more, never past the cap.
+    // A blue wall ahead and a white floor: what the floor sends on (the second bounce) is blue.
     {
-        Plane w;
-        w.point = {0.0f, 0.0f, 0.5f};
-        f.Clear();
-        Settle(f, eye, ahead, Planes({w}));
-        r.Max("wall 0.5 m off: lamps", static_cast<float>(f.Lamps().size()), 2.0f);
-        w.point.z = 7.0f;
-        f.Clear();
-        Settle(f, eye, ahead, Planes({w}));
-        r.Min("wall 7 m off: lamps", static_cast<float>(f.Lamps().size()), 4.0f);
-        r.Max("wall 7 m off: lamps (the cap)", static_cast<float>(f.Lamps().size()), static_cast<float>(f.Settings().maxLamps));
-        r.Near("wall 7 m off: sent over landed, over the light's colour", f.FluxSent() / f.FluxLanded() / Mean(tint), 0.5f, 0.003f);
-    }
-    // A corner: the floor and a wall 2 m ahead, the beam down into where they meet.
-    {
-        Plane floor, wall;
-        floor.normal = {0.0f, 1.0f, 0.0f}, floor.surface = 1, floor.albedo = glm::vec3(0.4f);
-        wall.point = {0.0f, 0.0f, 2.0f}, wall.surface = 2, wall.albedo = glm::vec3(0.6f);
-        f.Clear();
-        Settle(f, eye, glm::normalize(glm::vec3(0.0f, -1.5f, 2.0f)), Planes({floor, wall}));
-        int up = 0, back = 0;
-        for (const BounceLamp& l : f.Lamps()) {
-            up += glm::dot(l.face, glm::vec3(0.0f, 1.0f, 0.0f)) > 0.999f;
-            back += glm::dot(l.face, glm::vec3(0.0f, 0.0f, -1.0f)) > 0.999f;
+        Plane w, floor;
+        w.point = {0.0f, 0.0f, 3.0f}, w.albedo = {0.08f, 0.16f, 0.80f}, w.surface = 1;
+        floor.normal = {0.0f, 1.0f, 0.0f}, floor.albedo = glm::vec3(1.0f), floor.surface = 2;
+        f.Update(eye, ahead, true, Planes({w, floor}));
+        int   second = 0;
+        float worst  = 1e9f;
+        for (const BouncePatch& l : f.Patches()) {
+            if (l.bounce != 2 || l.surface != 2) continue;
+            ++second;
+            worst = std::min(worst, l.intensity.z / std::max(l.intensity.x, 1e-9f));
         }
-        r.Min("corner: lamps facing up off the floor", static_cast<float>(up), 1.0f);
-        r.Min("corner: lamps facing back off the wall", static_cast<float>(back), 1.0f);
-        r.Near("corner: lamps all on one side or the other", static_cast<float>(up + back), static_cast<float>(f.Lamps().size()), 0.0f);
-        // The floor in front of the wall is lit by the wall's lamps, the wall by the floor's.
-        r.Min("corner: light the wall sends the floor 0.5 m out", LightAt(f, {0.0f, 0.0f, 1.5f}, {0.0f, 1.0f, 0.0f}), 0.01f);
+        r.Min("blue wall, white floor: patches of the second bounce on the floor", static_cast<float>(second), 8.0f);
+        r.Near("... their blue over their red, over the wall's times the light's", worst / (0.80f * tint.z / (0.08f * tint.x)), 1.0f, 1e-3f);
     }
+    // A closed grey room: nothing gets out, so each bounce sends half of the one before.
+    {
+        std::vector<Plane> room = Room();
+        for (Plane& p : room) p.albedo = glm::vec3(0.5f);
+        f.Update({0.0f, 1.4f, -1.2f}, ahead, true, Planes(room));
+        r.Near("closed grey room: the beam's light landed over all of it", f.FluxLanded() / f.BeamFlux(), 1.0f, 0.01f);
+        r.Near("closed grey room: the second bounce over the first", f.FluxSent(2) / f.FluxSent(1), 0.5f, 1e-4f);
+        r.Near("closed grey room: the third over the second", f.FluxSent(3) / f.FluxSent(2), 0.5f, 1e-4f);
+        r.Near("closed grey room: patches", static_cast<float>(f.Patches().size()), 3.0f * static_cast<float>(f.Cells()), 0.0f);
+    }
+}
+
+void TorchRoom(Simulation&, Report& r) {
+    const glm::vec3      eye(0.0f, 1.4f, -1.2f), ahead(0.0f, 0.0f, 1.0f);
+    const FlashlightCast cast = Planes(Room());
+    Flashlight           f;
+    f.Update(eye, ahead, true, cast);
+    r.Info("patches", static_cast<float>(f.Patches().size()));
+    r.Info("sent, the first bounce", f.FluxSent(1));
+    r.Info("sent, the second", f.FluxSent(2));
+    r.Info("sent, the third", f.FluxSent(3));
+    // The readings of AddLabGi that lie in the room.
+    const struct {
+        const char* name;
+        glm::vec3   p, n;
+    } points[] = {
+        {"floor a", {0.0f, 0.0f, 0.3f}, {0.0f, 1.0f, 0.0f}},     {"floor b", {0.0f, 0.0f, -0.4f}, {0.0f, 1.0f, 0.0f}},  {"floor c", {0.0f, 0.0f, -1.1f}, {0.0f, 1.0f, 0.0f}},
+        {"floor d", {0.0f, 0.0f, -1.7f}, {0.0f, 1.0f, 0.0f}},    {"left", {-2.0f, 1.4f, -0.6f}, {1.0f, 0.0f, 0.0f}},    {"right", {2.0f, 1.4f, -0.6f}, {-1.0f, 0.0f, 0.0f}},
+        {"near", {-0.9f, 1.4f, -2.0f}, {0.0f, 0.0f, 1.0f}},      {"ceiling", {0.0f, 3.0f, -0.6f}, {0.0f, -1.0f, 0.0f}},
+    };
+    float worst = 0.0f, hue = 0.0f, total = 0.0f, want = 0.0f;
+    float along[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int   k = 0;
+    for (const auto& q : points) {
+        // (Read 8 cm off the surface, as the renderer reads its probes.)
+        const glm::vec3 at   = q.p + q.n * 0.08f;
+        const glm::vec3 got  = PatchLight(f.Patches(), at, q.n);
+        const glm::vec3 true3 = Followed(f, eye, ahead, cast, at, q.n, 400000);
+        const float     ratio = Mean(got) / Mean(true3);
+        r.Info((std::string(q.name) + ": followed ray by ray").c_str(), Mean(true3));
+        r.Info((std::string(q.name) + ": the patches' over it").c_str(), ratio);
+        r.Info((std::string(q.name) + ": blue over red, patches").c_str(), got.z / got.x);
+        r.Info((std::string(q.name) + ": blue over red, followed").c_str(), true3.z / true3.x);
+        worst = std::max(worst, std::abs(ratio - 1.0f));
+        hue   = std::max(hue, std::abs(got.z / got.x / (true3.z / true3.x) - 1.0f));
+        total += Mean(got), want += Mean(true3);
+        if (k < 4) along[k] = Mean(got);
+        ++k;
+    }
+    r.Max("the patches' light off what is followed ray by ray, the worst point", worst, 0.30f);
+    r.Near("... all the points together", total / want, 1.0f, 0.12f);
+    r.Max("blue over red off what is followed, the worst point", hue, 0.30f);
+    // Off the blue wall: bluer than the torch's own light by far, on a pale floor.
+    const glm::vec3 floor = PatchLight(f.Patches(), {0.0f, 0.08f, 0.3f}, {0.0f, 1.0f, 0.0f});
+    r.Min("the floor by the blue wall: blue over red", floor.z / floor.x, 2.0f);
+    // Along the floor away from the lit wall: falling, by no more than half a step.
+    r.True("along the floor from the lit wall: dimmer each step", along[0] > along[1] && along[1] > along[2] && along[2] > along[3]);
+    r.Min("... and never by more than half at once", std::min(along[1] / along[0], std::min(along[2] / along[1], along[3] / along[2])), 0.5f);
+    // The red wall's far side: nothing (a face there looking back at the wall, and one looking away).
+    const auto hidden = [&cast](const glm::vec3& a, const glm::vec3& b) {
+        FlashlightHit hit;
+        return cast(a, b, hit);
+    };
+    r.Near("behind the red wall, a floor: light", Mean(PatchLight(f.Patches(), {3.0f, 0.08f, 0.0f}, {0.0f, 1.0f, 0.0f}, hidden)), 0.0f, 0.0f);
+    r.Near("behind the red wall, a face looking at it: light", Mean(PatchLight(f.Patches(), {2.5f, 1.4f, 0.0f}, {-1.0f, 0.0f, 0.0f}, hidden)), 0.0f, 0.0f);
 }
 
 void TorchOffPaths(Simulation&, Report& r) {
@@ -195,24 +310,18 @@ void TorchOffPaths(Simulation&, Report& r) {
     // The sky: nothing.
     {
         Flashlight f;
-        Settle(f, eye, ahead, Planes({}));
-        r.Near("the sky: lamps", static_cast<float>(f.Lamps().size()), 0.0f, 0.0f);
+        f.Update(eye, ahead, true, Planes({}));
+        r.Near("the sky: patches", static_cast<float>(f.Patches().size()), 0.0f, 0.0f);
         r.Near("the sky: light landed", f.FluxLanded(), 0.0f, 0.0f);
     }
-    // Off: the lamps fade, over a few frames, and are gone.
+    // Off: nothing (the renderer's probes fade what they held).
     {
         Flashlight f;
-        Settle(f, eye, ahead, Planes({w}));
-        const float lit = f.FluxSent();
-        f.Update(eye, ahead, false, 1.0f / 60.0f, Planes({w}));
-        r.Min("off, one frame on: what is still sent, of what was", f.FluxSent() / lit, 0.5f);
-        r.Max("off, one frame on: what is still sent, of what was (less)", f.FluxSent() / lit, 0.85f);
-        for (int i = 0; i < 30; ++i) f.Update(eye, ahead, false, 1.0f / 60.0f, Planes({w}));
-        r.Near("off, half a second on: lamps", static_cast<float>(f.Lamps().size()), 0.0f, 0.0f);
-        // Turned on with no time passed (the first frame): nothing yet, then it comes in.
-        f.Clear();
-        f.Update(eye, ahead, true, 0.0f, Planes({w}));
-        r.Near("on, the first frame (no time): lamps", static_cast<float>(f.Lamps().size()), 0.0f, 0.0f);
+        f.Update(eye, ahead, true, Planes({w}));
+        r.Min("on: patches", static_cast<float>(f.Patches().size()), 1.0f);
+        f.Update(eye, ahead, false, Planes({w}));
+        r.Near("off: patches", static_cast<float>(f.Patches().size()), 0.0f, 0.0f);
+        r.Near("off: light landed", f.FluxLanded(), 0.0f, 0.0f);
     }
     // Something that moves in the way: it takes the beam and sends nothing; the wall gets none.
     {
@@ -220,68 +329,78 @@ void TorchOffPaths(Simulation&, Report& r) {
         Plane      crate;
         crate.point = {0.0f, 1.5f, 1.0f}, crate.sends = false, crate.surface = 7;
         crate.u = {1.0f, 0.0f, 0.0f}, crate.v = {0.0f, 1.0f, 0.0f}, crate.half = 2.0f;
-        Settle(f, eye, ahead, Planes({w, crate}));
-        r.Near("a crate in the way: lamps", static_cast<float>(f.Lamps().size()), 0.0f, 0.0f);
+        f.Update(eye, ahead, true, Planes({w, crate}));
+        r.Near("a crate in the way: patches", static_cast<float>(f.Patches().size()), 0.0f, 0.0f);
         r.Near("a crate in the way: light landed on what sends", f.FluxLanded(), 0.0f, 0.0f);
     }
-    // No lamps allowed.
+    // No bounce asked for; one alone.
     {
         FlashlightSettings s;
-        s.maxLamps = 0;
+        s.bounces = 0;
         Flashlight f(s);
-        Settle(f, eye, ahead, Planes({w}));
-        r.Near("no lamps allowed: lamps", static_cast<float>(f.Lamps().size()), 0.0f, 0.0f);
+        f.Update(eye, ahead, true, Planes(Room()));
+        r.Near("no bounce asked for: patches", static_cast<float>(f.Patches().size()), 0.0f, 0.0f);
+        s.bounces = 1;
+        f.Configure(s);
+        f.Update({0.0f, 1.4f, -1.2f}, ahead, true, Planes(Room()));
+        r.Near("one bounce asked for: patches", static_cast<float>(f.Patches().size()), static_cast<float>(f.Cells()), 0.0f);
+        r.Near("one bounce asked for: sent by a second", f.FluxSent(2), 0.0f, 0.0f);
     }
-    // Held still: the same lamps, frame after frame.
+    // A black wall: it takes the light, and sends nothing.
     {
         Flashlight f;
-        Settle(f, eye, ahead, Planes({w}));
-        const size_t n    = f.Lamps().size();
-        float        last = f.FluxSent(), worst = 0.0f;
-        bool         same = true;
-        for (int i = 0; i < 120; ++i) {
-            f.Update(eye, ahead, true, 1.0f / 60.0f, Planes({w}));
-            worst = std::max(worst, std::abs(f.FluxSent() - last) / last);
-            last  = f.FluxSent();
-            same  = same && f.Lamps().size() == n;
+        Plane      black = w;
+        black.albedo     = glm::vec3(0.0f);
+        f.Update(eye, ahead, true, Planes({black}));
+        r.Near("a black wall: patches", static_cast<float>(f.Patches().size()), 0.0f, 0.0f);
+        r.Min("a black wall: light landed", f.FluxLanded(), 1.0f);
+    }
+    // Held still: the same patches frame after frame, and from another torch held the same.
+    {
+        Flashlight f, g;
+        const FlashlightCast cast = Planes(Room());
+        const glm::vec3      at(0.0f, 1.4f, -1.2f);
+        f.Update(at, ahead, true, cast);
+        const std::vector<BouncePatch> first = f.Patches();
+        bool same = true;
+        for (int i = 0; i < 20 && same; ++i) {
+            f.Update(at, ahead, true, cast);
+            same = f.Patches().size() == first.size();
+            for (size_t k = 0; k < first.size() && same; ++k) same = f.Patches()[k].pos == first[k].pos && f.Patches()[k].intensity == first[k].intensity && f.Patches()[k].range == first[k].range;
         }
-        r.True("held still: as many lamps every frame", same);
-        r.Max("held still: most the light sent changes in a frame", worst, 1e-4f);
+        r.True("held still: the same patches every frame", same);
+        g.Update(at, ahead, true, cast);
+        bool twin = g.Patches().size() == first.size();
+        for (size_t k = 0; k < first.size() && twin; ++k) twin = g.Patches()[k].pos == first[k].pos && g.Patches()[k].intensity == first[k].intensity;
+        r.True("another torch held the same: the same patches", twin);
     }
     // Swept across a door frame: a wall 2 m off to the left of x = 0.6, the room 6 m off past it.
-    // The light the lamps give a spot of floor between: it changes over frames, not in one.
-    auto sweep = [&](float fade) {
-        FlashlightSettings s;
-        s.fade = fade;
-        Flashlight f(s);
+    // The light the patches give a spot of floor between changes by small steps: a cell of the
+    // beam crossing the edge moves one patch of many (and the probes blend over 60 ms on top).
+    {
+        Flashlight f;
         Plane      frame, room, ground;  // (not near, far: Windows' macros)
         frame.point = {-4.4f, 0.0f, 2.0f}, frame.half = 5.0f, frame.surface = 1;  // x from -9.4 to 0.6
         room.point = {0.0f, 0.0f, 6.0f}, room.surface = 2, room.albedo = glm::vec3(0.7f);
         ground.normal = {0.0f, 1.0f, 0.0f}, ground.surface = 3, ground.sends = false;
         const FlashlightCast cast = Planes({frame, room, ground});
         std::vector<float>   seen;
-        // 0.6 rad in 6 s: slow enough that the cells cross the frame's edge some frames apart (swung
-        // faster, several cross within one fade and their fades add up).
-        for (int i = 0; i <= 360; ++i) {
-            const float yaw = -0.3f + 0.6f * static_cast<float>(i) / 360.0f;
-            f.Update(eye, {std::sin(yaw), 0.0f, std::cos(yaw)}, true, 1.0f / 60.0f, cast);
-            if (i >= 30) seen.push_back(LightAt(f, {0.8f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}));
+        // From the whole beam on the frame (its edge is 16.7 degrees off, the spill 30 wide) to
+        // the whole beam past it, 0.1 degree a frame: the whole change, not part of it, is what a
+        // step is measured against.
+        for (int i = 0; i <= 720; ++i) {
+            const float yaw = -0.3f + 1.2f * static_cast<float>(i) / 720.0f;
+            f.Update(eye, {std::sin(yaw), 0.0f, std::cos(yaw)}, true, cast);
+            seen.push_back(Mean(PatchLight(f.Patches(), {0.8f, 0.08f, 1.0f}, {0.0f, 1.0f, 0.0f})));
         }
         float step = 0.0f, lo = 1e9f, hi = 0.0f;
         for (size_t i = 0; i < seen.size(); ++i) {
             lo = std::min(lo, seen[i]), hi = std::max(hi, seen[i]);
             if (i) step = std::max(step, std::abs(seen[i] - seen[i - 1]));
         }
-        return hi > lo ? step / (hi - lo) : 0.0f;
-    };
-    const float faded = sweep(0.05f), sharp = sweep(1e-4f);
-    // (How much of the whole change one frame holds depends on how the beam's light is shared
-    // among its cells: told, not checked. Checked: the fade against no fade.)
-    r.Info("across a door frame: most the floor's light changes in a frame, of its whole change", faded);
-    r.Min("... without the fade (a jump: the check can see one)", sharp, 0.5f);
-    // (A frame of the fade takes 28% of a jump; the beam swinging moves the light by itself too.
-    // Without merging the patches it is the same.)
-    r.Max("... with the fade, of that without", faded / std::max(sharp, 1e-6f), 0.45f);
+        r.Min("across a door frame: the floor's light changes (the check sees it)", hi - lo, 1e-4f);
+        r.Max("... most it changes in a frame, of its whole change", hi > lo ? step / (hi - lo) : 0.0f, 0.25f);
+    }
 }
 
 void TorchLevel(Simulation& sim, Report& r) {
@@ -369,12 +488,12 @@ void TorchLevel(Simulation& sim, Report& r) {
         const bool    got = cast(me.ChestWorld() + fwd * 0.5f, me.ChestWorld() + fwd * 6.0f, hit);
         r.True("level: a board in the beam stops it", got && glm::distance(hit.point, at) < 0.2f);
         r.True("level: ... and sends nothing on", got && !hit.sends);
-        // Through a lamp's eyes: with the board there the torch makes no lamps.
+        // With the board there the torch lights nothing that sends its light on.
         Flashlight f;
-        Settle(f, me.ChestWorld() + fwd * 0.5f, fwd, cast);
+        f.Update(me.ChestWorld() + fwd * 0.5f, fwd, true, cast);
         float ahead = 0.0f;
-        for (const BounceLamp& l : f.Lamps())
-            if (glm::dot(l.pos - at, fwd) > 0.0f) ahead += l.flux;
+        for (const BouncePatch& l : f.Patches())
+            if (glm::dot(l.pos - at, fwd) > 0.0f) ahead += l.intensity.x + l.intensity.y + l.intensity.z;
         r.Max("level: light sent from behind the board, in its shadow", ahead, 0.0f);
     }
 }
@@ -385,6 +504,7 @@ std::vector<kit::Scenario> TorchScenarios() {
     return {
         {"torch_beam", TorchBeam},
         {"torch_bounce", TorchBounce},
+        {"torch_room", TorchRoom},
         {"torch_off_paths", TorchOffPaths},
         {"torch_level", TorchLevel},
     };

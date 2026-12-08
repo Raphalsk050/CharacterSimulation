@@ -127,7 +127,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -167,6 +167,8 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         OffScreen = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[2] } else { -1 }
         Errors  = @($bad)
         Readings = @{}
+        NextReadings = @{}   # the same in the second picture ($next)
+        Torch    = @{}       # the torch's bounced light summed by the game at the readings that say how they face (R, G, B: light falling)
         Sun      = $null }
     # The level's reading points in the first picture (the lab's rooms): radiance before the post
     # (R, G, B), the screen-space occlusion (Ao) and its grain (Noise), the depth buffer short of the
@@ -175,6 +177,12 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         if ($l -match 'reading 0 (\S+) ([-\d\.eE+]+) ([-\d\.eE+]+) ([-\d\.eE+]+) ao ([-\d\.]+) noise ([-\d\.]+) gap ([-\d\.]+) px \S+ \S+( hidden)?') {
             $shot.Readings[$Matches[1]] = [pscustomobject]@{ R = [double]$Matches[2]; G = [double]$Matches[3]; B = [double]$Matches[4]
                 Ao = [double]$Matches[5]; Noise = [double]$Matches[6]; Gap = [double]$Matches[7]; Hidden = [bool]$Matches[8] }
+        }
+        if ($l -match 'reading 1 (\S+) ([-\d\.eE+]+) ([-\d\.eE+]+) ([-\d\.eE+]+) ao ([-\d\.]+) noise ([-\d\.]+) gap ([-\d\.]+) px \S+ \S+( hidden)?') {
+            $shot.NextReadings[$Matches[1]] = [pscustomobject]@{ R = [double]$Matches[2]; G = [double]$Matches[3]; B = [double]$Matches[4]; Hidden = [bool]$Matches[8] }
+        }
+        if ($l -match 'torch 0 (gi_\S+) ([-\d\.eE+]+) ([-\d\.eE+]+) ([-\d\.eE+]+)\s*$') {
+            $shot.Torch[$Matches[1]] = [pscustomobject]@{ R = [double]$Matches[2]; G = [double]$Matches[3]; B = [double]$Matches[4] }
         }
         # The sun as the frame drew it: the way its light goes, and colour x intensity.
         if ($l -match 'sun 0 dir (\S+) (\S+) (\S+) light (\S+) (\S+) (\S+)') {
@@ -836,6 +844,110 @@ if (Wanted "torch") {
     Check "... the spot itself, with over without" ($m1[3] / [Math]::Max($m0[3], 1)) "<=" 1.15
     Cost "the torch, beam and what it sends on" $on $off
     Cost "... what it sends on alone" $on $beam
+}
+if (Wanted "torch_gi") {
+    "## --- the torch's bounced light (the torch room: far wall blue, right wall red and thin, a dark chamber behind it)"
+    # The torch held at one point of the world (LOCO_TORCH_FIX), the camera free of it. What moves
+    # is not bounced here (LOCO_BOUNCE=0: that pass reads the last frame's picture).
+    $at   = "-20,1.4,-201.2,0,0,1"   # 1.2 m from the near wall, at the blue one
+    $with = @{ LOCO_TORCH_FIX = $at; LOCO_BOUNCE = "0" }
+    $a = Shot "gi_room_a" $with; $b = Shot "gi_room_b" $with
+    $beam = Shot "gi_room_a" @{ LOCO_TORCH_FIX = $at; LOCO_BOUNCE = "0"; LOCO_TORCH_BOUNCE = "0" }
+    NoErrors $a "torch_gi"
+    $lum = { param($r) ($r.R + $r.G + $r.B) / 3.0 }
+    # Each reading against the patches summed there by the game itself, a ray to each ("## torch":
+    # light falling; times the surface's colour over pi, what leaves it).
+    # The floor behind the crate is left out here: the crate is 0.5 m, as far as the fine probes
+    # are apart, and its shade lies inside one cell of them, the probe beside it seeing the lit wall
+    # past it (the probes 2.2 times the patches summed there, measured). How much shade the probes
+    # do keep is checked on its own below.
+    $albedo = @{ gi_right = @(0.80, 0.08, 0.06) }
+    $worst = 0.0; $sumGot = 0.0; $sumWant = 0.0; $n = 0
+    foreach ($shot in @($a, $b)) {
+        foreach ($name in $shot.Readings.Keys) {
+            if ($name -notmatch '^gi_' -or $name -match 'leak' -or -not $shot.Torch.ContainsKey($name) -or $shot.Readings[$name].Hidden) { continue }
+            $c = if ($albedo.ContainsKey($name)) { $albedo[$name] } else { @(0.7, 0.7, 0.7) }
+            $t = $shot.Torch[$name]; $r = $shot.Readings[$name]
+            $want = ($t.R * $c[0] + $t.G * $c[1] + $t.B * $c[2]) / 3.0 / [Math]::PI
+            $got  = & $lum $r
+            if ($want -le 1e-7) { continue }
+            "##        {0,-18} probes {1:N5}  patches summed {2:N5}  ratio {3:N2}  blue/red {4:N2}" -f $name, $got, $want, ($got / $want), ($r.B / [Math]::Max($r.R, 1e-9))
+            if ($name -eq "gi_crate_shade") { continue }
+            $worst = [Math]::Max($worst, [Math]::Abs($got / $want - 1.0)); $sumGot += $got; $sumWant += $want; ++$n
+        }
+    }
+    # (Measured 2026-12-08: every reading 0.99 to 1.08, all together 1.06; the probes' light a few
+    # percent over the sum: the paint's highlight, which the sum leaves out.)
+    Check "readings held against the patches summed" $n ">=" 8
+    Check "the probes' light off the patches summed there, the worst reading" $worst "<=" 0.15
+    Check "... all the readings together (ratio)" ($sumGot / [Math]::Max($sumWant, 1e-9)) ">=" 0.92
+    Check "... (and no brighter)" ($sumGot / [Math]::Max($sumWant, 1e-9)) "<=" 1.12
+    # Only bounced light is read: with the beam alone the same points are black.
+    Check "the beam alone at a floor reading, of the bounce there" ((& $lum $beam.Readings["gi_floor_b"]) / [Math]::Max((& $lum $a.Readings["gi_floor_b"]), 1e-9)) "<=" 0.01
+    # White light off a blue wall is blue.
+    $fa = $a.Readings["gi_floor_a"]
+    Check "the pale floor by the blue wall: blue over red" ($fa.B / [Math]::Max($fa.R, 1e-9)) ">=" 2.0
+    # It falls away evenly along the floor, with no step.
+    $f = @("gi_floor_a", "gi_floor_b", "gi_floor_c", "gi_floor_d") | ForEach-Object { & $lum $a.Readings[$_] }
+    Check "along the floor from the lit wall: each reading over the one before, the largest" ([Math]::Max($f[1] / $f[0], [Math]::Max($f[2] / $f[1], $f[3] / $f[2]))) "<=" 0.98
+    Check "... the smallest (no step)" ([Math]::Min($f[1] / $f[0], [Math]::Min($f[2] / $f[1], $f[3] / $f[2]))) ">=" 0.45
+    # The crate stands between its far side's floor and the lit wall. The patches summed say 0.31;
+    # the probes, 0.5 m apart round a 0.5 m crate, keep part of it (0.63 measured).
+    Check "behind the crate, of the same place across the room" ((& $lum $b.Readings["gi_crate_shade"]) / [Math]::Max((& $lum $b.Readings["gi_crate_open"]), 1e-9)) "<=" 0.75
+    # The same light from another eye: the probes belong to the world, not to the picture. The
+    # floor's readings, seen from both eyes within 50 degrees of straight on: a wall seen edge on
+    # from one eye (gi_left, gi_near from gi_room_b, 87 degrees off) read 2 to 4% apart: the
+    # paint's sheen, which goes with the eye (the floors: 0.1% apart, measured).
+    $eyes = 0.0; $both = 0
+    foreach ($name in $a.Readings.Keys) {
+        if ($name -notmatch '^gi_(floor_|crate_open)' -or -not $b.Readings.ContainsKey($name) -or $a.Readings[$name].Hidden -or $b.Readings[$name].Hidden) { continue }
+        $x = & $lum $a.Readings[$name]; $y = & $lum $b.Readings[$name]
+        if ($x -le 1e-7) { continue }
+        $eyes = [Math]::Max($eyes, [Math]::Abs($y / $x - 1.0)); ++$both
+    }
+    Check "readings seen from both eyes" $both ">=" 3
+    Check "... the most one differs between the eyes" ($eyes * $pct) "<=" 1.0 "%"
+    # The matt floor is even: no specks, no dots (steps of 0..255 between neighbouring pixels).
+    Check "the pale floor: detail (plain paint has none)" (Sharp $b @(0.35, 0.55, 0.75, 0.9)) "<=" 1.5
+    # Behind the thin red wall: nothing.
+    $leak = Shot "gi_leak" $with
+    $room = & $lum $a.Readings["gi_floor_b"]
+    foreach ($name in @("gi_leak_floor", "gi_leak_foot", "gi_leak_wall", "gi_leak_far")) {
+        if (-not $leak.Readings.ContainsKey($name)) { Check "the chamber: $name in view" 0 ">=" 1; continue }
+        Check "the chamber behind the thin wall, $name`: of the room's floor" ((& $lum $leak.Readings[$name]) / $room * $pct) "<=" 0.2 "%"
+    }
+    Check "... the whole picture of it: brightest part (0..255)" (Mean $leak $whole)[3] "<=" 0.5
+    # At the pale wall the bounce keeps the torch's own colour; at the red one it is red.
+    $pale = Shot "gi_room_b" @{ LOCO_TORCH_FIX = "-20,1.4,-200,-1,0,0"; LOCO_BOUNCE = "0" }
+    $red  = Shot "gi_room_b" @{ LOCO_TORCH_FIX = "-20,1.4,-200,1,0,0"; LOCO_BOUNCE = "0" }
+    $p = $pale.Readings["gi_floor_c"]; $q = $red.Readings["gi_floor_c"]
+    Check "the torch at the pale wall, the floor: blue over red" ($p.B / [Math]::Max($p.R, 1e-9)) ">=" 0.6
+    Check "... (no bluer than the torch's light and the far wall make it)" ($p.B / [Math]::Max($p.R, 1e-9)) "<=" 1.2
+    Check "the torch at the red wall, the floor: red over blue" ($q.R / [Math]::Max($q.B, 1e-9)) ">=" 3.0
+    # The camera swinging (LOCO_SPIN, from the player's own camera): two pictures 0.3 s apart in
+    # the swing, the readings in both alike. And what moves is lit: the player beside the torch.
+    $spin = Shot "gi_spin" @{ LOCO_TORCH_FIX = $at; LOCO_BOUNCE = "0"; LOCO_SPIN = "60" } "3.8" "0.3"
+    $swing = 0.0; $seen = 0
+    foreach ($name in $spin.Readings.Keys) {
+        if ($name -notmatch '^gi_' -or -not $spin.NextReadings.ContainsKey($name) -or $spin.Readings[$name].Hidden -or $spin.NextReadings[$name].Hidden) { continue }
+        $x = & $lum $spin.Readings[$name]; $y = & $lum $spin.NextReadings[$name]
+        if ($x -le 1e-7) { continue }
+        $swing = [Math]::Max($swing, [Math]::Abs($y / $x - 1.0)); ++$seen
+    }
+    Check "the camera swinging: readings in both pictures" $seen ">=" 2
+    Check "... the most one differs between them" ($swing * $pct) "<=" 2.0 "%"
+    $pOn = Shot "gi_player" @{ LOCO_TORCH_FIX = $at; LOCO_BOUNCE = "0" }; $pOff = Shot "gi_player" @{ LOCO_TORCH_FIX = $at; LOCO_BOUNCE = "0"; LOCO_TORCH_BOUNCE = "0" }
+    # The room lit by its walls alone comes out near 1 of 255 at this exposure (no auto exposure):
+    # the player's torso is held against the pale wall beside it in the same picture, not against a
+    # number of steps. (Measured: the torso 0.68, the wall 1.02; the clothes are darker than the
+    # paint, and the body faces partly away from the blue wall.)
+    $torso = @(0.44, 0.25, 0.56, 0.6); $beside = @(0.7, 0.2, 0.9, 0.6)
+    $m1 = Mean $pOn $torso; $m0 = Mean $pOff $torso; $w1 = Mean $pOn $beside; $w0 = Mean $pOff $beside
+    Check "the player beside the torch: what the bounce adds to the torso, of what it adds to the wall" (($m1[3] - $m0[3]) / [Math]::Max($w1[3] - $w0[3], 1e-6)) ">=" 0.4
+    Check "... and lit blue by the wall (blue over red, with the bounce)" ($m1[2] / [Math]::Max($m1[0], 1e-9)) ">=" 1.15
+    $d = Changed $pOn $pOff $whole 2
+    Check "... nothing darker with it" ($d[0] * $pct) "<=" 0.1 "%"
+    Cost "the torch's bounce (the room, 177 patches)" $a $beam
 }
 if (Wanted "ssgi") {
     "## --- SSGI: the same bounce, out to 8 m (it takes the place of the 2 m one)"

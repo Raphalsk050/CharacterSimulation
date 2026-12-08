@@ -58,6 +58,8 @@ struct CharacterInput {
     int       coverHold = -1;
     glm::vec3 coverDir{0.0f};   // where to look for the wall (level; 0: the stick, else the view)
     glm::vec3 coverFace{0.0f};  // which way along it to look (level; 0: the stick, else the view)
+    // Swimming (held, not edges): up towards the surface, down under it (from the surface: a dive).
+    bool      swimUp = false, swimDown = false;
 };
 
 struct HitInfo {
@@ -122,6 +124,9 @@ class ICharacterHost {
     // Something a mission may care about happened to a prop in this character's hands
     // ("wore", "looted", "dropped_bag", "drank").
     virtual void Note(int /*character*/, const char* /*what*/, int /*prop*/) {}
+    // Water over the point (none by default): the surface's height over its x and z now, swell and
+    // all, and the bottom under the point (the first ground, deck or car roof straight down from it).
+    virtual bool WaterAt(const glm::vec3& /*from*/, float& /*surface*/, float& /*bottom*/) { return false; }
 };
 
 struct CharacterTuning {
@@ -284,9 +289,35 @@ struct CharacterTuning {
     // level walk and run), less on a gentler one. LOCO_SLOPE_ANIM=0 / LOCO_SLOPE_PACE=0 turn them off.
     bool  slopeClips = true, slopePace = true;
     float slopeUpPace = 0.55f;
+    // Swimming (CharacterSwim.cpp). Where the water is deeper than swimDeep (m) the body swims, and
+    // stands again where it is under swimStand. On top it floats with the head out, its feet's point
+    // swimFloat under the surface, and goes at swimSlow (walking), swimSpeed or swimSprint; under,
+    // at diveSpeed or diveSprint where the camera points, and up or down at swimVertical. A body all
+    // under, with air in the chest, is a little lighter than the water: swimLift m/s^2 up, so that
+    // let go of it comes up at some 0.35 m/s against the water's drag.
+    bool  swimming   = true;
+    float swimDeep   = 1.5f, swimStand = 1.35f, swimFloat = 1.30f;
+    float swimSlow   = 1.1f, swimSpeed = 1.8f, swimSprint = 2.6f;
+    float diveSpeed  = 1.5f, diveSprint = 2.3f, swimVertical = 1.4f;
+    float swimLift   = 0.5f;
 };
 
-enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp, Dead, Vehicle };
+// Where a character is in the water (Character::Swim()).
+struct SwimStatus {
+    bool        on      = false;   // swimming (BodyState::Swim)
+    bool        under   = false;   // under the surface (diving), else on top
+    float       surface = 0.0f;    // the water's surface over the body (m, world)
+    float       bottom  = 0.0f;    // the bottom under it
+    float       depth   = 0.0f;    // m the feet's point is under the surface
+    float       pitch   = 0.0f;    // rad the body is pitched (up +), as drawn
+    glm::vec3   vel{0.0f};         // m/s it swims at (world)
+    std::string clip;              // the clip playing
+    float       time    = 0.0f;    // s since it began swimming
+    int         entered = 0, left = 0, dives = 0, surfaced = 0;  // counts
+    std::string why;               // why it last left the water, or did not go in
+};
+
+enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp, Dead, Vehicle, Swim };
 // In cover: getting there, still, moving along it, out round its end or up over it to aim.
 enum class CoverPhase { None, Enter, Hold, Move, Peek };
 const char* ToString(CoverPhase p);
@@ -748,6 +779,9 @@ class Character {
     // and Cover().why says why, when nothing fits.
     bool TakeCover(const glm::vec3& dir, const glm::vec3& face = glm::vec3(0.0f));
     void LeaveCover(const char* why);
+    // Swimming (CharacterSwim.cpp).
+    const SwimStatus& Swim() const { return swim_; }
+    bool              Swimming() const { return state_ == BodyState::Swim; }
 
     CharacterTuning tuning;
 
@@ -1416,6 +1450,25 @@ class Character {
     std::string coverPlaying_;
     float       coverPace_[2] = {};  // m/s the walking clips go, high and low
     float       coverShift_   = 0.0f;  // m the pose is moved back to put the back against the face
+
+    // Swimming (CharacterSwim.cpp)
+    void UpdateWater(const CharacterInput& in, float dt);  // into the water and out of it
+    void EnterSwim(const char* how);
+    void LeaveSwim(const char* why, bool stand);
+    void UpdateSwim(const CharacterInput& in, float dt);   // the capsule in the water
+    void EvaluateSwim(float dt, Pose& out);                // the swimming clips
+    bool RecoverIntoWater();                               // a body in the water taken back by the animation, swimming
+    SwimStatus  swim_;
+    bool        waterOn_ = false;           // water over the body this tick (host's WaterAt)
+    float       waterSurface_ = 0.0f, waterBottom_ = 0.0f;
+    glm::vec3   swimVel_{0.0f};             // m/s, world
+    float       swimPitch_ = 0.0f, swimPitchVel_ = 0.0f;  // rad the body is tipped (up +), on a spring
+    int         swimGait_ = -1;             // the clip playing: 0 idle, 1 slow, 2 swim, 3 sprint, 4 under, 5 under moving
+    float       swimClipT_ = 0.0f;          // its time
+    const Clip* swimOnce_ = nullptr;        // a clip played once over it (going in, coming up), null: none
+    float       swimOnceT_ = 0.0f;
+    float       swimSince_ = 0.0f;          // s since it began swimming
+    bool        swimDived_ = false;         // under by choice (the dive key, or swum down): let go of, it floats up slowly
 
     CharacterMetrics metrics_;
     CharacterDebug   debug_;

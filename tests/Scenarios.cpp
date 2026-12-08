@@ -590,6 +590,7 @@ std::vector<kit::Scenario> RenderScenarios();
 std::vector<kit::Scenario> CityScenarios();
 std::vector<kit::Scenario> IslandScenarios();
 std::vector<kit::Scenario> WaterScenarios();
+std::vector<kit::Scenario> SwimScenarios();
 std::vector<kit::Scenario> WaveScenarios();
 std::vector<kit::Scenario> ForestScenarios();
 std::vector<kit::Scenario> PoliceScenarios();
@@ -633,6 +634,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : RenderScenarios()) all.push_back(sc);
     for (auto& sc : IslandScenarios()) all.push_back(sc);
     for (auto& sc : WaterScenarios()) all.push_back(sc);
+    for (auto& sc : SwimScenarios()) all.push_back(sc);
     for (auto& sc : WaveScenarios()) all.push_back(sc);
     for (auto& sc : ForestScenarios()) all.push_back(sc);
     for (auto& sc : CityScenarios()) all.push_back(sc);

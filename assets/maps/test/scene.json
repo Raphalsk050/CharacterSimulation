@@ -1,0 +1,511 @@
+{
+  "formatVersion": 1,
+  "name": "blender_map",
+  "source": "C:\\Users\\rapha\\OneDrive\\Documentos\\_PROJECTS\\ai_projects\\gta\\assets\\maps\\test\\test.blend",
+  "finished": true,
+  "playerSpawn": [
+    0.0,
+    0.26392602920532227,
+    -0.0
+  ],
+  "playerYaw": 0.0,
+  "sunAngles": [
+    45.0,
+    -35.0
+  ],
+  "archetypes": [
+    {
+      "id": "Cube_001",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "boundsMax": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/Cube_001_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    },
+    {
+      "id": "house_coffee_table",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -0.6499999761581421,
+        0.0,
+        -0.3799999952316284
+      ],
+      "boundsMax": [
+        0.6499999761581421,
+        0.44999998807907104,
+        0.3799999952316284
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/house_coffee_table_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    },
+    {
+      "id": "Cube_004",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "boundsMax": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/Cube_004_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    },
+    {
+      "id": "Cube_005",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "boundsMax": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/Cube_005_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    },
+    {
+      "id": "Cube_006",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "boundsMax": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/Cube_006_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    },
+    {
+      "id": "Cube_007",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "boundsMax": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/Cube_007_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    },
+    {
+      "id": "PrimStairs",
+      "source": "",
+      "surface": "concrete",
+      "climbable": true,
+      "boundsMin": [
+        -1.5,
+        0.0,
+        -0.15000000596046448
+      ],
+      "boundsMax": [
+        1.5,
+        1.7999999523162842,
+        2.8500001430511475
+      ],
+      "lods": [
+        {
+          "level": "HD",
+          "mesh": "meshes/PrimStairs_hd.wmesh",
+          "distance": 0.0
+        }
+      ],
+      "collider": {
+        "kind": "mesh",
+        "mesh": "@hd"
+      }
+    }
+  ],
+  "instances": [
+    {
+      "guid": "52b8da4b-1eed-4883-8f1d-ff74012c69dc",
+      "name": "Cube",
+      "archetype": "Cube_001",
+      "pos": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        166.1245880126953,
+        0.2587202787399292,
+        142.34996032714844
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    },
+    {
+      "guid": "d068c2d5-dedf-4420-941d-6c4fd7e5b10f",
+      "name": "House_Coffee_Table",
+      "archetype": "house_coffee_table",
+      "pos": [
+        -1.7043867111206055,
+        0.25871944427490234,
+        1.5204944610595703
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    },
+    {
+      "guid": "afc0c3f9-4d3c-4933-8b83-18e98d6d1eea",
+      "name": "Cube.001",
+      "archetype": "Cube_004",
+      "pos": [
+        -6.436944007873535,
+        1.8097801208496094,
+        4.424408435821533
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        2.184638261795044,
+        8.538637161254883
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    },
+    {
+      "guid": "5bfcd3f2-504d-4acd-bcb2-a54a75c7b3b2",
+      "name": "Cube.002",
+      "archetype": "Cube_005",
+      "pos": [
+        -24.615707397460938,
+        1.8097801208496094,
+        4.424408435821533
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        2.184638261795044,
+        8.538637161254883
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    },
+    {
+      "guid": "5cbeb50f-908a-4ccc-aad0-698f3d123c53",
+      "name": "Cube.003",
+      "archetype": "Cube_006",
+      "pos": [
+        -15.50762939453125,
+        1.8097801208496094,
+        -4.582695484161377
+      ],
+      "rot": [
+        0.0,
+        -0.7071067690849304,
+        0.0,
+        0.7071067690849304
+      ],
+      "scale": [
+        1.0,
+        2.184638261795044,
+        10.243878364562988
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    },
+    {
+      "guid": "c9261696-bb8a-4dde-afdf-2f83de1613b4",
+      "name": "Cube.004",
+      "archetype": "Cube_007",
+      "pos": [
+        -15.50762939453125,
+        1.8097801208496094,
+        13.050622940063477
+      ],
+      "rot": [
+        0.0,
+        -0.7071067690849304,
+        0.0,
+        0.7071067690849304
+      ],
+      "scale": [
+        1.0,
+        2.184638261795044,
+        10.243878364562988
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    },
+    {
+      "guid": "86189565-4423-4457-a346-791fffc7b3ea",
+      "name": "Stairs_10",
+      "archetype": "PrimStairs",
+      "pos": [
+        0.2991816997528076,
+        0.25872135162353516,
+        9.218990325927734
+      ],
+      "rot": [
+        0.0,
+        -0.7071067690849304,
+        0.0,
+        0.7071067690849304
+      ],
+      "scale": [
+        1.0,
+        2.050591230392456,
+        2.0519180297851562
+      ],
+      "lodBias": 1.0,
+      "lodDistOverride": 0.0,
+      "visible": true,
+      "collide": true,
+      "climbable": true,
+      "castShadows": true
+    }
+  ],
+  "interiors": [],
+  "occluders": [],
+  "boxes": [],
+  "lights": [
+    {
+      "guid": "978de950-3e78-4b47-b4ee-c33cd4248397",
+      "pos": [
+        -1.681333065032959,
+        1.2220007181167603,
+        1.5253708362579346
+      ],
+      "color": [
+        1.0,
+        0.9200000166893005,
+        0.7799999713897705
+      ],
+      "intensity": 6.0,
+      "range": 48.209999084472656,
+      "dir": [
+        0.0,
+        -1.0,
+        -0.0
+      ],
+      "cone": 0.0,
+      "haze": 5.0
+    }
+  ],
+  "zones": [],
+  "portals": [],
+  "fixtures": [],
+  "decals": [],
+  "clouds": [
+    {
+      "guid": "b40931e5-6b0f-4b08-bea1-820070bea21b",
+      "bank": false,
+      "min": [
+        0.0,
+        950.0,
+        0.0
+      ],
+      "max": [
+        0.0,
+        2100.0,
+        0.0
+      ],
+      "coverage": 0.47999998927116394,
+      "density": 0.04500000178813934,
+      "billow": 5200.0,
+      "wind": [
+        6.0,
+        0.0,
+        2.5
+      ],
+      "seed": -1.0
+    }
+  ],
+  "plants": [],
+  "terrain": [],
+  "foliage": [],
+  "panels": [],
+  "water": [
+    {
+      "min": [
+        -24.170791625976562,
+        -4.451250076293945
+      ],
+      "max": [
+        -7.049151420593262,
+        13.021387100219727
+      ],
+      "level": 3.830247163772583
+    }
+  ],
+  "props": [
+    {
+      "def": {
+        "preset": "marksman",
+        "name": "marksman"
+      },
+      "pos": [
+        -1.9756604433059692,
+        0.8070570826530457,
+        1.486053466796875
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.1210644394159317,
+        0.9926446676254272
+      ]
+    },
+    {
+      "def": {
+        "preset": "rifle",
+        "name": "rifle"
+      },
+      "pos": [
+        -1.6589453220367432,
+        0.8735582828521729,
+        1.5289068222045898
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    }
+  ],
+  "cars": [],
+  "npcs": [],
+  "markers": [],
+  "labels": []
+}

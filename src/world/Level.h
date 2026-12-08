@@ -342,6 +342,7 @@ struct Level {
         std::string name;
         glm::vec3   pos;
         int         r = 2;  // the mean of 2 r + 1 pixels a side round where it lands
+        glm::vec3   normal{0.0f};  // the way its surface faces, where a check needs it (0: not given)
     };
     std::vector<Reading> readings;
 };

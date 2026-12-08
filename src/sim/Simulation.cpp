@@ -163,7 +163,7 @@ void Simulation::Reset() {
     water_.reset();
     physics_.reset();
     physics_ = std::make_unique<PhysicsWorld>();
-    floatPads_.clear(), feetWas_.clear(), floatTop_.clear(), diveTop_.clear(), dryFall_.clear(), carDrowned_.clear(), splashedAt_.clear();
+    feetWas_.clear(), dryFall_.clear(), carDrowned_.clear(), splashedAt_.clear();
     physics_->SetPreTick([this](float dt) {
         for (auto& c : cars_) c->PreTick(dt);
     });
@@ -1449,13 +1449,21 @@ CharacterInput Simulation::NpcInput(int index, float dt) {
 // ------------------------------------------------------------------------------------------
 // ---- Water ----------------------------------------------------------------------------------------
 
+bool Simulation::WaterAt(const glm::vec3& from, float& surface, float& bottom) {
+    if (!water_ || !water_->Surface(from.x, from.z, surface)) return false;
+    // The bottom: the first thing that stays put straight down (not a crate floating by).
+    RayHit g;
+    bottom = physics_->Raycast(from, from - kUp * 80.0f, g, Layer::Static | Layer::Vehicle) ? g.point.y : from.y - 80.0f;
+    return true;
+}
+
 void Simulation::WaterInput(const Character& c, CharacterInput& in) const {
-    if (!water_ || c.InVehicle()) return;
+    if (!water_ || c.InVehicle() || c.Swimming()) return;  // (swimming: CharacterSwim.cpp)
     const float d = water_->Depth(c.Position());
     if (d <= 0.15f) return;
-    // Wading: the water's weight on the legs slows a step more the deeper it is; chest deep and
-    // more, treading water, one gets on at a slow swimmer's pace. No running, no jumping out of it,
-    // no crouching with the head under.
+    // Wading: the water's weight on the legs slows a step more the deeper it is; chest deep, one
+    // gets on at a slow swimmer's pace. No running, no jumping out of it, no crouching with the
+    // head under.
     const float t = std::clamp((d - 0.15f) / 1.0f, 0.0f, 1.0f);
     in.move *= 1.0f - 0.62f * t * t * (3.0f - 2.0f * t);
     if (d > 0.55f) in.sprint = false;
@@ -1581,16 +1589,11 @@ void Simulation::UpdateWater(float dt) {
         }
         events_.push_back(e);
     }
-    // People. Under each one in water deeper than the waist, a pad their capsule stands on (nothing
-    // else does), as deep under the surface as the feet hang treading water: the shoulders and the
-    // head are out, and it rises and falls with the swell. One who is deeper (walked off the shelf
-    // on the bottom) is lifted up to it slowly, as the body's buoyancy brings one up.
-    constexpr float kTread = 1.35f;
-    constexpr float kBrake = 5.0f;  // 1/s: how fast the water takes the speed out of a fall into it (a dive from 8 m goes 2.5 m down)
-    floatPads_.resize(characters_.size(), -1);
+    // People. In water too deep to stand in they swim (CharacterSwim.cpp: the water holds them up,
+    // brakes a fall into it, and their strokes take them along, under and up). Here: the splash of
+    // one going in, a fall's harm, and a fall into shallow water braked.
+    constexpr float kBrake = 5.0f;  // 1/s: how fast the water takes the speed out of a fall into it (shallow water)
     feetWas_.resize(characters_.size(), -1e9f);
-    floatTop_.resize(characters_.size(), -1e9f);
-    diveTop_.resize(characters_.size(), 1e9f);
     dryFall_.resize(characters_.size());
     for (size_t i = 0; i < characters_.size(); ++i) {
         Character&      c    = *characters_[i];
@@ -1621,8 +1624,7 @@ void Simulation::UpdateWater(float dt) {
             dry.saved = false;
         }
         // Going in feet first: a splash as big as the fall was fast (a body falls in as a ragdoll
-        // and splashes through its bones, above). Deep enough, the dive goes on under: the pad waits
-        // as far down as the water's braking takes the fall.
+        // and splashes through its bones, above).
         if (over && !limp && feetWas_[i] < 0.0f && depth >= 0.0f) {
             // (The capsule falls by the game's gravity: the speed real gravity gives for the same drop.)
             const float fall = -c.Velocity().y * std::sqrt(std::abs(physics_->Gravity() / std::min(c.Mover().Config().gravity, -1.0f)));
@@ -1631,42 +1633,14 @@ void Simulation::UpdateWater(float dt) {
                 RippleSplash(events_.back());
                 splashedAt_[i] = time_;
             }
-            if (deep && fall > 3.0f) diveTop_[i] = surface - std::max(kTread, std::min(fall / kBrake, surface - floor - 0.3f));
         }
-        // In the water, falling: braked as the water brakes a body (and no longer pulled down: a
-        // person in water weighs about nothing).
-        if (over && !limp && depth > 0.0f && !c.Mover().Grounded() && c.Mover().VerticalSpeed() < 0.0f)
+        feetWas_[i] = depth;
+        // A fall into water too shallow to swim in: braked as the water brakes a body, on its way to
+        // the bottom. (Deep water: the swimmer's own physics, CharacterSwim.cpp.)
+        if (over && !limp && !deep && st != BodyState::Swim && depth > 0.0f && !c.Mover().Grounded() && c.Mover().VerticalSpeed() < 0.0f)
             // (the capsule's game speed braked over the same depth as the real speed would be)
             c.Mover().SetVerticalSpeed(std::min(0.0f, c.Mover().VerticalSpeed() * std::exp(-kBrake * std::sqrt(std::abs(c.Mover().Config().gravity / physics_->Gravity())) * dt) -
                                                           c.Mover().Config().gravity * dt));
-        feetWas_[i]     = depth;
-        const bool need = over && !limp && depth > 0.5f;
-        int&       pad  = floatPads_[i];
-        if (need && pad < 0) {
-            ShapeDesc s;
-            s.type = ShapeDesc::Box;
-            s.half = {0.9f, 0.25f, 0.9f};
-            pad    = physics_->AddBody(s, {glm::vec3(feet.x, -2000.0f, feet.z), kQuatIdentity}, 0.0f, Layer::Walkway, Layer::All, {BodyKind::World, -1, -1, true}, 0.9f, 0.0f);
-            physics_->SetKinematic(pad, true);
-        }
-        if (pad < 0) continue;
-        float& top    = floatTop_[i];
-        const float want = surface - kTread;
-        if (!need) {
-            top = -1e9f;
-            if (depth < 0.0f || limp) diveTop_[i] = 1e9f;  // (out of the water; not on the way in)
-        }
-        else if (top < -1e8f) top = std::min(want, feet.y - 0.02f);  // just under the feet as they come in
-        else top = std::min(want, std::max(top, std::min(feet.y - 0.02f, want)) + 0.6f * dt);
-        if (need && diveTop_[i] < want) {
-            // A dive: the pad waits deep down until the feet come to it, then comes up at a swimmer's
-            // pace to where one treads water.
-            top = std::min(top, diveTop_[i]);
-            if (feet.y < diveTop_[i] + 0.1f) diveTop_[i] += 0.7f * dt;
-        }
-        const glm::vec3 at = need ? glm::vec3(feet.x, top - 0.25f, feet.z) : glm::vec3(feet.x, -2000.0f, feet.z);
-        if (need) physics_->MoveKinematic(pad, {at, kQuatIdentity});
-        else physics_->SetPose(pad, {at, kQuatIdentity});
     }
     // Cars: the engine breathes through an intake high in its bay; water there, and it is drowned
     // for good (water in the cylinders: it does not start again).
@@ -1771,6 +1745,8 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     in.dropAim   = playerAimed_ && !controls.aim;
     playerAimed_ = controls.aim;
     in.jump      = controls.jump;
+    in.swimUp    = controls.swimUp;
+    in.swimDown  = controls.swimDown;
     in.interact  = controls.interact;
     // A handle or a button in reach takes the interact key before a prop does (unless the prop
     // is nearer); with neither, a drink in the hand is sipped.

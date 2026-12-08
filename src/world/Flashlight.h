@@ -1,21 +1,23 @@
 #pragma once
 // A torch: one spot with a bright core and a dimmer spill round it (the renderer draws it, with a
-// shadow map), and the light its beam sends on off what it falls on (one bounce).
+// shadow map), and the light its beam sends on off what it falls on.
 //
-// The beam is cut into cells by angle: a disc round the axis, a ring of 6 out to the core's edge
-// and a ring of 8 in the spill. Each cell carries the share of the beam's light that leaves
-// through it (the spot's profile summed over the cell, as the shaders draw it), and one ray down
-// it finds what that light falls on. What it falls on sends that light on, times its colour, as a
-// matte patch: a lamp without a shadow at the hit, facing out of the surface, as bright as the
-// patch reflects (flux times albedo, over pi, by the cosine off its face). Patches of one surface
-// lying close together are summed into one lamp, so a torch held to a wall makes one or two lamps
-// and a corner makes one per side.
+// The beam is cut into cells by angle: rings round the axis, three in the core and three in the
+// spill. Each cell carries the share of the beam's light that leaves through it (the spot's
+// profile summed over the cell, as the shaders draw it), and one ray down it finds what that light
+// falls on. What it falls on sends that light on, times its colour, as a matte patch facing out
+// of the surface: white light on a blue wall leaves it blue.
+//
+// The light is then followed further. Each patch sends one ray on, in a direction of its own
+// (spread by the cosine off its face, the same ray every frame), and what that meets is a patch in
+// its turn, carrying all the first one sends times the colour of what it met: the second bounce.
+// And once more for the third. A patch standing for light spread wide is taken as a wide disc.
+//
+// The renderer does not draw the patches as lamps: it sums them into probes round the player
+// (the engine's LocalGiPass), each probe taking a patch only if it sees it.
 //
 // Only what the bake lit sends light on here: what moves (props, cars, characters) is bounced by
 // the screen-space pass already (BouncePass), from what it shows. Glass lets the beam through.
-//
-// A ray that leaves one surface for another far off (the beam's edge passing a door frame) does
-// not jump: the old lamp fades out and the new one in, over a few hundredths of a second.
 #include <functional>
 #include <glm.hpp>
 #include <vector>
@@ -29,10 +31,12 @@ struct FlashlightSettings {
     float     intensity   = 30.0f;   // the core's, as the sun's at 1 m (renderer units)
     float     range       = 28.0f;   // m: the beam falls to nothing here
     glm::vec3 color{1.0f, 0.94f, 0.84f};  // a cool-white LED, a little warm
-    int       maxLamps    = 12;      // bounce lamps at most
-    float     mergeDistance = 0.8f;  // m: patches of one surface closer than this make one lamp
-    float     mergeShare    = 0.25f; // ... or closer than this share of their distance from the torch
-    float     fade        = 0.05f;   // s: a jumping patch fades out and in over about this
+    int       bounces     = 3;       // how many times the light is followed off a surface (0: the beam alone)
+    // A patch reaches as far as it lights what faces it with this much. Its light fades out over
+    // the last half of that reach, so the reach has to lie well past where it still counts: at
+    // 0.0005 a 4 x 4 m room lost a quarter of its bounced light to the fade (torch_room), at
+    // 0.00002 it loses 1 to 4%.
+    float     faint       = 0.00002f;
 };
 
 // What a ray of the beam met (the caller's world: glass, the holder's own body are its business).
@@ -40,7 +44,7 @@ struct FlashlightHit {
     glm::vec3 point{0.0f}, normal{0.0f, 1.0f, 0.0f};
     glm::vec3 albedo{0.0f};  // the share of each colour it sends back (0 to 1)
     float     through = 1.0f;  // the share of the beam that reached it (glass on the way)
-    int       surface = -1;  // the same number for one flat surface (the level box), for merging
+    int       surface = -1;  // the same number for one flat surface (the level box)
     bool      sends   = false;  // false: it stops the beam but sends nothing on here
 };
 using FlashlightCast = std::function<bool(const glm::vec3& from, const glm::vec3& to, FlashlightHit& hit)>;
@@ -54,15 +58,23 @@ std::vector<int> BoxesByBody(const Level& level);
 // character `holder` passed through.
 FlashlightCast LevelFlashlightCast(const PhysicsWorld& physics, const Level& level, const std::vector<int>& boxOfBody, int holder);
 
-// A lamp standing for a lit patch (renderer: PointLightData with Bounce, Direction the face,
-// ConeCos 0, no shadow).
-struct BounceLamp {
-    glm::vec3 pos{0.0f}, face{0.0f, 1.0f, 0.0f};
-    glm::vec3 color{1.0f};
-    float     intensity = 0.0f;  // at 1 m straight out of the face
-    float     range     = 1.0f;
-    float     flux      = 0.0f;  // what the patch sends out in all (intensity x pi x the colour's mean)
+// A lit patch of a surface, sending its light on by the cosine off its face.
+struct BouncePatch {
+    glm::vec3 pos{0.0f}, face{0.0f, 1.0f, 0.0f};  // 5 cm off the surface
+    glm::vec3 intensity{0.0f};  // what it sends straight out of its face at 1 m, each colour
+    float     radius2 = 0.01f;  // m2: its radius squared (nearer than its radius it lights as a disc)
+    float     range   = 1.0f;   // m: nothing beyond
+    int       bounce  = 1;      // 1: lit by the beam itself; 2, 3: by the patch before it
+    int       surface = -1;
+    // All it sends out, each colour (intensity x pi).
+    glm::vec3 Power() const { return intensity * 3.14159265f; }
 };
+
+// The light the patches give a face at `p` looking along `n`, each colour, as the renderer's
+// probes sum it (local_gi_gather.frag: the same cosine, disc and window), with the cosine at the
+// face itself. `hidden(from, to)`: whether something stands between (empty: nothing does).
+glm::vec3 PatchLight(const std::vector<BouncePatch>& patches, const glm::vec3& p, const glm::vec3& n,
+                     const std::function<bool(const glm::vec3&, const glm::vec3&)>& hidden = {});
 
 class Flashlight {
 public:
@@ -76,37 +88,32 @@ public:
     float BeamFlux() const { return beamFlux_; }
     int   Cells() const { return static_cast<int>(cells_.size()); }
 
-    // One step: the beam from `pos` along `dir` (unit), `dt` s after the last. Off: the lamps fade.
-    void Update(const glm::vec3& pos, const glm::vec3& dir, bool on, float dt, const FlashlightCast& cast);
-    const std::vector<BounceLamp>& Lamps() const { return lamps_; }
-    // The light that left the beam and fell on something that sends it on, and what the lamps
-    // send out in all, this step (renderer units). For checks.
+    // The beam from `pos` along `dir` (unit), lit or not: what it lights, bounce after bounce.
+    // The same beam in the same place gives the same patches.
+    void Update(const glm::vec3& pos, const glm::vec3& dir, bool on, const FlashlightCast& cast);
+    const std::vector<BouncePatch>& Patches() const { return patches_; }
+    // The beam's light that fell on something that sends it on (renderer units), and what the
+    // patches of one bounce send out in all (the colours' mean). For checks.
     float FluxLanded() const { return fluxLanded_; }
-    float FluxSent() const { return fluxSent_; }
+    float FluxSent(int bounce) const;
     void  Clear();
 
 private:
     struct Cell {
         glm::vec3 local{0.0f, 0.0f, 1.0f};  // its ray, in the beam's frame (z along the axis)
-        float     flux = 0.0f;               // the beam's light that leaves through it
+        float     flux  = 0.0f;              // the beam's light that leaves through it
+        float     solid = 0.0f;              // steradians it fills
+        glm::vec2 onward[2];                 // where on the unit disc its light goes on from, the second bounce and the third
     };
-    struct Patch {
-        bool      live = false;
-        glm::vec3 point{0.0f}, normal{0.0f, 1.0f, 0.0f}, albedo{0.0f};
-        float     flux = 0.0f, weight = 0.0f;  // flux landed; how far it has faded in (0 to 1)
-        float     dist = 0.0f;                 // m from the torch
-        int       surface = -1;
-    };
-    void Emit();
+    void Follow(const BouncePatch& from, const glm::vec2& disc, int bounce, const FlashlightCast& cast);
+    void Add(const FlashlightHit& hit, const glm::vec3& power, float radius2, int bounce);
 
     FlashlightSettings settings_;
     float              cosOuter_ = 0.0f, cosInner_ = 0.0f, cosCore_ = 0.0f, cosHot_ = 0.0f;
     float              beamFlux_ = 0.0f;
     std::vector<Cell>  cells_;
-    std::vector<Patch> patches_;  // one per cell
-    std::vector<Patch> fading_;   // the ones left behind by a jump, fading out
-    std::vector<BounceLamp> lamps_;
-    float              fluxLanded_ = 0.0f, fluxSent_ = 0.0f;
+    std::vector<BouncePatch> patches_;
+    float              fluxLanded_ = 0.0f;
 };
 
 }  // namespace loco

@@ -499,13 +499,18 @@ PlayerControls GameLayer::ReadControls(float dt) {
     auto&          pad   = se::GamepadManager::Get();
     bool           ui    = ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard && !state_.mouseCaptured;
 
-    if (Pressed(se::Key::C)) crouchToggle_ = !crouchToggle_;
+    // Swimming: Space held swims up (tapped at the edge: climbs out), C or Ctrl held swims down.
+    const bool swimming = sim_.Player().Swimming();
+    if (swimming) crouchToggle_ = false;
+    else if (Pressed(se::Key::C)) crouchToggle_ = !crouchToggle_;
     bool runHeld = false;
     if (!ui) {
         c.move.y = (keyDown_[se::Key::W] ? 1.0f : 0.0f) - (keyDown_[se::Key::S] ? 1.0f : 0.0f);
         c.move.x = (keyDown_[se::Key::D] ? 1.0f : 0.0f) - (keyDown_[se::Key::A] ? 1.0f : 0.0f);
         runHeld     = keyDown_[se::Key::LeftShift];
         c.jump      = Pressed(se::Key::Space);
+        c.swimUp    = swimming && keyDown_[se::Key::Space];
+        c.swimDown  = swimming && (keyDown_[se::Key::C] || keyDown_[se::Key::LeftControl]);
         c.interact  = Pressed(se::Key::E);
         c.drop      = Pressed(se::Key::G);
         c.cover     = Pressed(se::Key::Q);  // (throwing: the fire button, empty-handed)
@@ -568,7 +573,10 @@ PlayerControls GameLayer::ReadControls(float dt) {
         c.drop      |= pad.IsButtonPressed(id, se::Gamepad::DPadDown);
         c.reload    |= pad.IsButtonPressed(id, se::Gamepad::DPadUp);
         c.vehicle   |= pad.IsButtonPressed(id, se::Gamepad::Y);
-        if (pad.IsButtonPressed(id, se::Gamepad::B)) crouchToggle_ = !crouchToggle_;
+        if (swimming) {
+            c.swimUp   |= pad.IsButtonDown(id, se::Gamepad::A);
+            c.swimDown |= pad.IsButtonDown(id, se::Gamepad::B);
+        } else if (pad.IsButtonPressed(id, se::Gamepad::B)) crouchToggle_ = !crouchToggle_;
         if (sim_.Player().InVehicle()) {
             c.throttle  = rt;
             c.brake     = lt;
@@ -880,6 +888,10 @@ PlayerControls GameLayer::TourControls(float t) {
         // the goggles off, the beam swept over the yard to the container lying across and back;
         // the light it sends on off what it lights on and off every 4 s.
         {32.0f, "", "Lanterna a noite (L): feixe com sombra, a luz que ele acende rebate nas superficies"},
+        // Swimming (segment 103; LOCO_LEVEL=scene:maps/test/scene.json, swim_*): off the pool's wall
+        // into the water, treading it, the strokes on top, a dive, along under it, up again, and out
+        // over the wall.
+        {30.0f, "", "Natacao: boiar, nadar, mergulhar (C), nadar submerso para onde a camera olha, subir (Espaco), sair pela borda"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -961,6 +973,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 100 && !(sim_.GetLevel().scene && sim_.GetLevel().scene->name == "ground_sounds")) {
             std::printf("## tour: segment 100 is the ground sounds level's: run with LOCO_LEVEL=scene:maps/ground_sounds/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 103 && !(sim_.WaterDepth({-15.0f, 2.0f, 4.0f}) > 1.0f)) {
+            std::printf("## tour: segment 103 is the pool's: run with LOCO_LEVEL=scene:maps/test/scene.json%c", 10);
             se::Application::Get().Close();
             return c;
         }
@@ -1138,6 +1155,46 @@ PlayerControls GameLayer::TourControls(float t) {
             sim_.Camera().SetAngles(Radians(25.0f + 38.0f * swing), -0.08f);
             caption_ = std::string(kSegments[index].caption) + (bounce ? "   |   REBATIDA LIGADA" : "   |   REBATIDA DESLIGADA: so o feixe");
             if (at(31.0f)) render_.SetTorchBounce(true);
+            break;
+        }
+        case 103: {  // the pool: in off the east wall, on top, a dive, under, up, out over the wall
+            const float west = -0.5f * kPi, east = 0.5f * kPi, north = 0.0f;
+            const char* what = "";
+            dev_.camera.clear();
+            if (at(0.0f)) {
+                sim_.TeleportPlayer({-6.4f, 4.02f, 4.4f}, west);
+                sim_.Camera().SetAngles(west, -0.15f);
+            }
+            if (lt < 1.6f) what = "do alto da parede para dentro d'agua";
+            if (lt >= 0.6f && lt < 1.6f) c.move.y = 1.0f;
+            if (lt >= 1.6f && lt < 4.5f) what = "parado: boia, a cabeca fora d'agua";
+            if (lt >= 4.5f && lt < 10.5f) {
+                what     = lt < 8.5f ? "nadando na superficie" : "nadando rapido (Shift)";
+                c.move.y = 1.0f;
+                c.sprint = lt >= 8.5f;
+            }
+            if (at(10.5f)) sim_.Camera().SetAngles(east, -0.15f);
+            if (lt >= 10.5f && lt < 12.0f) what = "volta", c.move.y = 1.0f;
+            if (lt >= 12.0f && lt < 13.2f) what = "mergulho (C)", c.move.y = 1.0f, c.swimDown = true;
+            if (lt >= 13.2f && lt < 15.5f) what = "submerso: a camera olha para baixo, ele desce", c.move.y = 1.0f, sim_.Camera().SetAngles(east, Radians(-25.0f));
+            if (lt >= 15.5f && lt < 18.0f) what = "submerso: camera no nivel, ele segue na mesma altura", c.move.y = 1.0f, sim_.Camera().SetAngles(east, Radians(-3.0f));
+            if (lt >= 18.0f && lt < 21.0f) what = "camera para cima: ele sobe e sai na superficie", c.move.y = 1.0f, sim_.Camera().SetAngles(north, Radians(35.0f));
+            if (at(21.0f)) sim_.Camera().SetAngles(north, -0.15f);
+            if (lt >= 21.0f && lt < 23.0f) what = "parado de novo: boia";
+            if (at(23.0f)) sim_.Camera().SetAngles(east, -0.15f);
+            if (lt >= 23.0f && lt < 27.0f) what = "ate a borda e para fora (Espaco)", c.move.y = 1.0f;
+            if (at(26.0f)) c.jump = true;
+            if (lt >= 27.0f) what = "fora d'agua, em pe na parede";
+            const SwimStatus& s = p->Swim();
+            // Where each phase ends, as numbers (the run's log: no picture needed to see it went right).
+            for (const float mark : {1.55f, 4.45f, 10.45f, 13.15f, 15.45f, 17.95f, 20.95f, 22.95f, 29.9f})
+                if (at(mark))
+                    std::printf("## tour 103 t %4.1f %-9s %-10s depth %5.2f vy %5.2f pitch %5.1f feet %6.2f %5.2f %5.2f clip %s%c", mark, ToString(p->State()),
+                                p->Swimming() ? (s.under ? "under" : "on top") : "out", s.depth, s.vel.y, Degrees(s.pitch), p->Position().x, p->Position().y, p->Position().z,
+                                s.clip.c_str(), 10);
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "   |   %s   |   %s  pes a %.2f m  vy %.2f", what, p->Swimming() ? (s.under ? "SUBMERSO" : "SUPERFICIE") : "FORA", s.depth, s.vel.y);
+            caption_ = std::string(kSegments[index].caption) + buf;
             break;
         }
         case 101: {  // the world volume's light on and off, every 3 s (on at the start and the end)
@@ -5642,6 +5699,21 @@ void GameLayer::RunDevHooks(float ts) {
             if (!p.onScreen) continue;
             std::printf("## reading %d %s %.6f %.6f %.6f ao %.4f noise %.4f gap %.3f px %.0f %.0f%s%c", static_cast<int>(nextCapture_), rd.name.c_str(), p.radiance.r,
                         p.radiance.g, p.radiance.b, p.ao, p.aoNoise, p.depthGap, p.pixel.x, p.pixel.y, p.hidden ? " hidden" : "", 10);
+        }
+        // The torch's bounced light at the readings that say how they face, summed here patch by
+        // patch with a ray to each (what the renderer's probes should come to between them).
+        if (!render_.Torch().Patches().empty()) {
+            const auto hidden = [this](const glm::vec3& a, const glm::vec3& b) {
+                RayHit hit;
+                return sim_.Physics().Raycast(a, b, hit, loco::Layer::Static, -1);
+            };
+            for (const auto& rd : sim_.GetLevel().readings) {
+                if (glm::dot(rd.normal, rd.normal) < 0.5f) continue;
+                const glm::vec3 e = PatchLight(render_.Torch().Patches(), rd.pos + rd.normal * 0.08f, rd.normal, hidden);
+                std::printf("## torch %d %s %.6f %.6f %.6f%c", static_cast<int>(nextCapture_), rd.name.c_str(), e.r, e.g, e.b, 10);
+            }
+            std::printf("## torch %d patches %d landed %.5f sent %.5f %.5f %.5f%c", static_cast<int>(nextCapture_), static_cast<int>(render_.Torch().Patches().size()),
+                        render_.Torch().FluxLanded(), render_.Torch().FluxSent(1), render_.Torch().FluxSent(2), render_.Torch().FluxSent(3), 10);
         }
         SavePng(dev_.captureDir + name, std::max(1, static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_SCALE"), 1.0f))));
         ++nextCapture_;

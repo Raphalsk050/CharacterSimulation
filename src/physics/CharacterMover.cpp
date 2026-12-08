@@ -17,11 +17,13 @@ constexpr float kAheadInRate = 0.7f;
 }  // namespace
 
 float CharacterMover::CapsuleSegment() const {
+    if (swimming_) return std::max(kSwimHigh - kSwimLow - 2.0f * cfg_.radius, 0.02f);
     float h = CurrentHeight() - cfg_.stepHeight;
     return std::max(h - 2.0f * cfg_.radius, 0.02f);
 }
 
 glm::vec3 CharacterMover::CapsuleCentre(const glm::vec3& feet) const {
+    if (swimming_) return feet + kUp * (0.5f * (kSwimLow + kSwimHigh));
     float h = CurrentHeight() - cfg_.stepHeight;
     return feet + kUp * (cfg_.stepHeight + std::max(h, 2.0f * cfg_.radius + 0.02f) * 0.5f);
 }
@@ -54,6 +56,18 @@ void CharacterMover::SetEnabled(bool enabled) {
     if (enabled_ == enabled) return;
     enabled_ = enabled;
     if (body_ >= 0) world_->SetLayer(body_, enabled ? Layer::Character : Layer::Held, enabled ? Layer::Prop : 0);
+}
+
+void CharacterMover::SetSwimming(bool on) {
+    if (swimming_ == on) return;
+    swimming_   = on;
+    crouched_   = false;
+    grounded_   = !on;  // (out of the water: the next Move finds the ground, or falls)
+    vy_         = on ? vy_ : 0.0f;
+    airTime_    = 0.0f;
+    jumpGrace_  = 0.0f;
+    touchBelow_ = touchAbove_ = false;
+    SyncBody();
 }
 
 void CharacterMover::Teleport(const glm::vec3& feet) {
@@ -91,7 +105,7 @@ void CharacterMover::Fit(const glm::vec3& facing, float dt) {
     if (!enabled_ || dt <= 0.0f) return;
     // (The lean comes in from a run, 4.5 m/s, to a sprint, 6.)
     const float     lean = cfg_.leanAhead * Saturate((glm::length(Flatten(velocity_)) - 4.5f) / 1.5f);
-    const glm::vec3 want = SafeNormalize(Flatten(facing), kFwd) * (crouched_ ? cfg_.crouchAhead : lean);
+    const glm::vec3 want = SafeNormalize(Flatten(facing), kFwd) * (swimming_ ? kSwimAhead : crouched_ ? cfg_.crouchAhead : lean);
     glm::vec3       step = want - ahead_;
     const float     need = glm::length(step);
     if (need < 1e-5f) return;
@@ -278,6 +292,66 @@ void CharacterMover::Move(const glm::vec3& horizontalVelocity, float dt) {
 
     feet_     = pos;
     velocity_ = (feet_ - start) / dt;
+    SyncBody();
+}
+
+void CharacterMover::MoveFree(const glm::vec3& velocity, float dt) {
+    justLanded_ = false;
+    touchBelow_ = touchAbove_ = false;
+    if (!enabled_ || dt <= 0.0f) return;
+    const glm::vec3 start = feet_;
+    const float     seg   = CapsuleSegment();
+    // Both capsules (the body's and the head's, ahead of it); the first either meets stops both.
+    auto sweep = [&](const glm::vec3& from, const glm::vec3& to, RayHit& hit) {
+        bool   got = world_->SweepCapsule(from, to, cfg_.radius, seg, hit, kWorldMask, body_);
+        RayHit head;
+        if (glm::length(ahead_) > 1e-3f && world_->SweepCapsule(from + ahead_, to + ahead_, KneesRadius(), seg, head, kWorldMask, body_) && (!got || head.fraction < hit.fraction)) {
+            hit = head;
+            got = true;
+        }
+        return got;
+    };
+    glm::vec3   remaining = velocity * dt;
+    const float wanted    = glm::length(remaining);
+    glm::vec3   pos       = feet_;
+    blockedBody_          = -1;
+    for (int iter = 0; iter < 4 && glm::length(remaining) > 1e-5f; ++iter) {
+        RayHit          hit;
+        const glm::vec3 from = CapsuleCentre(pos);
+        const float     len  = glm::length(remaining);
+        const glm::vec3 dir  = remaining / len;
+        if (!sweep(from, from + dir * (len + kSkin), hit)) {
+            pos += remaining;
+            break;
+        }
+        glm::vec3 n = hit.normal;
+        if (glm::length(n) < 1e-4f) break;
+        n = glm::normalize(n);
+        if (glm::dot(n, dir) > 0.0f) n = -n;
+        const float across = -glm::dot(dir, n);
+        const float reach  = hit.fraction * (len + kSkin);
+        const float travel = std::max(reach - (across > 1e-3f ? std::max(kSkin, kGap / across) : kSkin), 0.0f);
+        pos += dir * travel;
+        if (n.y > 0.6f) touchBelow_ = true;
+        if (n.y < -0.6f) touchAbove_ = true;
+        if (blockedBody_ < 0) blockedBody_ = hit.body, blockedBy_ = hit.tag;
+        // (Something floating is pushed aside, as on land.)
+        if (hit.tag.kind == BodyKind::Prop && world_->Mass(hit.body) > 0.0f) {
+            const float m = world_->Mass(hit.body);
+            const float k = std::min(1.0f, cfg_.mass / (m * 4.0f)) * cfg_.pushStrength;
+            world_->ApplyImpulse(hit.body, dir * (glm::length(velocity) * m * 0.35f * k), hit.point);
+        }
+        remaining = dir * (len - travel);
+        remaining -= n * glm::dot(remaining, n);  // slide along it
+        if (glm::dot(remaining, velocity) <= 0.0f) break;
+    }
+    blocked_  = wanted > 1e-5f ? 1.0f - Saturate(glm::length(pos - feet_) / wanted) : 0.0f;
+    grounded_ = false;
+    airTime_  = 0.0f;
+    feet_     = pos;
+    velocity_ = (feet_ - start) / dt;
+    vy_       = velocity_.y;
+    groundNormal_ = kUp;
     SyncBody();
 }
 

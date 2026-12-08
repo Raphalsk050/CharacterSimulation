@@ -336,6 +336,10 @@ void Character::EvaluateBase(float dt, Pose& out) {
             }
             break;  // no landing clip: fall through to locomotion
         }
+        case BodyState::Swim: {
+            EvaluateSwim(dt, out);  // (CharacterSwim.cpp)
+            return;
+        }
         case BodyState::Action:
         case BodyState::GetUp: {
             if (actionClip_) {

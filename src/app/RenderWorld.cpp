@@ -1732,11 +1732,44 @@ void RenderWorld::SyncLights(Simulation& sim) {
             boxOfBody_    = BoxesByBody(sim.GetLevel());
             boxOfBodyFor_ = sim.GetLevel().boxes.size();
         }
-        flashlight_.Update(at, torchDir_, on, dt, LevelFlashlightCast(sim.Physics(), sim.GetLevel(), boxOfBody_, me.Id()));
-        if (on) {
+        // (LOCO_TORCH_FIX=x,y,z,dx,dy,dz: the torch held at a point of the world, pointing one way,
+        // whatever the player and the camera do: for checks.)
+        static const bool fixRead = [this] {
+            float v[6];
+            const char* fix = std::getenv("LOCO_TORCH_FIX");
+            if (fix && std::sscanf(fix, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+                torchFixed_  = true;
+                torchFixAt_  = glm::vec3(v[0], v[1], v[2]);
+                torchFixDir_ = glm::normalize(glm::vec3(v[3], v[4], v[5]));
+            }
+            return true;
+        }();
+        (void)fixRead;
+        glm::vec3 from = at;
+        bool      lit  = on;
+        if (torchFixed_) from = torchFixAt_, torchDir_ = torchFixDir_, lit = true;
+        flashlight_.Update(from, torchDir_, lit && torchBounce_, LevelFlashlightCast(sim.Physics(), sim.GetLevel(), boxOfBody_, torchFixed_ ? -1 : me.Id()));
+        // What it lights, sent on: into the probes round the player (the engine's LocalGiPass).
+        {
+            std::vector<se::LocalGiPatch> patches;
+            patches.reserve(flashlight_.Patches().size());
+            for (const BouncePatch& b : flashlight_.Patches()) {
+                se::LocalGiPatch p;
+                p.Position  = b.pos;
+                p.Radius2   = b.radius2;
+                p.Normal    = b.face;
+                p.Range     = b.range;
+                p.Intensity = b.intensity;
+                patches.push_back(p);
+            }
+            // (The probes are placed by where one stands: a torch held still is taken as held at
+            // the chest, 1.4 m over the floor.)
+            renderer.SetLocalGi(patches, torchFixed_ ? torchFixAt_ - kUp * 1.4f : me.Position(), dt);
+        }
+        if (lit) {
             const FlashlightSettings& t = flashlight_.Settings();
             se::SceneRenderer::PointLightData beam;
-            beam.Position   = at;
+            beam.Position   = from;
             beam.Direction  = torchDir_;
             beam.Range      = t.range;
             beam.Color      = t.color;
@@ -1765,20 +1798,6 @@ void RenderWorld::SyncLights(Simulation& sim) {
         flash.Color     = glm::vec3(1.0f, 0.62f, 0.28f);
         flash.Intensity = 60.0f * (1.0f - glm::smoothstep(0.03f, 0.30f, b.age));
         lights.push_back(flash);
-    }
-    for (const BounceLamp& b : flashlight_.Lamps()) {
-        if (!torchBounce_) break;  // (LOCO_TORCH_BOUNCE=0: the beam alone, to compare)
-        se::SceneRenderer::PointLightData p;
-        p.Position    = b.pos;
-        p.Range       = b.range;
-        p.Color       = b.color;
-        p.Intensity   = b.intensity;
-        p.Direction   = b.face;
-        p.ConeCos     = 0.0f;
-        p.Volumetric  = 0.0f;
-        p.CastShadows = false;
-        p.Bounce      = true;
-        lights.push_back(p);
     }
     const glm::vec3                                    eye = sim.Camera().Position();
     std::vector<std::pair<float, const LevelLight*>>   nearby;

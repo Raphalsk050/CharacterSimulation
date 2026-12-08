@@ -53,6 +53,18 @@ class CharacterMover {
     // there is room for it.
     float Penetration(const glm::vec3& feet) const;
     void SetEnabled(bool enabled);  // disabled while ragdolled
+    // Swimming: no gravity and no ground, the capsule goes every way (MoveFree), and it is a shorter
+    // one about the body lying in the water (from swimLow to swimHigh over the feet's point, the
+    // root under the hips), with the second capsule (Fit) out ahead for the head.
+    void SetSwimming(bool on);
+    bool Swimming() const { return swimming_; }
+    // Moves by a velocity every way, colliding and sliding along what it meets (floor, walls, a
+    // deck overhead). Swimming only.
+    void MoveFree(const glm::vec3& velocity, float dt);
+    // The last MoveFree met something under the body (the bottom) or over it.
+    bool TouchedBelow() const { return touchBelow_; }
+    bool TouchedAbove() const { return touchAbove_; }
+    static constexpr float kSwimLow = 0.5f, kSwimHigh = 1.6f, kSwimAhead = 0.35f;
 
     const glm::vec3& Feet() const { return feet_; }                // smoothed ground contact point
     glm::vec3        Velocity() const { return velocity_; }        // actual, after collisions
@@ -82,6 +94,7 @@ class CharacterMover {
     glm::vec3     feet_{0.0f}, velocity_{0.0f}, groundNormal_{0.0f, 1.0f, 0.0f}, ahead_{0.0f};
     float         vy_ = 0.0f, airTime_ = 0.0f, landingSpeed_ = 0.0f, jumpGrace_ = 0.0f, blocked_ = 0.0f;
     bool          grounded_ = true, justLanded_ = false, crouched_ = false, enabled_ = true;
+    bool          swimming_ = false, touchBelow_ = false, touchAbove_ = false;
     int           body_ = -1, owner_ = -1;
     BodyTag       blockedBy_;
     int           blockedBody_ = -1;
