@@ -87,7 +87,7 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
             return false;
         }
     } else {
-        level_ = options_.level == "city" ? BuildCityLevel() : options_.level == "islands" ? BuildIslandsLevel() : options_.level == "police" ? BuildPoliceLevel() : options_.level == "water" ? BuildWaterLevel() : options_.level == "forest" ? BuildForestLevel() : options_.level == "range" ? BuildRangeLevel() : options_.vehicleLevel ? BuildVehicleTestLevel() : options_.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+        level_ = options_.level == "city" ? BuildCityLevel() : options_.level == "islands" ? BuildIslandsLevel() : options_.level == "police" ? BuildPoliceLevel() : options_.level == "water" ? BuildWaterLevel() : options_.level == "forest" ? BuildForestLevel() : options_.level == "range" ? BuildRangeLevel() : options_.level == "gi" ? BuildGiLabLevel() : options_.vehicleLevel ? BuildVehicleTestLevel() : options_.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     }
     lap("level laid out");
     if (options_.levelReady) options_.levelReady();

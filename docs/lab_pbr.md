@@ -199,20 +199,55 @@ placa). `## lightmap baked on:` diz onde assou.
 
 - Um spot só, com sombra: núcleo de 10° na intensidade cheia (30) e o resto do cone até 30° a
   12% dela (`PointLightData::CoreCos` e `Spill` no motor; `spotCone` e o ar seguem o mesmo
-  perfil). Um mapa de sombra em vez de dois. Com 6% o halo sumia à noite.
-- Fica no peito, junto ao ombro esquerdo, e aponta para onde a mira está, no máximo 75° fora de
-  onde o corpo olha. A mão segue a mira com 40 ms de atraso. Desliga no carro.
-- Rebatida (`src/world/Flashlight.*`): o feixe é dividido em 15 células (um disco no eixo, 6 até
-  a borda do núcleo, 8 no halo). Cada uma leva a parte exata da luz do feixe (o perfil somado na
-  célula, igual ao do shader: as células somam 1,000 do feixe) e um raio por ela acha onde cai.
-  Onde cai vira uma lâmpada sem sombra (`Bounce`), voltada para fora da superfície, que manda
-  fluxo × albedo / π pelo cosseno da face. Por isso não acende a própria superfície.
-- Só o que o bake iluminou rebate aqui. O que se move já é rebatido pela tela (`BouncePass`);
-  contar de novo dobraria. Vidro deixa passar 85% por placa; o corpo de quem segura é ignorado.
-- Pedaços da mesma superfície a menos de 0,8 m (ou 1/4 da distância) viram uma lâmpada: parede a
-  0,5 m dá 1, a 3 m dá 5, a 7 m dá 5. Teto de 12; o que passa vai para a vizinha da mesma face.
-- Um pedaço que salta (borda de um batente) some e o novo entra em ~50 ms, sem estalo: num
-  quadro muda 0,33 do que mudaria sem o fade.
-- Custo medido no cano do pátio: dentro do ruído (~9 ms por quadro, limitado pelo processador).
-- Testes: `torch_beam`, `torch_bounce`, `torch_off_paths`, `torch_level`; render check `torch`
-  (`LOCO_FLASHLIGHT=1`, `LOCO_TORCH_BOUNCE=0`); tour 102.
+  perfil). Fica no peito, junto ao ombro esquerdo, e aponta para onde a mira está, no máximo 75°
+  fora de onde o corpo olha. Desliga no carro.
+- Rebatida (`src/world/Flashlight.*`): o feixe é cortado em 59 células (o núcleo mais fino:
+  nenhuma passa de 3% do feixe). Um raio por célula acha onde a luz cai; ali nasce um pedaço
+  (`BouncePatch`) com fluxo × albedo. Cada pedaço manda um raio fixo, espalhado pelo cosseno,
+  para a segunda rebatida, e de novo para a terceira: até 177 pedaços.
+- Os pedaços não viram lâmpadas: o motor (`LocalGiPass`) os soma em duas caixas de sondas em
+  volta de quem segura a lanterna (0,5 m e 2 m entre sondas, 24 × 12 × 24 cada), cada sonda com
+  um raio até cada pedaço pelo que está parado. A caixa fina anda até 3 m na direção de onde a
+  luz cai. Cada ponto da tela lê as 8 sondas em volta; quando o alcance medido da sonda acaba
+  antes do ponto, um raio do ponto até a sonda decide se ela vê o ponto (sem isso 1% da luz
+  passava pela parede de 4 cm, uma linha clara no pé dela).
+- `faint` 0,00002: o alcance de um pedaço fica bem além de onde a luz dele ainda conta (com
+  0,0005 a sala perdia um quarto da rebatida).
+- Custo (placa, Vulkan, quadro inteiro com e sem rebatida): cerca de 1,0 ms na sala de cores e
+  no túnel; as sondas 0,85 a 0,93 ms (cada sonda dividida em 8 pixels, que somam um oitavo dos
+  pedaços cada), a leitura por pixel 0,3 a 0,4 ms. Quando a caixa anda (a luz muda de lugar), o
+  alcance das sondas é refeito: mais 0,5 a 1 ms naquele quadro.
+- `LOCO_TORCH_BOUNCE=0`: só o feixe. `LOCO_TORCH_FIX=x,y,z,dx,dy,dz`: lanterna parada num ponto.
+  `LOCO_TORCH_SWING=graus_por_s,de,até`: a lanterna parada gira em volta da vertical nesse
+  intervalo (relógio das fotos).
+
+#### O laboratório da lanterna (`LOCO_LEVEL=gi`, `src/world/GiLab.cpp`)
+
+Um nível só para isso: céu preto, sem sol, sem lâmpadas, nada assado. A lanterna é a única luz,
+então o que aparece fora do feixe é só rebatida. A exposição da zona é 20, para a rebatida ler
+cinza médio. Cenas a 30 m uma da outra em x, cada uma com seu marcador e leituras com normal (o
+jogo imprime `## torch`: a soma dos pedaços em cada leitura, para comparar com a da placa).
+
+- `gi_color` (x 0): sala fechada 4 × 3 × 4 m, parede do fundo azul, a da direita vermelha com
+  4 cm, uma câmara escura atrás dela, um caixote. Lanterna `0,1.4,-1.2,0,0,1`. Confere: placa
+  contra a soma dos pedaços (0,99 a 1,08), azul no chão perto da parede azul, queda sem degrau
+  pelo chão, sombra do caixote, dois olhos iguais, câmara atrás da parede fina em zero (leituras
+  e a foto inteira contra a mesma sem lanterna), câmera girando.
+- `gi_player`: o jogador dentro da `gi_color`, ao lado da lanterna: aceso e azulado pela parede.
+- `gi_wall` (x 30): uma parede clara 4 × 3 m sozinha, cartões virados para ela fora do feixe.
+  Uma rebatida só. Confere a placa contra a soma dos pedaços e contra a parede somada em
+  quadrados de 2 cm. Os quatro números por cor da sonda dão 0,92 da luz nos cartões (limite da
+  representação, não do método).
+- `gi_tunnel` (x 60): corredor fechado 2,4 × 2,4 × 14 m com um ramal no meio que vira uma
+  esquina. Lanterna `59.7,1.4,2,-0.139,0,0.990`. Confere a soma (rebatida = foto com tudo menos
+  foto só com o feixe), o ramal depois da esquina aceso e mais escuro que antes dela, sem
+  piscar parado, câmera girando, a lanterna girando sem saltos e, 1 s depois de parar, igual à
+  lanterna parada naquela direção desde o início.
+- `gi_textured` (x 90): a sala de cores em concreto com relevo. Os pontos que a lanterna antiga
+  deixava eram brilhos nos relevos. Confere que não há pontos: pixels mais de 50% e 6/255 acima
+  da média dos 5 × 5 em volta (0% medido); a mesma conta acha pontos postos de propósito.
+- Rodar: `scripts\render_checks.ps1 -Only '^torch_gi$'` (e `'^torch$'`, que usa o túnel);
+  `loco_tests run torch_` (`torch_level` roda neste nível); tour 102 com `LOCO_LEVEL=gi`
+  (túnel, depois a sala de cores, rebatida liga e desliga a cada 4 s). Vistas em
+  `scripts\scene.ps1`: `gi_room_a`, `gi_room_b`, `gi_leak`, `gi_player`, `gi_spin`,
+  `gi_wall_a/b`, `gi_tunnel_back/end/branch/spin`, `gi_tex_a/b`.

@@ -24,6 +24,7 @@ $furnace   = @(-140.0, 0.0, -240.0)
 $bake      = @(-140.0, 0.0, -340.0)   # the bake's test rooms (Level.cpp, AddBakeLab)
 $labrow    = @(-140.0, 0.0, -200.0)   # the lab's rooms with a known answer (Level.cpp, AddLabAo..., docs/lab_pbr.md)
 $water     = @(0.0, 0.0, 0.0)         # the water lab (LOCO_LEVEL=water, WaterLab.cpp)
+$gi        = @(0.0, 0.0, 0.0)         # the torch's lab (LOCO_LEVEL=gi, GiLab.cpp)
 $views = [ordered]@{
     "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
     "apartment_kitchen"  = @("apartment",   $apartment, @(4.3, 1.6, 4.5),    @(0.6, 1.0, 2.6))
@@ -63,11 +64,21 @@ $views = [ordered]@{
     "lamp_floor"         = @("lab_lamp",       $labrow, @(84.0, 4.5, 4.5),   @(84.0, 0.0, 0.0))
     "lamp_cards"         = @("lab_lamp",       $labrow, @(80.6, 1.6, 2.6),   @(77.5, 1.0, 0.0))
     # The torch room (AddLabGi): the same room from two eyes, the dark chamber behind its thin wall, and the player in it.
-    "gi_room_a"          = @("lab_gi",         $labrow, @(121.8, 2.6, -1.0), @(119.0, 0.0, -0.2))
-    "gi_room_b"          = @("lab_gi",         $labrow, @(118.1, 2.7, -1.9), @(120.6, 0.0, 0.3))
-    "gi_leak"            = @("lab_gi",         $labrow, @(124.6, 1.6, -1.6), @(122.6, 0.6, 0.6))
-    "gi_player"          = @("lab_gi_in",      $labrow, @(120.1, 1.3, -1.85), @(118.7, 0.9, -1.0))
-    "gi_spin"            = @("lab_gi_in",      $labrow, @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the player's own camera (for LOCO_SPIN)
+    # The torch's lab (LOCO_LEVEL=gi, GiLab.cpp, render_checks torch_gi): world coordinates. The colour
+    # room (x 0), the wall alone (x 30), the tunnel (x 60), the room in rough concrete (x 90).
+    "gi_room_a"          = @("gi_color",       $gi, @(1.8, 2.6, -1.0),   @(-1.0, 0.0, -0.2),  "gi")
+    "gi_room_b"          = @("gi_color",       $gi, @(-1.9, 2.7, -1.9),  @(0.6, 0.0, 0.3),    "gi")
+    "gi_leak"            = @("gi_color",       $gi, @(4.6, 1.6, -1.6),   @(2.6, 0.6, 0.6),    "gi")
+    "gi_player"          = @("gi_color_in",    $gi, @(0.1, 1.3, -1.85),  @(-1.3, 0.9, -1.0),  "gi")
+    "gi_spin"            = @("gi_color_in",    $gi, @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "gi")   # the player's own camera (for LOCO_SPIN)
+    "gi_wall_a"          = @("gi_wall",        $gi, @(32.3, 2.5, -0.3),  @(29.5, 1.0, -2.5),  "gi")
+    "gi_wall_b"          = @("gi_wall",        $gi, @(27.7, 2.5, -0.3),  @(30.5, 1.0, -2.5),  "gi")
+    "gi_tunnel_back"     = @("gi_tunnel",      $gi, @(60.6, 1.9, 0.3),   @(59.8, 1.0, 8.0),   "gi")
+    "gi_tunnel_end"      = @("gi_tunnel",      $gi, @(59.4, 1.9, 13.7),  @(60.2, 1.0, 3.0),   "gi")
+    "gi_tunnel_branch"   = @("gi_tunnel",      $gi, @(62.4, 2.2, 6.2),   @(63.4, 0.6, 9.0) ,  "gi")
+    "gi_tunnel_spin"     = @("gi_tunnel_in",   $gi, @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "gi")   # the player's own camera (for LOCO_SPIN)
+    "gi_tex_a"           = @("gi_textured",    $gi, @(91.8, 2.6, -1.0),  @(89.0, 0.0, -0.2),  "gi")
+    "gi_tex_b"           = @("gi_textured",    $gi, @(88.1, 2.7, -1.9),  @(90.6, 0.0, 0.3),   "gi")
     "bake_noise"         = @("bake_noise",     $bake,   @(0.45, 2.5, -1.55),  @(3.0, 0.9, 1.4))
     "bake_dark"          = @("bake_dark",      $bake,   @(7.45, 2.5, -1.55),  @(10.0, 0.9, 1.4))
     "bake_window"        = @("bake_window",    $bake,   @(14.45, 2.5, -1.55), @(17.0, 0.9, 1.4))
@@ -160,6 +171,8 @@ foreach ($name in $views.Keys) {
     if ($cover) { "    " + $cover.Substring(3) }
     $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
     if ($passes) { "    " + $passes.Substring(3) }
+    $vk = ($log | Where-Object { $_ -match '^## vk frame' } | Select-Object -Last 1)
+    if ($vk) { "    " + $vk.Substring(3) }
     $draws = ($log | Where-Object { $_ -match '^## draws avg' } | Select-Object -Last 1)
     if ($draws) { "    " + $draws.Substring(3) }
     # The level's reading points in view (the lab's rooms): radiance before the post, occlusion; the sun.

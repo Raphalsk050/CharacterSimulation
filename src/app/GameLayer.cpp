@@ -884,10 +884,10 @@ PlayerControls GameLayer::TourControls(float t) {
         // The light that comes back from the city round (segment 101; LOCO_LEVEL=city, light_world):
         // the shop fronts under their awnings, the world volume on and off every 3 s.
         {27.0f, "look:-3.2,1.7,21.0,-7.6,1.4,2.0", "Luz indireta da cidade (volume do mundo, tijolos finos onde precisa)"},
-        // The torch at night (segment 102; torch_*, render check torch): out of the yard's pipe,
-        // the goggles off, the beam swept over the yard to the container lying across and back;
-        // the light it sends on off what it lights on and off every 4 s.
-        {32.0f, "", "Lanterna a noite (L): feixe com sombra, a luz que ele acende rebate nas superficies"},
+        // The torch (segment 102; LOCO_LEVEL=gi, torch_*, render checks torch and torch_gi): in the
+        // lab's tunnel, then in its colour room, the beam swept slowly; the light it sends on off
+        // what it lights on and off every 4 s.
+        {32.0f, "", "Lanterna (L): feixe com sombra, a luz que ele acende rebate nas superficies (tunel, sala de cores)"},
         // Swimming (segment 103; LOCO_LEVEL=scene:maps/test/scene.json, swim_*): off the pool's wall
         // into the water, treading it, the strokes on top, a dive, along under it, up again, and out
         // over the wall.
@@ -978,6 +978,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 103 && !(sim_.WaterDepth({-15.0f, 2.0f, 4.0f}) > 1.0f)) {
             std::printf("## tour: segment 103 is the pool's: run with LOCO_LEVEL=scene:maps/test/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 102 && !sim_.GetLevel().FindMarker("gi_tunnel_in")) {
+            std::printf("## tour: segment 102 is the torch lab's: run with LOCO_LEVEL=gi\n");
             se::Application::Get().Close();
             return c;
         }
@@ -1139,20 +1144,21 @@ PlayerControls GameLayer::TourControls(float t) {
         case 13:  // another car
             if (lt > 0.5f && lt < 7.0f) pedals(1.0f);
             break;
-        case 102: {  // the torch in the night yard, swept slowly; what it sends on, on and off
-            const glm::vec3 O{kNightYardX, 0.0f, kNightYardZ};
+        case 102: {  // the torch in the lab's tunnel, then its colour room, swept slowly; its bounce on and off
             dev_.camera.clear();
-            if (at(0.0f)) sim_.TeleportPlayer(O + glm::vec3(1.5f, 0.0f, 14.5f), 0.0f);
-            // The goggles off (they come on by themselves on entering the night, a frame or two on).
+            const bool tunnel = lt < 16.0f;
+            if (at(0.0f)) sim_.TeleportPlayerTo("gi_tunnel_in");
+            if (at(16.0f)) sim_.TeleportPlayerTo("gi_color_in");
             if (render_.NightVision()) render_.ToggleNightVision();
             const bool lit    = lt < 31.0f;
             const bool bounce = static_cast<int>(lt / 4.0f) % 2 == 0;
             render_.SetFlashlight(lit);
             render_.SetTorchBounce(bounce);
-            // From the yard's middle (yaw 0) round to the container lying across (60 degrees) and
-            // back, a little down, slow enough to see the light that comes off each surface.
-            const float swing = std::sin(lt * (2.0f * kPi / 16.0f));
-            sim_.Camera().SetAngles(Radians(25.0f + 38.0f * swing), -0.08f);
+            // Down the tunnel (yaw 0) to its left wall and to the branch on the right and back; in
+            // the room from the blue wall round to the red one, a little down.
+            const float swing = std::sin(lt * (2.0f * kPi / 8.0f));
+            if (tunnel) sim_.Camera().SetAngles(Radians(25.0f * swing), -0.05f);
+            else sim_.Camera().SetAngles(Radians(20.0f + 30.0f * swing), -0.12f);
             caption_ = std::string(kSegments[index].caption) + (bounce ? "   |   REBATIDA LIGADA" : "   |   REBATIDA DESLIGADA: so o feixe");
             if (at(31.0f)) render_.SetTorchBounce(true);
             break;
@@ -4383,6 +4389,16 @@ void GameLayer::OnUpdate(float ts) {
         }
     }
 
+    // LOCO_TURN=<deg/s>: the camera turned round at that rate, nodding slowly up and down (a look
+    // round a room, for a recording).
+    {
+        static const float turn = ParseFloat(Env("LOCO_TURN"), 0.0f);
+        if (turn != 0.0f) {
+            controls.lookYaw += Radians(turn) * realDt;
+            controls.lookPitch += Radians(8.0f) * realDt * std::cos(static_cast<float>(realTime_) * 0.9f);
+        }
+    }
+
     // LOCO_PREVIEW=<slot>: play that clip alone on the player (what the converted clip itself
     // looks like, before the blend and the procedural layers), for unattended captures.
     {
@@ -5626,6 +5642,7 @@ void GameLayer::SampleImage() {
 
 void GameLayer::RunDevHooks(float ts) {
     realTime_ += ts;
+    render_.SetTorchClock(realTime_);
     ++frames_;
     // The first frames of the game, wall time: what they cost after the loading is over (work
     // left for the first draw: shaders, uploads) is part of the wait.
@@ -5650,7 +5667,7 @@ void GameLayer::RunDevHooks(float ts) {
     if (frames_ > 30) {
         const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
         if (rs.ShadowGpuMs > 0.0f) shadowGpu_.push_back(rs.ShadowGpuMs);
-        if (rs.SceneGpuMs > 0.0f) depthGpu_.push_back(rs.DepthGpuMs), sceneGpu_.push_back(rs.SceneGpuMs), afterGpu_.push_back(rs.AfterGpuMs), prepassGpu_.push_back(rs.PrepassGpuMs);
+        if (rs.SceneGpuMs > 0.0f) depthGpu_.push_back(rs.DepthGpuMs), sceneGpu_.push_back(rs.SceneGpuMs), afterGpu_.push_back(rs.AfterGpuMs), prepassGpu_.push_back(rs.PrepassGpuMs), localGiGpu_.push_back(rs.LocalGiGpuMs);
         if (rs.CascadeCasters > 0) shadowCasters_ = rs.CascadeCasters, shadowCulled_ = rs.CascadeCulled, sunMapDrawn_ = rs.SunMapDrawn;
         drawCalls_ += rs.DrawCalls, drawObjects_ += rs.TotalObjects, drawOffScreen_ += rs.FrustumCulled, ++drawFrames_;
     }
@@ -5708,7 +5725,7 @@ void GameLayer::RunDevHooks(float ts) {
                 return sim_.Physics().Raycast(a, b, hit, loco::Layer::Static, -1);
             };
             for (const auto& rd : sim_.GetLevel().readings) {
-                if (glm::dot(rd.normal, rd.normal) < 0.5f) continue;
+                if (glm::dot(rd.normal, rd.normal) < 0.5f || !scene.ReadPoint(rd.pos, rd.r).onScreen) continue;
                 const glm::vec3 e = PatchLight(render_.Torch().Patches(), rd.pos + rd.normal * 0.08f, rd.normal, hidden);
                 std::printf("## torch %d %s %.6f %.6f %.6f%c", static_cast<int>(nextCapture_), rd.name.c_str(), e.r, e.g, e.b, 10);
             }
@@ -5755,7 +5772,7 @@ void GameLayer::PrintStats() {
             for (float f : v) t += f;
             return v.empty() ? 0.0 : t / static_cast<double>(v.size());
         };
-        std::printf("## passes gpu avg_ms: depth %.3f, scene %.3f (prepass %.3f), after %.3f%c", mean(depthGpu_), mean(sceneGpu_), mean(prepassGpu_), mean(afterGpu_), 10);
+        std::printf("## passes gpu avg_ms: depth %.3f, scene %.3f (prepass %.3f), after %.3f, moving light's probes %.3f%c", mean(depthGpu_), mean(sceneGpu_), mean(prepassGpu_), mean(afterGpu_), mean(localGiGpu_), 10);
     }
     // The scene pass's draws a frame: what was submitted to it and how much of that was off the
     // screen (SceneRenderer's frustum culling, LOCO_FRUSTUM).

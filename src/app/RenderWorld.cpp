@@ -1734,6 +1734,10 @@ void RenderWorld::SyncLights(Simulation& sim) {
         }
         // (LOCO_TORCH_FIX=x,y,z,dx,dy,dz: the torch held at a point of the world, pointing one way,
         // whatever the player and the camera do: for checks.)
+        // (LOCO_TORCH_SWING=deg_per_s,from,to: the torch held still turned about the vertical at
+        // that rate, from `from` to `to` s of the clock the pictures are taken by (LOCO_CAPTURE_TIMES),
+        // held at where it got to after: the game's own time falls behind it while shaders build.)
+        static float swing[3] = {0.0f, 0.0f, 0.0f};
         static const bool fixRead = [this] {
             float v[6];
             const char* fix = std::getenv("LOCO_TORCH_FIX");
@@ -1742,12 +1746,20 @@ void RenderWorld::SyncLights(Simulation& sim) {
                 torchFixAt_  = glm::vec3(v[0], v[1], v[2]);
                 torchFixDir_ = glm::normalize(glm::vec3(v[3], v[4], v[5]));
             }
+            const char* turn = std::getenv("LOCO_TORCH_SWING");
+            if (turn && std::sscanf(turn, "%f,%f,%f", &swing[0], &swing[1], &swing[2]) != 3) swing[0] = 0.0f;
             return true;
         }();
         (void)fixRead;
         glm::vec3 from = at;
         bool      lit  = on;
-        if (torchFixed_) from = torchFixAt_, torchDir_ = torchFixDir_, lit = true;
+        if (torchFixed_) {
+            from = torchFixAt_, torchDir_ = torchFixDir_, lit = true;
+            if (swing[0] != 0.0f) {
+                const float turned = Radians(swing[0]) * std::clamp(static_cast<float>(torchClock_) - swing[1], 0.0f, std::max(swing[2] - swing[1], 0.0f));
+                torchDir_          = glm::angleAxis(turned, kUp) * torchFixDir_;
+            }
+        }
         flashlight_.Update(from, torchDir_, lit && torchBounce_, LevelFlashlightCast(sim.Physics(), sim.GetLevel(), boxOfBody_, torchFixed_ ? -1 : me.Id()));
         // What it lights, sent on: into the probes round the player (the engine's LocalGiPass).
         {
@@ -1762,9 +1774,28 @@ void RenderWorld::SyncLights(Simulation& sim) {
                 p.Intensity = b.intensity;
                 patches.push_back(p);
             }
-            // (The probes are placed by where one stands: a torch held still is taken as held at
-            // the chest, 1.4 m over the floor.)
-            renderer.SetLocalGi(patches, torchFixed_ ? torchFixAt_ - kUp * 1.4f : me.Position(), dt);
+            // The probes are placed by where one stands (a torch held still is taken as held at
+            // the chest, 1.4 m over the floor), moved along the ground up to 3 m towards where the
+            // beam's light falls: the fine probes reach 5.75 m each way, and down a corridor the
+            // light lands 4 to 8 m ahead, where the coarse ones (2 m apart) could not hold it.
+            glm::vec3 feet = torchFixed_ ? torchFixAt_ - kUp * 1.4f : me.Position();
+            {
+                glm::vec3 lit(0.0f);
+                float     sum = 0.0f;
+                for (const BouncePatch& b : flashlight_.Patches()) {
+                    if (b.bounce != 1) continue;
+                    const float w = b.intensity.x + b.intensity.y + b.intensity.z;
+                    lit += b.pos * w, sum += w;
+                }
+                if (sum > 0.0f) {
+                    glm::vec3 toward = lit / sum - feet;
+                    toward.y         = 0.0f;
+                    const float reach = glm::length(toward);
+                    if (reach > 3.0f) toward *= 3.0f / reach;
+                    feet += toward;
+                }
+            }
+            renderer.SetLocalGi(patches, feet, dt);
         }
         if (lit) {
             const FlashlightSettings& t = flashlight_.Settings();

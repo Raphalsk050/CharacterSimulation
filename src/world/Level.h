@@ -372,6 +372,9 @@ constexpr float kApartmentX = -140.0f, kApartmentFloor = 30.0f, kNightYardX = -3
 // The shooting lab (SimOptions::level = "range", world/RangeLevel.cpp): what a round goes through,
 // what breaks, the trails rounds leave, a wall to fill with holes.
 Level BuildRangeLevel();
+// The torch's lab (SimOptions::level = "gi", world/GiLab.cpp): scenes in the dark where the
+// torch is the only light, for the light it sends on off what it falls on.
+Level BuildGiLabLevel();
 // The validation lab (Level.cpp, AddPbrLab): scenes that show what the renderer does with light
 // and materials, each built to be checked. Its stations stand in a row along x from here; the
 // white furnace is a zone of its own beside it.

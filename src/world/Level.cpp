@@ -1236,60 +1236,6 @@ void AddLabLamp(Level& L, const glm::vec3& O) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The torch room (docs/lab_pbr.md): a closed room 4 x 3 x 4 m in the dark, matt, its far wall
-// blue, its right wall red and 4 cm thin, the rest pale grey; behind the red wall a closed
-// chamber no light can reach. A torch held at one point (LOCO_TORCH_FIX) is the only light, so
-// all that lies outside its beam is light the walls sent on: off the blue wall it must be blue,
-// off the red one red, falling away evenly along the floor, darker behind the crate, and nothing
-// at all in the chamber. Each reading says how its surface faces: the game then sums the torch's
-// patches there itself ("## torch"), for the probes' light to be held against.
-// ---------------------------------------------------------------------------------------------
-void AddLabGi(Level& L, const glm::vec3& O) {
-    Builder    b{L};
-    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
-    const glm::vec3 kPale{0.7f, 0.7f, 0.7f}, kBlue{0.08f, 0.16f, 0.80f}, kRed{0.80f, 0.08f, 0.06f};
-    LevelZone  zone{"lab_gi", O + glm::vec3(-9.0f, -8.0f, -9.0f), O + glm::vec3(9.0f, 20.0f, 9.0f)};
-    zone.bands       = false;
-    zone.openSky     = true;
-    zone.sun         = 0.0f;
-    zone.skyZenith   = zone.skyHorizon = zone.skyBelow = glm::vec3(0.0f);
-    zone.skyPhysical = false;
-    L.zones.push_back(zone);
-    const auto wall = [&](const glm::vec3& lo, const glm::vec3& hi, const glm::vec3& color) { b.Span(lo, hi, color, Surface::Paint).roughness = 1.0f; };
-    const auto read = [&](const std::string& name, const glm::vec3& at, const glm::vec3& n) { L.readings.push_back({name, at, 3, n}); };
-    b.Span(P(-1.0f, -0.2f, -6.0f), P(1.0f, 0.0f, -4.0f), glm::vec3(0.03f), Surface::Paint);  // to stand on, outside
-    b.Marker("lab_gi", P(0.0f, 0.0f, -5.0f), 0.0f);
-    b.Marker("lab_gi_in", P(-1.3f, 0.0f, -1.0f), 0.0f);
-    wall(P(-2.2f, -0.2f, -2.2f), P(5.2f, 0.0f, 2.2f), kPale);   // the floor, room and chamber
-    wall(P(-2.2f, 3.0f, -2.2f), P(5.2f, 3.2f, 2.2f), kPale);    // the ceiling
-    wall(P(-2.2f, 0.0f, -2.2f), P(-2.0f, 3.0f, 2.2f), kPale);   // left
-    wall(P(-2.0f, 0.0f, 2.0f), P(2.0f, 3.0f, 2.2f), kBlue);     // far
-    wall(P(-2.0f, 0.0f, -2.2f), P(2.0f, 3.0f, -2.0f), kPale);   // near
-    wall(P(2.0f, 0.0f, -2.0f), P(2.04f, 3.0f, 2.0f), kRed);     // right: thin
-    wall(P(2.0f, 0.0f, 2.0f), P(5.2f, 3.0f, 2.2f), kPale);      // the chamber's far, near and right walls
-    wall(P(2.0f, 0.0f, -2.2f), P(5.2f, 3.0f, -2.0f), kPale);
-    wall(P(5.0f, 0.0f, -2.0f), P(5.2f, 3.0f, 2.0f), kPale);
-    wall(P(1.0f, 0.0f, 0.2f), P(1.5f, 0.5f, 0.7f), kPale);      // a crate
-    // Along the floor from the far wall towards the near one, outside the beam.
-    read("gi_floor_a", P(0.0f, 0.0f, 0.3f), {0.0f, 1.0f, 0.0f});
-    read("gi_floor_b", P(0.0f, 0.0f, -0.4f), {0.0f, 1.0f, 0.0f});
-    read("gi_floor_c", P(0.0f, 0.0f, -1.1f), {0.0f, 1.0f, 0.0f});
-    read("gi_floor_d", P(0.0f, 0.0f, -1.7f), {0.0f, 1.0f, 0.0f});
-    // Behind the crate from the far wall, and the same place on the other side of the room.
-    read("gi_crate_shade", P(1.25f, 0.0f, -0.05f), {0.0f, 1.0f, 0.0f});
-    read("gi_crate_open", P(-1.25f, 0.0f, -0.05f), {0.0f, 1.0f, 0.0f});
-    read("gi_left", P(-2.0f, 1.4f, -0.6f), {1.0f, 0.0f, 0.0f});
-    read("gi_right", P(2.0f, 1.4f, -0.6f), {-1.0f, 0.0f, 0.0f});
-    read("gi_near", P(-0.9f, 1.4f, -2.0f), {0.0f, 0.0f, 1.0f});
-    read("gi_ceiling", P(0.0f, 3.0f, -0.6f), {0.0f, -1.0f, 0.0f});
-    // The chamber: its floor, and the back of the thin wall.
-    read("gi_leak_floor", P(3.0f, 0.0f, 0.0f), {0.0f, 1.0f, 0.0f});
-    read("gi_leak_foot", P(2.12f, 0.0f, 0.0f), {0.0f, 1.0f, 0.0f});
-    read("gi_leak_wall", P(2.04f, 1.4f, 0.0f), {1.0f, 0.0f, 0.0f});
-    read("gi_leak_far", P(3.5f, 1.4f, 2.0f), {0.0f, 0.0f, -1.0f});
-}
-
-// ---------------------------------------------------------------------------------------------
 // A container yard by night, seen through night vision. One comes in through a drain: a concrete
 // chamber (bars on one side, a lit cell behind them), then a pipe too low to stand in (1.5 m: a
 // crouched walk), out into a walled yard of shipping containers (single, stacked, one open to walk
@@ -1834,7 +1780,6 @@ Level BuildAnimationTestLevel() {
         AddLabAo(L, {kLabRowX, 0.0f, kLabRowZ});
         AddLabCalib(L, {kLabRowX + 40.0f, 0.0f, kLabRowZ});
         AddLabLamp(L, {kLabRowX + 80.0f, 0.0f, kLabRowZ});
-        AddLabGi(L, {kLabRowX + 120.0f, 0.0f, kLabRowZ});
         AddNightYard(L, {kNightYardX, 0.0f, kNightYardZ});
     }
 

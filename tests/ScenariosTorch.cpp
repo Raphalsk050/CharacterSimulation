@@ -12,7 +12,7 @@
 //                  wall behind it dark), no bounce asked for, held still (the same patches every
 //                  frame, and from another torch held the same), swept across a door frame (the
 //                  light on the floor changes by small steps)
-//   torch_level    in the test level, through the physics: a wall's face by its colour as the
+//   torch_level    in the torch's lab (LOCO_LEVEL=gi), through the physics: a wall's face by its colour as the
 //                  bake takes it, glass let through, the player's own body passed through, a prop
 //                  stopping it and sending nothing
 #include <algorithm>
@@ -403,8 +403,16 @@ void TorchOffPaths(Simulation&, Report& r) {
     }
 }
 
-void TorchLevel(Simulation& sim, Report& r) {
-    sim.Reset();
+void TorchLevel(Simulation&, Report& r) {
+    // In the torch's own lab, not in a map: its walls, its pane of glass, nothing else.
+    Simulation  sim;
+    SimOptions  opt;
+    std::string err;
+    opt.level = "gi";
+    if (!sim.Init(opt, &err)) {
+        r.True(("the torch's lab loads: " + err).c_str(), false);
+        return;
+    }
     Run(sim, 0.3f, nullptr);
     const Level&           level = sim.GetLevel();
     const std::vector<int> boxes = BoxesByBody(level);

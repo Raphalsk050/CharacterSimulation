@@ -174,7 +174,7 @@ class GameLayer : public se::Layer {
     std::vector<float> frameTimes_;
     std::vector<float> simTimes_;
     std::vector<float> shadowGpu_;  // ms the GPU spent on the sun's shadow maps, each frame (SceneRenderer stats)
-    std::vector<float> depthGpu_, sceneGpu_, afterGpu_, prepassGpu_;  // and on the G-buffer and its passes, the picture, what follows it
+    std::vector<float> depthGpu_, sceneGpu_, afterGpu_, prepassGpu_, localGiGpu_;  // and on the G-buffer and its passes, the picture, what follows it
     double drawCalls_ = 0.0, drawObjects_ = 0.0, drawOffScreen_ = 0.0;  // the scene pass's, summed over drawFrames_
     int    drawFrames_ = 0;
     uint32_t           shadowCasters_ = 0, shadowCulled_ = 0, sunMapDrawn_ = 0;  // ... and what went into them, the last frame that drew any

@@ -150,6 +150,8 @@ class RenderWorld {
     void              SetFlashlight(bool on) { flashlightOn_ = on; }
     bool              FlashlightOn() const { return flashlightOn_; }
     void              SetTorchBounce(bool on) { torchBounce_ = on; }
+    // The clock pictures are taken by (s since the first frame): LOCO_TORCH_SWING turns by it.
+    void              SetTorchClock(double t) { torchClock_ = t; }
     const Flashlight& Torch() const { return flashlight_; }
     bool Night() const { return night_; }
     int  LampsLit() const { return lampsLit_; }  // point lights sent to the renderer last frame
@@ -338,6 +340,7 @@ class RenderWorld {
     double                       flashlightTime_ = -1.0;
     bool                         torchFixed_ = false;  // LOCO_TORCH_FIX
     glm::vec3                    torchFixAt_{0.0f}, torchFixDir_{0.0f, 0.0f, 1.0f};
+    double                       torchClock_ = 0.0;
     glm::vec3                    torchDir_{0.0f};
     std::vector<int>             boxOfBody_;  // the level's boxes by their bodies, for the torch's rays (BoxesByBody)
     size_t                       boxOfBodyFor_ = 0;
