@@ -1168,6 +1168,24 @@ if (Wanted "torch_gi") {
     Check "... the most one differs from the torch held there from the start" ($e[0] * $pct) "<=" 2.0 "%"
     GiCost "the torch's bounce, gi_tunnel" $tb $tbBeam
 
+    # --- gi_cubes: the game as played, with the screen's own bounce on (every check above turns it
+    # off: it reads the last frame's picture). That pass took the beam's disc on the wall again, a
+    # few rays to the pixel: the torch's bounce counted twice within 2 m of the disc, and grain on
+    # the floor and the ceiling by the beam's edge. It now leaves out what stands still in the
+    # torch's cone (SetLocalGiLight), so with it on the picture is that without it, but for what
+    # the player's own body sends on.
+    "## --- gi_cubes"
+    $cfix = "120,1.4,0.6,0.1,-0.12,1"
+    $cOn = Shot "gi_cubes_a" @{ LOCO_TORCH_FIX = $cfix }; $cOff = Shot "gi_cubes_a" @{ LOCO_TORCH_FIX = $cfix; LOCO_BOUNCE = "0" }
+    NoErrors $cOn "gi_cubes"
+    $byBeam = @(0.57, 0.65, 0.70, 0.84)  # the white floor under the disc, clear of the cubes
+    $c1 = Mean $cOn $whole; $c0 = Mean $cOff $whole; $f1 = Mean $cOn $byBeam; $f0 = Mean $cOff $byBeam
+    "##        the picture {0:N1} with the screen's bounce, {1:N1} without; the floor by the beam {2:N1} and {3:N1} (0..255)" -f $c1[3], $c0[3], $f1[3], $f0[3]
+    # (Measured 1.037: what is left is the light off the player's body and off walls the probes lit.)
+    Check "the screen's bounce on: the picture's brightness over that without it" ($c1[3] / [Math]::Max($c0[3], 1e-6)) "<=" 1.05
+    Check "... the floor by the beam's edge, the same" ($f1[3] / [Math]::Max($f0[3], 1e-6)) "<=" 1.04
+    Check "... specks there (over half again the 5 x 5 round them, by 6 of 255)" ((Specks $cOn $byBeam) * $pct) "<=" 0.05 "%"
+
     # --- gi_textured: the colour room in rough concrete. The old bounce lamps left dots on such a
     # wall: each a highlight on a bump of its normal map, a few pixels far brighter than round them.
     "## --- gi_textured"

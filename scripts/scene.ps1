@@ -79,6 +79,7 @@ $views = [ordered]@{
     "gi_tunnel_spin"     = @("gi_tunnel_in",   $gi, @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "gi")   # the player's own camera (for LOCO_SPIN)
     "gi_tex_a"           = @("gi_textured",    $gi, @(91.8, 2.6, -1.0),  @(89.0, 0.0, -0.2),  "gi")
     "gi_tex_b"           = @("gi_textured",    $gi, @(88.1, 2.7, -1.9),  @(90.6, 0.0, 0.3),   "gi")
+    "gi_cubes_a"         = @("gi_cubes",       $gi, @(118.0, 2.2, -2.4), @(120.6, 0.7, 2.6),  "gi")
     "bake_noise"         = @("bake_noise",     $bake,   @(0.45, 2.5, -1.55),  @(3.0, 0.9, 1.4))
     "bake_dark"          = @("bake_dark",      $bake,   @(7.45, 2.5, -1.55),  @(10.0, 0.9, 1.4))
     "bake_window"        = @("bake_window",    $bake,   @(14.45, 2.5, -1.55), @(17.0, 0.9, 1.4))

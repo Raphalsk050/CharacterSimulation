@@ -1796,6 +1796,10 @@ void RenderWorld::SyncLights(Simulation& sim) {
                 }
             }
             renderer.SetLocalGi(patches, feet, dt);
+            // (What the beam lights on what stands still is bounced by those probes: the screen's
+            // own bounce, a few rays to the pixel, must not take it again and grain it.)
+            const FlashlightSettings& t = flashlight_.Settings();
+            renderer.SetLocalGiLight(from, torchDir_, std::cos(Radians(t.spillAngle)), lit && torchBounce_ ? t.range : 0.0f);
         }
         if (lit) {
             const FlashlightSettings& t = flashlight_.Settings();
