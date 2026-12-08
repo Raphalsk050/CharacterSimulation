@@ -1391,31 +1391,8 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
         }
     }
     if (jobs.empty()) return lm;
-    // Their places in the map: tallest first, in rows, each with a texel of margin all round (the
-    // texel beside a chart's edge repeats the edge, so that reading between texels at the edge
-    // of a face takes nothing from the next chart).
+    // Tallest first (the order the map is laid out in, below, when no face is made finer).
     std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.h != b.h ? a.h > b.h : a.w > b.w; });
-    size_t area = 0;
-    int    widest = 0;
-    for (const Job& j : jobs) {
-        area += static_cast<size_t>(j.w + 2) * static_cast<size_t>(j.h + 2);
-        widest = std::max(widest, j.w + 2);
-    }
-    lm.width = 64;
-    while (lm.width < widest || static_cast<size_t>(lm.width) * static_cast<size_t>(lm.width) < area + area / 6) lm.width *= 2;
-    int x = 0, y = 0, row = 0;
-    for (const Job& j : jobs) {
-        if (x + j.w + 2 > lm.width) {
-            x = 0;
-            y += row;
-            row = 0;
-        }
-        lm.charts[j.box * 6 + static_cast<size_t>(j.face)] = {x + 1, y + 1, j.w, j.h};
-        x += j.w + 2;
-        row = std::max(row, j.h + 2);
-    }
-    lm.height = y + row;
-    lm.rgb.assign(static_cast<size_t>(lm.width) * static_cast<size_t>(lm.height) * 3, 0.0f);
 
     const Tracer tracer(level);
     struct PlaceLight {
@@ -1441,15 +1418,273 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
         hemisphere[static_cast<size_t>(i)] = {r * std::cos(a), r * std::sin(a), std::sqrt(std::max(0.0f, 1.0f - r * r))};
     }
 
+    // A face's frame: its normal and the two ways across it, and where a point of it lies.
+    struct Frame {
+        const LevelBox* lb;
+        int             axis, u, w;
+        glm::vec3       ln, n, t1, t2;
+        glm::vec3       Local(int i, int across, int j, int down) const {  // the middle of texel (i, j) of across x down
+            glm::vec3 l = ln * lb->half[axis];
+            l[u]        = -lb->half[u] + 2.0f * lb->half[u] * (static_cast<float>(i) + 0.5f) / static_cast<float>(across);
+            l[w]        = -lb->half[w] + 2.0f * lb->half[w] * (static_cast<float>(j) + 0.5f) / static_cast<float>(down);
+            return l;
+        }
+    };
+    const auto frameOf = [&](const Job& job) {
+        Frame f;
+        f.lb   = &level.boxes[job.box];
+        f.axis = job.face / 2, f.u = (f.axis + 1) % 3, f.w = (f.axis + 2) % 3;
+        f.ln   = glm::vec3(0.0f);
+        f.ln[f.axis] = job.face & 1 ? 1.0f : -1.0f;
+        glm::vec3 lu(0.0f), lw(0.0f);
+        lu[f.u] = 1.0f;
+        lw[f.w] = 1.0f;
+        f.n  = f.lb->rot * f.ln;
+        f.t1 = f.lb->rot * lu;
+        f.t2 = f.lb->rot * lw;
+        return f;
+    };
+    // Where a texel is looked from: its middle, or, where that is in something or on its very face
+    // (a floor's texel whose middle falls on the line of a wall: its rays would start in the
+    // wall's skin and pass through it to the sky), a third of a texel to one side. False: in
+    // something all round (under a cupboard, in a wall however thin), nobody sees it.
+    const auto lookFrom = [&](const Frame& f, const glm::vec3& l, float du, float dw, glm::vec3& p, glm::vec3& from) {
+        const float tries[9][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+        for (const auto& k : tries) {
+            glm::vec3 lk = l;
+            lk[f.u] += k[0] * du;
+            lk[f.w] += k[1] * dw;
+            p    = f.lb->center + f.lb->rot * lk;
+            from = p + f.n * 0.02f;
+            if (!tracer.Inside(from, 0.003f)) return true;
+        }
+        return false;
+    };
+    // Each face's bake at the place's texel, kept until the map is laid out: a face with detail
+    // in it (a thing standing near, the edge of a shadow, a wall across it) is then made finer
+    // there (LightmapPlace::refine).
+    struct Baked {
+        std::vector<glm::vec3>    glow, blurred, points;
+        std::vector<glm::vec3>    distant;      // of the glow, what the patches not near the face give
+        std::vector<uint8_t>      apart, open;  // open: looked at from out of everything (not filled from its neighbours)
+        std::vector<uint8_t>      detail;       // texels the face is made finer round
+        std::vector<float>        nearest;      // m to the nearest thing the texel's bounce rays met
+        std::vector<const Patch*> lighters;
+        std::vector<uint64_t>     seen;         // which lighters each texel saw (glowAt), words a texel
+        std::vector<uint64_t>     nearby;       // the lighters near the face (their first bit)
+        std::vector<int>          nearbyList;
+        // Of the bounce, evened out: what the rays that met nothing within `reach` of the texel
+        // bring (outer, and the share of the rays they are), and the sky through the holes.
+        std::vector<glm::vec3>    outer, holes;
+        std::vector<float>        outerShare;
+        float                     reach = 0.0f;
+        size_t                    words = 0;
+        int                       k     = 1;    // its texels split k x k
+    };
+
+    // What a patch that glows gives a point, nothing standing between; zero where it gives
+    // nothing that counts (behind it, below the point's horizon, too dim).
+    const auto shareOf = [](const Patch& patch, const glm::vec3& seat, const glm::vec3& n, glm::vec3& dir, float& d) {
+        const glm::vec3 to = patch.pos - seat;
+        const float     d2 = std::max(glm::dot(to, to), 1e-4f);
+        d                  = std::sqrt(d2);
+        dir                = to / d;
+        const float here = glm::dot(n, dir), there = glm::dot(patch.n, -dir);
+        if (there <= 0.0f || here <= 0.0f) return glm::vec3(0.0f);  // (a patch half below the horizon: its middle is, and so out of sight)
+        // A glowing rectangle worked out corner by corner only within six of its sides: further
+        // off, its area over the distance squared is within a part in a hundred of it.
+        const float side2 = 4.0f * std::max(glm::dot(patch.eu, patch.eu), glm::dot(patch.ew, patch.ew));
+        const float share = side2 > 0.0f && d2 < 36.0f * side2 ? RectIrradiance(seat, n, patch.pos, patch.eu, patch.ew) : std::min(patch.area * there / d2, 1.5f) * here;
+        const glm::vec3 add = patch.radiance * share;
+        return std::max(add.r, std::max(add.g, add.b)) < 1e-4f ? glm::vec3(0.0f) : add;
+    };
+    // Looked at from 2 mm off the face, not 2 cm (a tube 2 cm from its wall had its back face
+    // level with the point, and the wall right behind it came out dark), unless that is in
+    // something.
+    const auto seatOf = [&](const glm::vec3& p, const glm::vec3& from, const glm::vec3& n) { return tracer.Inside(p + n * 0.002f) ? from : p + n * 0.002f; };
+    constexpr uint64_t kLook = 0x5555555555555555ULL;  // the first of each patch's two bits
+    // What glows, patch by patch, where nothing stands between. seen: where given, two bits a
+    // patch (looked for; seen), kept for the small texels round the texel (glowFine); distant:
+    // where given, the light of the patches not near the face (nearby: their bits), kept apart.
+    const auto glowAt = [&](const std::vector<const Patch*>& lighters, const glm::vec3& p, const glm::vec3& from, const glm::vec3& n, size_t& mine, uint64_t* seen = nullptr,
+                            glm::vec3* distant = nullptr, const uint64_t* nearby = nullptr) {
+        const glm::vec3 seat = seatOf(p, from, n);
+        glm::vec3       e(0.0f), dir;
+        float           d;
+        for (size_t q = 0; q < lighters.size(); ++q) {
+            const glm::vec3 add = shareOf(*lighters[q], seat, n, dir, d);
+            if (add == glm::vec3(0.0f)) continue;
+            ++mine;
+            const bool     open = !tracer.Blocked(seat, dir, d - 4e-3f, true);
+            const uint64_t look = uint64_t(1) << (2 * (q % 32));
+            if (seen) seen[q / 32] |= look | (open ? look << 1 : 0);
+            if (!open) continue;
+            e += add;
+            if (distant && !(nearby[q / 32] & look)) *distant += add;
+        }
+        return e;
+    };
+    // The coarse texels a small texel is read from (c, their weights wt, as the picture reads
+    // between them; cx, cy: where it lies among them), those seen from out of everything: use,
+    // their weights uw adding up to one; how many.
+    const auto roundOf = [](const Baked& b, const size_t* c, const float* wt, int W, int H, float cx, float cy, size_t* use, float* uw) {
+        float total = 0.0f;
+        int   count = 0;
+        for (int q = 0; q < 4; ++q) {
+            if (wt[q] <= 0.0f || !b.open[c[q]]) continue;
+            use[count] = c[q], uw[count++] = wt[q], total += wt[q];
+        }
+        for (int q = 0; q < 4 && count == 0; ++q) {
+            if (b.open[c[q]]) use[count] = c[q], uw[count++] = 1.0f, total = 1.0f;
+        }
+        // None of the four seen (the small texel by the foot of a cupboard whose texels are under
+        // it): the four nearest seen a texel further out, the nearer counting more.
+        if (count == 0) {
+            const int x0 = static_cast<int>(cx), y0 = static_cast<int>(cy);
+            for (int y = std::max(y0 - 1, 0); y <= std::min(y0 + 2, H - 1); ++y) {
+                for (int x = std::max(x0 - 1, 0); x <= std::min(x0 + 2, W - 1); ++x) {
+                    const size_t at = static_cast<size_t>(y * W + x);
+                    if (!b.open[at]) continue;
+                    const float weight = 1.0f / (0.25f + (static_cast<float>(x) - cx) * (static_cast<float>(x) - cx) + (static_cast<float>(y) - cy) * (static_cast<float>(y) - cy));
+                    int         slot   = count;
+                    if (count == 4) {  // the least of the four makes way, if this one is nearer
+                        slot = 0;
+                        for (int k = 1; k < 4; ++k) slot = uw[k] < uw[slot] ? k : slot;
+                        if (uw[slot] >= weight) continue;
+                    } else {
+                        ++count;
+                    }
+                    use[slot] = at, uw[slot] = weight;
+                }
+            }
+            total = 0.0f;
+            for (int k = 0; k < count; ++k) total += uw[k];
+        }
+        for (int k = 0; k < count; ++k) uw[k] /= total;
+        return count;
+    };
+    // What glows at a small texel, from the coarse texels round it (roundOf): the light of the
+    // patches not near the face read between theirs, and worked out again only for those some of
+    // them saw and some did not (the edge of a shadow); the patches near the face worked out,
+    // their shadows taken from the texels round where they agree.
+    const auto glowFine = [&](const Baked& b, const glm::vec3& p, const glm::vec3& from, const glm::vec3& n, const size_t* use, const float* uw, int count, size_t& mine) {
+        const glm::vec3 seat = seatOf(p, from, n);
+        glm::vec3 e(0.0f), dir;
+        float     d;
+        if (count == 0) {  // none round it seen: every patch worked out
+            for (const Patch* each : b.lighters) {
+                const glm::vec3 add = shareOf(*each, seat, n, dir, d);
+                if (add == glm::vec3(0.0f)) continue;
+                ++mine;
+                if (!tracer.Blocked(seat, dir, d - 4e-3f, true)) e += add;
+            }
+            return e;
+        }
+        for (int k = 0; k < count; ++k) e += uw[k] * b.distant[use[k]];
+        for (const int q : b.nearbyList) {
+            const glm::vec3 add = shareOf(*b.lighters[static_cast<size_t>(q)], seat, n, dir, d);
+            if (add == glm::vec3(0.0f)) continue;
+            const size_t   word = static_cast<size_t>(q) / 32;
+            const uint64_t look = uint64_t(1) << (2 * (q % 32));
+            int            said = -1;  // -1 none looked, 0 hidden, 1 seen, 2 they differ
+            for (int k = 0; k < count && said != 2; ++k) {
+                const uint64_t bits = b.seen[use[k] * b.words + word];
+                if (!(bits & look)) continue;
+                const int now = (bits & (look << 1)) ? 1 : 0;
+                said          = said < 0 ? now : (said == now ? said : 2);
+            }
+            bool open = said == 1;
+            if (said < 0 || said == 2) {
+                ++mine;
+                open = !tracer.Blocked(seat, dir, d - 4e-3f, true);
+            }
+            if (open) e += add;
+        }
+        for (size_t word = 0; word < b.words; ++word) {
+            // (A patch some of them did not look for gave those too little to count, or stood
+            // below their horizon: what the others say of it holds.)
+            uint64_t sawAny = 0, hidAny = 0;
+            for (int k = 0; k < count; ++k) {
+                const uint64_t bits = b.seen[use[k] * b.words + word], saw = (bits >> 1) & kLook;
+                sawAny |= saw, hidAny |= bits & kLook & ~saw;
+            }
+            uint64_t odd = sawAny & hidAny & ~b.nearby[word];
+            for (size_t q = word * 32; odd; odd >>= 2, ++q) {
+                if (!(odd & 1)) continue;
+                const glm::vec3 add = shareOf(*b.lighters[q], seat, n, dir, d);
+                if (add == glm::vec3(0.0f)) continue;
+                float was = 0.0f;  // as read between the texels round it
+                for (int k = 0; k < count; ++k) was += (b.seen[use[k] * b.words + word] >> (2 * (q % 32) + 1)) & 1 ? uw[k] : 0.0f;
+                ++mine;
+                e += add * ((tracer.Blocked(seat, dir, d - 4e-3f, true) ? 0.0f : 1.0f) - was);
+            }
+        }
+        return glm::max(e, glm::vec3(0.0f));
+    };
+
+    // Where a face's texels would blur detail: a thing within a texel of it (its foot, a corner), a
+    // texel under something, a wall across the face, or the light of what glows bending from one
+    // texel to the next by more than read between them would give (a twenty-fifth: the edge of a
+    // shadow, the pool under a tube).
+    const auto detailOf = [](const std::vector<glm::vec3>& glow, const std::vector<uint8_t>& open, const std::vector<float>& nearest, const std::vector<uint8_t>& apart, int W, int H,
+                             float reach) {
+        std::vector<uint8_t> detail(static_cast<size_t>(W * H), 0);
+        const auto           lum = [&](int i, int j) { return Luma(glow[static_cast<size_t>(j * W + i)]); };
+        for (int j = 0; j < H; ++j) {
+            for (int i = 0; i < W; ++i) {
+                const size_t at = static_cast<size_t>(j * W + i);
+                if (!open[at] || nearest[at] < reach) detail[at] = 1;
+                for (int way = 0; way < 2; ++way) {
+                    const int ii = i + (way == 0 ? 1 : 0), jj = j + (way == 1 ? 1 : 0);
+                    if (ii >= W || jj >= H) continue;
+                    if (apart[at] & (1 << way)) detail[at] = detail[static_cast<size_t>(jj * W + ii)] = 1;
+                }
+                // Against the line through its neighbours; at the face's edge, the line the two
+                // texels inside it make (the light of a strip along the edge, the foot of a wall);
+                // a face two texels across, against the one beside it.
+                const float c    = lum(i, j);
+                const auto  bent = [&](float want, float a, float b) { return std::abs(c - want) > 0.04f * std::max(c, std::max(a, b)) + 1e-4f; };
+                const auto  test = [&](int at0, int size, auto get) {
+                    if (size < 2) return false;
+                    if (size == 2) return bent(get(1 - at0), get(1 - at0), get(1 - at0));
+                    if (at0 == 0) return bent(2.0f * get(1) - get(2), get(1), get(2));
+                    if (at0 == size - 1) return bent(2.0f * get(size - 2) - get(size - 3), get(size - 2), get(size - 3));
+                    return bent(0.5f * (get(at0 - 1) + get(at0 + 1)), get(at0 - 1), get(at0 + 1));
+                };
+                if (test(i, W, [&](int x) { return lum(x, j); }) || test(j, H, [&](int y) { return lum(i, y); })) detail[at] = 1;
+            }
+        }
+        return detail;
+    };
+
+    std::vector<Baked> baked(jobs.size());
+
     std::atomic<size_t> next{0}, traced{0};
     std::atomic<int>    texels{0}, unseen{0};
+    using Clock = std::chrono::steady_clock;
+    std::atomic<long long> spent[5] = {0, 0, 0, 0, 0};  // ns: lighters, glow, sky, bounce, the rest
+    const auto since = [](Clock::time_point& t) {
+        const Clock::time_point now = Clock::now();
+        const long long         ns  = std::chrono::duration_cast<std::chrono::nanoseconds>(now - t).count();
+        t                           = now;
+        return ns;
+    };
+    // What a ray of a texel's bounce brings from the surface it meets: that surface lit by the sun
+    // and the lamps (their shadows traced) and by the probes' light, which is every bounce after.
+    const auto rayLight = [&](const LightmapPlace& place, const PlaceLight& light, const glm::vec3& from, const glm::vec3& dir, const Hit& hit, size_t& mine) {
+        const TraceBox& box = tracer.Box(hit.box);
+        const glm::vec3 hp  = from + dir * hit.t;
+        glm::vec3       in  = box.plain ? glm::vec3(0.0f) : light.direct.On(hp, hit.n);  // (a plain box's is in the patches)
+        in += place.probes && place.probes->Covers(hp) ? IrradianceTraced(tracer, *place.probes, hp, hit.n) : place.sky.Radiance(hit.n) * (0.5f * 3.14159265f);
+        mine += box.plain ? 0 : 1 + light.direct.lamps.size();
+        return box.albedo * kInvPi * in;
+    };
     auto bake = [&]() {
-        std::vector<glm::vec3> glow, bounce, blurred, points;  // (points: where each texel was looked from)
-        std::vector<uint8_t>   apart;                          // bit 0: a wall stands between a texel and the next across; bit 1: the next up
+        long long              mineSpent[5] = {0, 0, 0, 0, 0};
+        std::vector<glm::vec3> bounce;
         std::vector<uint8_t>   seen, now;
-        std::vector<const Patch*> lighters;  // the patches that can light the face in hand
-        std::vector<uint32_t>     stamp;     // for each face of the level: the last face in hand that saw it
-        uint32_t                  mark = 0;
+        std::vector<uint32_t>  stamp;  // for each face of the level: the last face in hand that saw it
+        uint32_t               mark = 0;
         size_t                 mine = 0;
         for (;;) {
             const size_t ji = next.fetch_add(1);
@@ -1458,12 +1693,16 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
             const LevelBox&      lb    = level.boxes[job.box];
             const LightmapPlace& place = places[static_cast<size_t>(job.place)];
             const PlaceLight&    light = lights[static_cast<size_t>(job.place)];
-            const int            axis = job.face / 2, u = (axis + 1) % 3, w = (axis + 2) % 3, W = job.w, H = job.h;
-            glm::vec3            ln(0.0f), lu(0.0f), lw(0.0f);
-            ln[axis] = job.face & 1 ? 1.0f : -1.0f;
-            lu[u]    = 1.0f;
-            lw[w]    = 1.0f;
-            const glm::vec3 n = lb.rot * ln, t1 = lb.rot * lu, t2 = lb.rot * lw;
+            const Frame          f     = frameOf(job);
+            const int            axis = f.axis, u = f.u, w = f.w, W = job.w, H = job.h;
+            const glm::vec3      ln = f.ln, n = f.n, t1 = f.t1, t2 = f.t2;
+            Baked&               out      = baked[ji];
+            auto&                glow     = out.glow;
+            auto&                blurred  = out.blurred;
+            auto&                points   = out.points;
+            auto&                apart    = out.apart;
+            auto&                lighters = out.lighters;
+            Clock::time_point    clock    = Clock::now();
             // The patches that can light this face at all: in front of it, facing it, and near or
             // bright enough to count.
             lighters.clear();
@@ -1511,69 +1750,50 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                     }
                 }
             }
+            mineSpent[0] += since(clock);
             glow.assign(static_cast<size_t>(W * H), glm::vec3(0.0f));
             bounce.assign(static_cast<size_t>(W * H), glm::vec3(0.0f));
             seen.assign(static_cast<size_t>(W * H), 0);
             points.assign(static_cast<size_t>(W * H), glm::vec3(0.0f));
             apart.assign(static_cast<size_t>(W * H), 0);
+            out.nearest.assign(static_cast<size_t>(W * H), 1e30f);
+            const bool keepSeen = place.refine > 1;
+            out.words           = keepSeen ? (lighters.size() + 31) / 32 : 0;
+            out.seen.assign(static_cast<size_t>(W * H) * out.words, 0);
+            out.distant.assign(keepSeen ? static_cast<size_t>(W * H) : 0, glm::vec3(0.0f));
+            out.outer.assign(keepSeen ? static_cast<size_t>(W * H) : 0, glm::vec3(0.0f));
+            out.holes.assign(keepSeen ? static_cast<size_t>(W * H) : 0, glm::vec3(0.0f));
+            out.outerShare.assign(keepSeen ? static_cast<size_t>(W * H) : 0, 0.0f);
+            out.reach = 2.5f * std::max(2.0f * lb.half[u] / static_cast<float>(W), 2.0f * lb.half[w] / static_cast<float>(H));
+            // The lighters near the face (within four texels of it): their light bends too much
+            // across a texel to be read between texels, and the small texels work it out.
+            out.nearby.assign(out.words, 0);
+            out.nearbyList.clear();
+            if (keepSeen) {
+                const glm::vec3 centre = lb.center + lb.rot * (ln * lb.half[axis]);
+                const float     reach  = 4.0f * std::max(2.0f * lb.half[u] / static_cast<float>(W), 2.0f * lb.half[w] / static_cast<float>(H));
+                for (size_t q = 0; q < lighters.size(); ++q) {
+                    const glm::vec3 to = lighters[q]->pos - centre;
+                    const float     a = std::max(std::abs(glm::dot(to, t1)) - lb.half[u], 0.0f), b = std::max(std::abs(glm::dot(to, t2)) - lb.half[w], 0.0f), c = glm::dot(to, n);
+                    if (a * a + b * b + c * c >= reach * reach) continue;
+                    out.nearby[q / 32] |= uint64_t(1) << (2 * (q % 32));
+                    out.nearbyList.push_back(static_cast<int>(q));
+                }
+            }
             int valid = 0;
             for (int j = 0; j < H; ++j) {
                 for (int i = 0; i < W; ++i) {
-                    glm::vec3 l = ln * lb.half[axis];
-                    l[u] = -lb.half[u] + 2.0f * lb.half[u] * (static_cast<float>(i) + 0.5f) / static_cast<float>(W);
-                    l[w] = -lb.half[w] + 2.0f * lb.half[w] * (static_cast<float>(j) + 0.5f) / static_cast<float>(H);
-                    // Where the texel is looked from: its middle, or, where that is in something or
-                    // on its very face (a floor's texel whose middle falls on the line of a wall:
-                    // its rays would start in the wall's skin and pass through it to the sky), a
-                    // third of a texel to one side.
+                    const glm::vec3 l  = f.Local(i, W, j, H);
                     const float     du = 0.6f * lb.half[u] / static_cast<float>(W), dw = 0.6f * lb.half[w] / static_cast<float>(H);
-                    const float     tries[9][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
                     glm::vec3       p(0.0f), from(0.0f);
-                    bool            open = false;
-                    for (const auto& k : tries) {
-                        glm::vec3 lk = l;
-                        lk[u] += k[0] * du;
-                        lk[w] += k[1] * dw;
-                        p    = lb.center + lb.rot * lk;
-                        from = p + n * 0.02f;
-                        if (!tracer.Inside(from, 0.003f)) {
-                            open = true;
-                            break;
-                        }
-                    }
-                    if (!open) continue;  // under a cupboard, in a wall (however thin): nobody sees it
+                    if (!lookFrom(f, l, du, dw, p, from)) continue;
                     const size_t at = static_cast<size_t>(j * W + i);
                     seen[at]        = 1;
                     points[at]      = from;
                     ++valid;
-                    // What glows, patch by patch, where nothing stands between: looked at from 2 mm
-                    // off the face, not 2 cm (a tube 2 cm from its wall had its back face level
-                    // with the point, and the wall right behind it came out dark), unless that is
-                    // in something.
-                    const glm::vec3 seat = tracer.Inside(p + n * 0.002f) ? from : p + n * 0.002f;
-                    glm::vec3       e(0.0f);
-                    for (const Patch* each : lighters) {
-                        const Patch&    patch = *each;
-                        const glm::vec3 to = patch.pos - seat;
-                        const float     d2 = std::max(glm::dot(to, to), 1e-4f), d = std::sqrt(d2);
-                        const glm::vec3 dir = to / d;
-                        const float     here = glm::dot(n, dir), there = glm::dot(patch.n, -dir);
-                        if (there <= 0.0f) continue;  // behind what glows
-                        float share;
-                        if (glm::dot(patch.eu, patch.eu) > 0.0f) {
-                            share = RectIrradiance(seat, n, patch.pos, patch.eu, patch.ew);
-                        } else {
-                            if (here <= 0.0f) continue;
-                            share = std::min(patch.area * there / d2, 1.5f) * here;
-                        }
-                        const glm::vec3 add = patch.radiance * share;
-                        if (std::max(add.r, std::max(add.g, add.b)) < 1e-4f) continue;
-                        ++mine;
-                        // (A patch half below the horizon: its middle is, and so out of sight.)
-                        if (here <= 0.0f || tracer.Blocked(seat, dir, d - 4e-3f, true)) continue;
-                        e += add;
-                    }
-                    glow[at] = e;
+                    mineSpent[4] += since(clock);
+                    glow[at] = keepSeen ? glowAt(lighters, p, from, n, mine, &out.seen[at * out.words], &out.distant[at], out.nearby.data()) : glowAt(lighters, p, from, n, mine);
+                    mineSpent[1] += since(clock);
                     // The sky through the holes in the walls, patch by patch, as much of each as is
                     // seen past what stands between (in the room or beyond the hole: four rays
                     // across the patch, else its shadow on the floor comes in steps, one a patch);
@@ -1597,28 +1817,39 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                         }
                         skyIn += place.sky.Radiance(to / d) * (share * open);
                     }
-                    // What the surfaces round it send: each lit by the sun and the lamps (their
-                    // shadows traced) and by the probes' light, which is every bounce after.
+                    mineSpent[2] += since(clock);
+                    // What the surfaces round it send (rayLight).
                     const float     turn = Hash01(static_cast<uint32_t>(ji) * 7919U + static_cast<uint32_t>(at)) * 6.2831853f, ct = std::cos(turn), st = std::sin(turn);
-                    glm::vec3       sum(0.0f);
+                    glm::vec3       sum(0.0f), outer(0.0f);
+                    float           nearest = 1e30f;
+                    int             outers  = 0;
                     for (const glm::vec3& h : hemisphere) {
                         const glm::vec3 dir = t1 * (h.x * ct - h.y * st) + t2 * (h.x * st + h.y * ct) + n * h.z;
                         Hit             hit;
                         ++mine;
+                        glm::vec3 got(0.0f);
+                        bool      close = false;
                         if (!tracer.Closest(from, dir, 400.0f, hit)) {
-                            if (!LeavesBy(light.sky.faces, from, dir)) sum += place.sky.Radiance(dir);
-                            continue;
+                            if (!LeavesBy(light.sky.faces, from, dir)) got = place.sky.Radiance(dir);
+                        } else {
+                            nearest = std::min(nearest, hit.t);
+                            got     = rayLight(place, light, from, dir, hit, mine);
+                            close   = hit.t < out.reach;
                         }
-                        const TraceBox& box = tracer.Box(hit.box);
-                        const glm::vec3 hp  = from + dir * hit.t;
-                        glm::vec3       in  = box.plain ? glm::vec3(0.0f) : light.direct.On(hp, hit.n);  // (a plain box's is in the patches)
-                        in += place.probes && place.probes->Covers(hp) ? IrradianceTraced(tracer, *place.probes, hp, hit.n) : place.sky.Radiance(hit.n) * (0.5f * 3.14159265f);
-                        sum += box.albedo * kInvPi * in;
-                        mine += box.plain ? 0 : 1 + light.direct.lamps.size();
+                        sum += got;
+                        if (keepSeen && !close) outer += got, ++outers;
                     }
-                    bounce[at] = sum * (3.14159265f / static_cast<float>(rays)) + skyIn;
+                    out.nearest[at] = nearest;
+                    bounce[at]      = sum * (3.14159265f / static_cast<float>(rays)) + skyIn;
+                    if (keepSeen) {
+                        out.outer[at]      = outer * (3.14159265f / static_cast<float>(rays));
+                        out.outerShare[at] = static_cast<float>(outers) / static_cast<float>(rays);
+                        out.holes[at]      = skyIn;
+                    }
+                    mineSpent[3] += since(clock);
                 }
             }
+            out.open = seen;
             // Whether two points of the face are in one room: one sees the other, or does by a
             // step to one side (round the foot of a pillar, the end of a wall). A wall that
             // crosses the whole face parts them; a thing that stands on it does not.
@@ -1649,10 +1880,7 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
             if (valid == 0) {
                 for (int j = 0; j < H; ++j) {
                     for (int i = 0; i < W; ++i) {
-                        glm::vec3 l = ln * lb.half[axis];
-                        l[u] = -lb.half[u] + 2.0f * lb.half[u] * (static_cast<float>(i) + 0.5f) / static_cast<float>(W);
-                        l[w] = -lb.half[w] + 2.0f * lb.half[w] * (static_cast<float>(j) + 0.5f) / static_cast<float>(H);
-                        const glm::vec3 p = lb.center + lb.rot * l;
+                        const glm::vec3 p = lb.center + lb.rot * f.Local(i, W, j, H);
                         if (place.probes && place.probes->Covers(p)) bounce[static_cast<size_t>(j * W + i)] = IrradianceTraced(tracer, *place.probes, p, n);
                     }
                 }
@@ -1702,9 +1930,6 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                     seen = now;
                 }
             }
-            // The bounced light was gathered with a few rays a texel and is even by nature: each
-            // texel is evened with its neighbours (1 2 1 each way). What glows was added up
-            // exactly and is left sharp.
             // Where a wall stands between a texel and the next (a partition across a floor): the
             // two are not evened with each other, and both then hold the darker of their lights.
             // The picture is read between texels: read across the wall it would put the lit
@@ -1749,6 +1974,34 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                     }
                 }
             }
+            // The bounce's parts kept for the small texels, evened out alike, from the texels
+            // seen only (the others are never read from).
+            const auto evenSeen = [&](auto& v) {
+                for (int pass = 0; pass < 3; ++pass) {
+                    const auto before = v;
+                    for (int j = 0; j < H; ++j) {
+                        for (int i = 0; i < W; ++i) {
+                            const size_t at = static_cast<size_t>(j * W + i);
+                            if (!out.open[at]) continue;
+                            auto      sum    = 2.0f * before[at];
+                            float     weight = 2.0f;
+                            const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (const auto& d : nb) {
+                                const int ii = i + d[0], jj = j + d[1];
+                                if (parted(i, j, ii, jj) || !out.open[static_cast<size_t>(jj * W + ii)]) continue;
+                                sum += before[static_cast<size_t>(jj * W + ii)];
+                                weight += 1.0f;
+                            }
+                            v[at] = sum / weight;
+                        }
+                    }
+                }
+            };
+            if (keepSeen) {
+                evenSeen(out.outer);
+                evenSeen(out.outerShare);
+                evenSeen(out.holes);
+            }
             for (int pass = 0; pass < 2; ++pass) {
                 for (int j = 0; j < H; ++j) {
                     for (int i = 0; i < W; ++i) {
@@ -1763,27 +2016,325 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                     }
                 }
             }
-            const Lightmap::Chart& c = lm.charts[job.box * 6 + static_cast<size_t>(job.face)];
-            for (int j = -1; j <= H; ++j) {
-                for (int i = -1; i <= W; ++i) {
-                    const size_t    at  = static_cast<size_t>(std::clamp(j, 0, H - 1) * W + std::clamp(i, 0, W - 1));
-                    const glm::vec3 e   = glow[at] + blurred[at];
-                    float*          out = &lm.rgb[(static_cast<size_t>(c.y + j) * static_cast<size_t>(lm.width) + static_cast<size_t>(c.x + i)) * 3];
-                    out[0] = e.r, out[1] = e.g, out[2] = e.b;
-                }
+            // Made finer where there is detail the texels would blur (detailOf).
+            const int refine = std::clamp(place.refine, 1, 8);
+            if (refine > 1 && valid > 0) {
+                const float reach = std::max(2.0f * lb.half[u] / static_cast<float>(W), 2.0f * lb.half[w] / static_cast<float>(H));
+                out.detail        = detailOf(glow, out.open, out.nearest, apart, W, H, reach);
+                for (const uint8_t d : out.detail) out.k = d ? refine : out.k;
             }
+            if (out.k == 1) {
+                std::vector<uint64_t>().swap(out.seen);
+                std::vector<glm::vec3>().swap(out.distant);
+                std::vector<glm::vec3>().swap(out.outer);
+                std::vector<glm::vec3>().swap(out.holes);
+                std::vector<float>().swap(out.outerShare);
+            }
+            mineSpent[4] += since(clock);
         }
         traced += mine;
+        for (int k = 0; k < 5; ++k) spent[k] += mineSpent[k];
     };
     const int                count = threads > 0 ? threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     std::vector<std::thread> pool;
     for (int t = 1; t < count; ++t) pool.emplace_back(bake);
     bake();
     for (std::thread& t : pool) t.join();
-    lm.texels  = texels.load();
-    lm.unseen  = unseen.load();
-    lm.rays    = traced.load();
-    lm.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
+    pool.clear();
+
+    // Their places in the map: tallest first, in rows, each with a texel of margin all round (the
+    // texel beside a chart's edge repeats the edge, so that reading between texels at the edge
+    // of a face takes nothing from the next chart).
+    std::vector<size_t> order(jobs.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        const int ha = jobs[a].h * baked[a].k, hb = jobs[b].h * baked[b].k, wa = jobs[a].w * baked[a].k, wb = jobs[b].w * baked[b].k;
+        return ha != hb ? ha > hb : wa > wb;
+    });
+    size_t area = 0;
+    int    widest = 0;
+    for (const size_t ji : order) {
+        const int w = jobs[ji].w * baked[ji].k, h = jobs[ji].h * baked[ji].k;
+        area += static_cast<size_t>(w + 2) * static_cast<size_t>(h + 2);
+        widest = std::max(widest, w + 2);
+    }
+    lm.width = 64;
+    while (lm.width < widest || static_cast<size_t>(lm.width) * static_cast<size_t>(lm.width) < area + area / 6) lm.width *= 2;
+    {
+        int x = 0, y = 0, row = 0;
+        for (const size_t ji : order) {
+            const int w = jobs[ji].w * baked[ji].k, h = jobs[ji].h * baked[ji].k;
+            if (x + w + 2 > lm.width) {
+                x = 0;
+                y += row;
+                row = 0;
+            }
+            lm.charts[jobs[ji].box * 6 + static_cast<size_t>(jobs[ji].face)] = {x + 1, y + 1, w, h};
+            x += w + 2;
+            row = std::max(row, h + 2);
+        }
+        lm.height = y + row;
+    }
+    lm.rgb.assign(static_cast<size_t>(lm.width) * static_cast<size_t>(lm.height) * 3, 0.0f);
+
+    // The finer faces: each texel split k x k. The bounced light (and the sky's, which rides with
+    // it) is even by nature and is read between the face's texels as the picture would; what
+    // glows is worked out again for each small texel. A small texel nobody sees takes the darkest
+    // of those beside it.
+    std::atomic<int> fineFaces{0}, fineTexels{0}, fineWorked{0};
+    next = 0;
+    auto finer = [&]() {
+        long long              mineSpent[5] = {0, 0, 0, 0, 0};
+        size_t                 mine = 0;
+        std::vector<glm::vec3> glowF, bounceF, pointsF;
+        std::vector<uint8_t>   work, seenF, nowF, apartF;
+        for (;;) {
+            const size_t ji = next.fetch_add(1);
+            if (ji >= jobs.size()) break;
+            Baked& b = baked[ji];
+            if (b.k <= 1) continue;
+            Clock::time_point clock = Clock::now();
+            const Job&        job   = jobs[ji];
+            const LevelBox&   lb    = level.boxes[job.box];
+            const Frame       f     = frameOf(job);
+            const int         W = job.w, H = job.h, k = b.k, FW = W * k, FH = H * k;
+            glowF.assign(static_cast<size_t>(FW * FH), glm::vec3(0.0f));
+            bounceF.assign(static_cast<size_t>(FW * FH), glm::vec3(0.0f));
+            pointsF.assign(static_cast<size_t>(FW * FH), glm::vec3(0.0f));
+            work.assign(static_cast<size_t>(FW * FH), 0);
+            seenF.assign(static_cast<size_t>(FW * FH), 1);
+            apartF.assign(static_cast<size_t>(FW * FH), 0);
+            bool walls = false;
+            for (int fj = 0; fj < FH; ++fj) {
+                for (int fi = 0; fi < FW; ++fi) {
+                    // The coarse texels round it, as the picture reads between them.
+                    const float  cx = std::clamp((static_cast<float>(fi) + 0.5f) / static_cast<float>(k) - 0.5f, 0.0f, static_cast<float>(W - 1));
+                    const float  cy = std::clamp((static_cast<float>(fj) + 0.5f) / static_cast<float>(k) - 0.5f, 0.0f, static_cast<float>(H - 1));
+                    const int    x0 = std::min(static_cast<int>(cx), W - 1), y0 = std::min(static_cast<int>(cy), H - 1);
+                    const int    x1 = std::min(x0 + 1, W - 1), y1 = std::min(y0 + 1, H - 1);
+                    const float  tx = cx - static_cast<float>(x0), ty = cy - static_cast<float>(y0);
+                    const size_t c[4] = {static_cast<size_t>(y0 * W + x0), static_cast<size_t>(y0 * W + x1), static_cast<size_t>(y1 * W + x0), static_cast<size_t>(y1 * W + x1)};
+                    const float  wt[4] = {(1.0f - tx) * (1.0f - ty), tx * (1.0f - ty), (1.0f - tx) * ty, tx * ty};
+                    const size_t at = static_cast<size_t>(fj * FW + fi);
+                    glm::vec3    g(0.0f), bo(0.0f);
+                    bool         nearWall = false;
+                    for (int q = 0; q < 4; ++q) {
+                        g += wt[q] * b.glow[c[q]];
+                        bo += wt[q] * b.blurred[c[q]];
+                        nearWall = nearWall || b.apart[c[q]] != 0;
+                    }
+                    walls       = walls || nearWall;
+                    bounceF[at] = bo;
+                    glowF[at]   = g;
+                    work[at]    = nearWall ? 1 : 0;
+                    // What glows, at every small texel: a patch the coarse texels round it all saw
+                    // (or all did not) needs no ray, so only the edges of shadows are traced.
+                    const glm::vec3 l  = f.Local(fi, FW, fj, FH);
+                    const float     du = 0.6f * lb.half[f.u] / static_cast<float>(FW), dw = 0.6f * lb.half[f.w] / static_cast<float>(FH);
+                    glm::vec3       p(0.0f), from(0.0f);
+                    if (!lookFrom(f, l, du, dw, p, from)) {
+                        seenF[at] = 0;
+                        continue;
+                    }
+                    pointsF[at] = from;
+                    mineSpent[4] += since(clock);
+                    size_t          use[4];
+                    float           uw[4];
+                    const int       count = roundOf(b, c, wt, W, H, cx, cy, use, uw);
+                    glowF[at]             = glowFine(b, p, from, f.n, use, uw, count, mine);
+                    mineSpent[1] += since(clock);
+                    ++fineWorked;
+                    // The bounce, near something (a coarse texel round it met a thing within
+                    // reach): the rays that meet a thing within reach worked out, the
+                    // rest read between the coarse texels' and scaled by how many of this small
+                    // texel's rays go past reach.
+                    bool close = false;
+                    for (int q = 0; q < 4; ++q) close = close || b.nearest[c[q]] < b.reach;
+                    if (!close || count == 0) continue;
+                    const LightmapPlace& place = places[static_cast<size_t>(job.place)];
+                    const PlaceLight&    light = lights[static_cast<size_t>(job.place)];
+                    const float turn = Hash01(static_cast<uint32_t>(ji) * 7919U + 0x9E3779B9U + static_cast<uint32_t>(at)) * 6.2831853f, ct = std::cos(turn), st = std::sin(turn);
+                    glm::vec3   inner(0.0f), outerI(0.0f), holesI(0.0f);
+                    float       shareI = 0.0f;
+                    int         outers = 0, used = 0;
+                    for (size_t r = 0; r < hemisphere.size(); r += 2, ++used) {  // every other way: the small texels are evened out after
+                        const glm::vec3& h   = hemisphere[r];
+                        const glm::vec3  dir = f.t1 * (h.x * ct - h.y * st) + f.t2 * (h.x * st + h.y * ct) + f.n * h.z;
+                        Hit              hit;
+                        ++mine;
+                        if (!tracer.Closest(from, dir, b.reach, hit)) {
+                            ++outers;
+                            continue;
+                        }
+                        inner += rayLight(place, light, from, dir, hit, mine);
+                    }
+                    for (int q = 0; q < count; ++q) {
+                        outerI += uw[q] * b.outer[use[q]];
+                        holesI += uw[q] * b.holes[use[q]];
+                        shareI += uw[q] * b.outerShare[use[q]];
+                    }
+                    const float share = static_cast<float>(outers) / static_cast<float>(used);
+                    bounceF[at]       = inner * (3.14159265f / static_cast<float>(used)) + holesI + outerI * (shareI > 1e-3f ? std::min(share / shareI, 2.0f) : 1.0f);
+                    mineSpent[3] += since(clock);
+                }
+            }
+            // The bounce evened out as the coarse texels' was, three times over, not across a
+            // wall the coarse texels saw.
+            {
+                const auto parted = [&](int fi, int fj, int fi2, int fj2) {
+                    const int ci = fi / k, cj = fj / k, ci2 = fi2 / k, cj2 = fj2 / k;
+                    if (ci == ci2 && cj == cj2) return false;
+                    if (ci != ci2) return (b.apart[static_cast<size_t>(cj * W + std::min(ci, ci2))] & 1) != 0;
+                    return (b.apart[static_cast<size_t>(std::min(cj, cj2) * W + ci)] & 2) != 0;
+                };
+                for (int pass = 0; pass < 3; ++pass) {
+                    const std::vector<glm::vec3> before = bounceF;
+                    for (int fj = 0; fj < FH; ++fj) {
+                        for (int fi = 0; fi < FW; ++fi) {
+                            glm::vec3 sum    = 2.0f * before[static_cast<size_t>(fj * FW + fi)];
+                            float     weight = 2.0f;
+                            const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (const auto& d : nb) {
+                                const int ii = fi + d[0], jj = fj + d[1];
+                                if (ii < 0 || jj < 0 || ii >= FW || jj >= FH || parted(fi, fj, ii, jj)) continue;
+                                sum += before[static_cast<size_t>(jj * FW + ii)];
+                                weight += 1.0f;
+                            }
+                            bounceF[static_cast<size_t>(fj * FW + fi)] = sum / weight;
+                        }
+                    }
+                }
+            }
+            // A small texel nobody sees: the darkest of its neighbours', what glows and what bounced.
+            for (int pass = 0; pass < 2 * k; ++pass) {
+                nowF      = seenF;
+                bool left = false;
+                for (int fj = 0; fj < FH; ++fj) {
+                    for (int fi = 0; fi < FW; ++fi) {
+                        const size_t at = static_cast<size_t>(fj * FW + fi);
+                        if (seenF[at]) continue;
+                        float     least = 1e30f;
+                        size_t    best  = at;
+                        const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (const auto& d : nb) {
+                            const int ii = fi + d[0], jj = fj + d[1];
+                            if (ii < 0 || jj < 0 || ii >= FW || jj >= FH) continue;
+                            const size_t to = static_cast<size_t>(jj * FW + ii);
+                            if (!seenF[to]) continue;
+                            const float l = Luma(glowF[to] + bounceF[to]);
+                            if (l < least) least = l, best = to;
+                        }
+                        if (best == at) {
+                            left = true;
+                            continue;
+                        }
+                        glowF[at]   = glowF[best];
+                        bounceF[at] = glm::min(bounceF[at], bounceF[best]);
+                        nowF[at]    = 1;
+                    }
+                }
+                seenF = nowF;
+                if (!left) break;
+            }
+            // A wall across the face: small texels on either side of it hold the darker light.
+            if (walls) {
+                const float span = 1.5f * std::max(2.0f * lb.half[f.u] / static_cast<float>(FW), 2.0f * lb.half[f.w] / static_cast<float>(FH));
+                auto        clear = [&](const glm::vec3& a, const glm::vec3& c) {
+                    const glm::vec3 d    = c - a;
+                    const float     dist = glm::length(d);
+                    ++mine;
+                    return dist < 1e-4f || !tracer.Blocked(a, d / dist, dist, true);
+                };
+                auto together = [&](const glm::vec3& a, const glm::vec3& c) {
+                    if (clear(a, c)) return true;
+                    glm::vec3   side = glm::cross(f.n, c - a);
+                    const float len  = glm::length(side);
+                    if (len < 1e-6f) return false;
+                    side *= span / len;
+                    for (float s : {-1.0f, 1.0f}) {
+                        const glm::vec3 a2 = a + side * s, c2 = c + side * s;
+                        if (tracer.Inside(a2, 0.001f) || tracer.Inside(c2, 0.001f)) continue;
+                        if (clear(a, a2) && clear(a2, c2) && clear(c2, c)) return true;
+                    }
+                    return false;
+                };
+                for (int fj = 0; fj < FH; ++fj) {
+                    for (int fi = 0; fi < FW; ++fi) {
+                        const size_t at = static_cast<size_t>(fj * FW + fi);
+                        if (!work[at] || pointsF[at] == glm::vec3(0.0f)) continue;
+                        for (int way = 0; way < 2; ++way) {
+                            const int ii = fi + (way == 0 ? 1 : 0), jj = fj + (way == 1 ? 1 : 0);
+                            if (ii >= FW || jj >= FH) continue;
+                            const size_t to = static_cast<size_t>(jj * FW + ii);
+                            if (!work[to] || pointsF[to] == glm::vec3(0.0f)) continue;
+                            if (!together(pointsF[at], pointsF[to])) apartF[at] |= static_cast<uint8_t>(1 << way);
+                        }
+                    }
+                }
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (int fj = 0; fj < FH; ++fj) {
+                        for (int fi = 0; fi < FW; ++fi) {
+                            const size_t at = static_cast<size_t>(fj * FW + fi);
+                            for (int way = 0; way < 2; ++way) {
+                                if (!(apartF[at] & (1 << way))) continue;
+                                const size_t to   = static_cast<size_t>((fj + (way == 1 ? 1 : 0)) * FW + fi + (way == 0 ? 1 : 0));
+                                const size_t dark = Luma(glowF[at] + bounceF[at]) <= Luma(glowF[to] + bounceF[to]) ? at : to, lit = dark == at ? to : at;
+                                glowF[lit]   = glowF[dark];
+                                bounceF[lit] = bounceF[dark];
+                            }
+                        }
+                    }
+                }
+            }
+            const Lightmap::Chart& c = lm.charts[job.box * 6 + static_cast<size_t>(job.face)];
+            for (int j = -1; j <= FH; ++j) {
+                for (int i = -1; i <= FW; ++i) {
+                    const size_t    at  = static_cast<size_t>(std::clamp(j, 0, FH - 1) * FW + std::clamp(i, 0, FW - 1));
+                    const int       part = places[static_cast<size_t>(job.place)].part;
+                    const glm::vec3 e    = (part == 2 ? glm::vec3(0.0f) : glowF[at]) + (part == 1 ? glm::vec3(0.0f) : bounceF[at]);
+                    float*          dst = &lm.rgb[(static_cast<size_t>(c.y + j) * static_cast<size_t>(lm.width) + static_cast<size_t>(c.x + i)) * 3];
+                    dst[0] = e.r, dst[1] = e.g, dst[2] = e.b;
+                }
+            }
+            ++fineFaces;
+            fineTexels += FW * FH;
+            mineSpent[4] += since(clock);
+        }
+        traced += mine;
+        for (int q = 0; q < 5; ++q) spent[q] += mineSpent[q];
+    };
+    for (int t = 1; t < count; ++t) pool.emplace_back(finer);
+    finer();
+    for (std::thread& t : pool) t.join();
+    // The faces kept at the place's texel.
+    for (size_t ji = 0; ji < jobs.size(); ++ji) {
+        const Baked& b = baked[ji];
+        if (b.k > 1) continue;
+        const Job&             job = jobs[ji];
+        const int              W = job.w, H = job.h;
+        const Lightmap::Chart& c = lm.charts[job.box * 6 + static_cast<size_t>(job.face)];
+        for (int j = -1; j <= H; ++j) {
+            for (int i = -1; i <= W; ++i) {
+                const size_t    at  = static_cast<size_t>(std::clamp(j, 0, H - 1) * W + std::clamp(i, 0, W - 1));
+                const int       part = places[static_cast<size_t>(job.place)].part;
+                const glm::vec3 e    = (part == 2 ? glm::vec3(0.0f) : b.glow[at]) + (part == 1 ? glm::vec3(0.0f) : b.blurred[at]);
+                float*          dst = &lm.rgb[(static_cast<size_t>(c.y + j) * static_cast<size_t>(lm.width) + static_cast<size_t>(c.x + i)) * 3];
+                dst[0] = e.r, dst[1] = e.g, dst[2] = e.b;
+            }
+        }
+    }
+    lm.texels          = texels.load();
+    lm.unseen          = unseen.load();
+    lm.rays            = traced.load();
+    lm.fineFaces       = fineFaces.load();
+    lm.fineTexels      = fineTexels.load();
+    lm.fineWorked      = fineWorked.load();
+    lm.seconds         = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
+    lm.lightersSeconds = static_cast<float>(spent[0].load()) * 1e-9f;
+    lm.glowSeconds     = static_cast<float>(spent[1].load()) * 1e-9f;
+    lm.skySeconds      = static_cast<float>(spent[2].load()) * 1e-9f;
+    lm.bounceSeconds   = static_cast<float>(spent[3].load()) * 1e-9f;
+    lm.restSeconds     = static_cast<float>(spent[4].load()) * 1e-9f;
     return lm;
 }
 

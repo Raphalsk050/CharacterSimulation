@@ -70,6 +70,13 @@ template <typename T>
 uint64_t Mix(uint64_t h, const T& value) {
     return Mix(h, &value, sizeof value);
 }
+// Lightmap texels split k x k round detail (a shadow's edge, a thing standing on the face): a
+// quarter of the texel there for about half again the time (docs/lab_pbr.md). Draft: none.
+// LOCO_LIGHTMAP_REFINE=k: that, at every quality (1: none, to compare).
+int LightmapRefine(int quality) {
+    if (const char* v = std::getenv("LOCO_LIGHTMAP_REFINE"); v && v[0]) return std::clamp(std::atoi(v), 1, 8);
+    return quality <= 0 ? 1 : 4;
+}
 uint64_t BakeKey(const Level& level, const glm::vec3& toSun, const RenderSettings& s) {
     uint64_t h = 1469598103934665603ULL;
     for (const LevelBox& b : level.boxes) {
@@ -101,6 +108,7 @@ uint64_t BakeKey(const Level& level, const glm::vec3& toSun, const RenderSetting
     // file is used again by every build, until the level, the sun or the bake's code changes.
     h = Mix(h, kBakeVersion);
     h = Mix(h, s.bakeQuality);
+    h = Mix(h, LightmapRefine(s.bakeQuality));
     return h;
 }
 template <typename T>
@@ -254,6 +262,7 @@ void ComputeBake(const Level& level, const glm::vec3& toSun, const RenderSetting
         LightmapPlace place;
         place.lo = z.probeMin, place.hi = z.probeMax;
         place.texel  = z.lightTexel * kTexel[quality];
+        place.refine = LightmapRefine(quality);
         place.sun    = sunOf(z);
         place.sky    = zoneSky[i];
         place.probes = &probes[i];
@@ -937,6 +946,11 @@ void RenderWorld::BakeLight(Simulation& sim) {
         lightmapTexture_ = se::SceneRenderer::CreateLightmapTexture(lightmap_.rgb.data(), lightmap_.width, lightmap_.height);
         std::printf("## lightmap: %dx%d, %d texels (%d unseen), %zuk rays, %.3f s\n", lightmap_.width, lightmap_.height, lightmap_.texels, lightmap_.unseen, lightmap_.rays / 1000,
                     lightmap_.seconds);
+        if (!read) {
+            std::printf("## lightmap time over its threads: lighters %.2f s, glow %.2f s, sky %.2f s, bounce %.2f s, rest %.2f s\n", lightmap_.lightersSeconds, lightmap_.glowSeconds,
+                        lightmap_.skySeconds, lightmap_.bounceSeconds, lightmap_.restSeconds);
+            std::printf("## lightmap finer: %d faces split, %d small texels\n", lightmap_.fineFaces, lightmap_.fineTexels);
+        }
     }
     // Each room's reflection of itself: a panorama traced from a point of it (lit by the sun, the
     // lamps, what glows and the probes just baked), blurred by the engine into a cubemap.

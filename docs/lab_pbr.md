@@ -121,3 +121,32 @@ Lido no código pela sessão de GI, ainda sem número:
   e o brilho de um espelho não depende do ambiente em volta.
 - O SSR começa cada pixel num ponto diferente da marcha: a passagem do SSR para o retrato da sala
   fica com a borda irregular.
+
+### Lightmap mais fino onde há detalhe (salas bake_partition e pbr_cornell)
+
+O texel do lightmap continua 10 cm. Onde a luz muda dentro de um texel (sombra, canto, borda de
+luz) ele é dividido 4x4: 2,5 cm. `LightmapPlace::refine` (4 por padrão, 1 com qualidade de bake
+mínima; `LOCO_LIGHTMAP_REFINE=1..8` força outro valor).
+
+- A passada grossa guarda, por texel, quais lâmpadas e trechos acesos ele vê (2 bits cada) e a
+  parte do rebatimento que veio de longe (raios que não bateram em nada a menos de 2,5 texels).
+- No texel fino, o brilho das fontes a até 4 texels da face é feito de novo, exato. O das fontes
+  longe é interpolado dos cantos grossos, e só refeito com raio de sombra onde os cantos discordam
+  (um vê, outro não).
+- O rebatimento fino traça só raios curtos (até 2,5 texels) e soma a parte de longe do texel
+  grosso. Os raios longos são os caros; quase nunca mudam em 2,5 cm.
+- Comparado com o mapa inteiro a 2,5 cm (texels escondidos dentro de outra caixa fora da conta):
+
+  | sala | erro médio antes | depois | 99 em 100 abaixo de | tempo | inteiro fino |
+  |---|---|---|---|---|---|
+  | cozinha do apartamento | 5,35% | 2,57% | 33% (antes 77%) | 8,8 s (antes 5,9 s) | 40 s |
+  | bake_partition | 2,67% | 0,79% | 7,3% | 0,9 s | 8,7 s |
+  | pbr_cornell | 1,59% | 0,84% | 6,2% | 0,87 s | 8,0 s |
+
+- Nível de teste inteiro: 8,7 s para 13,9 s; 602 faces divididas, 2,9 milhões de texels finos;
+  atlas 1024x282 para 2048x1711 (cerca de 21 MB na GPU em RGB16F); cache 82 para 121 MB.
+- `loco_tests light <marker> -compare 4`: o mapa dividido, o mapa só a 10 cm e o mapa inteiro
+  a 2,5 cm, com o erro e o tempo de cada um e as faces mais erradas. `-part 1` só o brilho
+  direto das fontes, `-part 2` só o rebatimento.
+- Check `light_finer`: limites de erro e tempo acima, a parede de 4 cm da partição sem vazar luz
+  (nem a 4 cm dela no lado escuro), `refine` 0 igual a 1 (nada dividido), e dois bakes iguais.

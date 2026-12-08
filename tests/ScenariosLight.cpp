@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string>
 
+#include "LightCompare.h"
 #include "TestKit.h"
 #include "world/Level.h"
 #include "world/LightBake.h"
@@ -173,13 +175,14 @@ void LightBake(Simulation& sim, Report& r) {
 // loco_tests light does it, and what its light must be is checked.
 
 struct BakedRoom {
-    glm::vec3   lo{0.0f}, hi{0.0f};  // the room, inside
-    ProbeVolume probes;
-    Lightmap    map;
-    bool        found = false;
+    glm::vec3     lo{0.0f}, hi{0.0f};  // the room, inside
+    ProbeVolume   probes;
+    Lightmap      map;
+    LightmapPlace place;  // as baked (its probes: set it to &probes again where it is used)
+    bool          found = false;
 };
 
-BakedRoom BakeRoom(const Level& level, const char* marker) {
+BakedRoom BakeRoom(const Level& level, const char* marker, int refine = 1) {
     BakedRoom            out;
     const Level::Marker* m = level.FindMarker(marker);
     if (!m) return out;
@@ -201,7 +204,9 @@ BakedRoom BakeRoom(const Level& level, const char* marker) {
     place.sky    = AppSky(*zone);
     place.probes = &out.probes;
     place.rooms.push_back({out.lo, out.hi});
-    out.map = BakeLightmap(level, {place});
+    place.refine = refine;
+    out.map      = BakeLightmap(level, {place});
+    out.place    = place;
     return out;
 }
 
@@ -452,6 +457,54 @@ void LightRooms(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
+// The lightmap split 4 x 4 round its detail (LightmapPlace::refine), as the game bakes it: against
+// the same room baked 4 times finer everywhere it must read much closer than the map at its own
+// texel does, for a small part of that bake's time, and no light may come through a wall.
+void LightFiner(Simulation& sim, Report& r) {
+    const Level&    level = sim.GetLevel();
+    const glm::vec3 O{kBakeLabX, 0.0f, kBakeLabZ};
+    const float     pitch = 7.0f;  // (as LightRooms)
+    for (const char* marker : {"bake_partition", "pbr_cornell"}) {
+        r.prefix        = std::string("finer, ") + marker;
+        BakedRoom room  = BakeRoom(level, marker, 4);
+        room.place.probes = &room.probes;
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        if (!room.found || room.map.Empty()) continue;
+        r.Min("faces split", static_cast<float>(room.map.fineFaces), 1.0f);
+        bool clean = true;
+        for (const float v : room.map.rgb) clean = clean && std::isfinite(v) && v >= 0.0f;
+        r.True("every texel a number, none below zero", clean);
+        LightmapPlace plainPlace = room.place, wholePlace = room.place;
+        plainPlace.refine        = 1;
+        wholePlace.refine        = 1;
+        wholePlace.texel         = room.place.texel / 4.0f;
+        const Lightmap plain = BakeLightmap(level, {plainPlace}), whole = BakeLightmap(level, {wholePlace});
+        const MapOff   split = LightmapOff(level, room.map, whole, room.place.lo, room.place.hi), alone = LightmapOff(level, plain, whole, room.place.lo, room.place.hi);
+        r.Info("the map at its own texel: off from the finer one, mean (% of the light)", alone.mean);
+        r.Max("off from the map baked 4 times finer everywhere, mean (% of the light)", split.mean, 1.5f);
+        r.Max("... 99 texels in 100 off by less than (%)", split.ninetyNine, 12.0f);
+        r.Max("... the mean as a share of the map at its own texel's", split.mean / std::max(alone.mean, 1e-3f), 0.75f);
+        r.Max("time, as a share of the finer map's", room.map.seconds / std::max(whole.seconds, 1e-3f), 0.3f);
+        r.Max("time, as a share of the map at its own texel's", room.map.seconds / std::max(plain.seconds, 1e-3f), 2.5f);
+        if (std::string(marker) == "bake_partition") {
+            const float x0  = O.x + 3.0f * pitch;
+            const float lit = Luma(LightAt(level, room.map, {x0 + 1.0f, 0.0f, O.z}, kUp)), dark = Luma(LightAt(level, room.map, {x0 + 3.0f, 0.0f, O.z}, kUp));
+            const float edge = Luma(LightAt(level, room.map, {x0 + 2.06f, 0.0f, O.z}, kUp));
+            r.Min("the lamp's side of the floor holds its bounced light", lit, 0.02f);
+            r.Max("the other side, behind 4 cm of wall, holds next to none (as a share of it)", dark / std::max(lit, 1e-6f), 0.02f);
+            r.Max("... 4 cm from the wall on the dark side too", edge / std::max(lit, 1e-6f), 0.05f);
+            // Asked for no split, or a split below one: the map at its own texel, number for number.
+            LightmapPlace none = room.place;
+            none.refine        = 0;
+            const Lightmap same = BakeLightmap(level, {none});
+            r.True("split 0: none split, and the same map as split 1", same.fineFaces == 0 && same.rgb == plain.rgb);
+            const Lightmap again = BakeLightmap(level, {room.place});
+            r.True("baked twice: the same map, number for number", again.rgb == room.map.rgb && again.width == room.map.width && again.height == room.map.height);
+        }
+    }
+    r.prefix.clear();
+}
+
 // The table every reflection of the surroundings is weighed by (se::IBLProcessor::ComputeDfg): for
 // each angle of view and roughness, how much of the light round it a surface whose mirror-share
 // is f0 reflects: f0 * scale + bias.
@@ -558,5 +611,6 @@ std::vector<kit::Scenario> LightScenarios() {
         {"light_rooms", LightRooms},
         {"light_dfg", DfgTable},
         {"light_faces", LevelFaces},
+        {"light_finer", LightFiner},
     };
 }

@@ -12,6 +12,7 @@
  * its lean towards +X, +Y, +Z. A surface facing n receives a + dot(lean, n).
  */
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -86,7 +87,7 @@ BakeSky SkyOfZone(const LevelZone& zone, const glm::vec3& toSun, float scale);
 // Raise it when a change to the bake's code changes what it makes: the files kept from before
 // (cache\light_*.bin) are then not used again. Nothing else makes a kept bake stale but the level
 // and the sun themselves.
-constexpr int kBakeVersion = 2;
+constexpr int kBakeVersion = 7;
 
 struct BakeOptions {
     glm::vec3 spacing{0.5f, 0.45f, 0.5f};  // m between probes
@@ -115,6 +116,13 @@ struct Lightmap {
     int                texels = 0, unseen = 0;  // texels baked; of them, inside something (given their neighbours' light)
     size_t             rays = 0;
     float              seconds = 0.0f;
+    // Where the bake's time went, summed over its threads (s): which patches light each face,
+    // what glows and the lit faces (shadow rays to each), the sky through the holes, the bounce
+    // gathered, and the rest (filling, evening, parting by walls).
+    float              lightersSeconds = 0.0f, glowSeconds = 0.0f, skySeconds = 0.0f, bounceSeconds = 0.0f, restSeconds = 0.0f;
+    // The faces made finer (LightmapPlace::refine): how many, their small texels, and of those the
+    // ones worked out again (near the detail; the rest read between the face's own texels).
+    int                fineFaces = 0, fineTexels = 0, fineWorked = 0;
 
     bool Empty() const { return width <= 0 || height <= 0; }
     // Which of a box's faces a piece of its surface reads (0..5 as the charts; -1: none has a
@@ -133,6 +141,12 @@ struct Lightmap {
 struct LightmapPlace {
     glm::vec3          lo{0.0f}, hi{0.0f};
     float              texel = 0.1f;
+    // Where a face has detail its texels would blur (a thing standing on it, a corner, the edge
+    // of a shadow), its texels are split refine x refine there: the light of what glows worked
+    // out again at each small texel near the detail, the bounced light read between the texels.
+    // A face with none keeps the texel above. 1: none split.
+    int                refine = 1;
+    int                part   = 0;  // what the map holds: 0 all the light, 1 what glows alone, 2 the bounce alone (the light tool)
     BakeSun            sun;
     BakeSky            sky;
     const ProbeVolume* probes = nullptr;  // the light the surfaces round a texel send it (the bounces)
