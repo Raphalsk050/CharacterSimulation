@@ -22,6 +22,7 @@ $gym       = @(0.0, 0.0, 0.0)
 $lab       = @(-140.0, 0.0, -300.0)   # the validation lab (Level.cpp, AddPbrLab)
 $furnace   = @(-140.0, 0.0, -240.0)
 $bake      = @(-140.0, 0.0, -340.0)   # the bake's test rooms (Level.cpp, AddBakeLab)
+$labrow    = @(-140.0, 0.0, -200.0)   # the lab's rooms with a known answer (Level.cpp, AddLabAo..., docs/lab_pbr.md)
 $water     = @(0.0, 0.0, 0.0)         # the water lab (LOCO_LEVEL=water, WaterLab.cpp)
 $views = [ordered]@{
     "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
@@ -45,6 +46,11 @@ $views = [ordered]@{
     "gym_track"          = @("track",       $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # behind the player on the running track
     "gym_walk"           = @("",            $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the game's own camera at the spawn (with LOCO_WALK_AT: walking away)
     "lab_furnace"        = @("pbr_furnace",  $furnace,  @(0.0, 4.9, -4.6),   @(0.0, 4.9, 0.0))
+    # The occlusion room: a ball on the floor, a wall, an inside corner, a far wall behind a box and a pole.
+    "ao_ball"            = @("lab_ao",         $labrow, @(0.0, 0.9, 1.2),    @(0.0, 0.0, 0.0))
+    "ao_wall"            = @("lab_ao",         $labrow, @(6.0, 1.1, 1.9),    @(6.0, 0.35, 0.0))
+    "ao_corner"          = @("lab_ao",         $labrow, @(10.4, 1.2, 1.8),   @(11.6, 0.3, 0.2))
+    "ao_halo"            = @("lab_ao",         $labrow, @(18.0, 1.0, 3.0),   @(18.0, 0.7, -2.0))   # (the eye AddLabAo puts the halo readings by)
     "bake_noise"         = @("bake_noise",     $bake,   @(0.45, 2.5, -1.55),  @(3.0, 0.9, 1.4))
     "bake_dark"          = @("bake_dark",      $bake,   @(7.45, 2.5, -1.55),  @(10.0, 0.9, 1.4))
     "bake_window"        = @("bake_window",    $bake,   @(14.45, 2.5, -1.55), @(17.0, 0.9, 1.4))
@@ -137,6 +143,8 @@ foreach ($name in $views.Keys) {
     if ($passes) { "    " + $passes.Substring(3) }
     $draws = ($log | Where-Object { $_ -match '^## draws avg' } | Select-Object -Last 1)
     if ($draws) { "    " + $draws.Substring(3) }
+    # The level's reading points in view (the lab's rooms): radiance before the post, occlusion.
+    $log | Where-Object { $_ -match '^## reading ' } | ForEach-Object { "    " + $_.Substring(3) }
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }

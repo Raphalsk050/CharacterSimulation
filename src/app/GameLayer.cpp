@@ -5568,6 +5568,15 @@ void GameLayer::RunDevHooks(float ts) {
         std::snprintf(name, sizeof(name), "/shot_%02d.png", static_cast<int>(nextCapture_));
         // Where the camera was for it, to draw the same view again (LOCO_CAMERA=look:...).
         std::printf("## pose %d look:%.5f,%.5f,%.5f,%.5f,%.5f,%.5f%c", static_cast<int>(nextCapture_), lastEye_.x, lastEye_.y, lastEye_.z, lastLook_.x, lastLook_.y, lastLook_.z, 10);
+        // The level's reading points in view: the scene's linear radiance there (no exposure, no
+        // tone curve), the screen-space occlusion and its grain, and how far the depth buffer is from the point.
+        const auto& scene = se::Application::Get().GetRenderer().GetSceneRenderer();
+        for (const auto& rd : sim_.GetLevel().readings) {
+            const auto p = scene.ReadPoint(rd.pos, rd.r);
+            if (!p.onScreen) continue;
+            std::printf("## reading %d %s %.6f %.6f %.6f ao %.4f noise %.4f gap %.3f px %.0f %.0f%s%c", static_cast<int>(nextCapture_), rd.name.c_str(), p.radiance.r,
+                        p.radiance.g, p.radiance.b, p.ao, p.aoNoise, p.depthGap, p.pixel.x, p.pixel.y, p.hidden ? " hidden" : "", 10);
+        }
         SavePng(dev_.captureDir + name, std::max(1, static_cast<int>(ParseFloat(Env("LOCO_CAPTURE_SCALE"), 1.0f))));
         ++nextCapture_;
     }

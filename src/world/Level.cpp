@@ -1063,6 +1063,95 @@ void AddPbrFurnace(Level& L, const glm::vec3& O) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The occlusion room (docs/lab_pbr.md): grey everywhere under an even grey sky, no sun, so the
+// only thing that changes the light from one point of the floor to the next is how much of the
+// sky it sees. Readings where that has a closed form (cosine-weighted, the share of the sky a
+// point on the floor sees):
+//   a ball of radius r resting on the floor, at s from where it touches: 1 - (r / sqrt(s² + r²))³
+//   a wall, at a from its foot, only what is nearer than R counting: 1 - (acos t - t sqrt(1 - t²)) / pi,
+//     t = a / R (0.5 at the foot, 1 from R on); an inside corner: 0.25 at its foot
+//   a far wall seen past a box and a 2 cm pole standing 2 m in front of it: the same beside their
+//     outlines as away from them (no ring)
+// The views (scene.ps1, ao_*) are part of the room: the halo readings sit where the box's and the
+// pole's edges fall on the far wall from that eye.
+// ---------------------------------------------------------------------------------------------
+void AddLabAo(Level& L, const glm::vec3& O) {
+    Builder    b{L};
+    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
+    const glm::vec3 kGrey{0.5f, 0.5f, 0.5f};
+    LevelZone  zone{"lab_ao", O + glm::vec3(-8.0f, -8.0f, -8.0f), O + glm::vec3(28.0f, 20.0f, 8.0f)};
+    zone.bands   = false;
+    zone.openSky = true;
+    zone.sun     = 0.0f;
+    zone.skyZenith = zone.skyHorizon = zone.skyBelow = glm::vec3(0.5f);
+    zone.skyPhysical = false;
+    L.zones.push_back(zone);
+    const auto grey = [&](const glm::vec3& lo, const glm::vec3& hi) { b.Span(lo, hi, kGrey, Surface::Paint).roughness = 1.0f; };
+    const auto read = [&](const std::string& name, const glm::vec3& at) { L.readings.push_back({name, at}); };
+    grey(P(-6.0f, -0.5f, -6.0f), P(26.0f, 0.0f, 6.0f));
+    b.Marker("lab_ao", P(0.0f, 0.0f, 4.0f), 0.0f);
+    read("ao_open", P(-1.5f, 0.0f, 1.0f));  // nothing within 1.5 m
+
+    // The ball: r 0.1, readings beside it (across the view) and in front (towards the eye).
+    {
+        const float r = 0.1f;
+        LevelBox&   ball = b.Ball(P(0.0f, r, 0.0f), r, kGrey);
+        ball.roughness = 1.0f;
+        for (const float s : {0.1f, 0.15f, 0.2f, 0.4f}) read("ao_ball_x" + std::to_string(std::lround(s * 100.0f)), P(s, 0.0f, 0.0f));
+        read("ao_ball_z10", P(0.0f, 0.0f, r));  // (nearer than 0.1 the floor is under the ball from any eye above)
+    }
+    // The wall: 3 m wide, 1.5 m high, its face at z 0; readings on the floor in front of its middle,
+    // and up its face (the same numbers, the floor in place of the wall).
+    {
+        grey(P(4.5f, 0.0f, -0.3f), P(7.5f, 1.5f, 0.0f));
+        for (const float a : {0.03f, 0.1f, 0.2f, 0.3f, 0.45f, 0.8f}) read("ao_wall_" + std::to_string(std::lround(a * 100.0f)), P(6.0f, 0.0f, a));
+        read("ao_wallup_10", P(6.0f, 0.1f, 0.0f));
+        read("ao_wallup_30", P(6.0f, 0.3f, 0.0f));
+        read("ao_wallup_100", P(6.0f, 1.0f, 0.0f));
+        L.readings.push_back({"ao_noise_wall", P(6.0f, 0.0f, 0.12f), 6});  // the grain: 13 x 13 pixels where it is darkened
+    }
+    // The inside corner at (12, 0, 0): a wall behind (z < 0) and one to the right (x > 12).
+    {
+        grey(P(9.5f, 0.0f, -0.3f), P(12.3f, 1.5f, 0.0f));
+        grey(P(12.0f, 0.0f, 0.0f), P(12.3f, 1.5f, 1.5f));
+        read("ao_corner_foot", P(11.97f, 0.0f, 0.03f));  // 0.25
+        read("ao_corner_edge", P(11.97f, 1.0f, 0.0f));   // on the back wall, 1 m up, by the other: 0.5
+    }
+    // The halo: a far wall (face at z -2), a box 0.4 x 1.2 x 0.4 and a pole 2 cm square standing at
+    // z 0 in front of it. From the eye at (18, 1, 3), the readings sit on the far wall 4 cm outside
+    // where each edge falls: 1 m up nothing is within reach (1), 0.4 m up the floor's share, alike
+    // at each. (Not against a point further along: the pass reads a surface a little darker the
+    // more slantwise it is seen, 0.017 at 35 degrees.)
+    {
+        const glm::vec2 eye{18.0f, 3.0f};  // x, z (1 m up)
+        const float     wallZ = -2.0f;
+        grey(P(14.0f, 0.0f, wallZ - 0.3f), P(22.0f, 3.0f, wallZ));
+        grey(P(17.4f, 0.0f, -0.2f), P(17.8f, 1.2f, 0.2f));
+        grey(P(18.59f, 0.0f, -0.01f), P(18.61f, 2.0f, 0.01f));
+        // Where an upright edge at (x, z) falls on the far wall, seen from the eye (x on the wall).
+        const auto onWall = [&](float x, float z) { return eye.x + (x - eye.x) * (eye.y - wallZ) / (eye.y - z); };
+        const float boxLeft = onWall(17.4f, 0.2f), boxRight = onWall(17.8f, -0.2f);
+        const float poleLeft = onWall(18.59f, 0.01f), poleRight = onWall(18.61f, -0.01f);
+        for (const float y : {0.4f, 1.0f}) {
+            const std::string cm = std::to_string(std::lround(y * 100.0f));
+            read("ao_halo_box_l" + cm, P(boxLeft - 0.04f, y, wallZ));
+            read("ao_halo_box_r" + cm, P(boxRight + 0.04f, y, wallZ));
+            read("ao_halo_pole_l" + cm, P(poleLeft - 0.04f, y, wallZ));
+            read("ao_halo_pole_r" + cm, P(poleRight + 0.04f, y, wallZ));
+        }
+        // A shelf floating 0.8 m up with a board along its back: the dark crease between them ends
+        // at the shelf's right end, and past it, on the screen, lies the open far wall. Averaged
+        // across that edge, the crease would darken the wall beside it. Readings 1.5 cm past where
+        // the crease's end falls on the wall (3 x 3 pixels: within the blur's reach), and further on.
+        grey(P(19.3f, 0.80f, -0.2f), P(19.9f, 0.82f, 0.2f));
+        grey(P(19.3f, 0.82f, -0.2f), P(19.9f, 1.2f, -0.18f));
+        const float t = (eye.y - wallZ) / (eye.y + 0.18f), endX = eye.x + (19.9f - eye.x) * t, endY = 1.0f + (0.82f - 1.0f) * t;  // (the crease at z -0.18)
+        L.readings.push_back({"ao_ring_shelf", P(endX + 0.015f, endY, wallZ), 1});
+        L.readings.push_back({"ao_ring_away", P(21.5f, endY, wallZ), 1});
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // A container yard by night, seen through night vision. One comes in through a drain: a concrete
 // chamber (bars on one side, a lit cell behind them), then a pipe too low to stand in (1.5 m: a
 // crouched walk), out into a walled yard of shipping containers (single, stacked, one open to walk
@@ -1604,6 +1693,7 @@ Level BuildAnimationTestLevel() {
         AddPbrLab(L, {kPbrLabX, 0.0f, kPbrLabZ});
         AddPbrFurnace(L, {kPbrLabX, 0.0f, kPbrLabZ + 60.0f});
         AddBakeLab(L, {kBakeLabX, 0.0f, kBakeLabZ});
+        AddLabAo(L, {kLabRowX, 0.0f, kLabRowZ});
         AddNightYard(L, {kNightYardX, 0.0f, kNightYardZ});
     }
 

@@ -156,6 +156,7 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
     $shot = [pscustomobject]@{ Px = $first.Px; NextPx = $then; W = $first.W; H = $first.H; Stride = $first.Stride
         Ms      = if ($all1 -match 'avg ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }
         SceneMs = if ($all1 -match 'scene ([\d\.]+) \(prepass') { [double]$Matches[1] } else { 0.0 }
+        DepthMs = if ($all1 -match 'depth ([\d\.]+), scene') { [double]$Matches[1] } else { 0.0 }  # (the passes before the scene's: shadows, G-buffer, occlusion)
         SunMs   = if ($all1 -match 'sun shadows gpu ([\d\.]+) ms') { [double]$Matches[1] } else { 0.0 }
         SunLine = if ($all1 -match '(casters \d+, left out \d+, wide map \d)') { $Matches[1] } else { "" }
         # (Plants changing level or to their picture at the last count, and summed over every frame.)
@@ -164,7 +165,17 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         # (The scene pass's draws a frame: what was submitted to it, what of that was off the screen.)
         Objects   = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[1] } else { -1 }
         OffScreen = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[2] } else { -1 }
-        Errors  = @($bad) }
+        Errors  = @($bad)
+        Readings = @{} }
+    # The level's reading points in the first picture (the lab's rooms): radiance before the post
+    # (R, G, B), the screen-space occlusion (Ao) and its grain (Noise), the depth buffer short of the
+    # point (Gap, m).
+    foreach ($l in $line) {
+        if ($l -match 'reading 0 (\S+) ([-\d\.eE+]+) ([-\d\.eE+]+) ([-\d\.eE+]+) ao ([-\d\.]+) noise ([-\d\.]+) gap ([-\d\.]+) px \S+ \S+( hidden)?') {
+            $shot.Readings[$Matches[1]] = [pscustomobject]@{ R = [double]$Matches[2]; G = [double]$Matches[3]; B = [double]$Matches[4]
+                Ao = [double]$Matches[5]; Noise = [double]$Matches[6]; Gap = [double]$Matches[7]; Hidden = [bool]$Matches[8] }
+        }
+    }
     $script:shots[$key] = $shot
     $shot
 }
@@ -447,6 +458,103 @@ if (Wanted "frustum") {
     Check "swinging: the same picture culled (changed pixels)" (($d[0] + $d[1]) * $pct) "<=" 0.01 "%"
     "##        swinging: {0} of {1} objects off the screen" -f $on.OffScreen, $on.Objects
 }
+if (Wanted "lab_ao") {
+    "## --- the occlusion room (docs/lab_pbr.md): the screen's occlusion against the closed forms, grey under an even grey sky"
+    # The pass counts what is nearer than 0.4 of its radius (0.6 m) whole, then less, and nothing
+    # past the radius: the truth for it lies between the closed form cut at 0.24 m (the lightest)
+    # and at 0.6 m. A ball wholly within 0.24 m has one answer whatever the cut.
+    # (The world volume off: its probes are a light of their own, and they darken the feet of these
+    # thin walls in blotches; the screen's occlusion is the same either way.)
+    $fixed = @{ LOCO_FRAME_MS = "16.7-16.7"; LOCO_WORLD_GI = "0" }
+    function AoShot([string]$view, [hashtable]$with = @{}) {
+        $both = $fixed + $with
+        $s = Shot $view $both
+        foreach ($k in $both.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }  # (not all in $all)
+        $s
+    }
+    function Wall([double]$a, [double]$R) { if ($a -ge $R) { 1.0 } else { $t = $a / $R; 1.0 - ([math]::Acos($t) - $t * [math]::Sqrt(1.0 - $t * $t)) / [math]::PI } }
+    function Corner([double]$a, [double]$R) {
+        if ($a -ge $R) { return 1.0 }
+        $t = $a / $R; $u = [math]::Sqrt(1.0 - $t * $t)
+        $seg = [math]::Acos($t) - $t * $u   # the disc beyond one wall's line (cosine-weighted directions it stops)
+        $F = { param($x) ($x * [math]::Sqrt(1.0 - $x * $x) + [math]::Asin($x)) / 2.0 }
+        $both = (& $F $u) - (& $F $t) - $t * ($u - $t)   # beyond both lines
+        1.0 - (2.0 * $seg - $both) / [math]::PI
+    }
+    $views = [ordered]@{ ao_ball = "ao_ball_"; ao_wall = "ao_wall|ao_noise"; ao_corner = "ao_corner"; ao_halo = "ao_halo|ao_ring" }
+    $rd = @{}
+    foreach ($v in $views.Keys) {
+        $s = AoShot $v
+        NoErrors $s $v
+        $mine = @($s.Readings.Keys | Where-Object { $_ -match "^($($views[$v]))" })
+        $seen = @($mine | Where-Object { -not $s.Readings[$_].Hidden })
+        Check "$v`: its readings on the screen, none covered (of $($mine.Count))" $seen.Count ">=" ([math]::Max(2, $mine.Count))
+        foreach ($k in $seen) { $rd[$k] = $s.Readings[$k] }
+    }
+    if ($rd.ContainsKey("ao_ball_x40")) {
+        "##        open floor: radiance {0:N4} (albedo 0.5 x sky 0.5 = 0.25, the rest its sheen), occlusion {1:N3}" -f $rd["ao_ball_x40"].R, $rd["ao_ball_x40"].Ao
+        Check "open floor seen whole (occlusion)" $rd["ao_ball_x40"].Ao ">=" 0.98
+        Check "... radiance over albedo x sky, at most" ($rd["ao_ball_x40"].R / 0.25) "<=" 1.10
+        Check "... at least" ($rd["ao_ball_x40"].R / 0.25) ">=" 0.95
+    }
+    # The ball, r 0.1 on the floor: 1 - (r / sqrt(s² + r²))³ at s from where it touches.
+    $worst = 0.0
+    foreach ($k in "ao_ball_x10", "ao_ball_x15", "ao_ball_x20", "ao_ball_z10") {
+        if (-not $rd.ContainsKey($k)) { continue }
+        $sx = [double]($k.Substring(9)) / 100.0
+        $truth = 1.0 - [math]::Pow(0.1 / [math]::Sqrt($sx * $sx + 0.01), 3.0)
+        "##        {0,-16} {1:N3} (closed form {2:N3}, off {3:+0.000;-0.000})" -f $k, $rd[$k].Ao, $truth, ($rd[$k].Ao - $truth)
+        $worst = [math]::Max($worst, [math]::Abs($rd[$k].Ao - $truth))
+    }
+    Check "ball: furthest from the closed form (the pass takes what is behind the ball as solid)" $worst "<=" 0.10
+    if ($rd.ContainsKey("ao_ball_x10") -and $rd.ContainsKey("ao_ball_z10")) {
+        Check "... beside and in front at s = r, their mean against 0.646 (off)" ([math]::Abs(($rd["ao_ball_x10"].Ao + $rd["ao_ball_z10"].Ao) / 2.0 - 0.646)) "<=" 0.04
+    }
+    # The wall and the corner: between the cut at 0.6 m and at 0.24 m (above it: lighter than any).
+    $over = 0.0; $under = 0.0
+    $wall = @{ ao_wall_3 = 0.03; ao_wall_10 = 0.1; ao_wall_20 = 0.2; ao_wall_30 = 0.3; ao_wall_45 = 0.45; ao_wall_80 = 0.8; ao_wallup_10 = 0.1; ao_wallup_30 = 0.3; ao_corner_edge = 0.03 }
+    foreach ($k in ($wall.Keys | Sort-Object)) {
+        if (-not $rd.ContainsKey($k)) { continue }
+        $lo = Wall $wall[$k] 0.6; $hi = Wall $wall[$k] 0.24
+        "##        {0,-16} {1:N3} (closed form {2:N3} to {3:N3})" -f $k, $rd[$k].Ao, $lo, $hi
+        $over = [math]::Max($over, $rd[$k].Ao - $hi); $under = [math]::Max($under, $lo - $rd[$k].Ao)
+    }
+    if ($rd.ContainsKey("ao_corner_foot")) {
+        $lo = Corner 0.03 0.6; $hi = Corner 0.03 0.24
+        "##        {0,-16} {1:N3} (closed form {2:N3} to {3:N3})" -f "ao_corner_foot", $rd["ao_corner_foot"].Ao, $lo, $hi
+        $over = [math]::Max($over, $rd["ao_corner_foot"].Ao - $hi); $under = [math]::Max($under, $lo - $rd["ao_corner_foot"].Ao)
+    }
+    Check "wall and corner: lighter than the lightest closed form by (the creases)" $over "<=" 0.08
+    Check "... darker than the darkest by" $under "<=" 0.02
+    if ($rd.ContainsKey("ao_wall_10") -and $rd.ContainsKey("ao_wallup_10")) {
+        Check "... the floor by the wall as the wall by the floor (10 cm; off)" ([math]::Abs($rd["ao_wall_10"].Ao - $rd["ao_wallup_10"].Ao)) "<=" 0.02
+    }
+    # No ring: the far wall beside the box's and the pole's outlines. 1 m up nothing is within the
+    # pass's reach (1); 0.4 m up the floor's share, the same beside each (not against a point
+    # further along the wall: seen more slantwise, the pass reads it darker).
+    $up = @($rd.Keys | Where-Object { $_ -match '^ao_halo_.*100$' } | ForEach-Object { $rd[$_].Ao })
+    $low = @($rd.Keys | Where-Object { $_ -match '^ao_halo_.*40$' } | ForEach-Object { $rd[$_].Ao })
+    Check "far wall 1 m up beside the box and the pole: open (the least)" $(if ($up.Count -eq 4) { ($up | Measure-Object -Minimum).Minimum } else { 0.0 }) ">=" 0.99
+    Check "... 0.4 m up, beside each alike (spread)" $(if ($low.Count -eq 4) { ($low | Measure-Object -Maximum).Maximum - ($low | Measure-Object -Minimum).Minimum } else { 1.0 }) "<=" 0.01
+    $shelf = if ($rd.ContainsKey("ao_ring_shelf") -and $rd.ContainsKey("ao_ring_away")) { $rd["ao_ring_away"].Ao - $rd["ao_ring_shelf"].Ao } else { 1.0 }
+    Check "... beside the end of the shelf's crease, darker by" $shelf "<=" 0.05
+    $plain = AoShot "ao_halo" @{ LOCO_AO_BILATERAL = "0" }
+    $plainRing = $plain.Readings["ao_ring_away"].Ao - $plain.Readings["ao_ring_shelf"].Ao
+    Check "... the plain box blur (to compare) darkens it by more (the check sees a ring)" $plainRing ">=" ($shelf + 0.02)
+    # The grain left by the slices' 4 x 4 pattern, about a plane over 13 x 13 pixels by the wall.
+    if ($rd.ContainsKey("ao_noise_wall")) {
+        Check "grain by the wall (spread about a plane)" $rd["ao_noise_wall"].Noise "<=" 0.004
+        $odd = AoShot "ao_wall" @{ LOCO_AO_BLUR = "3" }
+        Check "... an odd blur (3) leaves more (the check sees it)" $odd.Readings["ao_noise_wall"].Noise ">=" (2.0 * $rd["ao_noise_wall"].Noise)
+        $wide = AoShot "ao_wall" @{ LOCO_AO_BLUR = "4" }
+        Cost "the blur 4 wide against 2 (the passes before the scene)" ([pscustomobject]@{ Ms = $wide.DepthMs }) ([pscustomobject]@{ Ms = (AoShot "ao_wall").DepthMs })
+        Check "... 4 wide reads the same (occlusion by the wall, off)" ([math]::Abs($wide.Readings["ao_wall_10"].Ao - $rd["ao_wall_10"].Ao)) "<=" 0.01
+    }
+    if ($rd.ContainsKey("ao_ball_x10")) {
+        "##        radiance by the ball over the open floor {0:N3}, its occlusion {1:N3} (the floor's albedo gives some back: multi-bounce)" -f ($rd["ao_ball_x10"].R / $rd["ao_ball_x40"].R), $rd["ao_ball_x10"].Ao
+    }
+}
+
 if (Wanted "sky") {
     "## --- sky (worked out from the air)"
     $s = Shot "lab_shadows"

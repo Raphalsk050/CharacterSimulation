@@ -336,6 +336,14 @@ struct Level {
         }
         return nullptr;
     }
+    // Points on the lab rooms' surfaces where the checks read the picture (docs/lab_pbr.md): at
+    // each capture the game prints "## reading" with the scene's radiance there, before the post.
+    struct Reading {
+        std::string name;
+        glm::vec3   pos;
+        int         r = 2;  // the mean of 2 r + 1 pixels a side round where it lands
+    };
+    std::vector<Reading> readings;
 };
 
 Level BuildAnimationTestLevel();
@@ -369,5 +377,8 @@ Level BuildRangeLevel();
 constexpr float kPbrLabX = -140.0f, kPbrLabZ = -300.0f;
 // The bake's test rooms (Level.cpp, AddBakeLab), in a row along x from here.
 constexpr float kBakeLabX = -140.0f, kBakeLabZ = -340.0f;
+// The lab's rooms with a known answer (docs/lab_pbr.md): one thing each, readings where the closed
+// form says what the light is. In a row along x from here, 40 m apart (Level.cpp, AddLabAo...).
+constexpr float kLabRowX = -140.0f, kLabRowZ = -200.0f;
 
 }  // namespace loco

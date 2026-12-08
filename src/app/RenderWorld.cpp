@@ -793,6 +793,8 @@ void RenderWorld::ApplySettings() {
     };
     if (int v = env("LOCO_RENDER_DEBUG"); v >= 0) renderer.SetDebugMode(v);
     if (int v = env("LOCO_AO"); v >= 0) renderer.SetAOStrength(static_cast<float>(v) * 0.01f);  // LOCO_AO=0: no ambient occlusion (percent)
+    if (int v = env("LOCO_AO_BILATERAL"); v >= 0) renderer.SetAOBilateral(v != 0);  // 0: the occlusion's blur as a plain box (the halo)
+    if (int v = env("LOCO_AO_BLUR"); v >= 0) renderer.SetAOBlur(v);  // the blur's square, 2 v + 1 pixels a side
     if (int v = env("LOCO_CSM"); v >= 0) renderer.SetCSMEnabled(v != 0);
     // LOCO_SUN_MAP=1: the sun's single wide shadow map drawn even with the cascades (it is not read
     // then); LOCO_CASCADE_CULL=0: every caster into every cascade. Both only to compare.
