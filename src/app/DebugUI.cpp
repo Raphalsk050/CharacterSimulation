@@ -71,6 +71,7 @@ void DebugUI::Draw(Simulation& sim, RenderWorld& render, GameState& state) {
         ImGui::Checkbox("Physics", &showPhysics_);
         ImGui::Checkbox("Camera / Render", &showCamera_);
         ImGui::Checkbox("Light bake", &showBake_);
+        ImGui::Checkbox("Sound field", &showSound_);
         ImGui::Checkbox("Performance", &showPerf_);
         ImGui::Separator();
         ImGui::SliderFloat("Time scale", &state.timeScale, 0.05f, 2.0f, "%.2f");
@@ -91,6 +92,7 @@ void DebugUI::Draw(Simulation& sim, RenderWorld& render, GameState& state) {
     if (showPhysics_) Physics(sim, state);
     if (showCamera_) CameraRender(sim, render, state);
     if (showBake_) LightBake(sim, render);
+    if (showSound_) SoundFieldPanel(sim, state);
     if (showPerf_) Performance(sim, render, state);
 }
 
@@ -387,6 +389,96 @@ void DebugUI::LightBake(Simulation& sim, RenderWorld& render) {
     for (const ProbeVolume& v : render.BakedProbes()) probes += static_cast<int>(v.Count()), open += v.open;
     ImGui::Text("Probes: %d (%d in the open)", probes, open);
     ImGui::TextDisabled("%s", "LOCO_BAKE_QUALITY=draft|normal|high|ultra at the start, or scripts\\bake.ps1 -Quality ultra.");
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+void DebugUI::SoundFieldPanel(Simulation& sim, GameState& state) {
+    ImGui::SetNextWindowPos(ImVec2(290.0f, 380.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(440.0f, 0.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Sound field", &showSound_)) {
+        ImGui::End();
+        return;
+    }
+    SoundField* field = state.soundField;
+    SoundCloud* cloud = state.soundCloud;
+    if (!field || !cloud) {
+        ImGui::TextDisabled("No sound field in this run.");
+        ImGui::End();
+        return;
+    }
+    namespace ac         = se::acoustics;
+    const ac::Field& F   = field->Field();
+    if (field->Ready()) {
+        ImGui::Text("%zu probes, %zu links, %.1f m apart, %d rays a probe", F.Probes().size(), F.Links().size() / 2, F.Settings().spacing, F.Settings().rays);
+        ImGui::Text("File: %s", SoundField::CachePath(field->Key()).c_str());
+    } else {
+        ImGui::TextDisabled("Not baked (LOCO_ACOUSTICS=0, or nothing to stand on).");
+    }
+    if (state.acousticsReport && !state.acousticsReport->empty()) ImGui::TextWrapped("%s", state.acousticsReport->c_str());
+    if (ImGui::Button("Bake again now", ImVec2(160.0f, 0.0f))) {
+        std::string report;
+        field->Build(sim, SoundField::SettingsFor(sim), false, &report);
+        if (state.acousticsReport) *state.acousticsReport = report;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", "Works the acoustics out again from the level as it stands (the game waits meanwhile, a second or so)\nand keeps them in cache/ for the next start.");
+    }
+
+    ImGui::SeparatorText("Cloud");
+    using Mode = SoundCloud::Mode;
+    int mode   = static_cast<int>(cloud->settings.mode);
+    if (ImGui::Combo(
+            "Draw", &mode, [](void*, int i) { return SoundCloud::Name(static_cast<Mode>(i)); }, nullptr, static_cast<int>(Mode::Count)))
+        cloud->SetMode(static_cast<Mode>(mode));
+    const Mode m = cloud->settings.mode;
+    if (m != Mode::Off) {
+        const char* bands[3] = {"Low (250 Hz)", "Middle (1 kHz)", "High (5 kHz)"};
+        if (m != Mode::Closed) ImGui::Combo("Band", &cloud->settings.band, bands, 3);
+        const float step = m == Mode::Decay ? 0.02f : m == Mode::Closed ? 0.01f : 0.5f;
+        ImGui::DragFloatRange2("Range", &cloud->settings.lo, &cloud->settings.hi, step, -120.0f, 20.0f, "%.2f", "%.2f");
+        ImGui::SliderFloat("Thickness", &cloud->settings.density, 0.2f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Radius", &cloud->settings.radius, 10.0f, 150.0f, "%.0f m");
+        if (m == Mode::Source) {
+            bool pinned = cloud->settings.pinned;
+            if (ImGui::Checkbox("Keep the sound where it is now", &pinned)) {
+                cloud->settings.pinned = pinned;
+                cloud->settings.pin    = cloud->GetStats().from;
+            }
+        }
+        // The colours, from the thinnest to the thickest.
+        for (int k = 0; k < 9; ++k) {
+            const glm::vec3 c = SoundCloud::Heat(static_cast<float>(k) / 8.0f);
+            ImGui::ColorButton(("##heat" + std::to_string(k)).c_str(), ImVec4(c.r, c.g, c.b, 1.0f), ImGuiColorEditFlags_NoTooltip, ImVec2(18.0f, 12.0f));
+            ImGui::SameLine(0.0f, 2.0f);
+        }
+        ImGui::Text(" %.1f .. %.1f %s", cloud->settings.lo, cloud->settings.hi, SoundCloud::Unit(m));
+        const SoundCloud::Stats& st = cloud->GetStats();
+        ImGui::Text("Drawn: %d probes, %d puffs; here from %.1f to %.1f %s", st.probes, st.puffs, st.min, st.max, SoundCloud::Unit(m));
+        if (m == Mode::Source) ImGui::Text("Spread: %.1f ms, %d probes reached round, from %.1f %.1f %.1f", st.spreadMs, st.reached, st.from.x, st.from.y, st.from.z);
+    }
+
+    // The probe nearest the player.
+    if (field->Ready()) {
+        ImGui::SeparatorText("Where the player is");
+        const glm::vec3 at   = sim.Player().Position() + glm::vec3(0.0f, 1.6f, 0.0f);
+        int             best = -1;
+        float           d    = 1e9f;
+        for (size_t i = 0; i < F.Probes().size(); ++i)
+            if (glm::distance(F.Probes()[i].pos, at) < d) d = glm::distance(F.Probes()[i].pos, at), best = static_cast<int>(i);
+        if (best >= 0) {
+            const ac::Probe& p  = F.Probes()[static_cast<size_t>(best)];
+            auto             db = [](float e) { return 10.0f * std::log10(std::max(e, 1e-12f)); };
+            ImGui::Text("Probe %d, %.1f m off", best, d);
+            ImGui::Text("T60       %.2f / %.2f / %.2f s", p.t60[0], p.t60[1], p.t60[2]);
+            ImGui::Text("Early     %.1f / %.1f / %.1f dB", db(p.early[0]), db(p.early[1]), db(p.early[2]));
+            ImGui::Text("Late      %.1f / %.1f / %.1f dB", db(p.late[0]), db(p.late[1]), db(p.late[2]));
+            ImGui::Text("Open sky  %.2f   first reflection %.0f ms   mean free way %.1f m", p.open, p.firstDelay * 1000.0f, p.meanFree);
+            if (p.echoDelay > 0.0f) ImGui::Text("Echo      %.0f ms, %.1f dB", p.echoDelay * 1000.0f, db(p.echoLevel));
+            ImGui::Text("Links     %u", p.links);
+        }
+    }
+    ImGui::TextDisabled("%s", "LOCO_SOUND_CLOUD=source|reverb|decay|closed at the start; LOCO_ACOUSTICS=0, no bake.");
     ImGui::End();
 }
 

@@ -29,6 +29,7 @@ const char* ToString(ActionKind a) {
         case ActionKind::Interact: return "Interact";
         case ActionKind::Vault: return "Vault";
         case ActionKind::Turn: return "Turn";
+        case ActionKind::Punch: return "Punch";
     }
     return "?";
 }
@@ -43,6 +44,8 @@ bool Character::Init(int id, ICharacterHost* host, const Skeleton* sk, const Ani
     simYaw_ = yaw;
     // LOCO_MM=1 / 0: motion matching on or off for everyone, whatever the tuning says (to compare).
     if (const char* mm = std::getenv("LOCO_MM")) tuning.motionMatching = mm[0] == '1';
+    if (const char* e = std::getenv("LOCO_SLOPE_ANIM")) tuning.slopeClips = e[0] != '0';
+    if (const char* e = std::getenv("LOCO_SLOPE_PACE")) tuning.slopePace = e[0] != '0';
     // The gaits go at the pace the set's clips are made at, where the set says.
     tuning.walkSpeed      = anims->Speed("walk", tuning.walkSpeed);
     tuning.jogSpeed       = anims->Speed("jog", tuning.jogSpeed);
@@ -828,8 +831,9 @@ void Character::TryFire(const CharacterInput& in, float dt) {
     }
     int  weaponProp = WeaponProp(equipped_);
     if (weaponProp < 0) {
-        // Unarmed: the fire button throws what is in the hand.
+        // Unarmed: the fire button throws what is in the hand; with the hands free, a punch.
         if (pressed && twoHand_ < 0 && (item_[kRight] >= 0 || item_[kLeft] >= 0)) DropSomething(true, in);
+        else if (pressed) QueuePunch(in);
         return;
     }
     // The last round has gone: the reload follows by itself, a moment later.
@@ -1085,23 +1089,43 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
     // three steps behind, up by the hips, and the legs folded and snapped out again. The steeper,
     // the nearer a walk: down more than up (one can run up stairs, not down them).
     {
-        float grade = 0.0f;
+        float grade = 0.0f, tilt = 0.0f;
         if (mag > 0.1f && mover_.Grounded() && state_ == BodyState::Locomotion) {
             // The ground a stride ahead, and half a stride: a flight or a ramp rises (or falls) by
             // about half as much in half the way. A drop that is all in one place is an edge, not
             // a slope: one walks off it, or is pushed off it, at whatever speed one has.
             const glm::vec3 feet = mover_.Feet();
-            auto            at   = [&](float ahead, float& h) {
+            auto            at   = [&](float ahead, float& h, glm::vec3& n) {
                 const glm::vec3 p = feet + dir * ahead;
                 RayHit          hit;
                 if (!host_->Physics().Raycast({p.x, feet.y + 1.1f, p.z}, {p.x, feet.y - 1.3f, p.z}, hit, Layer::Static) || hit.normal.y <= 0.5f) return false;
                 h = hit.point.y - feet.y;
+                n = hit.normal;
                 return true;
             };
-            float far_ = 0.0f, mid = 0.0f;
-            if (at(0.9f, far_) && at(0.45f, mid) && std::abs(far_) <= 0.95f && std::abs(mid - 0.5f * far_) <= 0.22f) grade = far_ / 0.9f;
+            float     far_ = 0.0f, mid = 0.0f, here = 0.0f;
+            glm::vec3 nFar, nMid, nHere;
+            const bool okFar = at(0.9f, far_, nFar), okMid = at(0.45f, mid, nMid);
+            if (okFar && okMid && std::abs(far_) <= 0.95f && std::abs(mid - 0.5f * far_) <= 0.22f) grade = far_ / 0.9f;
+            // The ground's own tilt the way it goes, under the feet and ahead (a ramp's: the treads of
+            // a flight are level, and its risers too steep to count).
+            auto  along = [&](const glm::vec3& n) { return -(n.x * dir.x + n.z * dir.z) / std::max(n.y, 0.5f); };
+            float sum = 0.0f, weight = 0.0f;
+            if (at(0.0f, here, nHere)) sum += 0.5f * along(nHere), weight += 0.5f;
+            if (okMid) sum += 0.3f * along(nMid), weight += 0.3f;
+            if (okFar) sum += 0.2f * along(nFar), weight += 0.2f;
+            if (weight > 0.0f) tilt = sum / weight;
         }
         gradeAhead_ += (grade - gradeAhead_) * Damp(8.0f, dt);
+        slopeGrade_ += (tilt - slopeGrade_) * Damp(6.0f, dt);
+        debug_.slopeGrade = slopeGrade_;
+        // Up a ramp one goes slower, as the slope clips go (under 3 degrees nothing: rough ground).
+        debug_.slopePace = 1.0f;
+        if (tuning.slopePace && slopeGrade_ > 0.0f) {
+            const float k     = Saturate((std::atan(slopeGrade_) - Radians(3.0f)) / Radians(27.0f));
+            debug_.slopePace  = 1.0f - (1.0f - tuning.slopeUpPace) * k;
+            speed *= debug_.slopePace;
+        }
         const float steep = Saturate((std::abs(gradeAhead_) - 0.42f) / 0.38f);  // from some 23 degrees, all of it by 39
         if (steep > 0.0f) {
             // (A step of a steep flight is a foot's length deep: at two or three of them a second,
@@ -1293,12 +1317,14 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
                 UpdateTurn(desired, mag, in.aim || in.fire, dt);
                 break;
             }
+            if (action_ == ActionKind::Punch && UpdatePunch(in, mag, dt)) break;  // the next punch, or the stick's gait
             float t0 = actionTime_;
             actionTime_ += dt * actionRate_;
             float end = actionClip_ ? actionClip_->duration : 0.0f;
             if (actionClip_) {
                 Xform delta = actionClip_->RootDelta(std::min(t0, end), std::min(actionTime_, end));
                 glm::quat q = YawQuat(yaw_);
+                if (action_ == ActionKind::Punch) delta.pos *= punchLunge_;  // the step in fitted to the head punched
                 mover_.Move(q * delta.pos / dt, dt);
                 yaw_ = WrapAngle(yaw_ + YawOfQuat(delta.rot));
                 simVel_ = Flatten(mover_.Velocity());
@@ -1918,7 +1944,9 @@ void Character::Update(const CharacterInput& inRaw, float dt) {
     pose_ = anim;
     ApplyProcedural(in, dt);
     JumpHandOver(dt);
+    PunchAim(dt);
     ragdoll_.DriveKinematic(World(), globals_, dt);
+    PunchContact();
     UpdateAttachments(dt);
     UpdateMetrics(dt);
 }

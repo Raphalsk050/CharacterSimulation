@@ -3,9 +3,11 @@
 // leaks in through a wall, lamps light a room with no sky, and the bake is quick and the same
 // every time.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <thread>
 
 #include "LightCompare.h"
 #include "TestKit.h"
@@ -18,6 +20,7 @@ using namespace kit;
 BakeSun AppSun(const LevelZone& z);  // (LightTool.cpp: the sun and the sky as the app has them)
 BakeSky AppSky(const LevelZone& z);
 void    LightmapNoise(const Lightmap& lm, const Lightmap::Chart& c, float& median, float& high);
+void    LightWorld(Simulation& sim, Report& r);  // (ScenariosLightWorld.cpp: the world volume in the city)
 
 namespace {
 
@@ -457,13 +460,15 @@ void LightRooms(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
-// The lightmap split 4 x 4 round its detail (LightmapPlace::refine), as the game bakes it: against
-// the same room baked 4 times finer everywhere it must read much closer than the map at its own
-// texel does, for a small part of that bake's time, and no light may come through a wall.
+// The lightmap split 4 x 4 round its detail (LightmapPlace::refine), as the processor bakes it
+// (the card traces a split face whole, light_gpu): against the same room baked 4 times finer
+// everywhere it must read much closer than the map at its own texel does, for a small part of
+// that bake's time, and no light may come through a wall.
 void LightFiner(Simulation& sim, Report& r) {
     const Level&    level = sim.GetLevel();
     const glm::vec3 O{kBakeLabX, 0.0f, kBakeLabZ};
     const float     pitch = 7.0f;  // (as LightRooms)
+    SetLightmapDevice("cpu");
     for (const char* marker : {"bake_partition", "pbr_cornell"}) {
         r.prefix        = std::string("finer, ") + marker;
         BakedRoom room  = BakeRoom(level, marker, 4);
@@ -502,6 +507,179 @@ void LightFiner(Simulation& sim, Report& r) {
             r.True("baked twice: the same map, number for number", again.rgb == room.map.rgb && again.width == room.map.width && again.height == room.map.height);
         }
     }
+    SetLightmapDevice("");
+    r.prefix.clear();
+}
+
+// A map's light against the reference path tracer (LightReference::Indirect, 12 surfaces a path,
+// 4096 paths a point), at a 3 x 3 spread of points of each face of a square metre or more: baked
+// over true, all of it, and point by point (1 in 10 under, half, 9 in 10 under).
+struct TruthOff {
+    float all = 0.0f, low = 0.0f, half = 0.0f, high = 0.0f;
+    int   points = 0;
+};
+TruthOff AgainstTruth(const Level& level, const Lightmap& lm, const LightReference& ref) {
+    struct Point {
+        glm::vec3 p, n;
+        float     got, want = 0.0f;
+        uint32_t  seed;
+    };
+    std::vector<Point> points;
+    for (size_t box = 0; box * 6 + 5 < lm.charts.size(); ++box) {
+        for (int face = 0; face < 6; ++face) {
+            if (lm.charts[box * 6 + static_cast<size_t>(face)].w <= 0) continue;
+            const LevelBox& lb   = level.boxes[box];
+            const int       axis = face / 2, u = (axis + 1) % 3, w = (axis + 2) % 3;
+            if (4.0f * lb.half[u] * lb.half[w] < 1.0f) continue;
+            glm::vec3 ln(0.0f);
+            ln[axis]          = face & 1 ? 1.0f : -1.0f;
+            const glm::vec3 n = lb.rot * ln;
+            for (int a = 0; a < 3; ++a) {
+                for (int b = 0; b < 3; ++b) {
+                    const float fa = (static_cast<float>(a) + 0.5f) / 3.0f, fb = (static_cast<float>(b) + 0.5f) / 3.0f;
+                    glm::vec3   l = ln * lb.half[axis];
+                    l[u]          = (2.0f * fa - 1.0f) * lb.half[u];
+                    l[w]          = (2.0f * fb - 1.0f) * lb.half[w];
+                    const glm::vec3 p = lb.center + lb.rot * l;
+                    if (ref.Inside(p + n * 0.02f)) continue;
+                    points.push_back({p, n, Luma(lm.At(box, face, fa, fb)), 0.0f, static_cast<uint32_t>(box * 97 + static_cast<size_t>(a * 3 + b))});
+                }
+            }
+        }
+    }
+    std::atomic<size_t>      next{0};
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); ++t) {
+        pool.emplace_back([&]() {
+            for (size_t i; (i = next.fetch_add(1)) < points.size();) points[i].want = Luma(ref.Indirect(points[i].p, points[i].n, 4096, 12, points[i].seed));
+        });
+    }
+    for (std::thread& t : pool) t.join();
+    TruthOff           out;
+    double             baked = 0.0, truth = 0.0;
+    std::vector<float> ratios;
+    for (const Point& q : points) {
+        baked += q.got, truth += q.want, ++out.points;
+        if (q.want > 0.02f) ratios.push_back(q.got / q.want);
+    }
+    out.all = truth > 0.0 ? static_cast<float>(baked / truth) : 0.0f;
+    std::sort(ratios.begin(), ratios.end());
+    if (!ratios.empty()) out.low = ratios[ratios.size() / 10], out.half = ratios[ratios.size() / 2], out.high = ratios[ratios.size() * 9 / 10];
+    return out;
+}
+
+// The bake on the graphics card (world/BakeGpu.h, SetLightmapDevice), by numbers: its light against
+// the reference path tracer, what glows the same as on the processor's, the same map every time,
+// the processor taking over where the card cannot do it, and quicker than the processor.
+void LightGpu(Simulation& sim, Report& r) {
+    const Level& level = sim.GetLevel();
+    for (const char* marker : {"pbr_cornell", "bake_partition"}) {
+        r.prefix = std::string("card, ") + marker;
+        SetLightmapDevice("vulkan");
+        BakedRoom room = BakeRoom(level, marker, 4);
+        r.True("the room is there and bakes", room.found && !room.map.Empty());
+        if (!room.found || room.map.Empty()) continue;
+        room.place.probes = &room.probes;
+        r.True("baked on the card", room.map.device.rfind("Vulkan", 0) == 0);
+        bool clean = true;
+        for (const float v : room.map.rgb) clean = clean && std::isfinite(v) && v >= 0.0f;
+        r.True("every texel a number, none below zero", clean);
+        const LightReference ref(level, room.place.sun, room.place.sky);
+        const TruthOff       off = AgainstTruth(level, room.map, ref);
+        r.Min("points weighed against the reference", static_cast<float>(off.points), 9.0f);
+        r.Min("all of it, as a share of the reference's", off.all, 0.94f);
+        r.Max("... ", off.all, 1.06f);
+        r.Min("point by point, half under", off.half, 0.95f);
+        r.Max("... ", off.half, 1.05f);
+        r.Min("... 1 in 10 under", off.low, 0.85f);
+        r.Max("... 9 in 10 under", off.high, 1.15f);
+        const Lightmap again = BakeLightmap(level, {room.place});
+        r.True("baked twice: the same map, number for number", again.rgb == room.map.rgb && again.width == room.map.width);
+
+        // Through OptiX, where it is built in: the same paths on the same cores, so the map
+        // through Vulkan's, texel for texel (only the rounding differs).
+        SetLightmapDevice("optix");
+        const Lightmap optix = BakeLightmap(level, {room.place});
+        SetLightmapDevice("vulkan");
+        if (optix.device.rfind("OptiX", 0) == 0) {
+            double off = 0.0, all = 0.0;
+            if (optix.rgb.size() == room.map.rgb.size()) {
+                for (size_t i = 0; i < optix.rgb.size(); ++i) off += std::abs(optix.rgb[i] - room.map.rgb[i]), all += room.map.rgb[i];
+            }
+            r.True("OptiX: one layout with Vulkan's", optix.rgb.size() == room.map.rgb.size() && optix.width == room.map.width);
+            r.Max("OptiX: off from Vulkan's map (% of its light)", static_cast<float>(100.0 * off / std::max(all, 1e-9)), 0.05f);
+        } else {
+            std::printf("##   %s: no OptiX here: %s\n", r.prefix.c_str(), optix.device.c_str());
+        }
+
+        // What glows and the lit faces: the same light as the processor's (only the bounce differs).
+        LightmapPlace glowOnly = room.place;
+        glowOnly.part          = 1;
+        glowOnly.refine        = 1;
+        const Lightmap card    = BakeLightmap(level, {glowOnly});
+        SetLightmapDevice("cpu");
+        const Lightmap cpu = BakeLightmap(level, {glowOnly});
+        double         diff = 0.0, sum = 0.0;
+        if (card.rgb.size() == cpu.rgb.size()) {
+            for (size_t i = 0; i < cpu.rgb.size(); ++i) diff += std::abs(card.rgb[i] - cpu.rgb[i]), sum += cpu.rgb[i];
+        }
+        r.True("what glows: one layout on both", card.rgb.size() == cpu.rgb.size() && card.width == cpu.width);
+        r.Max("what glows: off from the processor's (% of its light)", static_cast<float>(100.0 * diff / std::max(sum, 1e-9)), 0.2f);
+
+        // The processor takes over: asked for it, asked for a card there is none of.
+        r.True("asked for the processor: baked there", cpu.device == "processor");
+        SetLightmapDevice("nothing");
+        const Lightmap none = BakeLightmap(level, {glowOnly});
+        r.True("asked for no card known: baked on the processor, the processor's map", none.device.rfind("processor", 0) == 0 && none.rgb == cpu.rgb);
+        if (std::string(marker) == "bake_partition") {
+            // Nothing through the wall 4 cm thin, texel by texel on its dark face: a path that
+            // picked up a hair inside the floor, at the seam of the wall and the floor, went on
+            // under the wall and out to the sky round the room (0.0092 on a texel, sky-blue).
+            size_t wallAt = level.boxes.size();
+            for (size_t i = 0; i < level.boxes.size(); ++i) {
+                const LevelBox& b = level.boxes[i];
+                if (std::abs(b.half.x - 0.02f) < 1e-3f && std::abs(b.half.z - 2.0f) < 1e-3f && b.center.x > room.place.lo.x && b.center.x < room.place.hi.x && b.center.z > room.place.lo.z &&
+                    b.center.z < room.place.hi.z)
+                    wallAt = i;
+            }
+            r.True("the wall across the room found", wallAt < level.boxes.size() && wallAt * 6 + 1 < room.map.charts.size());
+            if (wallAt < level.boxes.size() && wallAt * 6 + 1 < room.map.charts.size()) {
+                const LevelBox&        wall = level.boxes[wallAt];
+                const float            lit = Luma(LightAt(level, room.map, {wall.center.x - 1.0f, 0.0f, wall.center.z}, kUp));
+                const float            dark = Luma(LightAt(level, room.map, {wall.center.x + 1.0f, 0.0f, wall.center.z}, kUp));
+                const Lightmap::Chart& c = room.map.charts[wallAt * 6 + 1];
+                float                  brightest = 0.0f;
+                for (int j = 0; j < c.h; ++j) {
+                    for (int i = 0; i < c.w; ++i) {
+                        const size_t at = (static_cast<size_t>(c.y + j) * static_cast<size_t>(room.map.width) + static_cast<size_t>(c.x + i)) * 3;
+                        brightest       = std::max(brightest, Luma({room.map.rgb[at], room.map.rgb[at + 1], room.map.rgb[at + 2]}));
+                    }
+                }
+                r.Min("the lamp's side of the floor holds its bounced light", lit, 0.02f);
+                r.Max("the dark side's floor, as a share of it", dark / std::max(lit, 1e-6f), 0.02f);
+                r.Max("the wall's dark face, its brightest texel", brightest, 0.001f);
+            }
+            // Quicker: the room split 4 x 4 round its detail.
+            SetLightmapDevice("cpu");
+            const Lightmap slow = BakeLightmap(level, {room.place});
+            r.Info("the processor's time (s)", slow.seconds, "s");
+            r.Info("the card's time (s)", room.map.seconds, "s");
+            // (512 paths a texel followed to the end, where the processor reads its probes.)
+            r.Max("the card's time as a share of the processor's", room.map.seconds / std::max(slow.seconds, 1e-3f), 0.8f);
+            // Ground from a height map is not on the card: the processor bakes it.
+            Level            withGround = level;
+            LevelHeightfield field;
+            field.corner  = glm::vec2(room.place.lo.x - 50.0f, room.place.lo.z - 50.0f);
+            field.columns = field.rows = 2;
+            field.spacing = 100.0f;
+            field.heights = std::make_shared<std::vector<float>>(4, -40.0f);
+            withGround.fields.push_back(field);
+            SetLightmapDevice("vulkan");
+            const Lightmap ground = BakeLightmap(withGround, {glowOnly});
+            r.True("a level with ground from a height map: baked on the processor", ground.device.rfind("processor", 0) == 0 && !ground.Empty());
+        }
+    }
+    SetLightmapDevice("");
     r.prefix.clear();
 }
 
@@ -611,6 +789,8 @@ std::vector<kit::Scenario> LightScenarios() {
         {"light_rooms", LightRooms},
         {"light_dfg", DfgTable},
         {"light_faces", LevelFaces},
+        {"light_world", LightWorld},
         {"light_finer", LightFiner},
+        {"light_gpu", LightGpu},
     };
 }

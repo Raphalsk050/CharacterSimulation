@@ -229,42 +229,49 @@ Ground SoundDirector::GroundUnder(Simulation& sim, const glm::vec3& at) {
     const Level& L = sim.GetLevel();
     for (const LevelBox& b : L.boxes)
         if (b.body == hit.body) return GroundOf(b.surface);
-    const float x = hit.point.x, z = hit.point.z;
+    Ground g = Ground::Concrete;  // a scene's own meshes, the rest
+    GroundOfTerrain(L, hit.point, g);
+    return g;
+}
+
+bool GroundOfTerrain(const Level& L, const glm::vec3& at, Ground& out) {
+    auto        is = [&](Ground g) { return out = g, true; };
+    const float x = at.x, z = at.z;
     for (const LevelHeightfield& f : L.fields) {
-        if (!f.Covers(x, z) || std::abs(f.Height(x, z) - hit.point.y) > 0.2f) continue;
+        if (!f.Covers(x, z) || std::abs(f.Height(x, z) - at.y) > 0.2f) continue;
         if (f.look == "terrain") {
             // The layer that most of the ground is there (none painted: grass).
-            if (f.layers.empty()) return Ground::Grass;
+            if (f.layers.empty()) return is(Ground::Grass);
             const auto w   = TerrainWeights(f, x, z);
             int        top = 0;
             for (int k = 1; k < static_cast<int>(f.layers.size()) && k < LevelHeightfield::kLayers; ++k)
                 if (w[static_cast<size_t>(k)] > w[static_cast<size_t>(top)]) top = k;
-            return GroundOfRole(f.layers[static_cast<size_t>(top)].role.c_str());
+            return is(GroundOfRole(f.layers[static_cast<size_t>(top)].role.c_str()));
         }
         if (f.look == "forest") {
             // Its paint: R the trail, G the clearing's grass, B mud, A rocky ground; none, the
             // forest floor's leaves.
-            if (!f.paint || f.paintSize <= 0) return Ground::Grass;
+            if (!f.paint || f.paintSize <= 0) return is(Ground::Grass);
             const float w  = static_cast<float>(f.columns - 1) * f.spacing, d = static_cast<float>(f.rows - 1) * f.spacing;
             const int   tx = std::clamp(static_cast<int>((x - f.corner.x) / w * static_cast<float>(f.paintSize)), 0, f.paintSize - 1);
             const int   tz = std::clamp(static_cast<int>((z - f.corner.y) / d * static_cast<float>(f.paintSize)), 0, f.paintSize - 1);
             const uint8_t* px = &(*f.paint)[(static_cast<size_t>(tz) * static_cast<size_t>(f.paintSize) + static_cast<size_t>(tx)) * 4];
             const int      ch = static_cast<int>(std::max_element(px, px + 4) - px);
-            if (px[ch] < 100) return Ground::Grass;
+            if (px[ch] < 100) return is(Ground::Grass);
             static const Ground kByChannel[4] = {Ground::Dirt, Ground::Grass, Ground::Mud, Ground::Gravel};
-            return kByChannel[ch];
+            return is(kByChannel[ch]);
         }
-        return Ground::Sand;  // the water lab's beach
+        return is(Ground::Sand);  // the water lab's beach
     }
-    if (L.islands && std::abs(L.islands->Height(x, z) - hit.point.y) < 0.3f) {
+    if (L.islands && std::abs(L.islands->Height(x, z) - at.y) < 0.3f) {
         // An island: the road, the beach (under 1.2 m), a mangrove's mud, grass.
-        if (L.islands->RoadDistance(x, z) < 4.0f) return Ground::Asphalt;
+        if (L.islands->RoadDistance(x, z) < 4.0f) return is(Ground::Asphalt);
         IslandKind kind = IslandKind::Main;
         L.islands->LandMetres(x, z, &kind);
-        if (kind == IslandKind::Mangrove) return Ground::Mud;
-        return hit.point.y < 1.2f ? Ground::Sand : Ground::Grass;
+        if (kind == IslandKind::Mangrove) return is(Ground::Mud);
+        return is(at.y < 1.2f ? Ground::Sand : Ground::Grass);
     }
-    return Ground::Concrete;  // a scene's own meshes, the rest
+    return false;  // a scene's own meshes, the rest
 }
 
 float SoundDirector::Occlusion(Simulation& sim, const glm::vec3& from, const glm::vec3& ear) {

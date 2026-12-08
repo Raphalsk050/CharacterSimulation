@@ -185,7 +185,7 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
     // A set written for a newer build than this one: an option read as missing would play the clip
     // wrong without a word (a strafe left turned the wrong way round), so the set is refused.
     static const char* const kOptions[] = {"file",      "take",      "rate",    "loop",      "hinges", "root",  "rootYaw", "trimStart", "trimEnd",
-                                           "speed",     "sourceRig", "reference", "convert", "closeLoop", "floor", "about", "then",    "obstacle"};
+                                           "speed",     "sourceRig", "reference", "convert", "closeLoop", "floor", "about", "then",    "obstacle", "grade"};
     for (const auto& [from, file] : files) {
         const Json& clips = file["clips"];
         for (const auto& key : clips.Keys()) {
@@ -220,6 +220,7 @@ bool AnimSet::Load(const std::string& jsonPath, const Skeleton& sk, std::string*
             s.settings.closeLoop     = c["closeLoop"].Bool(false);
             s.settings.liftToFloor   = c["floor"].Str() == "lift" ? 1 : c["floor"].Str() == "keep" ? 2 : 0;
             s.settings.turnAbout     = c["about"].Str() == "turn" ? 1 : c["about"].Str() == "keep" ? 0 : -1;
+            s.settings.grade         = c["grade"].Bool(false);
             if (c["then"].IsString()) s.then.push_back(c["then"].Str());
             for (const Json& t : c["then"].Items()) s.then.push_back(t.Str());
             s.obstacle = c["obstacle"].Float(0.0f);
@@ -292,6 +293,7 @@ bool AnimSet::Save(const std::string& jsonPath) const {
         if (s.settings.autoReference) c.Set("reference", Json(std::string("auto")));
         else if (s.settings.positionSpace) c.Set("convert", Json(std::string("position")));
         if (s.settings.closeLoop) c.Set("closeLoop", Json(true));
+        if (s.settings.grade) c.Set("grade", Json(true));
         if (s.rate != 1.0f) c.Set("rate", Json(static_cast<double>(s.rate)));
         clips.Set(s.name, std::move(c));
     }

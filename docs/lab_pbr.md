@@ -150,3 +150,69 @@ mínima; `LOCO_LIGHTMAP_REFINE=1..8` força outro valor).
   direto das fontes, `-part 2` só o rebatimento.
 - Check `light_finer`: limites de erro e tempo acima, a parede de 4 cm da partição sem vazar luz
   (nem a 4 cm dela no lado escuro), `refine` 0 igual a 1 (nada dividido), e dois bakes iguais.
+  O check roda no processador (`SetLightmapDevice("cpu")`): na placa a face dividida é traçada
+  inteira, ver abaixo.
+
+### Bake do lightmap na placa de vídeo (Vulkan e OptiX)
+
+`LOCO_BAKE_DEVICE` = `auto` (padrão: Vulkan, depois OptiX, depois processador), `vulkan`,
+`optix` ou `cpu`. Um nível com chão de height map assa no processador (o chão não vai para a
+placa). `## lightmap baked on:` diz onde assou.
+
+- Por texel, o brilho das fontes e o céu pelos buracos são os mesmos do processador (diferença
+  0,008% no check). O rebatimento muda: em vez de ler as sondas, cada raio segue de superfície em
+  superfície (até 12; da terceira em diante continua com a chance do que ainda carrega). Em cada
+  superfície: sol e lâmpadas com raio de sombra, e o que brilha por um ponto sorteado pela
+  potência, pesado contra o próprio caminho batendo na fonte (heurística da potência). Sem esse
+  peso um trecho brilhante perto de um ponto dava 35 vezes a luz num texel.
+- Face com detalhe: refeita inteira a 2,5 cm, não a mistura grossa + fina do processador.
+- Caminhos por texel: 128 / 512 / 1024 / 2048 (draft / normal / high / ultra);
+  `LOCO_BAKE_RAYS` e `LOCO_BAKE_BOUNCES` forçam outros valores.
+- Contra a referência (`LightReference::Indirect`, 12 superfícies): Cornell 0,99, partição 1,02
+  no total; ponto a ponto, 8 em 10 entre 0,93 e 1,06. O processador ficava em 1,12 a 1,14 da
+  referência de 4 superfícies.
+- Ruído texel a texel na sala da janela: 1,45% com 128 caminhos, 1,13% com 256, 0,75% com 512.
+- Nível de teste inteiro (RTX 3070, 2,9 milhões de texels finos): 6,9 s com 512 caminhos; o
+  processador levava 13,9 s com o rebatimento das sondas.
+- Um raio que nasce dentro de uma caixa sólida para na face de trás dela (sem luz). Antes ele
+  saía, como no processador: um caminho que começava um fio dentro do chão, na emenda com a
+  parede de 4 cm, passava por baixo da parede e via o céu fora da sala fechada (0,0092 num texel
+  do lado escuro, cor de céu). O teste de "ponto dentro de algo" em cada superfície do caminho
+  saiu (a face de trás faz o papel): 256 caminhos de 10,3 s para 4,0 s.
+- Vulkan: as caixas viram triângulos anti-horários vistos de fora, instâncias com `flags = 0`.
+  Com `TRIANGLE_FRONT_COUNTERCLOCKWISE` a frente inverte e o rebatimento dobra.
+- OptiX: o mesmo código (`gpu/bake_common.h`) em `gpu/bake_optix.cu`, compilado para PTX por
+  NVRTC no build (`tools/ptx_embed`). Mapa igual ao do Vulkan (0,0001%), mas 27 s no nível:
+  cada raio suspende o programa e guarda o estado do caminho, enquanto a ray query do Vulkan
+  traça sem sair do shader. `optixTraverse` no lugar de `optixTrace`, 255 registradores e
+  vetores sem índice por memória não mudaram o tempo.
+- Build: Vulkan SDK (glslc) liga `LOCO_BAKE_VULKAN`; os headers do OptiX em
+  `C:\dev\_tools\optix-dev\include` e o NVRTC em `C:\dev\_tools\nvrtc` ligam `LOCO_BAKE_OPTIX`.
+  Nenhum dos dois entra no repositório (licença da NVIDIA). O jogo só precisa do driver.
+- `loco_tests light <marker> -devices`: processador contra placa, os 16 texels mais diferentes;
+  `-truth N`: o mapa contra a referência, face a face.
+- Check `light_gpu`: contra a referência, brilho das fontes igual ao do processador, dois bakes
+  iguais, OptiX igual ao Vulkan, a face escura da parede de 4 cm em zero, a placa mais rápida que
+  o processador, e o processador assumindo quando pedido ou quando há chão de height map.
+
+### Lanterna (L) e a luz que ela rebate
+
+- Um spot só, com sombra: núcleo de 10° na intensidade cheia (30) e o resto do cone até 30° a
+  12% dela (`PointLightData::CoreCos` e `Spill` no motor; `spotCone` e o ar seguem o mesmo
+  perfil). Um mapa de sombra em vez de dois. Com 6% o halo sumia à noite.
+- Fica no peito, junto ao ombro esquerdo, e aponta para onde a mira está, no máximo 75° fora de
+  onde o corpo olha. A mão segue a mira com 40 ms de atraso. Desliga no carro.
+- Rebatida (`src/world/Flashlight.*`): o feixe é dividido em 15 células (um disco no eixo, 6 até
+  a borda do núcleo, 8 no halo). Cada uma leva a parte exata da luz do feixe (o perfil somado na
+  célula, igual ao do shader: as células somam 1,000 do feixe) e um raio por ela acha onde cai.
+  Onde cai vira uma lâmpada sem sombra (`Bounce`), voltada para fora da superfície, que manda
+  fluxo × albedo / π pelo cosseno da face. Por isso não acende a própria superfície.
+- Só o que o bake iluminou rebate aqui. O que se move já é rebatido pela tela (`BouncePass`);
+  contar de novo dobraria. Vidro deixa passar 85% por placa; o corpo de quem segura é ignorado.
+- Pedaços da mesma superfície a menos de 0,8 m (ou 1/4 da distância) viram uma lâmpada: parede a
+  0,5 m dá 1, a 3 m dá 5, a 7 m dá 5. Teto de 12; o que passa vai para a vizinha da mesma face.
+- Um pedaço que salta (borda de um batente) some e o novo entra em ~50 ms, sem estalo: num
+  quadro muda 0,33 do que mudaria sem o fade.
+- Custo medido no cano do pátio: dentro do ruído (~9 ms por quadro, limitado pelo processador).
+- Testes: `torch_beam`, `torch_bounce`, `torch_off_paths`, `torch_level`; render check `torch`
+  (`LOCO_FLASHLIGHT=1`, `LOCO_TORCH_BOUNCE=0`); tour 102.

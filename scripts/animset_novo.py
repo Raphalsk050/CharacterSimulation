@@ -15,6 +15,9 @@ SRC = os.path.join(ROOT, "assets", "animsets", "uefn.json")
 OUT = os.path.join(ROOT, "assets", "animsets", "novo.json")
 PACK = "source/animacoes_fbx/"
 G = PACK + "movimentacao/locomotion_generic/"
+# The player's own gait (style_b, 2026-12-07): stand, walk, run, sprint and the run's starts. The
+# rest of the moving (walk starts, stops, turns round) has no style_b clip and stays generic.
+B = PACK + "movimentacao/locomotion_style_b/"
 C = PACK + "movimentacao/locomotion_crouch/"
 F = PACK + "jump/fall/"
 U = PACK + "get-up/get_up_standard/"
@@ -37,14 +40,14 @@ INPLACE = '"rootYaw": false'
 WAY = {"0": "f", "45": "fr", "90": "r", "135": "br", "180": "b", "-45": "fl", "-90": "l", "-135": "bl", "-180": "b"}
 
 # The pace the pack's clips are made at (loco_tests inspect): the gaits go at it.
-SPEEDS = {"walk": 1.73, "jog": 4.7, "sprint": 7.0, "crouch": 1.15, "crouchRun": 2.5}
+SPEEDS = {"walk": 1.71, "jog": 4.64, "sprint": 6.8, "crouch": 1.15, "crouchRun": 2.5}
 
 # slot -> (file, loop[, extra settings as JSON text])
 REPLACE = {
-    "idle": (G + "idle.fbx", True),
-    "walk_f": (G + "walk.fbx", True),
-    "jog_f": (G + "run.fbx", True),
-    "sprint_f": (G + "sprint.fbx", True),
+    "idle": (B + "idle.fbx", True),
+    "walk_f": (B + "walk.fbx", True),
+    "jog_f": (B + "run.fbx", True),
+    "sprint_f": (B + "sprint.fbx", True),
     # Setting off straight on, either foot, and turning round as it sets off.
     "mm_start_walk_lf": (G + "wstart_l_0.fbx", False),
     "mm_start_walk_rf": (G + "wstart_r_0.fbx", False),
@@ -52,8 +55,8 @@ REPLACE = {
     "mm_reface_walk_l180": (G + "wstart_l_-180.fbx", False),
     "mm_reface_walk_r090": (G + "wstart_r_90.fbx", False),
     "mm_reface_walk_r180": (G + "wstart_r_180.fbx", False),
-    "mm_start_jog_lf": (G + "rstart_l_0.fbx", False),
-    "mm_start_jog_rf": (G + "rstart_r_0.fbx", False),
+    "mm_start_jog_lf": (B + "rstart_l_0.fbx", False),
+    "mm_start_jog_rf": (B + "rstart_r_0.fbx", False),
     "mm_reface_jog_l090": (G + "rstart_l_-90.fbx", False),
     "mm_reface_jog_l180": (G + "rstart_l_-180.fbx", False),
     "mm_reface_jog_r090": (G + "rstart_r_90.fbx", False),
@@ -173,7 +176,32 @@ DROP = {"rifle_run", "rifle_dryfire", "pistol_dryfire", "pistol_crouch_idle", "p
         "crouch_idle_epic", "roll", "climb_1m", "knockback", "death", "pickup_table", "interact", "crouch_run_b", "crouch_run_l", "crouch_run_r", "crouch_run_fl", "crouch_run_fr", "crouch_run_bl", "crouch_run_br"}
 
 # New slots (the code finds them by prefix: mm_, turn_).
+# Ramps (CharacterSlope.cpp): the walk and the run up and down a slope, their climb taken out of the
+# pose ("grade"), laid over the gait by what they do that the level walk and run of the same take
+# ("_ref") do not.
+SLOPE = '"grade": true, "floor": "none"'
+# Fists (CharacterMelee.cpp): the three punches that follow one another, what the one punched does
+# on each, and the fighting stance between them.
+M = W + "melee_unarmed_core/"
 ADD = {
+    "punch_a": (M + "heavy_punch_a.fbx", False),
+    "punch_b": (M + "heavy_punch_b.fbx", False),
+    "punch_c": (M + "heavy_punch_c.fbx", False),
+    "punch_hit_a": (M + "hit_heavy_punch_a.fbx", False),
+    "punch_hit_b": (M + "hit_heavy_punch_b.fbx", False),
+    "punch_hit_c": (M + "hit_heavy_punch_c.fbx", False),
+    "punch_hit_left": (M + "melee_damage_left.fbx", False),
+    "punch_hit_right": (M + "melee_damage_right.fbx", False),
+    "punch_hit_back": (M + "melee_damage_back.fbx", False),
+    "punch_short": (M + "short_0_punch.fbx", False),
+    "punch_walk": (M + "walking_punch.fbx", False),
+    "melee_idle": (W + "melee_unarmed_background/idle.fbx", True),
+    "slope_walk_up": (G + "walk_up_slope.fbx", True, SLOPE),
+    "slope_walk_down": (G + "walk_down_slope.fbx", True, SLOPE),
+    "slope_run_up": (G + "run_up_slope.fbx", True, SLOPE),
+    "slope_run_down": (G + "run_down_slope.fbx", True, SLOPE),
+    "slope_walk_ref": (G + "walk.fbx", True),
+    "slope_run_ref": (G + "run.fbx", True),
     "mm_stop_walk_quick_lf": (G + "wstop_quick_l_0.fbx", False),
     "mm_stop_walk_quick_rf": (G + "wstop_quick_r_0.fbx", False),
     "mm_stop_jog_quick_lf": (G + "rstop_quick_l.fbx", False),

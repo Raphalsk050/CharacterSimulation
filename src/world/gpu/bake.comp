@@ -1,0 +1,93 @@
+#version 460
+// The lightmap bake's texels through Vulkan ray queries (BakeVulkan.cpp): one invocation a texel,
+// the work itself in bake_common.h.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#define FN
+#define OUT(T) out T
+#define atan2(y, x) atan(y, x)
+#define asuint(x) floatBitsToUint(x)
+#define asint(x) floatBitsToInt(x)
+
+#include "bake_types.h"
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(std430, set = 0, binding = 1) readonly buffer Boxes { GBox boxes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Nodes { GNode nodes[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Patches { GPatch patches[]; };
+layout(std430, set = 0, binding = 4) readonly buffer Lamps { GLamp lamps[]; };
+layout(std430, set = 0, binding = 5) readonly buffer SkyFaces { GSkyFace skyFaces[]; };
+layout(std430, set = 0, binding = 6) readonly buffer Places { GPlace places[]; };
+layout(std430, set = 0, binding = 7) readonly buffer Faces { GFace faces[]; };
+layout(std430, set = 0, binding = 8) readonly buffer Lighters { int lighters[]; };
+layout(std430, set = 0, binding = 9) readonly buffer SkyData { float skyData[]; };
+layout(std430, set = 0, binding = 10) readonly buffer TriBox { int triBox[]; };
+layout(std430, set = 0, binding = 11) writeonly buffer Texels { GTexel texels[]; };
+layout(push_constant) uniform Push { GParams params; };
+
+#define BOX(i) boxes[i]
+#define NODE(i) nodes[i]
+#define PATCH(i) patches[i]
+#define LAMP(i) lamps[i]
+#define SKYFACE(i) skyFaces[i]
+#define PLACE(i) places[i]
+#define FACE(i) faces[i]
+#define LIGHTER(i) lighters[i]
+#define SKYDATA(i) skyData[i]
+#define PARAMS params
+
+#include "bake_common.h"
+
+// The box of the triangle a ray query meets (committed: the one it keeps, else the one it is offered).
+#define HIT_BOX(q, committed) triBox[rayQueryGetIntersectionInstanceCustomIndexEXT(q, committed) + rayQueryGetIntersectionPrimitiveIndexEXT(q, committed)]
+
+bool rtClosest(vec3 o, vec3 d, float tMax, out float t, out int box) {
+    t   = 0.0f;
+    box = -1;
+    if (tMax <= 1e-4f) return false;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, o, 1e-4f, d, tMax);
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && rayQueryGetIntersectionFrontFaceEXT(q, false)) {
+            int b = HIT_BOX(q, false);
+            if (!passesThrough(o, d, b, boxes[b].center.w)) rayQueryConfirmIntersectionEXT(q);
+        }
+    }
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+    t   = rayQueryGetIntersectionTEXT(q, true);
+    box = rayQueryGetIntersectionFrontFaceEXT(q, true) ? HIT_BOX(q, true) : -1;
+    return true;
+}
+
+bool rtBlocked(vec3 o, vec3 d, float tMax, bool passLamps) {
+    if (tMax <= 1e-4f) return false;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, passLamps ? BAKE_MASK_SOLID : 0xFF, o, 1e-4f, d, tMax);
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && rayQueryGetIntersectionFrontFaceEXT(q, false)) {
+            int b = HIT_BOX(q, false);
+            if (!passesThrough(o, d, b, boxes[b].center.w)) rayQueryConfirmIntersectionEXT(q);
+        }
+    }
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+void main() {
+    int g = int(gl_GlobalInvocationID.x);
+    if (g >= params.counts.z) return;
+    int texel = params.counts.y + g;
+    int lo = 0, hi = params.counts.x - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (faces[mid].work.w <= texel) lo = mid;
+        else hi = mid - 1;
+    }
+    vec4 glow, bounce, point;
+    bakeTexel(lo, texel - faces[lo].work.w, glow, bounce, point);
+    texels[g].glow   = glow;
+    texels[g].bounce = bounce;
+    texels[g].point  = point;
+}

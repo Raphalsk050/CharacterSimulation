@@ -1,5 +1,5 @@
 // Playtest of one clip of the new pack: animsets/uefn.json with the walk (walk_f) swapped for
-// animacoes_fbx/movimentacao/locomotion_generic/walk.fbx. LOCO_ANIMSET=animsets/uefn_walk_novo.json
+// animacoes_fbx/movimentacao/locomotion_style_b/walk.fbx. LOCO_ANIMSET=animsets/uefn_walk_novo.json
 // Epic's UEFN mannequin motion on the UEFN mannequin itself: Epic's own model and skeleton
 // (packs/uefn/SKM_UEFN_Mannequin.glb, made from SKM_UEFN_Mannequin.FBX by
 // `loco_tests mannequin convert <model.fbx> <out.glb> <a clip.fbx>`, which keeps all 88 bones and
@@ -15,7 +15,7 @@
     "idle":        { "file": "packs/uefn/M_Relaxed_Stand_Idle_Loop.FBX" },
 
     // The new pack's walk (animacoes_fbx, in place: its pace is read off the feet) plays the walk.
-    "walk_f":      { "file": "source/animacoes_fbx/movimentacao/locomotion_generic/walk.fbx", "hinges": false },
+    "walk_f":      { "file": "source/animacoes_fbx/movimentacao/locomotion_style_b/walk.fbx", "hinges": false },
     // Epic's walk stays in the set only for the knee and elbow axes the ragdoll is built on.
     "walk_f_epic": { "file": "packs/uefn/M_Neutral_Walk_Loop_F.FBX" },
     "walk_b":      { "file": "packs/uefn/M_Neutral_Walk_Loop_B.FBX", "convert": "position" },

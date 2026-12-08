@@ -3,6 +3,6 @@
 {
   "model": "packs/uefn/SKM_UEFN_Mannequin.glb",
   "hinges": "clean",
-  "speeds": {"walk": 1.73, "jog": 4.7, "sprint": 7.0, "crouch": 1.15, "crouchRun": 2.5},
+  "speeds": {"walk": 1.71, "jog": 4.64, "sprint": 6.8, "crouch": 1.15, "crouchRun": 2.5},
   "include": ["novo.json", "cover.json", "corpos.json"]
 }

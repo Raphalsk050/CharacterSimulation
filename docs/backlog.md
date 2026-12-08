@@ -85,6 +85,36 @@ munição para eles.
 
 Melhorar a renderização da engine, principalmente a iluminação global.
 
+## Impostores e vegetação densa
+
+Referência (print de 2026-12-07): `C:\dev\_assets\reference\vegetation\beira_estrada_mato_denso.webp`.
+Beira de estrada com mato alto até a cintura, capim com espiga, flores amarelas e roxas, arbustos
+baixos e árvores ao fundo. Não aparece terra entre os tufos; o chão some debaixo do mato. É essa
+densidade que os nossos mapas precisam ter.
+
+Impostores, como estão hoje (`src/app/NatureRender.cpp`):
+
+- Árvores trocam para card de impostor a partir de 8-14 m (`LOCO_IMPOSTOR_DEPTH`, padrão 4), com
+  troca por tempo de 0,3 s (`LOCO_LOD_TIMED`).
+- Impostor de grama existe, mas fica cerca de um décimo mais escuro que o modelo e a faixa de troca
+  custa tanto quanto os modelos; está desligado (`LOCO_COVER_IMPOSTORS=1` liga).
+- A melhorar: mesma cor e mesma luz do modelo, sem copa achatada cinza, troca que não se vê. Conferir
+  com `render_checks.ps1 -Only forest_ghosts`.
+
+Vegetação, como está hoje (`se::GroundCover`, nível `LOCO_LEVEL=forest`):
+
+- 43 164 tufos, +2,2 ms de GPU na clareira. Os modelos de grama são do tamanho real (10-30 cm) e
+  entram com escala 1,4-2,8.
+- O custo vem dos lotes de desenho (um por variante, manter ~12) e dos 6 mil triângulos do tufo
+  largo.
+- Falta para chegar na referência: capim alto (50-100 cm) com espiga, flores, arbustos baixos,
+  espécies misturadas em manchas, densidade bem maior sem estourar a GPU, vento no mato.
+
+Por onde começar: medir quanto chão aparece numa vista baixa (fração de pixels de terra) na
+referência e no forest, e o custo por tufo. Depois decidir o mato distante (cards cruzados ou capim
+feito no shader) e o impostor de grama com a cor certa. Tudo como ferramenta genérica da engine
+(Monster-Engine-dev); o jogo só passa os dados.
+
 ## Editor de missões
 
 Editor completo de missões.

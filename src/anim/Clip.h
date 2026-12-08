@@ -56,6 +56,10 @@ struct ClipImportSettings {
     // it, 0 leave it as saved. A set whose hips turn away from the way the clip faces (strafing
     // with the hips across) needs one answer for every clip, not one guessed from each.
     int            turnAbout = -1;
+    // A walk or run up or down a slope ("grade"): the climb the take makes in the pose (the hips
+    // rise, the root stays level) is measured and taken out, so the body stays over its root as a
+    // level gait's does; Clip::grade keeps how steep it was.
+    bool           grade = false;
 };
 
 // Ground trajectory sample: position on the XZ plane and facing.
@@ -99,6 +103,7 @@ class Clip {
     float                strideTime = 0.0f;      // seconds per full gait cycle (0 = not cyclic gait)
     float                phaseOffset = 0.0f;     // normalized time at which the left foot plants
     float                maxFootSlide = 0.0f;    // m/s of planted-foot drift inside the clip itself
+    float                grade = 0.0f;           // "grade" clips: rise per metre along the way it goes, taken out of the pose
 
     bool  Valid() const { return frames > 1 && boneCount > 0; }
     float Normalized(float time) const { return duration > 0.0f ? time / duration : 0.0f; }

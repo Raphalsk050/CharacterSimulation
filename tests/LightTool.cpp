@@ -106,6 +106,7 @@ MapOff LightmapOff(const Level& level, const Lightmap& map, const Lightmap& whol
             if (c.w <= 0 || mc.w <= 0) continue;
             MapOff::Face       fo{box, face, c.w, c.h, mc.w, mc.h, 0, 0.0, 0.0, 0.0};
             std::vector<float> truths, gots;
+            std::vector<size_t> where;
             for (int j = 0; j < c.h; ++j) {
                 for (int i = 0; i < c.w; ++i) {
                     if (hidden(box, face, i, j, c.w, c.h)) {
@@ -117,6 +118,7 @@ MapOff LightmapOff(const Level& level, const Lightmap& map, const Lightmap& whol
                     const float  got   = Luma(map.At(box, face, (static_cast<float>(i) + 0.5f) / static_cast<float>(c.w), (static_cast<float>(j) + 0.5f) / static_cast<float>(c.h)));
                     truths.push_back(truth);
                     gots.push_back(got);
+                    where.push_back(static_cast<size_t>(j * c.w + i));
                     fo.light += truth;
                     fo.got += got;
                     fo.off += std::abs(got - truth);
@@ -125,7 +127,14 @@ MapOff LightmapOff(const Level& level, const Lightmap& map, const Lightmap& whol
             }
             if (truths.empty()) continue;
             const float mean = static_cast<float>(fo.light / static_cast<double>(truths.size()));
-            for (size_t q = 0; q < truths.size(); ++q) offs.push_back(std::abs(gots[q] - truths[q]) / std::max(truths[q], std::max(0.25f * mean, 1e-3f)));
+            for (size_t q = 0; q < truths.size(); ++q) {
+                const float off = std::abs(gots[q] - truths[q]) / std::max(truths[q], std::max(0.25f * mean, 1e-3f));
+                if (offs.empty() || off > 0.01f * out.worst) {
+                    out.worst = 100.0f * off, out.worstBox = box, out.worstFace = face, out.worstGot = gots[q], out.worstTruth = truths[q];
+                    out.worstI = static_cast<int>(where[q] % static_cast<size_t>(c.w)), out.worstJ = static_cast<int>(where[q] / static_cast<size_t>(c.w));
+                }
+                offs.push_back(off);
+            }
             sumOff += fo.off;
             sumLight += fo.light;
             out.faces.push_back(fo);
@@ -139,7 +148,6 @@ MapOff LightmapOff(const Level& level, const Lightmap& map, const Lightmap& whol
     out.half       = at(0.5f);
     out.nine       = at(0.9f);
     out.ninetyNine = at(0.99f);
-    out.worst      = 100.0f * offs.back();
     std::sort(out.faces.begin(), out.faces.end(), [](const MapOff::Face& a, const MapOff::Face& b) { return a.off > b.off; });
     return out;
 }
@@ -169,6 +177,7 @@ int CompareFiner(const Level& level, LightmapPlace place, int rays, int k) {
         }
         std::printf("## off, the %s map from the whole (%d texels, %d in something left out): mean %.2f%% of the light; small texels: half under %.2f%%, 9 in 10 under %.2f%%, 99 in 100 under %.2f%%, worst %.1f%%\n",
                     name, off.texels, off.hidden, off.mean, off.half, off.nine, off.ninetyNine, off.worst);
+        std::printf("## worst: box %zu face %d texel %d,%d: %.4f against %.4f\n", off.worstBox, off.worstFace, off.worstI, off.worstJ, off.worstGot, off.worstTruth);
         double all = 0.0;
         for (const MapOff::Face& fo : off.faces) all += fo.off;
         for (size_t q = 0; q < off.faces.size() && q < 5; ++q) {
@@ -185,20 +194,22 @@ int CompareFiner(const Level& level, LightmapPlace place, int rays, int k) {
 
 int RunLightTool(int argc, char** argv) {
     if (argc < 3) {
-        std::puts("usage: loco_tests light <marker> [-y m] [-face +x|-x|+y|-y|+z|-z] [-rays n] [-texel m] [-refine k] [-compare k] [-part 1|2] [-box n] [-all]");
+        std::puts("usage: loco_tests light <marker> [-y m] [-face +x|-x|+y|-y|+z|-z] [-rays n] [-texel m] [-refine k] [-compare k] [-part 1|2] [-box n] [-all] [-truth paths] [-devices]");
         return 1;
     }
     float       height = 1.5f, texel = 0.0f;
-    int         rays = 64, only = -1, refine = 1, compare = 0, part = 0, onlyBox = -1;
-    bool        all = false;
+    int         rays = 64, only = -1, refine = 1, compare = 0, part = 0, onlyBox = -1, truth = 0;
+    bool        all = false, devices = false;
     for (int i = 3; i < argc; ++i) {
         if (std::strcmp(argv[i], "-y") == 0 && i + 1 < argc) height = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "-rays") == 0 && i + 1 < argc) rays = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "-texel") == 0 && i + 1 < argc) texel = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "-all") == 0) all = true;
+        else if (std::strcmp(argv[i], "-devices") == 0) devices = true;
         else if (std::strcmp(argv[i], "-refine") == 0 && i + 1 < argc) refine = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "-compare") == 0 && i + 1 < argc) compare = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "-part") == 0 && i + 1 < argc) part = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "-truth") == 0 && i + 1 < argc) truth = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "-box") == 0 && i + 1 < argc) onlyBox = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "-face") == 0 && i + 1 < argc) {
             const char* f = argv[++i];
@@ -248,12 +259,60 @@ int RunLightTool(int argc, char** argv) {
     place.refine = refine;
     place.part   = part;
     if (compare > 1) return CompareFiner(level, place, rays, compare);
+    if (devices) {
+        // The place baked on the processor and on the card: where the two differ most, texel by
+        // texel (as a share of the larger, no less than a quarter of the map's mean).
+        SetLightmapDevice("cpu");
+        const Lightmap cpu = BakeLightmap(level, {place}, rays);
+        SetLightmapDevice("vulkan");
+        const Lightmap gpu = BakeLightmap(level, {place}, rays);
+        SetLightmapDevice("");
+        std::printf("## devices: processor %dx%d %.3f s, card (%s) %dx%d %.3f s\n", cpu.width, cpu.height, cpu.seconds, gpu.device.c_str(), gpu.width, gpu.height, gpu.seconds);
+        if (cpu.width != gpu.width || cpu.height != gpu.height) return 1;
+        double mean = 0.0;
+        for (size_t i = 0; i < cpu.rgb.size(); i += 3) mean += Luma({cpu.rgb[i], cpu.rgb[i + 1], cpu.rgb[i + 2]});
+        mean /= static_cast<double>(cpu.rgb.size() / 3);
+        struct Off {
+            float  off, a, b;
+            size_t box;
+            int    face, i, j;
+        };
+        std::vector<Off> offs;
+        const char*      names[6] = {"-x", "+x", "-y", "+y", "-z", "+z"};
+        for (size_t box = 0; box * 6 + 5 < cpu.charts.size(); ++box) {
+            for (int face = 0; face < 6; ++face) {
+                const Lightmap::Chart& c = cpu.charts[box * 6 + static_cast<size_t>(face)];
+                for (int j = 0; j < c.h; ++j) {
+                    for (int i = 0; i < c.w; ++i) {
+                        const size_t at = (static_cast<size_t>(c.y + j) * static_cast<size_t>(cpu.width) + static_cast<size_t>(c.x + i)) * 3;
+                        const float  a  = Luma({cpu.rgb[at], cpu.rgb[at + 1], cpu.rgb[at + 2]}), b = Luma({gpu.rgb[at], gpu.rgb[at + 1], gpu.rgb[at + 2]});
+                        offs.push_back({std::abs(a - b) / std::max({a, b, 0.25f * static_cast<float>(mean)}), a, b, box, face, i, j});
+                    }
+                }
+            }
+        }
+        std::sort(offs.begin(), offs.end(), [](const Off& x, const Off& y) { return x.off > y.off; });
+        for (size_t k = 0; k < offs.size() && k < 16; ++k) {
+            const Off&             o  = offs[k];
+            const Lightmap::Chart& c  = cpu.charts[o.box * 6 + static_cast<size_t>(o.face)];
+            const LevelBox&        lb = level.boxes[o.box];
+            const int              axis = o.face / 2, u = (axis + 1) % 3, w = (axis + 2) % 3;
+            glm::vec3              l(0.0f);
+            l[axis] = (o.face & 1 ? 1.0f : -1.0f) * lb.half[axis];
+            l[u]    = -lb.half[u] + 2.0f * lb.half[u] * (static_cast<float>(o.i) + 0.5f) / static_cast<float>(c.w);
+            l[w]    = -lb.half[w] + 2.0f * lb.half[w] * (static_cast<float>(o.j) + 0.5f) / static_cast<float>(c.h);
+            const glm::vec3 p = lb.center + lb.rot * l;
+            std::printf("##   %.0f%% box %zu %s texel %d,%d of %dx%d at (%.3f, %.3f, %.3f): processor %.4f card %.4f\n", 100.0f * o.off, o.box, names[o.face], o.i, o.j, c.w, c.h, p.x, p.y, p.z, o.a, o.b);
+        }
+        return 0;
+    }
     const Lightmap lm = BakeLightmap(level, {place}, rays);
     std::printf("## light %s (%s): x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f\n", argv[2], zone->name.c_str(), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
     std::printf("## probes %dx%dx%d, %d open, %d inside something, %.3f s | lightmap %dx%d, %d texels (%d unseen), %zuk rays, %.3f s\n", v.nx, v.ny, v.nz, v.open, v.buried, v.seconds, lm.width,
                 lm.height, lm.texels, lm.unseen, lm.rays / 1000, lm.seconds);
     if (lm.fineFaces > 0)
         std::printf("## finer: %d faces split %d x %d, %d small texels, %d of them worked out again\n", lm.fineFaces, refine, refine, lm.fineTexels, lm.fineWorked);
+    std::printf("## baked on: %s\n", lm.device.c_str());
     std::printf("## lightmap time over its threads: which patches light a face %.2f s, what glows and the lit faces %.2f s, the sky through the holes %.2f s, the bounce %.2f s, the rest %.2f s\n",
                 lm.lightersSeconds, lm.glowSeconds, lm.skySeconds, lm.bounceSeconds, lm.restSeconds);
 
@@ -324,6 +383,45 @@ int RunLightTool(int argc, char** argv) {
             }
             std::printf("\n");
         }
+    }
+    // Against the reference path tracer (LightReference::Indirect, 12 surfaces a path, as the card's): the light
+    // of each face at a 4 x 4 spread of its points, baked and true (all but the sun's and the
+    // lamps' own rays on the point, which the map does not hold either).
+    if (truth > 0 && part == 0) {
+        const LightReference ref(level, sun, sky);
+        double               bakedAll = 0.0, trueAll = 0.0;
+        std::vector<float>   ratios;
+        for (const Face& f : faces) {
+            const LevelBox& lb   = level.boxes[f.box];
+            const int       axis = f.face / 2, u = (axis + 1) % 3, w = (axis + 2) % 3;
+            glm::vec3       ln(0.0f);
+            ln[axis]          = f.face & 1 ? 1.0f : -1.0f;
+            const glm::vec3 n = lb.rot * ln;
+            double          bakedSum = 0.0, trueSum = 0.0;
+            int             points = 0;
+            for (int a = 0; a < 4; ++a) {
+                for (int b = 0; b < 4; ++b) {
+                    const float fa = (static_cast<float>(a) + 0.5f) / 4.0f, fb = (static_cast<float>(b) + 0.5f) / 4.0f;
+                    glm::vec3   l = ln * lb.half[axis];
+                    l[u]          = (2.0f * fa - 1.0f) * lb.half[u];
+                    l[w]          = (2.0f * fb - 1.0f) * lb.half[w];
+                    const glm::vec3 p = lb.center + lb.rot * l;
+                    if (ref.Inside(p + n * 0.02f)) continue;
+                    const float baked = Luma(lm.At(f.box, f.face, fa, fb));
+                    const float want  = Luma(ref.Indirect(p, n, truth, 12, static_cast<uint32_t>(f.box * 97 + static_cast<size_t>(a * 4 + b))));
+                    bakedSum += baked, trueSum += want, ++points;
+                    if (want > 0.02f) ratios.push_back(baked / want);
+                }
+            }
+            bakedAll += bakedSum, trueAll += trueSum;
+            if (points > 0)
+                std::printf("## truth face %s of box %zu: baked %.4f, true %.4f (mean luma of %d points): %.2f of it\n", names[f.face], f.box, bakedSum / points, trueSum / points, points,
+                            trueSum > 0.0 ? bakedSum / trueSum : 0.0);
+        }
+        std::sort(ratios.begin(), ratios.end());
+        if (!ratios.empty())
+            std::printf("## truth: baked %.2f of the true light over the faces; point by point %.2f (1 in 10 under), %.2f (half), %.2f (9 in 10 under)\n",
+                        trueAll > 0.0 ? bakedAll / trueAll : 0.0, ratios[ratios.size() / 10], ratios[ratios.size() / 2], ratios[ratios.size() * 9 / 10]);
     }
     return 0;
 }

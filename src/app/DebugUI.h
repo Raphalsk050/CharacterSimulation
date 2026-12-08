@@ -7,6 +7,7 @@
  *   Animation Set  the slot -> clip table; swap a take, reload, save, preview a clip on the player
  *   Physics        ragdoll controls, NPC list, spawn props, reaction tuning
  *   Camera/Render  camera feel, lighting, debug drawing, time scale, pause/step
+ *   Sound field    the baked acoustics: bake again, and the cloud that draws them
  *   Performance    frame and simulation time
  */
 
@@ -41,11 +42,12 @@ class DebugUI {
     void AnimSetPanel(Simulation& sim, GameState& state);
     void Physics(Simulation& sim, GameState& state);
     void LightBake(Simulation& sim, RenderWorld& render);
+    void SoundFieldPanel(Simulation& sim, GameState& state);
     void CameraRender(Simulation& sim, RenderWorld& render, GameState& state);
     void Performance(Simulation& sim, RenderWorld& render, const GameState& state);
     void PlotLine(const char* label, const Plot& plot, float scaleMax, const char* unit);
 
-    bool showCharacter_ = true, showAnimation_ = true, showAnimSet_ = false, showPhysics_ = false, showCamera_ = false, showPerf_ = true, showBake_ = false;
+    bool showCharacter_ = true, showAnimation_ = true, showAnimSet_ = false, showPhysics_ = false, showCamera_ = false, showPerf_ = true, showBake_ = false, showSound_ = false;
     int  bakeQuality_ = -1;
     Plot slide_, accel_, aimError_, stretch_, speed_, frameMs_, simMs_, footError_, pelvis_, energy_;
     int  selectedSlot_ = -1, spawnType_ = 0, teleportPick_ = -1;

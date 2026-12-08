@@ -12,6 +12,10 @@ struct MapOff {
     // middle, nine in ten, 99 in 100 and the worst, in percent. mean < 0: nothing to compare.
     float mean = -1.0f, half = 0.0f, nine = 0.0f, ninetyNine = 0.0f, worst = 0.0f;
     int   texels = 0, hidden = 0;
+    // The worst texel: its face, where in the whole map's chart, and the two lights.
+    size_t worstBox = 0;
+    int    worstFace = 0, worstI = 0, worstJ = 0;
+    float  worstGot = 0.0f, worstTruth = 0.0f;
     struct Face {
         size_t box;
         int    face, w, h, mw, mh, count;

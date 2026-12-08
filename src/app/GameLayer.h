@@ -34,10 +34,12 @@
 #include "app/MapLiveEdit.h"
 #include "app/ProcessMemory.h"
 #include "app/RenderWorld.h"
+#include "app/SoundCloud.h"
 #include "engine/Camera.h"
 #include "engine/Layer.h"
 #include "engine/ecs/Scene.h"
 #include "sim/Simulation.h"
+#include "world/SoundField.h"
 
 struct ImDrawList;
 
@@ -87,6 +89,10 @@ struct GameState {
     float          previewTime = 0.0f;
     bool           previewPlaying = true;
     std::string    previewSlot;
+    // The level's baked acoustics and the cloud that shows them (the Sound field panel).
+    SoundField*    soundField = nullptr;
+    SoundCloud*    soundCloud = nullptr;
+    std::string*   acousticsReport = nullptr;  // what the last bake (or read) did
 };
 
 class GameLayer : public se::Layer {
@@ -199,6 +205,10 @@ class GameLayer : public se::Layer {
     } wheel_;
     // What there is to hear (world/Sound.h), and the loudspeaker that plays it.
     SoundDirector            soundDirector_;
+    // The level's acoustics, baked (or read from cache/) as it loads; the cloud that draws them.
+    SoundField               soundField_;
+    SoundCloud               soundCloud_;
+    std::string              acousticsReport_;
     std::vector<Sound>       heard_;
     std::vector<EngineSound> engines_;
     Audio                    audio_;

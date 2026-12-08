@@ -45,7 +45,7 @@ const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D
                             se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F3, se::Key::F4, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
                             se::Key::D3,   se::Key::F,   se::Key::D4, se::Key::D5, se::Key::D6,    se::Key::D7,        se::Key::D8,        se::Key::D9,
                             se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7, se::Key::D0,
-                            se::Key::F8,   se::Key::Z,   se::Key::Y};
+                            se::Key::F8,   se::Key::Z,   se::Key::Y,  se::Key::L};
 constexpr int kWheelSlices = 10;  // unarmed and the nine models (the last on key 0)
 
 WeaponModel WheelModel(int slice) {
@@ -244,6 +244,15 @@ GameLayer::~GameLayer() = default;
 void GameLayer::OnAttach() {
     se::Layer::OnAttach();
     dev_      = DevOptions::FromEnvironment();
+    state_.soundField = &soundField_, state_.soundCloud = &soundCloud_, state_.acousticsReport = &acousticsReport_;
+    // LOCO_SOUND_CLOUD=source|reverb|decay|closed: the sound cloud on from the start
+    // (LOCO_SOUND_CLOUD_BAND=low|mid|high, the middle unless said).
+    if (const std::string cloud = Env("LOCO_SOUND_CLOUD"); !cloud.empty()) {
+        using M = SoundCloud::Mode;
+        soundCloud_.SetMode(cloud == "source" ? M::Source : cloud == "reverb" ? M::Reverb : cloud == "decay" ? M::Decay : cloud == "closed" ? M::Closed : M::Off);
+        const std::string band = Env("LOCO_SOUND_CLOUD_BAND");
+        soundCloud_.settings.band = band == "low" ? 0 : band == "high" ? 2 : 1;
+    }
     playerMM_ = Env("LOCO_MM") != "0";
     if (const std::string path = Env("LOCO_TRACE"); !path.empty()) {
         if (fopen_s(&trace_, path.c_str(), "w") != 0) trace_ = nullptr;
@@ -295,7 +304,14 @@ void GameLayer::OnAttach() {
         // The police yard keeps six officers on their feet: each one who falls is made up for, a
         // few seconds later, by one who comes in out of sight (LOCO_POLICE_KEEP: how many; 0, none).
         options.policeKeep = options.level == "police" ? static_cast<int>(ParseFloat(Env("LOCO_POLICE_KEEP"), 6.0f)) : 0;
-        return sim_.Init(options, &error_);
+        if (!sim_.Init(options, &error_)) return false;
+        // The level's acoustics (world/SoundField): read from cache/, else baked here, where
+        // nothing steps the physics meanwhile. LOCO_ACOUSTICS=0: none (the sound as it was).
+        if (Env("LOCO_ACOUSTICS") != "0") {
+            soundField_.Build(sim_, &acousticsReport_);
+            std::printf("## start: %s%c", acousticsReport_.c_str(), 10);
+        }
+        return true;
     });
 }
 
@@ -857,6 +873,13 @@ PlayerControls GameLayer::TourControls(float t) {
         // sound_ground_level): a patch for each ground role, the kits from the user's pack among
         // them, walked in turn; the caption says the patch, what the feet are on and the steps.
         {240.0f, "", "Sons de chao: cada chao do jogo, um depois do outro, o passo muda com o chao"},
+        // The light that comes back from the city round (segment 101; LOCO_LEVEL=city, light_world):
+        // the shop fronts under their awnings, the world volume on and off every 3 s.
+        {27.0f, "look:-3.2,1.7,21.0,-7.6,1.4,2.0", "Luz indireta da cidade (volume do mundo, tijolos finos onde precisa)"},
+        // The torch at night (segment 102; torch_*, render check torch): out of the yard's pipe,
+        // the goggles off, the beam swept over the yard to the container lying across and back;
+        // the light it sends on off what it lights on and off every 4 s.
+        {32.0f, "", "Lanterna a noite (L): feixe com sombra, a luz que ele acende rebate nas superficies"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -975,6 +998,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         dev_.showPolice = dev_.showPoliceAsked || (index >= 39 && index <= 45) || (index >= 66 && index <= 71);
         if (index == 36) sim_.TeleportPlayerTo("city_shoot");
+        if (index == 101) sim_.TeleportPlayerTo("spawn");
         if (index == 37) seat("sports", "city_drive");
         if (index == 38) seat("hatchback", "city_crash");
         tourLap_ = 0;
@@ -1098,6 +1122,30 @@ PlayerControls GameLayer::TourControls(float t) {
         case 13:  // another car
             if (lt > 0.5f && lt < 7.0f) pedals(1.0f);
             break;
+        case 102: {  // the torch in the night yard, swept slowly; what it sends on, on and off
+            const glm::vec3 O{kNightYardX, 0.0f, kNightYardZ};
+            dev_.camera.clear();
+            if (at(0.0f)) sim_.TeleportPlayer(O + glm::vec3(1.5f, 0.0f, 14.5f), 0.0f);
+            // The goggles off (they come on by themselves on entering the night, a frame or two on).
+            if (render_.NightVision()) render_.ToggleNightVision();
+            const bool lit    = lt < 31.0f;
+            const bool bounce = static_cast<int>(lt / 4.0f) % 2 == 0;
+            render_.SetFlashlight(lit);
+            render_.SetTorchBounce(bounce);
+            // From the yard's middle (yaw 0) round to the container lying across (60 degrees) and
+            // back, a little down, slow enough to see the light that comes off each surface.
+            const float swing = std::sin(lt * (2.0f * kPi / 16.0f));
+            sim_.Camera().SetAngles(Radians(25.0f + 38.0f * swing), -0.08f);
+            caption_ = std::string(kSegments[index].caption) + (bounce ? "   |   REBATIDA LIGADA" : "   |   REBATIDA DESLIGADA: so o feixe");
+            if (at(31.0f)) render_.SetTorchBounce(true);
+            break;
+        }
+        case 101: {  // the world volume's light on and off, every 3 s (on at the start and the end)
+            const bool on = static_cast<int>(lt / 3.0f) % 2 == 0;
+            render_.SetWorldGi(on);
+            caption_ = std::string(kSegments[index].caption) + (on ? "   |   LIGADO: o ceu cortado pelo que se ve dele, mais a luz rebatida" : "   |   DESLIGADO: o ceu inteiro em todo lugar");
+            break;
+        }
         case 36:  // the city on foot: the launcher at a wall across the street, then at a parked car
             if (at(0.4f)) c.pickWeapon = static_cast<int>(WeaponModel::GrenadeLauncher);
             if (at(2.0f)) sim_.Camera().SetAngles(Radians(70.0f), 0.03f);
@@ -4206,6 +4254,7 @@ void GameLayer::OnUpdate(float ts) {
     if (Pressed(se::Key::H)) state_.showHelp = !state_.showHelp;
     const bool onPad = !dev_.demo && se::GamepadManager::Get().GetFirstConnectedId() >= 0;
     if (Pressed(se::Key::N) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Back))) render_.ToggleNightVision();
+    if (Pressed(se::Key::L)) render_.ToggleFlashlight();
     if (bagFit_.Open() && Pressed(se::Key::P) && !ImGui::GetIO().WantTextInput) bagFit_.TogglePause();
     else if (Pressed(se::Key::P) || (onPad && se::GamepadManager::Get().IsButtonPressed(se::Gamepad::Start))) state_.paused = !state_.paused;
     if (Pressed(se::Key::F5)) state_.resetRequested = true;
@@ -4362,6 +4411,8 @@ void GameLayer::OnUpdate(float ts) {
         if (dev_.camera == "left") eye = chest - right * 3.0f + kUp * 0.2f;
         if (dev_.camera == "front34") eye = chest + fwd * 2.4f + right * 1.8f + kUp * 0.3f;
         if (dev_.camera == "near") eye = chest + fwd * 0.75f + right * 1.15f + kUp * 0.1f;
+        // "high": from 12 m up and 16 m behind (what lies round the player: the sound cloud).
+        if (dev_.camera == "high") eye = chest - fwd * 16.0f + kUp * 12.0f;
         // "back34": from behind the right shoulder (what is carried on the back, and the arm that reaches for it).
         if (dev_.camera == "back34") eye = chest - fwd * 1.5f + right * 1.0f + kUp * 0.35f;
         glm::vec3 target = dev_.camera == "near" ? chest + fwd * 0.15f - kUp * 0.12f : chest;
@@ -4421,6 +4472,14 @@ void GameLayer::OnUpdate(float ts) {
     scene_->OnUpdate(dt);
     render_.SetEye(camera_.GetPosition());
     render_.Sync(sim_);
+    // The sound cloud (the Sound field panel): the baked acoustics drawn over the level, given to
+    // the renderer with the rest of the particles.
+    soundCloud_.Update(soundField_, sim_, sim_.Player().Position() + glm::vec3(0.0f, 1.6f, 0.0f), camera_.GetPosition());
+    if (soundCloud_.GetStats().puffs > 0) {
+        std::vector<se::SceneRenderer::ParticleData> all = render_.DrawnParticles();
+        soundCloud_.Fill(all);
+        se::Application::Get().GetRenderer().GetSceneRenderer().SetParticles(std::move(all));
+    }
     ui_->PushFrame(sim_, state_);
 
     for (int key : kTrackedKeys) keyPrev_[key] = keyDown_[key];
@@ -5369,7 +5428,7 @@ void GameLayer::DrawHud() {
             "E pick up   G drop   Q cover   1 pistol   2 rifle   3 holster   R reload",
             "Tab (hold) weapon wheel: point with the mouse, let go to take it   RMB aim   LMB fire / throw   mouse wheel: what the prop gun fires",
             "K ragdoll test   F5 reset level   F3 god mode   F4 endless rounds   V fly   M mute   F1 debug panels   F2 skeleton   Tab (tap) free the mouse   P pause   H hide this",
-            "Pads by the spawn: apartment (blue), night yard (green)   N night vision",
+            "Pads by the spawn: apartment (blue), night yard (green)   N night vision   L torch",
             "Controller: sticks move / look   L3 run   A jump   B crouch   X pick up   Y car   RB cover   LT aim   RT fire",
             "            LB (hold) weapon wheel, (tap) throw   D-pad: up reload, down drop, right next weapon, left holster   Start pause",
         };

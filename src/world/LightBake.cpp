@@ -5,8 +5,20 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <thread>
+
+#include "world/BakeGpu.h"
+
+// (The engine's image reader, for a photographed sky as numbers.)
+extern "C" {
+float* stbi_loadf(char const* filename, int* x, int* y, int* channels_in_file, int desired_channels);
+void   stbi_image_free(void* retval_from_stbi_load);
+void   stbi_set_flip_vertically_on_load(int flag_true_if_should_flip);
+}
 
 namespace loco {
 
@@ -238,6 +250,14 @@ class Tracer {
         }
     }
     const std::vector<int>& Emitters() const { return emitters_; }  // the boxes that give light
+    // Its tree, for the bake on the graphics card (BakeGpu.h): node i's bounds, its two children
+    // and, a leaf, its boxes [first, first + count).
+    int  Nodes() const { return static_cast<int>(nodes_.size()); }
+    void NodeAt(int i, glm::vec3& lo, glm::vec3& hi, int& left, int& right, int& first, int& count) const {
+        const Node& n = nodes_[static_cast<size_t>(i)];
+        lo = n.lo, hi = n.hi, left = n.left, right = n.right, first = n.first, count = n.count;
+    }
+    bool HasFields() const { return !fields_.empty(); }  // ground from height maps (not on the card)
 
     int             Boxes() const { return static_cast<int>(boxes_.size()); }
     const TraceBox& Box(int i) const { return boxes_[static_cast<size_t>(i)]; }
@@ -427,6 +447,85 @@ uint32_t HashU32(uint32_t x) {
 }
 float Hash01(uint32_t x) { return static_cast<float>(HashU32(x) & 0xffffff) / 16777216.0f; }
 
+// Where the lightmap's texels are worked out (SetLightmapDevice; else LOCO_BAKE_DEVICE; else auto).
+std::string& LightmapDeviceSet() {
+    static std::string which;
+    return which;
+}
+std::string LightmapDeviceWanted() {
+    if (!LightmapDeviceSet().empty()) return LightmapDeviceSet();
+    const char* e = std::getenv("LOCO_BAKE_DEVICE");
+    return e && *e ? std::string(e) : std::string("auto");
+}
+int EnvCount(const char* name, int fallback) {
+    const char* e = std::getenv(name);
+    return e && *e && std::atoi(e) > 0 ? std::atoi(e) : fallback;
+}
+
+// A box of the tracer as triangles for the ray tracing cores (BakeGpu.h), each wound
+// counter-clockwise seen from outside; a ball as a sphere of 642 points (on it: its flat faces lie
+// a hair inside, at most 0.3% of its radius).
+void AddTriangles(const TraceBox& b, int box, std::vector<float>& vertices, std::vector<uint32_t>& indices, std::vector<int32_t>& triBox) {
+    struct Sphere {
+        std::vector<glm::vec3>  points;
+        std::vector<glm::uvec3> tris;
+    };
+    static const Sphere sphere = [] {
+        Sphere          s;
+        const float     t = 1.6180340f;
+        const glm::vec3 ico[12] = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t}, {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+        const int       faces[20][3] = {{0, 11, 5}, {0, 5, 1},  {0, 1, 7},   {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+                                        {3, 9, 4},  {3, 4, 2},  {3, 2, 6},   {3, 6, 8},  {3, 8, 9},   {4, 9, 5}, {2, 4, 11}, {6, 2, 10},  {8, 6, 7},  {9, 8, 1}};
+        for (const glm::vec3& p : ico) s.points.push_back(glm::normalize(p));
+        for (const auto& f : faces) s.tris.push_back(glm::uvec3(f[0], f[1], f[2]));
+        for (int level = 0; level < 3; ++level) {
+            std::vector<glm::uvec3>                    finer;
+            std::vector<std::pair<uint64_t, uint32_t>> mids;
+            const auto mid = [&](uint32_t a, uint32_t c) {
+                const uint64_t key = (static_cast<uint64_t>(std::min(a, c)) << 32) | std::max(a, c);
+                for (const auto& [k, v] : mids)
+                    if (k == key) return v;
+                s.points.push_back(glm::normalize(s.points[a] + s.points[c]));
+                mids.push_back({key, static_cast<uint32_t>(s.points.size() - 1)});
+                return mids.back().second;
+            };
+            for (const glm::uvec3& f : s.tris) {
+                const uint32_t ab = mid(f.x, f.y), bc = mid(f.y, f.z), ca = mid(f.z, f.x);
+                finer.push_back({f.x, ab, ca});
+                finer.push_back({f.y, bc, ab});
+                finer.push_back({f.z, ca, bc});
+                finer.push_back({ab, bc, ca});
+            }
+            s.tris = std::move(finer);
+        }
+        return s;
+    }();
+    const uint32_t base = static_cast<uint32_t>(vertices.size() / 3);
+    const auto     put  = [&](const glm::vec3& l) {
+        const glm::vec3 p = b.center + b.rot * l;
+        vertices.insert(vertices.end(), {p.x, p.y, p.z});
+    };
+    const auto at  = [&](uint32_t i) { return glm::vec3(vertices[i * 3], vertices[i * 3 + 1], vertices[i * 3 + 2]); };
+    const auto tri = [&](uint32_t i, uint32_t j, uint32_t k) {
+        const glm::vec3 a = at(i), c = at(j), d = at(k);
+        if (glm::dot(glm::cross(c - a, d - a), (a + c + d) / 3.0f - b.center) < 0.0f) std::swap(j, k);
+        indices.insert(indices.end(), {i, j, k});
+        triBox.push_back(box);
+    };
+    if (b.ball) {
+        for (const glm::vec3& p : sphere.points) put(p * b.half);
+        for (const glm::uvec3& f : sphere.tris) tri(base + f.x, base + f.y, base + f.z);
+        return;
+    }
+    for (uint32_t c = 0; c < 8; ++c) put(glm::vec3(c & 1 ? b.half.x : -b.half.x, c & 2 ? b.half.y : -b.half.y, c & 4 ? b.half.z : -b.half.z));
+    for (int face = 0; face < 6; ++face) {
+        const int      a = face / 2, u = (a + 1) % 3, w = (a + 2) % 3;
+        const uint32_t s = face & 1 ? 1u << a : 0u, bu = 1u << u, bw = 1u << w;
+        tri(base + s, base + (s | bu), base + (s | bu | bw));
+        tri(base + s, base + (s | bu | bw), base + (s | bw));
+    }
+}
+
 // n directions spread evenly over the sphere (a golden-angle spiral).
 std::vector<glm::vec3> SphereDirections(int n) {
     std::vector<glm::vec3> out(static_cast<size_t>(n));
@@ -489,26 +588,49 @@ bool ProbeSees(const Tracer& tracer, const glm::vec3& from, const glm::vec3& dir
     return !tracer.Inside(from, 0.001f) && !tracer.Blocked(from, dir, std::max(dist - 2e-3f, 0.0f), true);
 }
 
-void Sample(const ProbeVolume& v, const glm::vec3& p, const glm::vec3& n, glm::vec4& r, glm::vec4& g, glm::vec4& b, const Tracer* exact = nullptr) {
+void SampleCell(const ProbeVolume& v, const glm::vec3& p, const glm::vec3& n, glm::vec4& r, glm::vec4& g, glm::vec4& b, const Tracer* exact, glm::vec4* sky, bool inBrick) {
     const glm::vec3 span = glm::max(v.max - v.min, glm::vec3(1e-6f));
     const glm::vec3 last(static_cast<float>(std::max(v.nx - 1, 1)), static_cast<float>(std::max(v.ny - 1, 1)), static_cast<float>(std::max(v.nz - 1, 1)));
     glm::vec3       f    = glm::clamp((p - v.min) / span, glm::vec3(0.0f), glm::vec3(1.0f)) * glm::vec3(v.nx - 1, v.ny - 1, v.nz - 1);
     const int       x0 = std::min(static_cast<int>(f.x), std::max(v.nx - 2, 0)), y0 = std::min(static_cast<int>(f.y), std::max(v.ny - 2, 0)),
                     z0 = std::min(static_cast<int>(f.z), std::max(v.nz - 2, 0));
     const int       x1 = std::min(x0 + 1, v.nx - 1), y1 = std::min(y0 + 1, v.ny - 1), z1 = std::min(z0 + 1, v.nz - 1);
-    const float     tx = f.x - static_cast<float>(x0), ty = f.y - static_cast<float>(y0), tz = f.z - static_cast<float>(z0);
+    float           tx = f.x - static_cast<float>(x0), ty = f.y - static_cast<float>(y0), tz = f.z - static_cast<float>(z0);
     const bool      facing = glm::dot(n, n) > 0.25f;
-    glm::vec4       sr(0.0f), sg(0.0f), sb(0.0f), pr(0.0f), pg(0.0f), pb(0.0f);
+    // The cell's own brick, where it has one and it is asked for: the eight of its probes round
+    // the point instead.
+    int       brick = -1, bx0 = 0, by0 = 0, bz0 = 0;
+    const int B     = v.brickSide;
+    if (inBrick && B >= 2 && !v.cells.empty() && v.nx >= 2 && v.ny >= 2 && v.nz >= 2) {
+        brick = v.cells[(static_cast<size_t>(z0) * static_cast<size_t>(v.ny - 1) + static_cast<size_t>(y0)) * static_cast<size_t>(v.nx - 1) + static_cast<size_t>(x0)];
+        if (brick >= 0) {
+            const glm::vec3 local = glm::vec3(tx, ty, tz) * static_cast<float>(B - 1);
+            bx0 = std::min(static_cast<int>(local.x), B - 2), by0 = std::min(static_cast<int>(local.y), B - 2), bz0 = std::min(static_cast<int>(local.z), B - 2);
+            tx = local.x - static_cast<float>(bx0), ty = local.y - static_cast<float>(by0), tz = local.z - static_cast<float>(bz0);
+        }
+    }
+    glm::vec4       sr(0.0f), sg(0.0f), sb(0.0f), pr(0.0f), pg(0.0f), pb(0.0f), ss(0.0f), ps(0.0f);
+    const bool      world = sky && v.sky.size() == v.r.size();
+    const bool      worldVolume = v.World();
+    // (A probe that barely sees the point still counts this much in a world volume: 0.05, crushed
+    // as a weight under 0.2 is, as in DDGI.)
+    constexpr float kWorldLeast = 0.05f * 0.05f * 0.05f / 0.04f;
     float           total = 0.0f, all = 0.0f;  // what the probes that see the point weigh; what they would if all saw it
     for (int k = 0; k < 8; ++k) {
         const int    x = k & 1 ? x1 : x0, y = k & 2 ? y1 : y0, z = k & 4 ? z1 : z0;
         const float  w = (k & 1 ? tx : 1.0f - tx) * (k & 2 ? ty : 1.0f - ty) * (k & 4 ? tz : 1.0f - tz);
-        const size_t probe = (static_cast<size_t>(z) * static_cast<size_t>(v.ny) + static_cast<size_t>(y)) * static_cast<size_t>(v.nx) + static_cast<size_t>(x);
+        size_t       probe = (static_cast<size_t>(z) * static_cast<size_t>(v.ny) + static_cast<size_t>(y)) * static_cast<size_t>(v.nx) + static_cast<size_t>(x);
+        glm::vec3    at    = v.min + glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * (span / last);
+        if (brick >= 0) {
+            const int bx = bx0 + (k & 1), by = by0 + ((k >> 1) & 1), bz = bz0 + ((k >> 2) & 1);
+            probe = v.Count() + static_cast<size_t>(brick) * v.BrickProbes() + static_cast<size_t>(bx + B * (by + B * bz));
+            at    = v.min + (glm::vec3(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(z0)) + glm::vec3(static_cast<float>(bx), static_cast<float>(by), static_cast<float>(bz)) / static_cast<float>(B - 1)) * (span / last);
+        }
         const size_t i = 4 * probe;
         const glm::vec4 cr(v.r[i], v.r[i + 1], v.r[i + 2], v.r[i + 3]), cg(v.g[i], v.g[i + 1], v.g[i + 2], v.g[i + 3]), cb(v.b[i], v.b[i + 1], v.b[i + 2], v.b[i + 3]);
-        pr += w * cr, pg += w * cg, pb += w * cb;
+        const glm::vec4 cs = world ? glm::vec4(v.sky[i], v.sky[i + 1], v.sky[i + 2], v.sky[i + 3]) : glm::vec4(0.0f);
+        pr += w * cr, pg += w * cg, pb += w * cb, ps += w * cs;
         if (v.reach.empty() || w <= 0.0f) continue;
-        const glm::vec3 at   = v.min + glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * (span / last);
         const glm::vec3 to   = p - at;
         const float     dist = glm::length(to);
         float           ww   = w, sees = 1.0f;
@@ -540,18 +662,69 @@ void Sample(const ProbeVolume& v, const glm::vec3& p, const glm::vec3& n, glm::v
         } else if (!v.Open(probe)) {
             continue;
         }
-        sr += ww * sees * cr, sg += ww * sees * cg, sb += ww * sees * cb;
+        // A world volume (as DDGI does it): no probe is left out altogether, and the light is made
+        // up to a whole. Its probes are metres apart, and a wall's foot seen from the probes in
+        // front of it lies past what each of them sees that way (the floor in front comes first):
+        // all of them failed it at once, and the foot went black in stars round each probe column.
+        if (worldVolume) sees = std::max(sees, kWorldLeast);
+        sr += ww * sees * cr, sg += ww * sees * cg, sb += ww * sees * cb, ss += ww * sees * cs;
         total += ww * sees;
         all += ww;
     }
     if (all > 1e-6f) {
         // Where few of the probes see the point, their light is not made up to a whole: a place
-        // no probe sees comes out dark, not lit by the far side of its wall.
-        const float k = 1.0f / std::max(total, 0.25f * all);
+        // no probe sees comes out dark, not lit by the far side of its wall (a room's probes).
+        const float k = worldVolume ? 1.0f / std::max(total, 1e-6f) : 1.0f / std::max(total, 0.25f * all);
         r = sr * k, g = sg * k, b = sb * k;
+        if (sky) *sky = world ? ss * k : glm::vec4(0.0f);
     } else {
         r = pr, g = pg, b = pb;
+        if (sky) *sky = world ? ps : glm::vec4(0.0f);
     }
+}
+
+// How much a point of a cell with a brick reads the brick rather than the grid: all of it but in
+// the outer layer of the brick (a third of the cell, brickSide 4) towards a cell with no brick,
+// where it goes over to the grid alone at the face. That cell reads the grid alone, the same four
+// probes at the face with the same weights: no step in the light where the bricks end. (Copying
+// the grid's numbers into the brick's face was tried: the probes that see the point differ on the
+// two sides, and the step stayed, up to 0.8 of the sky.) `t`: where the point is in the cell, 0..1.
+float BrickShare(const ProbeVolume& v, int x0, int y0, int z0, const glm::vec3& t) {
+    const int cx = v.nx - 1, cy = v.ny - 1, cz = v.nz - 1;
+    auto      bare = [&](int x, int y, int z) {
+        if (x < 0 || y < 0 || z < 0 || x >= cx || y >= cy || z >= cz) return false;
+        return v.cells[static_cast<size_t>((z * cy + y) * cx + x)] < 0;
+    };
+    const float layer = static_cast<float>(v.brickSide - 1);
+    float       w     = 1.0f;
+    if (bare(x0 - 1, y0, z0)) w = std::min(w, t.x * layer);
+    if (bare(x0 + 1, y0, z0)) w = std::min(w, (1.0f - t.x) * layer);
+    if (bare(x0, y0 - 1, z0)) w = std::min(w, t.y * layer);
+    if (bare(x0, y0 + 1, z0)) w = std::min(w, (1.0f - t.y) * layer);
+    if (bare(x0, y0, z0 - 1)) w = std::min(w, t.z * layer);
+    if (bare(x0, y0, z0 + 1)) w = std::min(w, (1.0f - t.z) * layer);
+    w = std::clamp(w, 0.0f, 1.0f);
+    return w * w * (3.0f - 2.0f * w);
+}
+
+// The probes' light at p for a surface facing n: the grid's eight round it, or where its cell has
+// a brick, the brick's (BrickShare: towards the grid near a cell with none). As scene_light.glsl.
+void Sample(const ProbeVolume& v, const glm::vec3& p, const glm::vec3& n, glm::vec4& r, glm::vec4& g, glm::vec4& b, const Tracer* exact = nullptr, glm::vec4* sky = nullptr) {
+    float share = 0.0f;
+    if (v.brickSide >= 2 && !v.cells.empty() && v.nx >= 2 && v.ny >= 2 && v.nz >= 2) {
+        const glm::vec3 span = glm::max(v.max - v.min, glm::vec3(1e-6f));
+        const glm::vec3 f    = glm::clamp((p - v.min) / span, glm::vec3(0.0f), glm::vec3(1.0f)) * glm::vec3(v.nx - 1, v.ny - 1, v.nz - 1);
+        const int       x0 = std::min(static_cast<int>(f.x), v.nx - 2), y0 = std::min(static_cast<int>(f.y), v.ny - 2), z0 = std::min(static_cast<int>(f.z), v.nz - 2);
+        if (v.cells[(static_cast<size_t>(z0) * static_cast<size_t>(v.ny - 1) + static_cast<size_t>(y0)) * static_cast<size_t>(v.nx - 1) + static_cast<size_t>(x0)] >= 0)
+            share = BrickShare(v, x0, y0, z0, f - glm::vec3(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(z0)));
+    }
+    if (share >= 1.0f) return SampleCell(v, p, n, r, g, b, exact, sky, true);
+    SampleCell(v, p, n, r, g, b, exact, sky, false);
+    if (share <= 0.0f) return;
+    glm::vec4 br, bg, bb, bs;
+    SampleCell(v, p, n, br, bg, bb, exact, sky ? &bs : nullptr, true);
+    r = glm::mix(r, br, share), g = glm::mix(g, bg, share), b = glm::mix(b, bb, share);
+    if (sky) *sky = glm::mix(*sky, bs, share);
 }
 
 // What gives light (a glowing panel, a tube, a screen) is a lamp with a size: the faces of every
@@ -871,6 +1044,19 @@ void BakeSky::Physical(const glm::vec3& toSun) {
 }
 
 glm::vec3 BakeSky::Radiance(const glm::vec3& dir) const {
+    if (panorama && panoramaW > 1 && panoramaH > 1) {
+        // The texel looking along dir (PanoramaDirection the other way round), read between four.
+        const std::vector<float>& t = *panorama;
+        const float fx = (std::atan2(dir.z, dir.x) / 6.2831853f + 0.5f) * static_cast<float>(panoramaW) - 0.5f;
+        const float fy = (std::asin(std::clamp(dir.y, -1.0f, 1.0f)) / 3.14159265f + 0.5f) * static_cast<float>(panoramaH) - 0.5f;
+        const int   x0 = static_cast<int>(std::floor(fx)), y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, panoramaH - 2);
+        const float ax = fx - static_cast<float>(x0), ay = std::clamp(fy - static_cast<float>(y0), 0.0f, 1.0f);
+        const auto  at = [&](int x, int y) {
+            const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(panoramaW) + static_cast<size_t>(((x % panoramaW) + panoramaW) % panoramaW)) * 3;
+            return glm::vec3(t[i], t[i + 1], t[i + 2]);
+        };
+        return glm::mix(glm::mix(at(x0, y0), at(x0 + 1, y0), ax), glm::mix(at(x0, y0 + 1), at(x0 + 1, y0 + 1), ax), ay) * scale;
+    }
     if (table) {
         const std::vector<glm::vec3>& t = *table;
         const float fx = (std::atan2(dir.z, dir.x) / 6.2831853f + 1.0f) * kTableW - 0.5f;
@@ -884,6 +1070,36 @@ glm::vec3 BakeSky::Radiance(const glm::vec3& dir) const {
     }
     const glm::vec3 c = dir.y >= 0.0f ? glm::mix(horizon, zenith, std::pow(std::clamp(dir.y, 0.0f, 1.0f), 0.45f)) : glm::mix(horizon, below, std::clamp(-dir.y * 8.0f, 0.0f, 1.0f));
     return c * scale;
+}
+
+BakeSky BakeSky::FromPanorama(const float* picture, int width, int height, int channels, float cap, int shrunkWidth) {
+    BakeSky sky;
+    if (!picture || width < 2 || height < 2 || channels < 3) return sky;
+    const int w = std::clamp(shrunkWidth, 2, width), h = std::max(w / 2, 2), sx = std::max(width / w, 1), sy = std::max(height / h, 1);
+    auto      out = std::make_shared<std::vector<float>>(static_cast<size_t>(w) * static_cast<size_t>(h) * 3, 0.0f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            // The mean of the texels it stands for, each no brighter than `cap` first.
+            glm::vec3 sum(0.0f);
+            int       n = 0;
+            for (int j = 0; j < sy; ++j) {
+                const int yy = std::min(y * height / h + j, height - 1);
+                for (int i = 0; i < sx; ++i) {
+                    const int    xx = std::min(x * width / w + i, width - 1);
+                    const float* c  = picture + (static_cast<size_t>(yy) * static_cast<size_t>(width) + static_cast<size_t>(xx)) * static_cast<size_t>(channels);
+                    sum += glm::min(glm::max(glm::vec3(c[0], c[1], c[2]), glm::vec3(0.0f)), glm::vec3(cap));
+                    ++n;
+                }
+            }
+            sum /= static_cast<float>(std::max(n, 1));
+            float* o = &(*out)[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 3];
+            o[0] = sum.r, o[1] = sum.g, o[2] = sum.b;
+        }
+    }
+    sky.panorama  = out;
+    sky.panoramaW = w, sky.panoramaH = h;
+    sky.scale     = 1.0f;
+    return sky;
 }
 
 BakeSky SkyOfZone(const LevelZone& zone, const glm::vec3& toSun, float scale) {
@@ -923,10 +1139,22 @@ glm::vec3 IrradianceTraced(const Tracer& tracer, const ProbeVolume& v, const glm
 }
 }  // namespace
 
-glm::vec3 ProbeVolume::Position(size_t probe) const {
-    const size_t    x = probe % static_cast<size_t>(nx), y = (probe / static_cast<size_t>(nx)) % static_cast<size_t>(ny), z = probe / (static_cast<size_t>(nx) * static_cast<size_t>(ny));
+glm::vec3 ProbeVolume::CellSize() const {
     const glm::vec3 last(static_cast<float>(std::max(nx - 1, 1)), static_cast<float>(std::max(ny - 1, 1)), static_cast<float>(std::max(nz - 1, 1)));
-    return min + glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * ((max - min) / last);
+    return (max - min) / last;
+}
+
+glm::vec3 ProbeVolume::Position(size_t probe) const {
+    if (probe >= Count() && brickSide >= 2) {
+        // A brick's probe: its cell's low corner, and its place in the brick.
+        const size_t k = probe - Count(), brick = k / BrickProbes(), local = k % BrickProbes(), B = static_cast<size_t>(brickSide);
+        const size_t c = static_cast<size_t>(brickCell[brick]), cx = c % static_cast<size_t>(nx - 1), cy = (c / static_cast<size_t>(nx - 1)) % static_cast<size_t>(ny - 1),
+                     cz = c / (static_cast<size_t>(nx - 1) * static_cast<size_t>(ny - 1));
+        const glm::vec3 in(static_cast<float>(local % B), static_cast<float>((local / B) % B), static_cast<float>(local / (B * B)));
+        return min + (glm::vec3(static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(cz)) + in / static_cast<float>(B - 1)) * CellSize();
+    }
+    const size_t    x = probe % static_cast<size_t>(nx), y = (probe / static_cast<size_t>(nx)) % static_cast<size_t>(ny), z = probe / (static_cast<size_t>(nx) * static_cast<size_t>(ny));
+    return min + glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * CellSize();
 }
 
 ProbeVolume BakeProbes(const Level& level, const glm::vec3& lo, const glm::vec3& hi, const BakeSun& sun, const BakeSky& sky, const BakeOptions& options) {
@@ -1197,6 +1425,536 @@ ProbeVolume BakeProbes(const Level& level, const glm::vec3& lo, const glm::vec3&
     return v;
 }
 
+namespace {
+// i from 0 to count, spread over every core.
+template <typename F>
+void Parallel(size_t count, int threads, F&& work) {
+    std::atomic<size_t> next{0};
+    auto run = [&]() {
+        for (;;) {
+            const size_t i = next.fetch_add(1);
+            if (i >= count) break;
+            work(i);
+        }
+    };
+    const int                n = threads > 0 ? threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (int t = 1; t < n; ++t) pool.emplace_back(run);
+    run();
+    for (std::thread& t : pool) t.join();
+}
+
+// A probe inside something takes what its neighbours in the open hold (as BakeProbes does), in
+// every channel given (four floats a probe each).
+void FillBuried(const ProbeVolume& v, const std::vector<uint8_t>& buried, std::initializer_list<std::vector<float>*> channels) {
+    const size_t         probes = v.Count();
+    std::vector<uint8_t> known(probes);
+    for (size_t i = 0; i < probes; ++i) known[i] = buried[i] ? 0 : 1;
+    const int nb[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int pass = 0; pass < 24; ++pass) {
+        std::vector<uint8_t> now = known;
+        bool                 any = false;
+        for (int z = 0; z < v.nz; ++z)
+            for (int y = 0; y < v.ny; ++y)
+                for (int x = 0; x < v.nx; ++x) {
+                    const size_t i = (static_cast<size_t>(z) * static_cast<size_t>(v.ny) + static_cast<size_t>(y)) * static_cast<size_t>(v.nx) + static_cast<size_t>(x);
+                    if (known[i]) continue;
+                    int n = 0;
+                    for (std::vector<float>* c : channels)
+                        for (int k = 0; k < 4; ++k) (*c)[i * 4 + static_cast<size_t>(k)] = 0.0f;
+                    for (const auto& d : nb) {
+                        const int xx = x + d[0], yy = y + d[1], zz = z + d[2];
+                        if (xx < 0 || yy < 0 || zz < 0 || xx >= v.nx || yy >= v.ny || zz >= v.nz) continue;
+                        const size_t j = (static_cast<size_t>(zz) * static_cast<size_t>(v.ny) + static_cast<size_t>(yy)) * static_cast<size_t>(v.nx) + static_cast<size_t>(xx);
+                        if (!known[j]) continue;
+                        for (std::vector<float>* c : channels)
+                            for (int k = 0; k < 4; ++k) (*c)[i * 4 + static_cast<size_t>(k)] += (*c)[j * 4 + static_cast<size_t>(k)];
+                        ++n;
+                    }
+                    if (n == 0) continue;
+                    for (std::vector<float>* c : channels)
+                        for (int k = 0; k < 4; ++k) (*c)[i * 4 + static_cast<size_t>(k)] /= static_cast<float>(n);
+                    now[i] = 1;
+                    any    = true;
+                }
+        known = now;
+        if (!any) break;
+    }
+}
+
+// How much of the sky a surface facing n sees, from a world probe's sky numbers and the open
+// sky's (the light that way over what the open sky gives that way). As scene_light.glsl.
+float SeenOf(const glm::vec4& s, const glm::vec4& open, const glm::vec3& n) {
+    const float num = s.x + glm::dot(glm::vec3(s.y, s.z, s.w), n), den = open.x + glm::dot(glm::vec3(open.y, open.z, open.w), n);
+    return std::clamp(num / std::max(den, 1e-3f * open.x + 1e-6f), 0.0f, 1.0f);
+}
+
+// The nine numbers of the light a sky gives a surface (as SkyIrradiance), from the sky itself.
+void SkyNineOf(const BakeSky& sky, glm::vec3 out[9]) {
+    const int          w = 128, h = 64;
+    std::vector<float> rgb(static_cast<size_t>(w) * h * 3);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const glm::vec3 c = sky.Radiance(PanoramaDirection(x, y, w, h));
+            float*          o = &rgb[(static_cast<size_t>(y) * w + static_cast<size_t>(x)) * 3];
+            o[0] = c.r, o[1] = c.g, o[2] = c.b;
+        }
+    SkyIrradiance(rgb.data(), w, h, 3, 1, 1e9f, out);
+}
+
+// A direction about n, as likely as its cosine with n (u1, u2 from 0 to 1).
+glm::vec3 CosineAbout(const glm::vec3& n, float u1, float u2) {
+    const glm::vec3 a = std::abs(n.y) < 0.9f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 t = glm::normalize(glm::cross(a, n)), b = glm::cross(n, t);
+    const float     r = std::sqrt(u1), phi = 6.2831853f * u2;
+    return glm::normalize(t * (r * std::cos(phi)) + b * (r * std::sin(phi)) + n * std::sqrt(std::max(0.0f, 1.0f - u1)));
+}
+}  // namespace
+
+ProbeVolume BakeWorldProbes(const Level& level, const glm::vec3& lo, const glm::vec3& hi, const BakeSun& sun, const BakeSky& sky, const BakeOptions& options) {
+    const auto  started = std::chrono::steady_clock::now();
+    ProbeVolume v;
+    const glm::vec3 spacing = glm::max(options.spacing, glm::vec3(0.05f));
+    v.nx  = std::max(2, static_cast<int>(std::floor((hi.x - lo.x) / spacing.x)));
+    v.ny  = std::max(2, static_cast<int>(std::floor((hi.y - lo.y) / spacing.y)));
+    v.nz  = std::max(2, static_cast<int>(std::floor((hi.z - lo.z) / spacing.z)));
+    v.min = lo + 0.5f * spacing;
+    v.max = lo + (glm::vec3(v.nx, v.ny, v.nz) - 0.5f) * spacing;
+    // A smaller picture of how far each probe sees than a room's probes have: there are many more
+    // of them, and what parts their light is a building's wall, not a cupboard.
+    v.reachTile = 6;
+    v.reachMax  = 1.75f * glm::length(spacing);
+    const int    T     = v.reachTile;
+    const size_t tileF = static_cast<size_t>(T * T) * 2;
+
+    const Tracer                 tracer(level);
+    const int                    rays = std::max(options.rays, 8);
+    const std::vector<glm::vec3> dirs = SphereDirections(rays);
+    const Direct                 lighting(tracer, level, sun, lo - glm::vec3(20.0f), hi + glm::vec3(20.0f));
+    glm::vec3                    nine[9];
+    SkyNineOf(sky, nine);
+    const float wAll = 3.14159265f / static_cast<float>(rays), wLean = 2.0f * 3.14159265f / static_cast<float>(rays);
+    {
+        glm::vec4 open(0.0f);
+        for (const glm::vec3& d : dirs) {
+            const float l = Luma(sky.Radiance(d));
+            open += glm::vec4(l * wAll, l * wLean * d.x, l * wLean * d.y, l * wLean * d.z);
+        }
+        v.skyOpen = open;
+        v.skyRef  = open.x;
+    }
+    auto turnOf = [](size_t i) {
+        const float a1 = Hash01(static_cast<uint32_t>(i) * 3U + 1U) * 6.2831853f, a2 = Hash01(static_cast<uint32_t>(i) * 3U + 2U) * 6.2831853f;
+        return glm::angleAxis(a1, glm::vec3(0.0f, 1.0f, 0.0f)) * glm::angleAxis(a2, glm::vec3(1.0f, 0.0f, 0.0f));
+    };
+    std::atomic<size_t> traced{0};
+
+    // How far a probe at p sees each way (a tile of reach); returns the nearest thing it met.
+    auto reachOf = [&](const glm::vec3& p, bool inside, float* tile) {
+        size_t mine    = 0;
+        float  nearest = v.reachMax;
+        for (int ty = 0; ty < T; ++ty)
+            for (int tx = 0; tx < T; ++tx) {
+                float sum = 0.0f, sum2 = 0.0f;
+                for (int s = 0; s < 4 && !inside; ++s) {
+                    const glm::vec3 dir = OctDecode({(static_cast<float>(tx) + (s & 1 ? 0.75f : 0.25f)) / static_cast<float>(T), (static_cast<float>(ty) + (s & 2 ? 0.75f : 0.25f)) / static_cast<float>(T)});
+                    Hit             h;
+                    const float     d = tracer.Closest(p, dir, v.reachMax, h) ? h.t : v.reachMax;
+                    sum += d, sum2 += d * d;
+                    nearest = std::min(nearest, d);
+                    ++mine;
+                }
+                tile[(ty * T + tx) * 2]     = inside ? -1.0f : sum * 0.25f;
+                tile[(ty * T + tx) * 2 + 1] = inside ? 0.0f : sum2 * 0.25f;
+            }
+        traced += mine;
+        return inside ? 0.0f : nearest;
+    };
+    // How much of the sky's light reaches probe i at p, each way (four numbers).
+    auto skyOf = [&](size_t i, const glm::vec3& p, float* s4) {
+        const glm::quat turn = turnOf(i);
+        glm::vec4       s(0.0f);
+        for (int k = 0; k < rays; ++k) {
+            const glm::vec3 d = turn * dirs[static_cast<size_t>(k)];
+            if (tracer.Blocked(p, d, 400.0f, false)) continue;
+            const float l = Luma(sky.Radiance(d));
+            s += glm::vec4(l * wAll, l * wLean * d.x, l * wLean * d.y, l * wLean * d.z);
+        }
+        for (int c = 0; c < 4; ++c) s4[c] = s[c];
+        traced += static_cast<size_t>(rays);
+    };
+
+    // The grid.
+    const size_t grid = v.Count();
+    v.reach.assign(grid * tileF, 0.0f);
+    v.sky.assign(grid * 4, 0.0f);
+    std::vector<uint8_t> buried(grid, 0);
+    std::vector<float>   nearest(grid, 0.0f);
+    Parallel(grid, options.threads, [&](size_t i) {
+        const glm::vec3 p = v.Position(i);
+        buried[i]         = tracer.Inside(p, 0.02f) ? 1 : 0;
+        nearest[i]        = reachOf(p, buried[i] != 0, &v.reach[i * tileF]);
+        if (!buried[i]) skyOf(i, p, &v.sky[i * 4]);
+    });
+    v.r.assign(grid * 4, 0.0f), v.g.assign(grid * 4, 0.0f), v.b.assign(grid * 4, 0.0f);
+    FillBuried(v, buried, {&v.sky});
+
+    // The bricks. Tried in every cell with something in it (a probe at its corners met something
+    // nearer than the cell is across; not all eight inside something): how much of the sky its
+    // probes see, against what the grid alone gives there. Kept where the grid is further off than
+    // refineError for a surface facing any of six ways, the worst first, as many as the budget
+    // holds; only those then get their reach and their bounce.
+    const int B = options.brickSide;
+    if (B >= 2 && options.brickBudget >= static_cast<size_t>(B * B * B)) {
+        const int            cx = v.nx - 1, cy = v.ny - 1, cz = v.nz - 1;
+        const glm::vec3      cell   = v.CellSize();
+        const float          across = glm::length(cell);
+        const size_t         per    = static_cast<size_t>(B) * static_cast<size_t>(B) * static_cast<size_t>(B);
+        std::vector<int32_t> tried;
+        for (int z = 0; z < cz; ++z)
+            for (int y = 0; y < cy; ++y)
+                for (int x = 0; x < cx; ++x) {
+                    int   inside = 0;
+                    float nearby = 1e30f;
+                    for (int k = 0; k < 8; ++k) {
+                        const size_t c = (static_cast<size_t>(z + ((k >> 2) & 1)) * static_cast<size_t>(v.ny) + static_cast<size_t>(y + ((k >> 1) & 1))) * static_cast<size_t>(v.nx) +
+                                         static_cast<size_t>(x + (k & 1));
+                        inside += buried[c];
+                        nearby = std::min(nearby, buried[c] ? 0.0f : nearest[c]);
+                    }
+                    if (inside < 8 && nearby < across) tried.push_back((z * cy + y) * cx + x);
+                }
+        auto brickPos = [&](int32_t c, size_t local) {
+            const size_t    u = static_cast<size_t>(c), b = static_cast<size_t>(B);
+            const glm::vec3 at(static_cast<float>(u % static_cast<size_t>(cx)), static_cast<float>((u / static_cast<size_t>(cx)) % static_cast<size_t>(cy)),
+                               static_cast<float>(u / (static_cast<size_t>(cx) * static_cast<size_t>(cy))));
+            const glm::vec3 in(static_cast<float>(local % b), static_cast<float>((local / b) % b), static_cast<float>(local / (b * b)));
+            return v.min + (at + in / static_cast<float>(B - 1)) * cell;
+        };
+        std::vector<float>   tSky(tried.size() * per * 4, 0.0f);
+        std::vector<uint8_t> tBuried(tried.size() * per, 0);
+        Parallel(tried.size() * per, options.threads, [&](size_t j) {
+            const glm::vec3 p = brickPos(tried[j / per], j % per);
+            tBuried[j]        = tracer.Inside(p, 0.02f) ? 1 : 0;
+            if (!tBuried[j]) skyOf(grid + j, p, &tSky[j * 4]);
+        });
+        const glm::vec3    ways[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        std::vector<float> off(tried.size(), 0.0f);
+        // (The mean over the brick's probes in the open and the six ways, not the most: one probe's
+        // few rays are off by about 0.1 by chance alone, and with the most every cell wanted one.)
+        Parallel(tried.size(), options.threads, [&](size_t t) {
+            float sum = 0.0f;
+            int   n6  = 0;
+            for (size_t local = 0; local < per; ++local) {
+                const size_t j = t * per + local;
+                if (tBuried[j]) continue;
+                const glm::vec3 p = brickPos(tried[t], local);
+                const glm::vec4 fine(tSky[j * 4], tSky[j * 4 + 1], tSky[j * 4 + 2], tSky[j * 4 + 3]);
+                for (const glm::vec3& n : ways) {
+                    glm::vec4 r, g, b, s;
+                    Sample(v, p, n, r, g, b, nullptr, &s);
+                    sum += std::abs(SeenOf(fine, v.skyOpen, n) - SeenOf(s, v.skyOpen, n));
+                    ++n6;
+                }
+            }
+            off[t] = n6 > 0 ? sum / static_cast<float>(n6) : 0.0f;
+        });
+        std::vector<size_t> order;
+        for (size_t t = 0; t < tried.size(); ++t)
+            if (off[t] > options.refineError) order.push_back(t);
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return off[a] != off[b] ? off[a] > off[b] : tried[a] < tried[b]; });
+        v.bricksTried  = tried.size();
+        v.bricksWanted = order.size();
+        if (order.size() * per > options.brickBudget) order.resize(options.brickBudget / per);
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return tried[a] < tried[b]; });
+        v.brickSide = B;
+        v.cells.assign(static_cast<size_t>(cx) * static_cast<size_t>(cy) * static_cast<size_t>(cz), -1);
+        for (size_t t : order) {
+            v.cells[static_cast<size_t>(tried[t])] = static_cast<int32_t>(v.brickCell.size());
+            v.brickCell.push_back(tried[t]);
+            v.sky.insert(v.sky.end(), tSky.begin() + static_cast<std::ptrdiff_t>(t * per * 4), tSky.begin() + static_cast<std::ptrdiff_t>((t + 1) * per * 4));
+            buried.insert(buried.end(), tBuried.begin() + static_cast<std::ptrdiff_t>(t * per), tBuried.begin() + static_cast<std::ptrdiff_t>((t + 1) * per));
+        }
+        const size_t total = v.Total();
+        v.reach.resize(total * tileF, 0.0f);
+        Parallel(total - grid, options.threads, [&](size_t j) { reachOf(v.Position(grid + j), buried[grid + j] != 0, &v.reach[(grid + j) * tileF]); });
+        v.r.resize(total * 4, 0.0f), v.g.resize(total * 4, 0.0f), v.b.resize(total * 4, 0.0f);
+    }
+    // What the grid alone gives at p (its eight probes round p by nearness), into probe `into`.
+    auto gridAt = [&](const glm::vec3& p, size_t into, std::initializer_list<std::vector<float>*> channels) {
+        const glm::vec3  span = glm::max(v.max - v.min, glm::vec3(1e-6f));
+        const glm::vec3  f    = glm::clamp((p - v.min) / span, glm::vec3(0.0f), glm::vec3(1.0f)) * glm::vec3(v.nx - 1, v.ny - 1, v.nz - 1);
+        const glm::ivec3 c0   = glm::min(glm::ivec3(f), glm::ivec3(v.nx - 2, v.ny - 2, v.nz - 2));
+        const glm::vec3  t    = f - glm::vec3(c0);
+        for (std::vector<float>* c : channels)
+            for (int q = 0; q < 4; ++q) {
+                float val = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    const glm::ivec3 o(k & 1, (k >> 1) & 1, (k >> 2) & 1), at = c0 + o;
+                    const float      w = (o.x ? t.x : 1.0f - t.x) * (o.y ? t.y : 1.0f - t.y) * (o.z ? t.z : 1.0f - t.z);
+                    val += w * (*c)[((static_cast<size_t>(at.z) * static_cast<size_t>(v.ny) + static_cast<size_t>(at.y)) * static_cast<size_t>(v.nx) + static_cast<size_t>(at.x)) * 4 + static_cast<size_t>(q)];
+                }
+                (*c)[into * 4 + static_cast<size_t>(q)] = val;
+            }
+    };
+    // A brick's probe inside something takes what the probes beside it in its brick hold; where
+    // none of the brick is in the open, what the grid gives there.
+    auto fillBricks = [&](std::initializer_list<std::vector<float>*> channels) {
+        if (v.Bricks() == 0) return;
+        const int    b        = v.brickSide;
+        const size_t per      = v.BrickProbes();
+        const int    nb[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        Parallel(v.Bricks(), options.threads, [&](size_t brick) {
+            const size_t         first = grid + brick * per;
+            std::vector<uint8_t> known(per);
+            for (size_t l = 0; l < per; ++l) known[l] = buried[first + l] ? 0 : 1;
+            for (int pass = 0; pass < b * 3; ++pass) {
+                std::vector<uint8_t> now = known;
+                bool                 any = false;
+                for (size_t l = 0; l < per; ++l) {
+                    if (known[l]) continue;
+                    const int x = static_cast<int>(l % static_cast<size_t>(b)), y = static_cast<int>((l / static_cast<size_t>(b)) % static_cast<size_t>(b)),
+                              z = static_cast<int>(l / static_cast<size_t>(b * b));
+                    int n = 0;
+                    for (std::vector<float>* c : channels)
+                        for (int q = 0; q < 4; ++q) (*c)[(first + l) * 4 + static_cast<size_t>(q)] = 0.0f;
+                    for (const auto& d : nb) {
+                        const int xx = x + d[0], yy = y + d[1], zz = z + d[2];
+                        if (xx < 0 || yy < 0 || zz < 0 || xx >= b || yy >= b || zz >= b) continue;
+                        const size_t m = static_cast<size_t>(xx + b * (yy + b * zz));
+                        if (!known[m]) continue;
+                        for (std::vector<float>* c : channels)
+                            for (int q = 0; q < 4; ++q) (*c)[(first + l) * 4 + static_cast<size_t>(q)] += (*c)[(first + m) * 4 + static_cast<size_t>(q)];
+                        ++n;
+                    }
+                    if (n == 0) continue;
+                    for (std::vector<float>* c : channels)
+                        for (int q = 0; q < 4; ++q) (*c)[(first + l) * 4 + static_cast<size_t>(q)] /= static_cast<float>(n);
+                    now[l] = 1, any = true;
+                }
+                known = now;
+                if (!any) break;
+            }
+            for (size_t l = 0; l < per; ++l)
+                if (!known[l]) gridAt(v.Position(first + l), first + l, channels);
+        });
+    };
+    fillBricks({&v.sky});
+
+    // The light off the surfaces round each probe: what the sun and the lamps put on them, and the
+    // sky as much as they see of it; from the second round on, what the last round's probes say
+    // the surfaces themselves receive from the others.
+    const size_t total  = v.Total();
+    const float  offset = std::max(options.normalOffset, 0.08f * spacing.y);
+    for (int bounce = 1; bounce <= std::max(options.bounces, 1); ++bounce) {
+        const ProbeVolume last = v;  // what the bounce reads (the first round: the sky part only)
+        Parallel(total, options.threads, [&](size_t i) {
+            if (buried[i]) return;
+            const glm::vec3 p    = v.Position(i);
+            const glm::quat turn = turnOf(i);
+            glm::vec3       all(0.0f), lean[3] = {glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f)};
+            size_t          mine = 0;
+            for (int k = 0; k < rays; ++k) {
+                const glm::vec3 d = turn * dirs[static_cast<size_t>(k)];
+                Hit             h;
+                ++mine;
+                if (!tracer.Closest(p, d, 400.0f, h)) continue;
+                const TraceBox& box = tracer.Box(h.box);
+                glm::vec3       n   = h.n;
+                if (glm::dot(n, d) > 0.0f) n = -n;
+                const glm::vec3 x = p + d * h.t;
+                glm::vec4       lr, lg, lb, ls;
+                Sample(last, x + n * offset, n, lr, lg, lb, nullptr, &ls);
+                glm::vec3 e = lighting.On(x, n) + SkyIrradianceAt(nine, n) * SeenOf(ls, v.skyOpen, n);
+                if (bounce > 1) {
+                    const glm::vec3 amb(lr.x, lg.x, lb.x);
+                    e += glm::max(amb + glm::vec3(glm::dot(glm::vec3(lr.y, lr.z, lr.w), n), glm::dot(glm::vec3(lg.y, lg.z, lg.w), n), glm::dot(glm::vec3(lb.y, lb.z, lb.w), n)), amb * 0.1f);
+                }
+                mine += 1 + lighting.lamps.size();
+                const glm::vec3 radiance = box.albedo * kInvPi * e + box.emissive;
+                all += radiance;
+                lean[0] += radiance * d.x, lean[1] += radiance * d.y, lean[2] += radiance * d.z;
+            }
+            all *= wAll;
+            v.r[i * 4] = all.r, v.g[i * 4] = all.g, v.b[i * 4] = all.b;
+            for (int a = 0; a < 3; ++a) {
+                v.r[i * 4 + 1 + static_cast<size_t>(a)] = lean[a].r * wLean;
+                v.g[i * 4 + 1 + static_cast<size_t>(a)] = lean[a].g * wLean;
+                v.b[i * 4 + 1 + static_cast<size_t>(a)] = lean[a].b * wLean;
+            }
+            traced += mine;
+        });
+        FillBuried(v, buried, {&v.r, &v.g, &v.b});
+        fillBricks({&v.r, &v.g, &v.b});
+    }
+    for (size_t i = 0; i < total; ++i) (buried[i] ? v.buried : v.open) += 1;
+    v.rays    = traced.load();
+    v.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
+    return v;
+}
+
+bool WorldVolumeBox(const Level& level, const glm::vec3& lo, const glm::vec3& hi, const std::vector<std::pair<glm::vec3, glm::vec3>>& skip, glm::vec3& outLo, glm::vec3& outHi,
+                    glm::vec3& spacing, size_t budget, float maxHeight, float widest) {
+    glm::vec3 gLo(1e30f), gHi(-1e30f);
+    float     ground = 1e30f;
+    auto      inside = [](const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) { return p.x >= a.x && p.y >= a.y && p.z >= a.z && p.x <= b.x && p.y <= b.y && p.z <= b.z; };
+    auto      skipped = [&](const glm::vec3& p) {
+        for (const auto& s : skip)
+            if (inside(p, s.first, s.second)) return true;
+        return false;
+    };
+    for (const LevelBox& b : level.boxes) {
+        if ((!b.visible && b.porosity <= 0.0f) || b.walkway) continue;
+        if (!inside(b.center, lo, hi) || skipped(b.center)) continue;
+        const glm::mat3 m = glm::mat3_cast(b.rot);
+        const glm::vec3 e = glm::abs(m[0]) * b.half.x + glm::abs(m[1]) * b.half.y + glm::abs(m[2]) * b.half.z;
+        const glm::vec3 a = glm::max(b.center - e, lo), c = glm::min(b.center + e, hi);
+        ground = std::min(ground, c.y);
+        // (A ground slab a kilometre wide says where the ground is, not where the place is.)
+        if (e.x > 150.0f || e.z > 150.0f) continue;
+        gLo = glm::min(gLo, a), gHi = glm::max(gHi, c);
+    }
+    for (const LevelHeightfield& f : level.fields) {
+        if (!f.heights || f.columns < 2 || f.rows < 2) continue;
+        float low = 1e30f, high = -1e30f;
+        for (float h : *f.heights) low = std::min(low, h), high = std::max(high, h);
+        const glm::vec3 a = glm::max(glm::vec3(f.corner.x, low, f.corner.y), lo);
+        const glm::vec3 c = glm::min(glm::vec3(f.corner.x + static_cast<float>(f.columns - 1) * f.spacing, high, f.corner.y + static_cast<float>(f.rows - 1) * f.spacing), hi);
+        if (a.x > c.x || a.z > c.z) continue;
+        ground = std::min(ground, a.y);
+        gLo = glm::min(gLo, a), gHi = glm::max(gHi, c);
+    }
+    if (gLo.x > gHi.x || gLo.z > gHi.z || ground > 1e29f) return false;
+    spacing = {2.5f, 1.5625f, 2.5f};
+    for (int k = 0; k < 40; ++k) {
+        // A layer of probes under the lowest ground (they are buried and take the light of the
+        // layer over them): the ground itself is then inside the volume, not at its fading edge.
+        outLo   = glm::vec3(gLo.x - 0.5f * spacing.x, ground - spacing.y, gLo.z - 0.5f * spacing.z);
+        outHi   = glm::vec3(gHi.x + 0.5f * spacing.x, std::min(gHi.y, ground + maxHeight) + spacing.y, gHi.z + 0.5f * spacing.z);
+        const glm::vec3 n = glm::max(glm::floor((outHi - outLo) / spacing), glm::vec3(2.0f));
+        if (static_cast<double>(n.x) * n.y * n.z <= static_cast<double>(budget)) break;
+        spacing *= 1.15f;
+    }
+    return spacing.x <= widest;
+}
+
+std::vector<WorldPlace> WorldPlaces(const Level& level, size_t budget) {
+    std::vector<WorldPlace>                      out;
+    std::vector<std::pair<glm::vec3, glm::vec3>> zones;
+    for (const LevelZone& z : level.zones) zones.push_back({z.min, z.max});
+    for (size_t i = 0; i < level.zones.size(); ++i) {
+        const LevelZone& z = level.zones[i];
+        if (z.night || (z.probeSpacing.x > 0.0f && z.probeSpacing.y > 0.0f && z.probeSpacing.z > 0.0f)) continue;
+        // (Zones listed before this one take what lies in both: ZoneAt gives the first.)
+        std::vector<std::pair<glm::vec3, glm::vec3>> before(zones.begin(), zones.begin() + static_cast<std::ptrdiff_t>(i));
+        WorldPlace place;
+        place.zone = static_cast<int>(i);
+        if (WorldVolumeBox(level, z.min, z.max, before, place.lo, place.hi, place.spacing, budget)) out.push_back(place);
+    }
+    WorldPlace place;
+    if (WorldVolumeBox(level, glm::vec3(-1e5f), glm::vec3(1e5f), zones, place.lo, place.hi, place.spacing, budget)) out.push_back(place);
+    return out;
+}
+
+BakeSky PanoramaSky(const char* hdrPath, float scale) {
+    BakeSky sky;
+    stbi_set_flip_vertically_on_load(1);  // (rows from the lowest, as the game reads it)
+    int    w = 0, h = 0, channels = 0;
+    float* picture = stbi_loadf(hdrPath, &w, &h, &channels, 0);
+    if (picture && w > 8 && h > 4 && channels >= 3) sky = BakeSky::FromPanorama(picture, w, h, channels, 8.0f);
+    if (picture) stbi_image_free(picture);
+    sky.scale = scale;
+    return sky;
+}
+
+BakeSky WorldSkyOf(const Level& level, int zone, const glm::vec3& toSun, float iblIntensity, const BakeSky& daySky) {
+    const LevelZone* z = zone >= 0 && static_cast<size_t>(zone) < level.zones.size() ? &level.zones[static_cast<size_t>(zone)] : nullptr;
+    if (z && z->openSky && !z->night) return SkyOfZone(*z, toSun, z->skyLight * z->ambient);
+    BakeSky sky = daySky;
+    sky.scale   = iblIntensity * (z ? z->ambient : 1.0f);
+    return sky;
+}
+
+struct LightReference::Impl {
+    Tracer  tracer;
+    Direct  direct;
+    BakeSky sky;
+    Impl(const Level& level, const BakeSun& sun, const BakeSky& s) : tracer(level), direct(tracer, level, sun, glm::vec3(-1e6f), glm::vec3(1e6f)), sky(s) {}
+};
+
+LightReference::LightReference(const Level& level, const BakeSun& sun, const BakeSky& sky) : impl_(std::make_unique<Impl>(level, sun, sky)) {}
+LightReference::~LightReference() = default;
+
+glm::vec3 LightReference::Indirect(const glm::vec3& p, const glm::vec3& n, int paths, int bounces, uint32_t seed) const {
+    const Tracer& tracer = impl_->tracer;
+    glm::vec3     sum(0.0f);
+    uint32_t      state = HashU32(seed * 0x9E3779B9u + 17u);
+    auto          next  = [&]() {
+        state = HashU32(state + 0x6D2B79F5u);
+        return static_cast<float>(state & 0xffffff) / 16777216.0f;
+    };
+    const int side = std::max(1, static_cast<int>(std::sqrt(static_cast<float>(paths))));
+    for (int k = 0; k < paths; ++k) {
+        // Stratified over the hemisphere: each path in its own cell of a side x side grid.
+        const float u1 = (static_cast<float>((k / side) % side) + next()) / static_cast<float>(side), u2 = (static_cast<float>(k % side) + next()) / static_cast<float>(side);
+        glm::vec3   d = CosineAbout(n, u1, u2), o = p + n * 0.01f, weight(1.0f), got(0.0f);
+        for (int b = 0; b < std::max(bounces, 1); ++b) {
+            Hit h;
+            if (!tracer.Closest(o, d, 2000.0f, h)) {
+                got += weight * impl_->sky.Radiance(d);
+                break;
+            }
+            const TraceBox& box = tracer.Box(h.box);
+            glm::vec3       hn  = h.n;
+            if (glm::dot(hn, d) > 0.0f) hn = -hn;
+            const glm::vec3 x = o + d * h.t;
+            got += weight * (box.emissive + box.albedo * kInvPi * impl_->direct.On(x, hn));
+            weight *= box.albedo;  // (cosine-weighted directions: the cosine and the 1/pi cancel)
+            o = x + hn * 0.01f;
+            d = CosineAbout(hn, next(), next());
+        }
+        sum += got;
+    }
+    return sum * (3.14159265f / static_cast<float>(std::max(paths, 1)));
+}
+
+float LightReference::SkySeen(const glm::vec3& p, const glm::vec3& n, int paths) const {
+    float seen = 0.0f, all = 0.0f;
+    const int side = std::max(1, static_cast<int>(std::sqrt(static_cast<float>(paths))));
+    for (int k = 0; k < paths; ++k) {
+        const glm::vec3 d = CosineAbout(n, (static_cast<float>((k / side) % side) + 0.5f) / static_cast<float>(side), (static_cast<float>(k % side) + 0.5f) / static_cast<float>(side));
+        const float     l = Luma(impl_->sky.Radiance(d));
+        all += l;
+        if (!impl_->tracer.Blocked(p + n * 0.01f, d, 2000.0f, false)) seen += l;
+    }
+    return all > 0.0f ? seen / all : 0.0f;
+}
+
+bool LightReference::Cast(const glm::vec3& o, const glm::vec3& d, float tMax, glm::vec3& at, glm::vec3& normal) const {
+    Hit h;
+    if (!impl_->tracer.Closest(o, d, tMax, h)) return false;
+    at     = o + d * h.t;
+    normal = glm::dot(h.n, d) > 0.0f ? -h.n : h.n;
+    return true;
+}
+bool LightReference::Inside(const glm::vec3& p) const { return impl_->tracer.Inside(p, 0.0f); }
+
+glm::vec3 ProbeVolume::WorldIrradiance(const glm::vec3& p, const glm::vec3& n, const glm::vec3& skyE, float offset) const {
+    if (Empty() || !World()) return skyE;
+    glm::vec4 r, g, b, s;
+    Sample(*this, p + n * offset, n, r, g, b, nullptr, &s);
+    const glm::vec3 amb(r.x, g.x, b.x);
+    const glm::vec3 bounce = glm::max(amb + glm::vec3(glm::dot(glm::vec3(r.y, r.z, r.w), n), glm::dot(glm::vec3(g.y, g.z, g.w), n), glm::dot(glm::vec3(b.y, b.z, b.w), n)), amb * 0.1f);
+    return skyE * SeenOf(s, skyOpen, n) + bounce;
+}
+
+float ProbeVolume::SkySeen(const glm::vec3& p, const glm::vec3& n, float offset) const {
+    if (Empty() || !World()) return 1.0f;
+    glm::vec4 r, g, b, s;
+    Sample(*this, p + n * offset, n, r, g, b, nullptr, &s);
+    return SeenOf(s, skyOpen, n);
+}
+
 bool ProbeVolume::Covers(const glm::vec3& p) const {
     if (Empty()) return false;
     const glm::vec3 cell = (max - min) / glm::max(glm::vec3(static_cast<float>(nx - 1), static_cast<float>(ny - 1), static_cast<float>(nz - 1)), glm::vec3(1.0f));
@@ -1356,6 +2114,8 @@ glm::vec3 Lightmap::At(size_t box, int face, float a, float b) const {
     }
     return out;
 }
+
+void SetLightmapDevice(const std::string& which) { LightmapDeviceSet() = which; }
 
 Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& places, int rays, int threads) {  // (rays: 48 even the bounce to a part in a thousand)
     const auto started = std::chrono::steady_clock::now();
@@ -1679,10 +2439,211 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
         mine += box.plain ? 0 : 1 + light.direct.lamps.size();
         return box.albedo * kInvPi * in;
     };
+        // The patches that can light this face at all: in front of it, facing it, and near or
+        // bright enough to count.
+    const auto chooseLighters = [&](const Job& job, const Frame& f, std::vector<const Patch*>& lighters, std::vector<uint32_t>& stamp, uint32_t& mark, size_t& mine) {
+        const LevelBox&   lb = *f.lb;
+        const int         axis = f.axis, u = f.u, w = f.w, W = job.w, H = job.h;
+        const glm::vec3   ln = f.ln, n = f.n, t1 = f.t1, t2 = f.t2;
+        const PlaceLight& light = lights[static_cast<size_t>(job.place)];
+        lighters.clear();
+        {
+            const glm::vec3 centre = lb.center + lb.rot * (ln * lb.half[axis]);
+            const float     radius = std::sqrt(lb.half[u] * lb.half[u] + lb.half[w] * lb.half[w]);
+            const glm::vec3 corners[4] = {centre + t1 * lb.half[u] + t2 * lb.half[w], centre + t1 * lb.half[u] - t2 * lb.half[w], centre - t1 * lb.half[u] + t2 * lb.half[w],
+                                          centre - t1 * lb.half[u] - t2 * lb.half[w]};
+            auto consider = [&](const Patch& patch) {
+                const glm::vec3 to = patch.pos - centre;
+                if (glm::dot(to, n) < 0.004f) return;
+                bool facing = false;
+                for (const glm::vec3& c : corners) facing = facing || glm::dot(c - patch.pos, patch.n) > 0.0f;
+                if (!facing) return;
+                const float d = std::max(glm::length(to) - radius, 0.05f);
+                if (std::max(patch.radiance.r, std::max(patch.radiance.g, patch.radiance.b)) * std::min(patch.area / (d * d), 1.5f) < 1e-4f) return;
+                lighters.push_back(&patch);
+            };
+            for (const Patch& patch : light.patches) consider(patch);
+            // Of the lit faces, those this face sees: rays from a spread of its texels say
+            // which (a lit face none of them meets is small or far).
+            if (!light.lit.empty()) {
+                if (stamp.empty()) stamp.assign(static_cast<size_t>(tracer.Boxes()) * 6, 0);
+                ++mark;
+                const int su = std::min(W, 5), sw = std::min(H, 5);
+                for (int a = 0; a < su; ++a) {
+                    for (int b = 0; b < sw; ++b) {
+                        glm::vec3 l = ln * lb.half[axis];
+                        l[u] = -lb.half[u] + 2.0f * lb.half[u] * (static_cast<float>(a) + 0.5f) / static_cast<float>(su);
+                        l[w] = -lb.half[w] + 2.0f * lb.half[w] * (static_cast<float>(b) + 0.5f) / static_cast<float>(sw);
+                        const glm::vec3 from = lb.center + lb.rot * l + n * 0.02f;
+                        if (tracer.Inside(from, 0.003f)) continue;
+                        for (int k = 0; k < 32 && k < rays; ++k) {
+                            const glm::vec3& h   = hemisphere[static_cast<size_t>(k * rays / std::min(rays, 32))];
+                            const glm::vec3  dir = t1 * h.x + t2 * h.y + n * h.z;
+                            Hit              hit;
+                            ++mine;
+                            if (!tracer.Closest(from, dir, 400.0f, hit) || !tracer.Box(hit.box).plain) continue;
+                            const size_t owner = static_cast<size_t>(hit.box) * 6 + static_cast<size_t>(hit.face);
+                            if (stamp[owner] == mark) continue;
+                            stamp[owner] = mark;
+                            for (int q = light.litStart[owner]; q < light.litStart[owner + 1]; ++q) consider(light.lit[static_cast<size_t>(q)]);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    // A face's texels once the light of each is worked out (glow, bounce; seen: looked at from out of
+    // everything, points: from where): those nobody sees filled from their neighbours, the walls
+    // across the face found (apart), the bounce evened out (blurred), and the darker of two texels a
+    // wall parts kept on both sides.
+    const auto finishFace = [&](const Frame& f, const LightmapPlace& place, int W, int H, int valid, std::vector<uint8_t>& seen, std::vector<glm::vec3>& glow,
+                                std::vector<glm::vec3>& bounce, const std::vector<glm::vec3>& points, std::vector<uint8_t>& apart, std::vector<glm::vec3>& blurred,
+                                size_t& mine) {
+        const LevelBox&      lb = *f.lb;
+        const int            u = f.u, w = f.w;
+        const glm::vec3      n = f.n;
+        std::vector<uint8_t> now;
+        // Whether two points of the face are in one room: one sees the other, or does by a
+        // step to one side (round the foot of a pillar, the end of a wall). A wall that
+        // crosses the whole face parts them; a thing that stands on it does not.
+        const float span = 1.5f * std::max(2.0f * lb.half[u] / static_cast<float>(W), 2.0f * lb.half[w] / static_cast<float>(H));
+        auto clear = [&](const glm::vec3& a, const glm::vec3& b) {
+            const glm::vec3 d    = b - a;
+            const float     dist = glm::length(d);
+            ++mine;
+            return dist < 1e-4f || !tracer.Blocked(a, d / dist, dist, true);
+        };
+        auto together = [&](const glm::vec3& a, const glm::vec3& b) {
+            if (clear(a, b)) return true;
+            glm::vec3   side = glm::cross(n, b - a);
+            const float len  = glm::length(side);
+            if (len < 1e-6f) return false;
+            side *= span / len;
+            for (float s : {-1.0f, 1.0f}) {
+                const glm::vec3 a2 = a + side * s, b2 = b + side * s;
+                if (tracer.Inside(a2, 0.001f) || tracer.Inside(b2, 0.001f)) continue;
+                if (clear(a, a2) && clear(a2, b2) && clear(b2, b)) return true;
+            }
+            return false;
+        };
+        // A texel nobody sees takes its neighbours' light: the picture reads between texels,
+        // and the dark of a wall's inside must not come out at its foot.
+        if (valid == 0) {
+            for (int j = 0; j < H; ++j) {
+                for (int i = 0; i < W; ++i) {
+                    const glm::vec3 p = lb.center + lb.rot * f.Local(i, W, j, H);
+                    if (place.probes && place.probes->Covers(p)) bounce[static_cast<size_t>(j * W + i)] = IrradianceTraced(tracer, *place.probes, p, n);
+                }
+            }
+        } else {
+            for (int pass = 0; pass < W + H && valid < W * H; ++pass) {
+                now = seen;
+                for (int j = 0; j < H; ++j) {
+                    for (int i = 0; i < W; ++i) {
+                        const size_t at = static_cast<size_t>(j * W + i);
+                        if (seen[at]) continue;
+                        // Their mean: under the foot of a pillar the floor's light goes on as
+                        // it does round it. Unless a wall parts them (a texel inside a thin
+                        // wall has a lit room on one side and a dark one on the other): then
+                        // the darkest, so that what is read between it and the dark side's
+                        // texels is dark.
+                        size_t    from[4];
+                        int       count = 0;
+                        const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (const auto& d : nb) {
+                            const int ii = i + d[0], jj = j + d[1];
+                            if (ii < 0 || jj < 0 || ii >= W || jj >= H || !seen[static_cast<size_t>(jj * W + ii)]) continue;
+                            from[count++] = static_cast<size_t>(jj * W + ii);
+                        }
+                        if (count == 0) continue;
+                        bool walled = false;
+                        for (int a = 0; a < count && !walled; ++a) {
+                            for (int b = a + 1; b < count && !walled; ++b) {
+                                if (points[from[a]] == glm::vec3(0.0f) || points[from[b]] == glm::vec3(0.0f)) continue;
+                                walled = !together(points[from[a]], points[from[b]]);
+                            }
+                        }
+                        glm::vec3 g(0.0f), b(0.0f);
+                        float     least = 1e30f;
+                        for (int a = 0; a < count; ++a) {
+                            const float l = Luma(glow[from[a]] + bounce[from[a]]);
+                            if (walled && l >= least) continue;
+                            least = l;
+                            g     = walled ? glow[from[a]] : g + glow[from[a]] / static_cast<float>(count);
+                            b     = walled ? bounce[from[a]] : b + bounce[from[a]] / static_cast<float>(count);
+                        }
+                        glow[at]   = g;
+                        bounce[at] = b;
+                        now[at]    = 1;
+                        ++valid;
+                    }
+                }
+                seen = now;
+            }
+        }
+        // Where a wall stands between a texel and the next (a partition across a floor): the
+        // two are not evened with each other, and both then hold the darker of their lights.
+        // The picture is read between texels: read across the wall it would put the lit
+        // room's light on the dark room's floor. A band of the lit side by the wall comes
+        // out a little dark for it; nothing ever comes out lit that is not.
+        for (int j = 0; j < H; ++j) {
+            for (int i = 0; i < W; ++i) {
+                const size_t at = static_cast<size_t>(j * W + i);
+                if (points[at] == glm::vec3(0.0f)) continue;
+                for (int way = 0; way < 2; ++way) {
+                    const int ii = i + (way == 0 ? 1 : 0), jj = j + (way == 1 ? 1 : 0);
+                    if (ii >= W || jj >= H) continue;
+                    const size_t to = static_cast<size_t>(jj * W + ii);
+                    if (points[to] == glm::vec3(0.0f)) continue;
+                    if (!together(points[at], points[to])) apart[at] |= static_cast<uint8_t>(1 << way);
+                }
+            }
+        }
+        auto parted = [&](int i, int j, int ii, int jj) {  // (i, j) and a texel beside it
+            if (ii < 0 || jj < 0 || ii >= W || jj >= H) return true;
+            if (ii != i) return (apart[static_cast<size_t>(j * W + std::min(i, ii))] & 1) != 0;
+            return (apart[static_cast<size_t>(std::min(j, jj) * W + i)] & 2) != 0;
+        };
+        // The bounced light was gathered with a few rays a texel and is even by nature: each
+        // texel is evened with the four beside it, three times over (what glows and what the
+        // sun and the lamps light was added up exactly and is left sharp).
+        blurred = bounce;
+        for (int pass = 0; pass < 3; ++pass) {
+            const std::vector<glm::vec3> before = blurred;
+            for (int j = 0; j < H; ++j) {
+                for (int i = 0; i < W; ++i) {
+                    glm::vec3 sum    = 2.0f * before[static_cast<size_t>(j * W + i)];
+                    float     weight = 2.0f;
+                    const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (const auto& d : nb) {
+                        const int ii = i + d[0], jj = j + d[1];
+                        if (parted(i, j, ii, jj)) continue;
+                        sum += before[static_cast<size_t>(jj * W + ii)];
+                        weight += 1.0f;
+                    }
+                    blurred[static_cast<size_t>(j * W + i)] = sum / weight;
+                }
+            }
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int j = 0; j < H; ++j) {
+                for (int i = 0; i < W; ++i) {
+                    const size_t at = static_cast<size_t>(j * W + i);
+                    for (int way = 0; way < 2; ++way) {
+                        if (!(apart[at] & (1 << way))) continue;
+                        const size_t to = static_cast<size_t>((j + (way == 1 ? 1 : 0)) * W + i + (way == 0 ? 1 : 0));
+                        const size_t dark = Luma(glow[at] + blurred[at]) <= Luma(glow[to] + blurred[to]) ? at : to, lit = dark == at ? to : at;
+                        glow[lit]    = glow[dark];
+                        blurred[lit] = blurred[dark];
+                    }
+                }
+            }
+        }
+    };
     auto bake = [&]() {
         long long              mineSpent[5] = {0, 0, 0, 0, 0};
         std::vector<glm::vec3> bounce;
-        std::vector<uint8_t>   seen, now;
+        std::vector<uint8_t>   seen;
         std::vector<uint32_t>  stamp;  // for each face of the level: the last face in hand that saw it
         uint32_t               mark = 0;
         size_t                 mine = 0;
@@ -1703,53 +2664,7 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
             auto&                apart    = out.apart;
             auto&                lighters = out.lighters;
             Clock::time_point    clock    = Clock::now();
-            // The patches that can light this face at all: in front of it, facing it, and near or
-            // bright enough to count.
-            lighters.clear();
-            {
-                const glm::vec3 centre = lb.center + lb.rot * (ln * lb.half[axis]);
-                const float     radius = std::sqrt(lb.half[u] * lb.half[u] + lb.half[w] * lb.half[w]);
-                const glm::vec3 corners[4] = {centre + t1 * lb.half[u] + t2 * lb.half[w], centre + t1 * lb.half[u] - t2 * lb.half[w], centre - t1 * lb.half[u] + t2 * lb.half[w],
-                                              centre - t1 * lb.half[u] - t2 * lb.half[w]};
-                auto consider = [&](const Patch& patch) {
-                    const glm::vec3 to = patch.pos - centre;
-                    if (glm::dot(to, n) < 0.004f) return;
-                    bool facing = false;
-                    for (const glm::vec3& c : corners) facing = facing || glm::dot(c - patch.pos, patch.n) > 0.0f;
-                    if (!facing) return;
-                    const float d = std::max(glm::length(to) - radius, 0.05f);
-                    if (std::max(patch.radiance.r, std::max(patch.radiance.g, patch.radiance.b)) * std::min(patch.area / (d * d), 1.5f) < 1e-4f) return;
-                    lighters.push_back(&patch);
-                };
-                for (const Patch& patch : light.patches) consider(patch);
-                // Of the lit faces, those this face sees: rays from a spread of its texels say
-                // which (a lit face none of them meets is small or far).
-                if (!light.lit.empty()) {
-                    if (stamp.empty()) stamp.assign(static_cast<size_t>(tracer.Boxes()) * 6, 0);
-                    ++mark;
-                    const int su = std::min(W, 5), sw = std::min(H, 5);
-                    for (int a = 0; a < su; ++a) {
-                        for (int b = 0; b < sw; ++b) {
-                            glm::vec3 l = ln * lb.half[axis];
-                            l[u] = -lb.half[u] + 2.0f * lb.half[u] * (static_cast<float>(a) + 0.5f) / static_cast<float>(su);
-                            l[w] = -lb.half[w] + 2.0f * lb.half[w] * (static_cast<float>(b) + 0.5f) / static_cast<float>(sw);
-                            const glm::vec3 from = lb.center + lb.rot * l + n * 0.02f;
-                            if (tracer.Inside(from, 0.003f)) continue;
-                            for (int k = 0; k < 32 && k < rays; ++k) {
-                                const glm::vec3& h   = hemisphere[static_cast<size_t>(k * rays / std::min(rays, 32))];
-                                const glm::vec3  dir = t1 * h.x + t2 * h.y + n * h.z;
-                                Hit              hit;
-                                ++mine;
-                                if (!tracer.Closest(from, dir, 400.0f, hit) || !tracer.Box(hit.box).plain) continue;
-                                const size_t owner = static_cast<size_t>(hit.box) * 6 + static_cast<size_t>(hit.face);
-                                if (stamp[owner] == mark) continue;
-                                stamp[owner] = mark;
-                                for (int q = light.litStart[owner]; q < light.litStart[owner + 1]; ++q) consider(light.lit[static_cast<size_t>(q)]);
-                            }
-                        }
-                    }
-                }
-            }
+            chooseLighters(job, f, lighters, stamp, mark, mine);
             mineSpent[0] += since(clock);
             glow.assign(static_cast<size_t>(W * H), glm::vec3(0.0f));
             bounce.assign(static_cast<size_t>(W * H), glm::vec3(0.0f));
@@ -1850,130 +2765,14 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                 }
             }
             out.open = seen;
-            // Whether two points of the face are in one room: one sees the other, or does by a
-            // step to one side (round the foot of a pillar, the end of a wall). A wall that
-            // crosses the whole face parts them; a thing that stands on it does not.
-            const float span = 1.5f * std::max(2.0f * lb.half[u] / static_cast<float>(W), 2.0f * lb.half[w] / static_cast<float>(H));
-            auto clear = [&](const glm::vec3& a, const glm::vec3& b) {
-                const glm::vec3 d    = b - a;
-                const float     dist = glm::length(d);
-                ++mine;
-                return dist < 1e-4f || !tracer.Blocked(a, d / dist, dist, true);
-            };
-            auto together = [&](const glm::vec3& a, const glm::vec3& b) {
-                if (clear(a, b)) return true;
-                glm::vec3   side = glm::cross(n, b - a);
-                const float len  = glm::length(side);
-                if (len < 1e-6f) return false;
-                side *= span / len;
-                for (float s : {-1.0f, 1.0f}) {
-                    const glm::vec3 a2 = a + side * s, b2 = b + side * s;
-                    if (tracer.Inside(a2, 0.001f) || tracer.Inside(b2, 0.001f)) continue;
-                    if (clear(a, a2) && clear(a2, b2) && clear(b2, b)) return true;
-                }
-                return false;
-            };
             texels += W * H;
             unseen += W * H - valid;
-            // A texel nobody sees takes its neighbours' light: the picture reads between texels,
-            // and the dark of a wall's inside must not come out at its foot.
-            if (valid == 0) {
-                for (int j = 0; j < H; ++j) {
-                    for (int i = 0; i < W; ++i) {
-                        const glm::vec3 p = lb.center + lb.rot * f.Local(i, W, j, H);
-                        if (place.probes && place.probes->Covers(p)) bounce[static_cast<size_t>(j * W + i)] = IrradianceTraced(tracer, *place.probes, p, n);
-                    }
-                }
-            } else {
-                for (int pass = 0; pass < W + H && valid < W * H; ++pass) {
-                    now = seen;
-                    for (int j = 0; j < H; ++j) {
-                        for (int i = 0; i < W; ++i) {
-                            const size_t at = static_cast<size_t>(j * W + i);
-                            if (seen[at]) continue;
-                            // Their mean: under the foot of a pillar the floor's light goes on as
-                            // it does round it. Unless a wall parts them (a texel inside a thin
-                            // wall has a lit room on one side and a dark one on the other): then
-                            // the darkest, so that what is read between it and the dark side's
-                            // texels is dark.
-                            size_t    from[4];
-                            int       count = 0;
-                            const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                            for (const auto& d : nb) {
-                                const int ii = i + d[0], jj = j + d[1];
-                                if (ii < 0 || jj < 0 || ii >= W || jj >= H || !seen[static_cast<size_t>(jj * W + ii)]) continue;
-                                from[count++] = static_cast<size_t>(jj * W + ii);
-                            }
-                            if (count == 0) continue;
-                            bool walled = false;
-                            for (int a = 0; a < count && !walled; ++a) {
-                                for (int b = a + 1; b < count && !walled; ++b) {
-                                    if (points[from[a]] == glm::vec3(0.0f) || points[from[b]] == glm::vec3(0.0f)) continue;
-                                    walled = !together(points[from[a]], points[from[b]]);
-                                }
-                            }
-                            glm::vec3 g(0.0f), b(0.0f);
-                            float     least = 1e30f;
-                            for (int a = 0; a < count; ++a) {
-                                const float l = Luma(glow[from[a]] + bounce[from[a]]);
-                                if (walled && l >= least) continue;
-                                least = l;
-                                g     = walled ? glow[from[a]] : g + glow[from[a]] / static_cast<float>(count);
-                                b     = walled ? bounce[from[a]] : b + bounce[from[a]] / static_cast<float>(count);
-                            }
-                            glow[at]   = g;
-                            bounce[at] = b;
-                            now[at]    = 1;
-                            ++valid;
-                        }
-                    }
-                    seen = now;
-                }
-            }
-            // Where a wall stands between a texel and the next (a partition across a floor): the
-            // two are not evened with each other, and both then hold the darker of their lights.
-            // The picture is read between texels: read across the wall it would put the lit
-            // room's light on the dark room's floor. A band of the lit side by the wall comes
-            // out a little dark for it; nothing ever comes out lit that is not.
-            for (int j = 0; j < H; ++j) {
-                for (int i = 0; i < W; ++i) {
-                    const size_t at = static_cast<size_t>(j * W + i);
-                    if (points[at] == glm::vec3(0.0f)) continue;
-                    for (int way = 0; way < 2; ++way) {
-                        const int ii = i + (way == 0 ? 1 : 0), jj = j + (way == 1 ? 1 : 0);
-                        if (ii >= W || jj >= H) continue;
-                        const size_t to = static_cast<size_t>(jj * W + ii);
-                        if (points[to] == glm::vec3(0.0f)) continue;
-                        if (!together(points[at], points[to])) apart[at] |= static_cast<uint8_t>(1 << way);
-                    }
-                }
-            }
+            finishFace(f, place, W, H, valid, seen, glow, bounce, points, apart, blurred, mine);
             auto parted = [&](int i, int j, int ii, int jj) {  // (i, j) and a texel beside it
                 if (ii < 0 || jj < 0 || ii >= W || jj >= H) return true;
                 if (ii != i) return (apart[static_cast<size_t>(j * W + std::min(i, ii))] & 1) != 0;
                 return (apart[static_cast<size_t>(std::min(j, jj) * W + i)] & 2) != 0;
             };
-            // The bounced light was gathered with a few rays a texel and is even by nature: each
-            // texel is evened with the four beside it, three times over (what glows and what the
-            // sun and the lamps light was added up exactly and is left sharp).
-            blurred = bounce;
-            for (int pass = 0; pass < 3; ++pass) {
-                const std::vector<glm::vec3> before = blurred;
-                for (int j = 0; j < H; ++j) {
-                    for (int i = 0; i < W; ++i) {
-                        glm::vec3 sum    = 2.0f * before[static_cast<size_t>(j * W + i)];
-                        float     weight = 2.0f;
-                        const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                        for (const auto& d : nb) {
-                            const int ii = i + d[0], jj = j + d[1];
-                            if (parted(i, j, ii, jj)) continue;
-                            sum += before[static_cast<size_t>(jj * W + ii)];
-                            weight += 1.0f;
-                        }
-                        blurred[static_cast<size_t>(j * W + i)] = sum / weight;
-                    }
-                }
-            }
             // The bounce's parts kept for the small texels, evened out alike, from the texels
             // seen only (the others are never read from).
             const auto evenSeen = [&](auto& v) {
@@ -2002,20 +2801,6 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
                 evenSeen(out.outerShare);
                 evenSeen(out.holes);
             }
-            for (int pass = 0; pass < 2; ++pass) {
-                for (int j = 0; j < H; ++j) {
-                    for (int i = 0; i < W; ++i) {
-                        const size_t at = static_cast<size_t>(j * W + i);
-                        for (int way = 0; way < 2; ++way) {
-                            if (!(apart[at] & (1 << way))) continue;
-                            const size_t to = static_cast<size_t>((j + (way == 1 ? 1 : 0)) * W + i + (way == 0 ? 1 : 0));
-                            const size_t dark = Luma(glow[at] + blurred[at]) <= Luma(glow[to] + blurred[to]) ? at : to, lit = dark == at ? to : at;
-                            glow[lit]    = glow[dark];
-                            blurred[lit] = blurred[dark];
-                        }
-                    }
-                }
-            }
             // Made finer where there is detail the texels would blur (detailOf).
             const int refine = std::clamp(place.refine, 1, 8);
             if (refine > 1 && valid > 0) {
@@ -2037,10 +2822,246 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
     };
     const int                count = threads > 0 ? threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     std::vector<std::thread> pool;
-    for (int t = 1; t < count; ++t) pool.emplace_back(bake);
-    bake();
-    for (std::thread& t : pool) t.join();
-    pool.clear();
+    const auto               parallel = [&](const auto& work) {
+        next = 0;
+        for (int t = 1; t < count; ++t) pool.emplace_back(work);
+        work();
+        for (std::thread& t : pool) t.join();
+        pool.clear();
+    };
+    std::atomic<int> fineFaces{0}, fineTexels{0}, fineWorked{0};
+
+    // On the graphics card's ray tracing cores where there is one (BakeGpu.h, SetLightmapDevice):
+    // each texel worked out there as above, but the bounce followed on from surface to surface
+    // instead of read from the probes, and every small texel of a finer face worked out whole
+    // (none read between). Each face is then finished here (finishFace). The ground from height
+    // maps is not on the card: a level with it bakes here.
+    lm.device = "processor";
+    const auto onCard = [&]() -> bool {
+        const std::string want = LightmapDeviceWanted();
+        if (want == "cpu") return false;
+        if (tracer.HasFields()) return lm.device = "processor (the ground from height maps is not on the card)", false;
+        std::unique_ptr<GpuBaker> gpu;
+        std::string               why;
+        for (const char* which : {"vulkan", "optix"}) {  // (Vulkan 4 times quicker here: BakeOptix.cpp)
+            if (want != "auto" && want != which) continue;
+            std::string w;
+            if ((gpu = GpuBaker::Make(which, w))) break;
+            why += (why.empty() ? "" : "; ") + std::string(which) + ": " + w;
+        }
+        if (!gpu) return lm.device = "processor (" + (why.empty() ? "no device " + want : why) + ")", false;
+        Clock::time_point clock = Clock::now();
+
+        // Which patches light each face, as here.
+        const auto choose = [&]() {
+            std::vector<uint32_t> stamp;
+            uint32_t              mark = 0;
+            size_t                mine = 0;
+            for (size_t ji; (ji = next.fetch_add(1)) < jobs.size();) chooseLighters(jobs[ji], frameOf(jobs[ji]), baked[ji].lighters, stamp, mark, mine);
+            traced += mine;
+        };
+        parallel(choose);
+        spent[0] += since(clock);
+
+        GpuBakeScene scene;
+        // Paths a texel on the card, for the processor's rays at each quality (16, 48, 160, 512):
+        // 512 brings the window room's texel-to-texel noise under 1% (128: 1.45%), the level in 7 s.
+        scene.rays    = EnvCount("LOCO_BAKE_RAYS", rays <= 16 ? 128 : rays <= 48 ? 512 : rays <= 160 ? 1024 : 2048);
+        scene.bounces = EnvCount("LOCO_BAKE_BOUNCES", 12);
+        const auto v4 = [](const glm::vec3& v, float w = 0.0f) { return glm::vec4(v, w); };
+        const auto q4 = [](const glm::quat& q) { return glm::vec4(q.x, q.y, q.z, q.w); };
+        std::vector<float>    vertices;
+        std::vector<uint32_t> indices[3];
+        std::vector<int32_t>  triBox[3];
+        for (int i = 0; i < tracer.Boxes(); ++i) {
+            const TraceBox& b     = tracer.Box(i);
+            const int       flags = (b.lamp ? BAKE_LAMP : 0) | (b.ball ? BAKE_BALL : 0) | (b.plain ? BAKE_PLAIN : 0);
+            scene.boxes.push_back({v4(b.center, b.porosity), v4(b.half, static_cast<float>(flags)), q4(b.rot), v4(b.albedo), v4(b.emissive)});
+            const int group = b.porosity > 0.0f ? 2 : b.lamp ? 1 : 0;
+            AddTriangles(b, i, vertices, indices[group], triBox[group]);
+        }
+        scene.vertices = std::move(vertices);
+        for (int g = 0; g < 3; ++g) {
+            scene.groupFirst[g] = static_cast<uint32_t>(scene.triBox.size());
+            scene.groupCount[g] = static_cast<uint32_t>(triBox[g].size());
+            scene.indices.insert(scene.indices.end(), indices[g].begin(), indices[g].end());
+            scene.triBox.insert(scene.triBox.end(), triBox[g].begin(), triBox[g].end());
+        }
+        for (int i = 0; i < tracer.Nodes(); ++i) {
+            glm::vec3 lo, hi;
+            int       left, right, first, boxes;
+            tracer.NodeAt(i, lo, hi, left, right, first, boxes);
+            scene.nodes.push_back({v4(lo), v4(hi), glm::ivec4(left, right, first, boxes)});
+        }
+        std::vector<size_t> glowFirst(places.size()), litFirst(places.size());
+        for (size_t pi = 0; pi < places.size(); ++pi) {
+            const LightmapPlace& place = places[pi];
+            const PlaceLight&    light = lights[pi];
+            const auto           patch = [&](const Patch& p) { scene.patches.push_back({v4(p.pos, p.area), v4(p.n), v4(p.radiance), v4(p.eu), v4(p.ew)}); };
+            // What glows, each patch with the share of the power up to it (the card picks patches by
+            // it); those whose face is in something (a panel's back against the ceiling) none.
+            glowFirst[pi] = scene.patches.size();
+            std::vector<double> powerOf(light.patches.size(), 0.0);
+            double              power = 0.0;
+            for (size_t q = 0; q < light.patches.size(); ++q) {
+                const Patch& p = light.patches[q];
+                if (!tracer.Inside(p.pos + p.n * 0.01f)) powerOf[q] = static_cast<double>(Luma(p.radiance)) * p.area;
+                power += powerOf[q];
+            }
+            double upTo = 0.0;
+            for (size_t q = 0; q < light.patches.size(); ++q) {
+                patch(light.patches[q]);
+                upTo += powerOf[q];
+                scene.patches.back().radiance.w = power > 0.0 ? static_cast<float>(upTo / power) : 0.0f;
+            }
+            if (power > 0.0) scene.patches.back().radiance.w = 1.0f;  // (rounding)
+            litFirst[pi] = scene.patches.size();
+            for (const Patch& p : light.lit) patch(p);
+            gpu::GPlace g{};
+            g.lo       = v4(place.lo);
+            g.hi       = v4(place.hi);
+            g.toSun    = v4(light.direct.toSun, place.sun.intensity);
+            g.sunColor = v4(place.sun.color, static_cast<float>(power));
+            g.zenith   = v4(place.sky.zenith, place.sky.scale);
+            g.horizon  = v4(place.sky.horizon);
+            g.below    = v4(place.sky.below);
+            const BakeSky& sky = place.sky;
+            if (sky.panorama && sky.panoramaW > 1 && sky.panoramaH > 1) {
+                g.sky = {2, static_cast<int>(scene.skyData.size()), sky.panoramaW, sky.panoramaH};
+                scene.skyData.insert(scene.skyData.end(), sky.panorama->begin(), sky.panorama->end());
+            } else if (sky.table && sky.table->size() >= static_cast<size_t>(BakeSky::kTableW * BakeSky::kTableH)) {
+                g.sky = {1, static_cast<int>(scene.skyData.size()), BakeSky::kTableW, BakeSky::kTableH};
+                for (const glm::vec3& c : *sky.table) scene.skyData.insert(scene.skyData.end(), {c.r, c.g, c.b});
+            }
+            g.lamps.x = static_cast<int>(scene.lamps.size());
+            for (const LevelLight* l : light.direct.lamps)
+                scene.lamps.push_back({v4(l->pos, l->range), v4(l->color, l->intensity), v4(SafeNormalize(l->dir, glm::vec3(0.0f, -1.0f, 0.0f)), l->cone)});
+            g.lamps.y = static_cast<int>(scene.lamps.size()) - g.lamps.x;
+            g.lamps.z = static_cast<int>(scene.skyFaces.size());
+            for (const SkyFace& f : light.sky.faces) scene.skyFaces.push_back({v4(f.c), v4(f.eu), v4(f.ew), v4(f.n)});
+            g.lamps.w      = static_cast<int>(scene.skyFaces.size()) - g.lamps.z;
+            g.skyPatches.x = static_cast<int>(scene.skyFaces.size());
+            for (const SkyFace& f : light.sky.patches) scene.skyFaces.push_back({v4(f.c), v4(f.eu), v4(f.ew), v4(f.n)});
+            g.skyPatches.y = static_cast<int>(scene.skyFaces.size()) - g.skyPatches.x;
+            g.skyPatches.z = static_cast<int>(glowFirst[pi]);
+            g.skyPatches.w = static_cast<int>(light.patches.size());
+            scene.places.push_back(g);
+        }
+        std::vector<int> lighterFirst(jobs.size());
+        for (size_t ji = 0; ji < jobs.size(); ++ji) {
+            const PlaceLight& light = lights[static_cast<size_t>(jobs[ji].place)];
+            lighterFirst[ji]        = static_cast<int>(scene.lighters.size());
+            for (const Patch* p : baked[ji].lighters) {
+                const bool glows = !light.patches.empty() && p >= light.patches.data() && p < light.patches.data() + light.patches.size();
+                scene.lighters.push_back(static_cast<int32_t>(glows ? glowFirst[static_cast<size_t>(jobs[ji].place)] + static_cast<size_t>(p - light.patches.data())
+                                                                     : litFirst[static_cast<size_t>(jobs[ji].place)] + static_cast<size_t>(p - light.lit.data())));
+            }
+        }
+        if (!gpu->Load(scene, why)) return lm.device = "processor (" + std::string(gpu->Name()) + ": " + why + ")", false;
+        spent[4] += since(clock);
+
+        // The faces in batches (each k x k finer): on the card, then finished here, a face a thread.
+        const auto batches = [&](const std::vector<size_t>& list, const auto& finish) {
+            constexpr int kBatch = 1 << 21;  // texels (100 MB of results)
+            std::vector<gpu::GTexel> out;
+            for (size_t from = 0; from < list.size();) {
+                std::vector<gpu::GFace> faces;
+                std::vector<int>        firstOf;
+                int                     total = 0;
+                size_t                  to    = from;
+                for (; to < list.size() && (to == from || total < kBatch); ++to) {
+                    const size_t    ji = list[to];
+                    const Job&      job = jobs[ji];
+                    const LevelBox& lb  = level.boxes[job.box];
+                    const int       k   = baked[ji].k;
+                    gpu::GFace      g{};
+                    g.center = v4(lb.center);
+                    g.rot    = q4(lb.rot);
+                    g.ext    = v4(lb.half);
+                    g.shape  = {job.face / 2, job.face, job.w * k, job.h * k};
+                    g.work   = {job.place, lighterFirst[ji], static_cast<int>(baked[ji].lighters.size()), total};
+                    g.seed   = {static_cast<int>(ji), 0, 0, 0};
+                    faces.push_back(g);
+                    firstOf.push_back(total);
+                    total += job.w * k * job.h * k;
+                }
+                out.resize(static_cast<size_t>(total));
+                if (!gpu->Faces(faces, why) || !gpu->Run(0, total, out.data(), why)) return false;
+                traced += static_cast<size_t>(total) * static_cast<size_t>(scene.rays);
+                spent[3] += since(clock);
+                std::atomic<size_t> at{from};
+                parallel([&]() {
+                    size_t mine = 0;
+                    for (size_t q; (q = at.fetch_add(1)) < to;) finish(list[q], out.data() + firstOf[q - from], mine);
+                    traced += mine;
+                });
+                spent[4] += since(clock);
+                from = to;
+            }
+            return true;
+        };
+        // A face's texels from the card (k x k finer), finished as here.
+        const auto unpack = [&](size_t ji, const gpu::GTexel* t, int W, int H, std::vector<glm::vec3>& glow, std::vector<glm::vec3>& blurred, std::vector<glm::vec3>& points,
+                                std::vector<uint8_t>& apart, std::vector<uint8_t>& open, std::vector<float>& nearest, size_t& mine) {
+            const size_t           n = static_cast<size_t>(W * H);
+            std::vector<glm::vec3> bounce(n, glm::vec3(0.0f));
+            std::vector<uint8_t>   seen(n, 0);
+            glow.assign(n, glm::vec3(0.0f));
+            points.assign(n, glm::vec3(0.0f));
+            apart.assign(n, 0);
+            nearest.assign(n, 1e30f);
+            int valid = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (t[i].glow.w < 0.5f) continue;
+                seen[i]    = 1;
+                glow[i]    = glm::vec3(t[i].glow);
+                bounce[i]  = glm::vec3(t[i].bounce);
+                nearest[i] = t[i].bounce.w;
+                points[i]  = glm::vec3(t[i].point);
+                ++valid;
+            }
+            open = seen;
+            finishFace(frameOf(jobs[ji]), places[static_cast<size_t>(jobs[ji].place)], W, H, valid, seen, glow, bounce, points, apart, blurred, mine);
+            return valid;
+        };
+        std::vector<size_t> all(jobs.size()), finer;
+        for (size_t ji = 0; ji < jobs.size(); ++ji) all[ji] = ji;
+        const bool coarse = batches(all, [&](size_t ji, const gpu::GTexel* t, size_t& mine) {
+            Baked&    b = baked[ji];
+            const int W = jobs[ji].w, H = jobs[ji].h;
+            const int valid = unpack(ji, t, W, H, b.glow, b.blurred, b.points, b.apart, b.open, b.nearest, mine);
+            texels += W * H;
+            unseen += W * H - valid;
+            // Made finer where there is detail the texels would blur (detailOf): the whole face.
+            const LevelBox& lb     = level.boxes[jobs[ji].box];
+            const Frame     f      = frameOf(jobs[ji]);
+            const int       refine = std::clamp(places[static_cast<size_t>(jobs[ji].place)].refine, 1, 8);
+            if (refine > 1 && valid > 0) {
+                const float reach = std::max(2.0f * lb.half[f.u] / static_cast<float>(W), 2.0f * lb.half[f.w] / static_cast<float>(H));
+                for (const uint8_t d : detailOf(b.glow, b.open, b.nearest, b.apart, W, H, reach)) b.k = d ? refine : b.k;
+            }
+        });
+        if (!coarse) return lm.device = "processor (" + std::string(gpu->Name()) + ": " + why + ")", false;
+        for (size_t ji = 0; ji < jobs.size(); ++ji)
+            if (baked[ji].k > 1) finer.push_back(ji);
+        lm.device = gpu->Name();
+        const bool fine = batches(finer, [&](size_t ji, const gpu::GTexel* t, size_t& mine) {
+            Baked&    b = baked[ji];
+            const int W = jobs[ji].w * b.k, H = jobs[ji].h * b.k;
+            unpack(ji, t, W, H, b.glow, b.blurred, b.points, b.apart, b.open, b.nearest, mine);
+            ++fineFaces;
+            fineTexels += W * H;
+            fineWorked += W * H;
+        });
+        if (!fine) return lm.device = "processor (" + std::string(gpu->Name()) + ", the finer faces: " + why + ")", false;
+        return true;
+    };
+    const bool card = onCard();
+    if (!card) {  // (from the start, whatever the card got through)
+        for (Baked& b : baked) b = Baked{};
+        texels = unseen = fineFaces = fineTexels = fineWorked = 0;
+        parallel(bake);
+    }
 
     // Their places in the map: tallest first, in rows, each with a texel of margin all round (the
     // texel beside a chart's edge repeats the edge, so that reading between texels at the edge
@@ -2080,9 +3101,7 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
     // The finer faces: each texel split k x k. The bounced light (and the sky's, which rides with
     // it) is even by nature and is read between the face's texels as the picture would; what
     // glows is worked out again for each small texel. A small texel nobody sees takes the darkest
-    // of those beside it.
-    std::atomic<int> fineFaces{0}, fineTexels{0}, fineWorked{0};
-    next = 0;
+    // of those beside it. (Baked on the card, they are done already: every small texel.)
     auto finer = [&]() {
         long long              mineSpent[5] = {0, 0, 0, 0, 0};
         size_t                 mine = 0;
@@ -2303,15 +3322,13 @@ Lightmap BakeLightmap(const Level& level, const std::vector<LightmapPlace>& plac
         traced += mine;
         for (int q = 0; q < 5; ++q) spent[q] += mineSpent[q];
     };
-    for (int t = 1; t < count; ++t) pool.emplace_back(finer);
-    finer();
-    for (std::thread& t : pool) t.join();
-    // The faces kept at the place's texel.
+    if (!card) parallel(finer);
+    // The faces kept at the place's texel, and those made finer on the card.
     for (size_t ji = 0; ji < jobs.size(); ++ji) {
         const Baked& b = baked[ji];
-        if (b.k > 1) continue;
+        if (b.k > 1 && !card) continue;
         const Job&             job = jobs[ji];
-        const int              W = job.w, H = job.h;
+        const int              W = job.w * b.k, H = job.h * b.k;
         const Lightmap::Chart& c = lm.charts[job.box * 6 + static_cast<size_t>(job.face)];
         for (int j = -1; j <= H; ++j) {
             for (int i = -1; i <= W; ++i) {

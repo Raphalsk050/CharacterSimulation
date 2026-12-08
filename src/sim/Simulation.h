@@ -76,9 +76,11 @@ struct GaitLatch {
 struct SimEvent {
     // Splash: a = where it went into the water (on the surface), value = m/s it went in at,
     // b = (m^2 of it that hit the surface, its kg, 1 for a bullet), character = who (-1: a thing).
-    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce, Splash, Pass } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
+    enum Type { Shot, Impact, Hit, Thump, Crash, Explosion, Bounce, Splash, Pass, Punch } type = Shot;  // Bounce: a grenade not yet armed coming off something; value = m/s it met it at  // Explosion: a = where, value = its radius  // Crash: value = m/s the hit took out of the car, character = car index
     // Hit: a = where the bullet went in; b = where it came out of the body (a itself: it stayed in);
     // normal = the way it was going; value = the damage.
+    // Punch: a = where the fist met the head's hitbox, normal = the way the fist was going,
+    // character = who was punched, value = the impulse, side = the punch (0..2), matter = who punched.
     glm::vec3 a{0.0f}, b{0.0f}, normal{0.0f, 1.0f, 0.0f};
     int       character = -1;
     float     value     = 0.0f;
@@ -192,6 +194,7 @@ class Simulation : public ICharacterHost {
     std::vector<Prop>& Props() override { return props_; }
     void               Fire(const BulletShot& shot) override;
     void               Launch(const BulletShot& shot) override;
+    MeleeResult        Strike(const MeleeStrike& strike) override;
     // Something bursts at `at`: every body, loose thing and car within `radius` it can see is hurt
     // and thrown, by `damage` and `impulse` (N s on a person) at the middle, less towards the edge.
     void               Explode(const glm::vec3& at, float radius, float damage, float impulse, int shooter);

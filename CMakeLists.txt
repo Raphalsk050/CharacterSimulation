@@ -70,6 +70,46 @@ add_custom_command(OUTPUT "${LOCO_ANIM_CODE_HASH}"
 target_sources(loco_core PRIVATE "${LOCO_ANIM_CODE_HASH}")
 target_include_directories(loco_core PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
+# The lightmap bake on the graphics card (src/world/BakeVulkan.cpp): its compute shader compiled to
+# SPIR-V and built in, where the Vulkan SDK is here. Without it the bake runs on the processor.
+set(LOCO_BAKE_DIR "${CMAKE_SOURCE_DIR}/src/world/gpu")
+find_program(LOCO_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin")
+if (LOCO_GLSLC AND EXISTS "$ENV{VULKAN_SDK}/Include/vulkan/vulkan.h")
+    set(LOCO_BAKE_SPIRV "${CMAKE_BINARY_DIR}/generated/bake_comp.spv.h")
+    add_custom_command(OUTPUT "${LOCO_BAKE_SPIRV}"
+            COMMAND "${LOCO_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c -I "${LOCO_BAKE_DIR}" -o "${LOCO_BAKE_SPIRV}" "${LOCO_BAKE_DIR}/bake.comp"
+            DEPENDS "${LOCO_BAKE_DIR}/bake.comp" "${LOCO_BAKE_DIR}/bake_common.h" "${LOCO_BAKE_DIR}/bake_types.h"
+            COMMENT "Compiling the lightmap bake's compute shader")
+    target_sources(loco_core PRIVATE "${LOCO_BAKE_SPIRV}")
+    target_include_directories(loco_core PRIVATE "$ENV{VULKAN_SDK}/Include")
+    target_compile_definitions(loco_core PRIVATE LOCO_BAKE_VULKAN=1)
+else ()
+    message(STATUS "No Vulkan SDK: the lightmap bake runs on the processor")
+endif ()
+# The same bake through OptiX (src/world/BakeOptix.cpp), where the OptiX headers and NVRTC are on
+# this computer (neither goes into the repository: NVIDIA's licences): its programs compiled to PTX
+# by tools/ptx_embed and built in. The game then needs only the driver.
+set(LOCO_OPTIX_INCLUDE "C:/dev/_tools/optix-dev/include" CACHE PATH "OptiX SDK headers (optix.h)")
+set(LOCO_NVRTC_DIR "C:/dev/_tools/nvrtc" CACHE PATH "NVRTC: nvrtc64_*.dll and nvrtc-builtins64_*.dll")
+file(GLOB LOCO_NVRTC_DLL "${LOCO_NVRTC_DIR}/nvrtc64_*.dll")
+file(GLOB LOCO_NVRTC_BUILTINS "${LOCO_NVRTC_DIR}/nvrtc-builtins64_*.dll")
+if (EXISTS "${LOCO_OPTIX_INCLUDE}/optix.h" AND LOCO_NVRTC_DLL AND LOCO_NVRTC_BUILTINS)
+    list(GET LOCO_NVRTC_DLL 0 LOCO_NVRTC_DLL)
+    list(GET LOCO_NVRTC_BUILTINS 0 LOCO_NVRTC_BUILTINS)
+    add_executable(ptx_embed "${CMAKE_SOURCE_DIR}/tools/ptx_embed/main.cpp")
+    set(LOCO_BAKE_PTX "${CMAKE_BINARY_DIR}/generated/bake_optix_ptx.h")
+    add_custom_command(OUTPUT "${LOCO_BAKE_PTX}"
+            COMMAND ptx_embed "${LOCO_NVRTC_DLL}" "${LOCO_NVRTC_BUILTINS}" "${LOCO_BAKE_DIR}/bake_optix.cu" "${LOCO_BAKE_PTX}" kBakePtx
+                    -I "${LOCO_OPTIX_INCLUDE}" -I "${LOCO_BAKE_DIR}"
+            DEPENDS ptx_embed "${LOCO_BAKE_DIR}/bake_optix.cu" "${LOCO_BAKE_DIR}/bake_common.h" "${LOCO_BAKE_DIR}/bake_types.h"
+            COMMENT "Compiling the lightmap bake's OptiX programs")
+    target_sources(loco_core PRIVATE "${LOCO_BAKE_PTX}")
+    target_include_directories(loco_core PRIVATE "${LOCO_OPTIX_INCLUDE}")
+    target_compile_definitions(loco_core PRIVATE LOCO_BAKE_OPTIX=1)
+else ()
+    message(STATUS "No OptiX headers or NVRTC: the lightmap bake has no OptiX")
+endif ()
+
 # ---------------------------------------------------------------------------------------------
 # loco_lab: the playable app (Monster Engine renderer + Dear ImGui debug panels).
 # ---------------------------------------------------------------------------------------------
@@ -98,7 +138,8 @@ file(GLOB_RECURSE LOCO_TEST_SOURCES CONFIGURE_DEPENDS
 add_executable(loco_tests ${LOCO_TEST_SOURCES} "${CMAKE_SOURCE_DIR}/src/app/Audio.cpp"  # (the loudspeaker, for sound_device_*)
         "${CMAKE_SOURCE_DIR}/src/app/BagFitEditor.cpp"  # (its picking, for bag_*)
         "${CMAKE_SOURCE_DIR}/src/app/DevServer.cpp"     # (embedded HTTP server, for scene_live_edit_http)
-        "${CMAKE_SOURCE_DIR}/src/app/MapLiveEdit.cpp")
+        "${CMAKE_SOURCE_DIR}/src/app/MapLiveEdit.cpp"
+        "${CMAKE_SOURCE_DIR}/src/app/SoundCloud.cpp")    # (the sound cloud's puffs, for acoustics_cloud)
 loco_common(loco_tests)
 target_link_libraries(loco_tests PRIVATE loco_core)
 if (WIN32)

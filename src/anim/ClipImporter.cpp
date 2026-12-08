@@ -1389,6 +1389,45 @@ std::shared_ptr<Clip> AnimFile::Import(const std::string& take, const Skeleton& 
         }
     }
 
+    // A walk or run on a slope ("grade"): the take climbs (or comes down) in the pose, the hips rising
+    // some 0.6 m a metre on the pack's 30-degree ramps while the root stays level. The climb is the
+    // straight line fitted to the hips' height against the way gone, and comes out of the root bone,
+    // frame by frame: the body then stands over its root as on the level, with the lean, the knees
+    // and the shorter steps of the slope. (The pack's up-slope walk puts its last frame back down at
+    // the first frame's height, a loop's seam made on the level: that frame is put on the line.)
+    if (settings.grade && c.frames >= 6) {
+        const int n    = c.frames;
+        const int last = c.loop ? n - 2 : n - 1;
+        glm::vec3 way  = hipsXZ[static_cast<size_t>(last)] - hipsXZ[0];
+        if (glm::length(way) > 0.2f) {
+            way = glm::normalize(way);
+            std::vector<float> s(static_cast<size_t>(n)), y(static_cast<size_t>(n));
+            Pose               pose;
+            std::vector<Xform> g;
+            for (int f = 0; f < n; ++f) {
+                PoseAtFrame(c, sk, f, pose);
+                ComputeGlobals(sk, pose, g);
+                y[static_cast<size_t>(f)] = g[static_cast<size_t>(hips)].pos.y;
+                s[static_cast<size_t>(f)] = glm::dot(hipsXZ[static_cast<size_t>(f)] - hipsXZ[0], way);
+            }
+            double ms = 0.0, my = 0.0;
+            for (int f = 0; f <= last; ++f) ms += s[static_cast<size_t>(f)], my += y[static_cast<size_t>(f)];
+            ms /= last + 1, my /= last + 1;
+            double sxy = 0.0, sxx = 0.0;
+            for (int f = 0; f <= last; ++f) {
+                const double ds = s[static_cast<size_t>(f)] - ms;
+                sxy += ds * (y[static_cast<size_t>(f)] - my), sxx += ds * ds;
+            }
+            const float b = sxx > 1e-6 ? static_cast<float>(sxy / sxx) : 0.0f;
+            c.grade       = b;
+            if (c.loop) {
+                const float want = y[0] + b * s[static_cast<size_t>(n - 1)];
+                if (std::abs(y[static_cast<size_t>(n - 1)] - want) > 0.05f) c.pos[static_cast<size_t>(n - 1) * np].y += want - y[static_cast<size_t>(n - 1)];
+            }
+            for (int f = 0; f < n; ++f) c.pos[static_cast<size_t>(f) * np].y -= b * s[static_cast<size_t>(f)];
+        }
+    }
+
     RootMotionMode mode = settings.rootMotion;
     if (mode == RootMotionMode::Auto) mode = c.loop ? RootMotionMode::Linear : RootMotionMode::Smooth;
     // A take whose body faces the other way at its first frame (the new pack's idles were saved

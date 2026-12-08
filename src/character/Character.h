@@ -71,6 +71,22 @@ struct HitInfo {
     bool      physical = false;
 };
 
+// A fist on its way during a punch's window (CharacterMelee.cpp): its knuckles' sphere from where
+// it was last tick to where it is now. The world finds the head it meets, if any (only a head: a
+// fist that meets a chest, an arm or nothing lands nothing).
+struct MeleeStrike {
+    int       striker = -1;
+    glm::vec3 from{0.0f}, to{0.0f};
+    float     radius  = 0.045f;
+    int       move    = 0;  // which punch of the three
+    float     impulse = 0.0f, damage = 0.0f;
+};
+struct MeleeResult {
+    int       target = -1;    // the character struck, -1 none
+    glm::vec3 point{0.0f};    // where the fist met the head's hitbox (world)
+    float     depth  = 0.0f;  // m the fist's path went into the head's sphere at its closest
+};
+
 struct BulletShot {
     int       shooter = -1;
     glm::vec3 from{0.0f}, dir{0.0f, 0.0f, 1.0f};
@@ -101,6 +117,8 @@ class ICharacterHost {
     virtual int        CarCount() { return 0; }
     virtual Car*       GetCar(int) { return nullptr; }
     virtual Character* GetCharacter(int) { return nullptr; }
+    // A punch's fist on its way: what it lands on (none by default).
+    virtual MeleeResult Strike(const MeleeStrike&) { return {}; }
     // Something a mission may care about happened to a prop in this character's hands
     // ("wore", "looted", "dropped_bag", "drank").
     virtual void Note(int /*character*/, const char* /*what*/, int /*prop*/) {}
@@ -225,6 +243,22 @@ struct CharacterTuning {
     // death from fallDeathSpeed (about 9 m), the harm growing as the 1.5th power between them.
     float fallHurtSpeed = 7.0f, fallDeathSpeed = 13.0f;
     float maxHealth = 100.0f;
+    // Fists (CharacterMelee.cpp): with nothing in the hands the fire button punches, three punches
+    // one after another while it is pressed again in time. A punch lands only where the fist's
+    // knuckles meet a head's hitbox; the body turns its punch to the nearest head within the cone
+    // about the aim and the reach, else to the aim.
+    bool  punches       = true;
+    float punchCone     = 40.0f;  // degrees either side of the aim
+    float punchReach    = 2.2f;   // m to a head
+    float punchFist     = 0.045f; // m, the knuckles' sphere
+    // Aimed at a head the punch is fitted to it as a person fits one: the step in is made longer or
+    // shorter (the clip's own step times up to punchLungeMax), and the striking arm is bent towards
+    // the head by up to punchAimMax m at the strike. A head further off than that is missed.
+    float punchLungeMax = 1.15f;
+    float punchAimMax   = 0.35f;
+    bool  punchTurn     = true;   // the body turned so the fist meets the head (off: tests)
+    float punchImpulse[3] = {12.0f, 14.0f, 32.0f};  // N s on the head (the third is past staggerImpulse: it staggers)
+    float punchDamage[3]  = {8.0f, 8.0f, 15.0f};
     // Never dies: hits, falls and cars hurt and knock down as they do anyone, but the health stops
     // at kImmortalFloor, so the body always fights back and gets up; on its feet it heals.
     bool  immortal = false;
@@ -244,6 +278,12 @@ struct CharacterTuning {
     float coverReach = 1.6f;   // m from the body's axis to a face it takes cover at (the way asked; 1.1 any other way)
     float coverSpeed = 1.9f;   // m/s along the wall (the clips are played at the pace that goes with it)
     float coverStepOut = 0.45f;  // m past a high cover's end the body steps to aim round it
+    // Ramps (CharacterSlope.cpp): the slope clips ("slope_walk_up", "slope_run_down" ...) laid over
+    // the gait as much as the ground is steep, in step with it; and the way up taken slower, at
+    // slopeUpPace of the level pace on a 30-degree ramp (the pack's ramp clips go at 0.55 of their
+    // level walk and run), less on a gentler one. LOCO_SLOPE_ANIM=0 / LOCO_SLOPE_PACE=0 turn them off.
+    bool  slopeClips = true, slopePace = true;
+    float slopeUpPace = 0.55f;
 };
 
 enum class BodyState { Locomotion, JumpStart, Air, Land, Action, Ragdoll, GetUp, Dead, Vehicle };
@@ -284,7 +324,7 @@ struct CoverStatus {
 // Where a character is in getting into, driving or leaving a car.
 enum class CarPhase { None, Approach, OpenDoor, PullOut, GetIn, ShutIn, Seated, OpenOut, GetOut, ShutOut };
 const char* ToString(CarPhase p);
-enum class ActionKind { None, Pickup, Climb, Knockback, Interact, Vault, Turn };
+enum class ActionKind { None, Pickup, Climb, Knockback, Interact, Vault, Turn, Punch };
 const char* ToString(BodyState s);
 const char* ToString(ActionKind a);
 
@@ -389,7 +429,19 @@ struct CharacterDebug {
     float                                       footPlanIn[2] = {-1.0f, -1.0f};
     float                                       footPlanStride = 0.0f;  // m the body goes in one gait cycle at this speed
     bool                                        gaitReversed = false;   // the gait cycle playing backwards (going against the facing)
+    float                                       slopeGrade = 0.0f;      // the ramp's rise per metre the way it goes (eased; stairs: 0)
+    float                                       slopeWeight = 0.0f;     // how much of the slope clips is laid over the gait this tick
+    float                                       slopePace = 1.0f;       // the pace the way up is taken at, of the level one
     glm::vec3                                   hipWorld[2]{};          // the hip joints (world), for the reach a planted foot is held to
+    // Punching (CharacterMelee.cpp).
+    int                                         punchStep = -1;         // the punch playing (0..2), -1 none
+    int                                         punchTarget = -1;       // whose head the punch was turned to (-1: the aim)
+    int                                         punchLanded = -1;       // who this punch landed on (-1: not yet, or missed)
+    float                                       punchDepth = 0.0f;      // at the landing: m the fist's path went into the head's sphere
+    bool                                        punchLive = false;      // the fist is in its window: it can land now
+    float                                       punchAim = 0.0f;        // m the striking arm is bent towards the head this tick
+    float                                       punchLunge = 1.0f;      // the step in, times the clip's own
+    glm::vec3                                   fistWorld{0.0f};        // the striking fist's knuckles (world)
     // Motion matching (tuning.motionMatching): what was asked for and what plays.
     struct Match {
         bool        on = false;                  // played this tick
@@ -441,6 +493,33 @@ class Character {
     // A shove on one part (a shoulder barge, a crate, a car's bumper at low speed): the body takes
     // it physically and tries to keep its feet.
     void Push(int part, const glm::vec3& impulse, const glm::vec3& point);
+    // Punched in the head: the hit, then the reaction clip that goes with the blow's way.
+    void OnPunched(const HitInfo& hit, int move);
+    // What a punch has to meet (world): a capsule from the chin to the crown, fitted to the skin over
+    // the head (Skeleton::BodySkin) and carried by the head bone as the pose has it now.
+    bool HeadVolume(glm::vec3& a, glm::vec3& b, float& radius) const;
+    // The knuckles of a fist (world).
+    glm::vec3 FistWorld(Side s) const;
+    // The punches as read off their clips (tests): the hand that strikes, the strike, its window
+    // and the fist there (the clip's start frame, character space): `at` where it is, `step` the
+    // root's way to it, `fist` the knuckles in the root's frame then, `way` the way they go then.
+    struct PunchMove {
+        const Clip* clip   = nullptr;
+        int         hand   = kRight;
+        float       strike = 0.0f, from = 0.0f, to = 0.0f;
+        glm::vec3   at{0.0f}, step{0.0f}, fist{0.0f}, way{0.0f, 0.0f, 1.0f};
+        std::vector<glm::vec3> track;  // the striking fist through the clip, in the root's frame at the time
+        float                  trackDt = 0.0f;
+    };
+    const PunchMove& Punch(int step) const { return punchMoves_[std::clamp(step, 0, 2)]; }
+    // The one punched (tests): the reaction clip i (0..2 the three blows from in front; 3 left, 4
+    // right, 5 behind), when the blow lands in it and the way the head goes then (level, start frame).
+    const Clip* PunchReaction(int i, float* at = nullptr, glm::vec3* way = nullptr) const {
+        if (i < 0 || i >= kPunchHits) return nullptr;
+        if (at) *at = punchHitAt_[i];
+        if (way) *way = punchHitWay_[i];
+        return punchHit_[i];
+    }
     void Teleport(const glm::vec3& feet, float yaw);
     // Debug: play one clip on the whole body instead of the locomotion blend (null = off).
     // Debug: work out where the feet will be put down (CharacterDebug::footPlan). Costs some
@@ -745,6 +824,16 @@ class Character {
     // Where the capsule comes to rest with the stick let go (world), on its spring.
     glm::vec3 StopPoint() const;
     void EvaluateUpper(const CharacterInput& in, float dt, Pose& pose);
+    void BuildSlopeClips();
+    void ApplySlope(Pose& out);
+    void BuildMeleeClips();
+    bool CanPunch() const;
+    void QueuePunch(const CharacterInput& in);
+    void StartPunch(int step, const CharacterInput& in);
+    void FitPunch(const PunchMove& pm, float t, const glm::vec3& head, float radius);
+    bool UpdatePunch(const CharacterInput& in, float mag, float dt);  // true: the next punch started
+    void PunchContact();
+    void PunchAim(float dt);  // the striking arm bent towards the head (after the procedural layers)
     void ApplyProcedural(const CharacterInput& in, float dt);
     void JumpHandOver(float dt);
     void SolveFeet(float dt);
@@ -1188,6 +1277,30 @@ class Character {
     bool        reachApproach_ = false;  // still walking up to the thing being picked up
     float       reachApproachT_ = 0.0f, reachLean_ = 0.0f, reachHold_ = 0.0f, reachShift_ = 0.0f;
     float       gradeAhead_ = 0.0f;  // rise over run of the ground just ahead, the way it is going (stairs: about 0.6 to 0.9)
+    float       slopeGrade_ = 0.0f;  // ... of the ground's own tilt there (a ramp's; a flight's treads are level), eased
+    // The slope clips, walk [0] and run [1]: up, down, and the level gait of the same take they are
+    // measured against; the steepness each was made on (rad).
+    const Clip* slopeUp_[2]{}, *slopeDown_[2]{}, *slopeRef_[2]{};
+    float       slopeAngle_[2][2]{};
+    Pose        slopeA_, slopeB_;
+    std::vector<Xform> slopeGa_, slopeGb_, slopeGo_;
+    PunchMove   punchMoves_[3];
+    glm::vec3   headA_{0.0f}, headB_{0.0f};  // the head's capsule, in the head bone's frame
+    float       headR_ = 0.0f;
+    // What the one punched plays: the three blows from in front, from the left, the right, behind;
+    // when in each the blow lands and which way the head goes then (start frame, level).
+    static constexpr int kPunchHits = 6;
+    const Clip* punchHit_[kPunchHits]{};
+    float       punchHitAt_[kPunchHits]{};
+    glm::vec3   punchHitWay_[kPunchHits]{};
+    int         punchStep_ = -1;
+    bool        punchQueued_ = false, punchLanded_ = false, fistPrevOk_ = false;
+    float       punchYawLeft_ = 0.0f;  // rad still to turn before the strike
+    float       punchLunge_ = 1.0f;     // the clip's step in, times this
+    int         punchTarget_ = -1;      // whose head the punch is aimed at
+    glm::vec3   punchAimWant_{0.0f};    // m the fist is to be moved at the strike (world), held from the strike on
+    glm::vec3   punchAimOff_[2]{};      // m each fist is moved now (world), eased
+    glm::vec3   fistPrev_{0.0f};
     float       reachNeed_ = 0.0f;  // rad of lean the reach has been found to need (it is felt for, not worked out in one go)
     float       reachLeanCap_ = 0.92f, reachSinkCap_ = 0.0f;  // what the pose it starts from leaves of each (crouched, the back is bent already and the hips are low)
     float       reachSink_ = 0.0f, reachSinkNeed_ = 0.0f;  // m the hips go down for it once the back is bent as far as a back bends (the knees take the rest)

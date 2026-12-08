@@ -5,6 +5,7 @@
  */
 
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <string>
@@ -14,6 +15,7 @@
 #include "engine/ecs/Entity.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "sim/Simulation.h"
+#include "world/Flashlight.h"
 #include "world/LightBake.h"
 #include "world/Marks.h"
 #include "world/SceneFormat.h"
@@ -91,6 +93,15 @@ class RenderWorld {
     void Sync(Simulation& sim);
     // The camera was under water at the last frame (its sounds go dull).
     bool Underwater() const { return underwater_; }
+    // The world volumes' light (LightBake.h, BakeWorldProbes) on or off while the game runs; off:
+    // the sky's light as if nothing stood round (as before them). LOCO_WORLD_GI=0 starts it off.
+    void SetWorldGi(bool on) {
+        if (on != worldGi_) worldGi_ = on, probeZone_ = -2;
+    }
+    bool WorldGi() const { return worldGi_; }
+    // The particles Sync gave the renderer this frame (smoke, sparks, spray), for whoever draws
+    // more of them after it (the sound cloud) to give all of them again.
+    const std::vector<se::SceneRenderer::ParticleData>& DrawnParticles() const { return fxData_; }
     // The light baked again while the game runs, this finely (0 draft .. 3 ultra): on a thread of
     // its own; when it is done the level is drawn from the new bake. The bake window asks these.
     void        StartBake(Simulation& sim, int quality);
@@ -111,7 +122,7 @@ class RenderWorld {
     void AddScorch(const glm::vec3& point, float radius);
     // Smoke, fire, sparks, chips, blood, glass (Particles.h): effects are added from the events,
     // and the ones a car keeps up (tyre smoke, exhaust, a hit engine) here, each step.
-    Particles& Fx() { return fx_; }
+    loco::Particles& Fx() { return fx_; }
     // The lines rounds leave along their whole way (world/Tracers.h): added from the shots, faded here.
     Tracers&   Trails() { return trails_; }
     int        ShardsDrawn() const { return static_cast<int>(shards_.size()); }  // pieces of panes and boards drawn
@@ -132,6 +143,14 @@ class RenderWorld {
     // leaving it; the N key turns it on and off in between.
     void ToggleNightVision() { nightVision_ = !nightVision_; }
     bool NightVision() const { return nightVision_; }
+    // The torch (L; LOCO_FLASHLIGHT=1 lit from the start): on the chest by the left shoulder,
+    // pointing where the crosshair is; its light sent on off what it falls on (world/Flashlight.h;
+    // LOCO_TORCH_BOUNCE=0: not). Out in a car.
+    void              ToggleFlashlight() { flashlightOn_ = !flashlightOn_; }
+    void              SetFlashlight(bool on) { flashlightOn_ = on; }
+    bool              FlashlightOn() const { return flashlightOn_; }
+    void              SetTorchBounce(bool on) { torchBounce_ = on; }
+    const Flashlight& Torch() const { return flashlight_; }
     bool Night() const { return night_; }
     int  LampsLit() const { return lampsLit_; }  // point lights sent to the renderer last frame
 
@@ -307,6 +326,19 @@ class RenderWorld {
     bool      eyeSet_ = false;
     std::shared_ptr<se::IBLData> dayIbl_;  // the sky as loaded; the night one is made from it
     bool                         night_ = false, nightVision_ = false, nightKnown_ = false;
+    Flashlight                   flashlight_;
+    bool                         flashlightOn_ = [] {
+        const char* v = std::getenv("LOCO_FLASHLIGHT");
+        return v && v[0] == '1';
+    }();
+    bool                         torchBounce_ = [] {
+        const char* v = std::getenv("LOCO_TORCH_BOUNCE");
+        return !(v && v[0] == '0');
+    }();
+    double                       flashlightTime_ = -1.0;
+    glm::vec3                    torchDir_{0.0f};
+    std::vector<int>             boxOfBody_;  // the level's boxes by their bodies, for the torch's rays (BoxesByBody)
+    size_t                       boxOfBodyFor_ = 0;
     bool                         underwater_ = false;  // the camera under water (SyncLights)
     bool                         physical_ = false;    // light as it is: sRGB output, uncut specular (BuildLevel)
     // The water's ripples and foam, as a texture each frame (Simulation::Ripples), and the lace of
@@ -325,7 +357,7 @@ class RenderWorld {
     // renderer holds the volume of the zone the player is in.
     void                         BakeLight(Simulation& sim);
     std::vector<ProbeVolume>     probes_;
-    Particles                    fx_;
+    loco::Particles              fx_;
     std::vector<float>           bled_;  // for each character: s it has lain dead (below 0: its pool is there)
     std::vector<se::SceneRenderer::ParticleData> fxData_;
     Lightmap                     lightmap_;            // baked light on the level's own surfaces
@@ -343,6 +375,10 @@ class RenderWorld {
     int                          zoneIndex_ = -1;
     float                        zoneSkyLight_ = 1.0f, zoneSun_ = 1.0f;
     int                          probeZone_ = -2;
+    bool                         worldGi_   = [] {
+        const char* v = std::getenv("LOCO_WORLD_GI");
+        return !(v && v[0] == '0');
+    }();
 
     se::Scene*                                               scene_ = nullptr;
     std::shared_ptr<se::Material>                            material_;

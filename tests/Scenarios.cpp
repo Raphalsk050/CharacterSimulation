@@ -261,9 +261,11 @@ void Slope(Simulation& sim, Report& r, const char* marker, float expectTop, bool
     Recorder rec;
     bool     atTop  = false;
     float    topZ   = 0.0f, maxY = 0.0f;
+    Stat     tiltStart, tiltClimb, tiltTop;  // the head's tilt setting off, on the way, on the landing
     // Walk up; once on the landing take two more steps and stop.
-    Run(sim, 9.0f, [&](float) { return atTop && sim.Player().Position().z > topZ + 1.0f ? PlayerControls{} : Move(1.0f); }, &rec, [&](float) {
+    Run(sim, 9.0f, [&](float) { return atTop && sim.Player().Position().z > topZ + 1.0f ? PlayerControls{} : Move(1.0f); }, &rec, [&](float t) {
         maxY = std::max(maxY, sim.Player().Position().y);
+        (t < 1.0f ? tiltStart : atTop ? tiltTop : tiltClimb).Add(sim.Player().Metrics().headTilt);
         if (!atTop && sim.Player().Position().y > expectTop - 0.03f) {
             atTop = true;
             topZ  = sim.Player().Position().z;
@@ -278,6 +280,10 @@ void Slope(Simulation& sim, Report& r, const char* marker, float expectTop, bool
     // The steep flight is the hardest case there is: every step is a 0.25 m rise at walking pace.
     GaitChecks(r, rec, 0.35f, expectTop > 2.45f ? 1100.0f : 1000.0f, 28.0f, expectTop > 2.45f ? 1.12f : 1.02f);
     r.Info("pelvis offset min", rec.pelvis.Min(), "m");
+    // (The whole run's tilt above is mostly the start from standing; the climb has its own.)
+    r.Info("head tilt p95, first second", tiltStart.Pct(0.95f), "deg");
+    r.Max("head tilt p95, climbing", tiltClimb.Pct(0.95f), 28.0f, "deg");
+    r.Info("head tilt p95, on the landing", tiltTop.Pct(0.95f), "deg");
     // And back down.
     Recorder down;
     Run(sim, 9.0f, [&](float) { return sim.Player().Position().y < 0.02f ? PlayerControls{} : Move(-1.0f); }, &down);
@@ -606,6 +612,9 @@ std::vector<kit::Scenario> CoverScenarios();
 std::vector<kit::Scenario> SceneScenarios();
 std::vector<kit::Scenario> CameraScenarios();
 std::vector<kit::Scenario> TerrainScenarios();
+std::vector<kit::Scenario> SlopeScenarios();
+std::vector<kit::Scenario> MeleeScenarios();
+std::vector<kit::Scenario> TorchScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -645,6 +654,9 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : SceneScenarios()) all.push_back(sc);
     for (auto& sc : CameraScenarios()) all.push_back(sc);
     for (auto& sc : TerrainScenarios()) all.push_back(sc);
+    for (auto& sc : SlopeScenarios()) all.push_back(sc);
+    for (auto& sc : MeleeScenarios()) all.push_back(sc);
+    for (auto& sc : TorchScenarios()) all.push_back(sc);
     return all;
 }
 

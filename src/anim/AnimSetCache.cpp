@@ -75,7 +75,7 @@ void ClipFields(IO& io, C& c) {
     io(c.name), io(c.path), io(c.loop), io(c.sampleRate), io(c.duration), io(c.frames), io(c.boneCount);
     io(c.rot), io(c.posBones), io(c.pos), io(c.socket), io(c.motion);
     for (int s = 0; s < 2; ++s) io(c.contact[s]), io(c.stance[s]), io(c.footHeight[s]);
-    io(c.footFloor), io(c.inPlace), io(c.speed), io(c.velocity), io(c.turnRate), io(c.strideTime), io(c.phaseOffset), io(c.maxFootSlide);
+    io(c.footFloor), io(c.inPlace), io(c.speed), io(c.velocity), io(c.turnRate), io(c.strideTime), io(c.phaseOffset), io(c.maxFootSlide), io(c.grade);
 }
 
 template <class IO, class H>

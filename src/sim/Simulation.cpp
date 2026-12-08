@@ -18,6 +18,13 @@ namespace loco {
 namespace {
 constexpr int kPropMask      = Layer::Static | Layer::Prop | Layer::Character | Layer::Ragdoll | Layer::Vehicle;
 constexpr int kBulletMask    = Layer::Static | Layer::Prop | Layer::Ragdoll | Layer::Vehicle;
+
+glm::vec3 ClosestOnSegment(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) {
+    const glm::vec3 ab = b - a;
+    const float     l2 = glm::dot(ab, ab);
+    return l2 < 1e-12f ? a : a + ab * std::clamp(glm::dot(p - a, ab) / l2, 0.0f, 1.0f);
+}
+
 }  // namespace
 
 Simulation::Simulation() = default;
@@ -947,6 +954,62 @@ void Simulation::Fire(const BulletShot& shot) {
         start  = exit + dir * 0.002f;
         ignore = -1;
     }
+}
+
+// ------------------------------------------------------------------------------------------
+// Fists
+// ------------------------------------------------------------------------------------------
+// A fist's path this tick (its knuckles' sphere from `from` to `to`) against every head's hitbox:
+// the first head it meets on the way takes the punch. Only a head: the trunk, the arms and the
+// rest of the body are not struck by it.
+MeleeResult Simulation::Strike(const MeleeStrike& s) {
+    MeleeResult     best;
+    float           first = 2.0f;
+    const glm::vec3 d     = s.to - s.from;
+    for (size_t i = 0; i < characters_.size(); ++i) {
+        const Character* c = characters_[i].get();
+        if (!c || static_cast<int>(i) == s.striker || c->State() == BodyState::Vehicle) continue;
+        glm::vec3 ha, hb;
+        float     radius;
+        if (!c->HeadVolume(ha, hb, radius)) continue;
+        const float reach = radius + s.radius;
+        // Closest the path comes to the head's core, then where along it they first touch (the path
+        // in sixteenths: a fist covers some 10 cm a tick, so to within a centimetre).
+        const float gap = SegmentDistance(s.from, s.to, ha, hb);
+        if (gap > reach) continue;
+        float in = 1.0f;
+        for (int k = 0; k <= 16; ++k) {
+            const float     u = static_cast<float>(k) / 16.0f;
+            const glm::vec3 q = s.from + d * u;
+            if (glm::distance(q, ClosestOnSegment(q, ha, hb)) <= reach) {
+                in = u;
+                break;
+            }
+        }
+        if (in >= first) continue;
+        first           = in;
+        best.target     = static_cast<int>(i);
+        best.depth      = reach - gap;
+        const glm::vec3 at   = s.from + d * in;
+        const glm::vec3 core = ClosestOnSegment(at, ha, hb);
+        best.point      = core + SafeNormalize(at - core, -SafeNormalize(d, kFwd)) * radius;
+    }
+    if (best.target < 0) return best;
+    HitInfo h;
+    h.part    = Ragdoll::Head;
+    h.point   = best.point;
+    h.dir     = SafeNormalize(d, characters_[static_cast<size_t>(best.target)]->Position() - characters_[static_cast<size_t>(s.striker)]->Position());
+    h.impulse = s.impulse;
+    h.damage  = s.damage;
+    h.bullet  = false;
+    characters_[static_cast<size_t>(best.target)]->OnPunched(h, s.move);
+    SimEvent e{SimEvent::Punch, best.point, best.point, h.dir, best.target, s.impulse};
+    e.side   = s.move;
+    e.matter = s.striker;
+    events_.push_back(e);
+    if (police_ && best.target == 0 && s.striker > 0) police_->Struck(s.striker);
+    if (best.target > 0 && static_cast<size_t>(best.target - 1) < brains_.size()) brains_[static_cast<size_t>(best.target - 1)].alarm = 5.0f;
+    return best;
 }
 
 // ------------------------------------------------------------------------------------------

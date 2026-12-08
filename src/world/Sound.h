@@ -93,6 +93,10 @@ enum class Surface;
 Ground GroundOf(Surface surface);
 // A terrain layer (assets/nature.json ground.* role) as ground: by what its name says.
 Ground GroundOfRole(const char* role);
+// The ground a point on a height-map field or an island is (its paint, its layers). False: no
+// such ground there (a box, a scene's mesh).
+struct Level;
+bool GroundOfTerrain(const Level& level, const glm::vec3& at, Ground& out);
 
 // What distance does to a sound that is at its full level at `ref` metres.
 struct Heard {

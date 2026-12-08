@@ -127,7 +127,7 @@ public static class Img {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_RECORD"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -796,6 +796,46 @@ if (Wanted "bounce") {
     $t = Changed $ton $toff $whole 4
     Check "a room lit by a tube: brighter nowhere much (the tube's light is not taken from the screen as well)" ($t[1] * $pct) "<=" 1.0 "%"
     Cost "bounce" $on $off
+}
+if (Wanted "world_gi") {
+    "## --- the world volume: the sky a place sees and the light its surfaces send, probes 2.5 m apart"
+    # Under the city's awnings and in its recesses the sky was all there, as in the open. And a
+    # build whose shaders were older than its exe read the probes from the wrong textures: the
+    # whole gym blue. Each picture with the volume against the same without.
+    $on = Shot "city_awnings"; $off = Shot "city_awnings" @{ LOCO_WORLD_GI = "0" }
+    NoErrors $on "world volume"
+    $d = Changed $on $off $whole 6
+    Check "city, under the awnings: darker somewhere (the sky they hide)" ($d[0] * $pct) ">=" 5.0 "%"
+    $m1 = Mean $on $whole; $m0 = Mean $off $whole
+    Check "... the colour kept: blue over red, with over without" (($m1[2] / [Math]::Max($m1[0], 1)) / [Math]::Max($m0[2] / [Math]::Max($m0[0], 1), 1e-6)) "<=" 1.1
+    $gon = Shot "gym_spawn"; $goff = Shot "gym_spawn" @{ LOCO_WORLD_GI = "0" }
+    $g1 = Mean $gon $whole; $g0 = Mean $goff $whole
+    Check "test level, the gym: blue over red, with over without" (($g1[2] / [Math]::Max($g1[0], 1)) / [Math]::Max($g0[2] / [Math]::Max($g0[0], 1), 1e-6)) "<=" 1.1
+    Check "... brightness, with over without" ($g1[3] / [Math]::Max($g0[3], 1)) ">=" 0.8
+    $ron = Shot "bake_noise"; $roff = Shot "bake_noise" @{ LOCO_WORLD_GI = "0" }
+    $r = Changed $ron $roff $whole 4
+    Check "a room with probes of its own: unchanged" (($r[0] + $r[1]) * $pct) "<=" 0.3 "%"
+    Cost "the world volume (the city)" $on $off
+}
+if (Wanted "torch") {
+    "## --- the torch at night (L): its beam, and the light the beam sends on off what it falls on"
+    # From the game's own camera in the night yard's pipe, the goggles off: the torch against none,
+    # and its beam alone (LOCO_TORCH_BOUNCE=0) against the beam with what it sends on.
+    $on = Shot "torch_pipe" @{ LOCO_FLASHLIGHT = "1" }; $beam = Shot "torch_pipe" @{ LOCO_FLASHLIGHT = "1"; LOCO_TORCH_BOUNCE = "0" }; $off = Shot "torch_pipe"
+    NoErrors $on "torch"
+    $d = Changed $beam $off $whole 6
+    Check "the beam: brighter where it falls" ($d[1] * $pct) ">=" 1.0 "%"
+    Check "... and nothing darker" ($d[0] * $pct) "<=" 0.1 "%"
+    $b = Changed $on $beam $whole 2
+    Check "sent on: brighter round the beam (the pipe's sides, the floor)" ($b[1] * $pct) ">=" 0.5 "%"
+    Check "... and nothing darker (no light taken)" ($b[0] * $pct) "<=" 0.1 "%"
+    # The beam's own spot gains little from what it sends on (one bounce, a few percent): seen at
+    # its middle, with over the beam alone.
+    $spot = @(0.38, 0.38, 0.5, 0.52)
+    $m1 = Mean $on $spot; $m0 = Mean $beam $spot
+    Check "... the spot itself, with over without" ($m1[3] / [Math]::Max($m0[3], 1)) "<=" 1.15
+    Cost "the torch, beam and what it sends on" $on $off
+    Cost "... what it sends on alone" $on $beam
 }
 if (Wanted "ssgi") {
     "## --- SSGI: the same bounce, out to 8 m (it takes the place of the 2 m one)"

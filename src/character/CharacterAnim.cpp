@@ -105,6 +105,8 @@ void Character::Rebind() {
     animVersion_ = anims_->Version();
     BuildBlendSpaces();
     BuildCoverClips();
+    BuildSlopeClips();
+    BuildMeleeClips();
     // (Read off the clips alone: again only when they change, not for a new idle.)
     if (travVersion_ != animVersion_) {
         BuildTraverseMoves();
@@ -240,7 +242,8 @@ const Clip* Character::ReloadClip() const {
 // --------------------------------------------------------------------------------------------
 void Character::EvaluateBase(float dt, Pose& out) {
     ++animTick_;
-    debug_.match.on = false;
+    debug_.match.on    = false;
+    debug_.slopeWeight = 0.0f;  // (laid over the locomotion only: ApplySlope)
     gaitVel_ = glm::vec2(0.0f);  // set again below while walking about
     debug_.blend.clear();
     debug_.clipName.clear();
@@ -384,6 +387,7 @@ void Character::EvaluateBase(float dt, Pose& out) {
         }
         if (mmOn_) {
             mmTick_ = animTick_;
+            ApplySlope(out);
             WarpLowerBody(out);
             return;
         }
@@ -502,6 +506,7 @@ void Character::EvaluateBase(float dt, Pose& out) {
         }
     }
 
+    ApplySlope(out);
     WarpLowerBody(out);
 
     metrics_.speedError = std::abs(producedSpeed * rate - speed);

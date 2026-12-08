@@ -34,8 +34,13 @@ $views = [ordered]@{
     "yard_pipe"          = @("night_yard",  $yard,      @(0.4, 1.2, -2.6),   @(0.0, 0.7, 6.0))
     "yard_containers"    = @("night_yard_out", $yard,   @(2.5, 1.7, 13.6),   @(-8.0, 1.6, 26.0))
     "yard_hangar"        = @("night_hangar", $yard,     @(-4.0, 1.7, 30.0),  @(1.0, 2.5, 44.0))
+    # The torch (LOCO_FLASHLIGHT=1) seen as it is played: the game's own camera behind the player.
+    "torch_pipe"         = @("night_yard",  $yard,      @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))
+    "torch_yard"         = @("night_yard_out", $yard,   @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))
+    "torch_hangar"       = @("night_hangar", $yard,     @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))
     "lab_spheres"        = @("pbr_spheres",  $lab,      @(2.7, 1.55, -2.5),  @(2.7, 0.85, 0.2))
     "lab_cornell"        = @("pbr_cornell",  $lab,      @(12.0, 2.0, -1.88), @(12.0, 1.9, 2.0))
+    "lab_cornell_ball"   = @("pbr_cornell",  $lab,      @(11.9, 1.85, -1.0), @(13.0, 1.55, -0.3))
     "lab_emissive"       = @("pbr_emissive", $lab,      @(23.0, 1.6, -1.88), @(23.0, 1.3, 2.0))
     "lab_materials"      = @("pbr_materials", $lab,     @(36.5, 1.45, -2.4), @(36.5, 1.35, 1.0))
     "lab_shadows"        = @("pbr_shadows",  $lab,      @(50.0, 2.4, -5.5),  @(50.4, 0.8, 0.4))
@@ -94,6 +99,8 @@ $views = [ordered]@{
     "forest_ground"      = @("floresta_poca",      $gym, @(-3.6, 2.6, -17.0), @(-6.4, 0.0, -12.0), "forest")
     # ... and from above, the whole wood (its layout, the trail, the canopy's cover).
     "forest_above"       = @("spawn",              $gym, @(1.0, 62.0, 2.0), @(0.0, 0.0, 26.0), "forest")
+    # The city's shop fronts under their awnings (LOCO_LEVEL=city): the world volume's light, render_checks world_gi.
+    "city_awnings"       = @("spawn",              $gym, @(-3.2, 1.7, 21.0), @(-7.6, 1.4, 2.0), "city")
     # Down the city's middle street, its far end some 120 m off (what the sun's last cascade covers).
     "city_street_long"   = @("spawn",              $gym, @(3.0, 1.7, 58.0), @(3.0, 1.0, -60.0), "city")
 }
