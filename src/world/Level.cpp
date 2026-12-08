@@ -1152,6 +1152,90 @@ void AddLabAo(Level& L, const glm::vec3& O) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The calibration boards (docs/lab_pbr.md): the 24 patches of a ColorChecker (linear values from
+// X-Rite's 2012 sRGB, docs/lab_pbr_pesquisa.md), matt (roughness 1), lying flat 0.8 m up in the
+// dark. One board under the sun alone, no sky: a patch's radiance is albedo / pi x the sun's light
+// x the cosine of its height ("## sun" at each capture says both). The other under an even sky of
+// radiance 1 alone, no sun: albedo x 1. The same light in two units: if the sun and the sky agree,
+// both boards read their albedos.
+// ---------------------------------------------------------------------------------------------
+void AddLabCalib(Level& L, const glm::vec3& O) {
+    Builder    b{L};
+    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
+    static const glm::vec3 kChecker[24] = {
+        {0.171f, 0.084f, 0.058f}, {0.539f, 0.305f, 0.223f}, {0.122f, 0.195f, 0.337f}, {0.095f, 0.150f, 0.056f}, {0.235f, 0.216f, 0.440f}, {0.136f, 0.509f, 0.402f},
+        {0.672f, 0.209f, 0.025f}, {0.080f, 0.105f, 0.381f}, {0.533f, 0.102f, 0.125f}, {0.112f, 0.045f, 0.150f}, {0.337f, 0.503f, 0.051f}, {0.745f, 0.366f, 0.027f},
+        {0.040f, 0.047f, 0.305f}, {0.061f, 0.296f, 0.067f}, {0.429f, 0.037f, 0.045f}, {0.799f, 0.571f, 0.014f}, {0.497f, 0.093f, 0.301f}, {0.002f, 0.235f, 0.356f},
+        {0.896f, 0.896f, 0.896f}, {0.578f, 0.578f, 0.578f}, {0.352f, 0.352f, 0.352f}, {0.195f, 0.195f, 0.195f}, {0.091f, 0.091f, 0.091f}, {0.034f, 0.034f, 0.034f},
+    };
+    for (int board = 0; board < 2; ++board) {
+        const bool        sun  = board == 0;
+        const std::string tag  = sun ? "sun" : "sky";
+        const glm::vec3   C    = P(0.0f, 0.0f, sun ? 0.0f : 20.0f);
+        LevelZone         zone{"lab_calib_" + tag, C + glm::vec3(-9.0f, -8.0f, -9.0f), C + glm::vec3(9.0f, 20.0f, 9.0f)};
+        zone.bands       = false;
+        zone.openSky     = true;
+        zone.sun         = sun ? 1.0f : 0.0f;
+        zone.skyZenith   = zone.skyHorizon = zone.skyBelow = glm::vec3(sun ? 0.0f : 1.0f);
+        zone.skyPhysical = false;
+        L.zones.push_back(zone);
+        // Somewhere to stand, well away (its shadow and the player's off the board).
+        b.Span(C + glm::vec3(5.5f, -0.2f, 5.5f), C + glm::vec3(7.5f, 0.0f, 7.5f), glm::vec3(0.03f), Surface::Paint);
+        b.Marker("lab_calib_" + tag, C + glm::vec3(6.5f, 0.0f, 6.5f), 0.0f);
+        // A black backing, the patches 1 cm proud of it: rows of six, the first row furthest back.
+        b.Span(C + glm::vec3(-0.38f, 0.78f, -0.26f), C + glm::vec3(0.38f, 0.80f, 0.26f), glm::vec3(0.03f), Surface::Paint).roughness = 1.0f;
+        for (int i = 0; i < 24; ++i) {
+            const float x = -0.30f + 0.12f * static_cast<float>(i % 6), z = -0.18f + 0.12f * static_cast<float>(i / 6);
+            b.Span(C + glm::vec3(x - 0.05f, 0.80f, z - 0.05f), C + glm::vec3(x + 0.05f, 0.81f, z + 0.05f), kChecker[i], Surface::Paint).roughness = 1.0f;
+            char name[24];
+            std::snprintf(name, sizeof(name), "cc_%s_%02d", tag.c_str(), i + 1);
+            L.readings.push_back({name, C + glm::vec3(x, 0.81f, z), 6});
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The lamp ruler (docs/lab_pbr.md): one lamp of intensity 1 ("as the sun's at 1 m": 1 / d² at d)
+// 1 m over the end of a matt grey strip (albedo 0.5) 8.5 m long, in the dark. On the strip at x
+// from below the lamp: 0.5 / pi x (1 + x²)^-1.5; on three cards facing it, 0.5 / pi / d². Its
+// reach is 40 m: the window that ends it takes 0.3% at 8 m.
+// ---------------------------------------------------------------------------------------------
+void AddLabLamp(Level& L, const glm::vec3& O) {
+    Builder    b{L};
+    const auto P = [&](float x, float y, float z) { return O + glm::vec3(x, y, z); };
+    LevelZone  zone{"lab_lamp", O + glm::vec3(-9.0f, -8.0f, -9.0f), O + glm::vec3(12.0f, 20.0f, 9.0f)};
+    zone.bands       = false;
+    zone.openSky     = true;
+    zone.sun         = 0.0f;
+    zone.skyZenith   = zone.skyHorizon = zone.skyBelow = glm::vec3(0.0f);
+    zone.skyPhysical = false;
+    L.zones.push_back(zone);
+    b.Span(P(1.0f, -0.2f, -5.0f), P(3.0f, 0.0f, -3.0f), glm::vec3(0.03f), Surface::Paint);  // to stand on, out of the light's way
+    b.Marker("lab_lamp", P(2.0f, 0.0f, -4.0f), 0.0f);
+    b.Span(P(-0.25f, -0.1f, -0.25f), P(8.5f, 0.0f, 0.25f), glm::vec3(0.5f), Surface::Paint).roughness = 1.0f;
+    L.lights.push_back({P(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), 1.0f, 40.0f});
+    for (const float x : {0.0f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
+        L.readings.push_back({"lamp_floor_" + std::to_string(std::lround(x * 10.0f)), P(x, 0.0f, 0.0f), 3});
+    }
+    // A half-rough metal plate (f0 0.9, roughness 0.5) beside the strip: a highlight alone, no
+    // diffuse, so the specular lobe's size is read without the paint's light over it.
+    LevelBox& metal = b.Span(P(0.3f, -0.1f, 0.45f), P(0.7f, 0.0f, 0.75f), glm::vec3(0.9f), Surface::Paint);
+    metal.metallic  = 1.0f;
+    metal.roughness = 0.5f;
+    L.readings.push_back({"lamp_metal", P(0.5f, 0.0f, 0.6f), 3});
+    // Cards 0.2 m square at the lamp's height, behind it, each turned to face it (out of each
+    // other's light: off the line from the lamp to the next).
+    const glm::vec2 cards[3] = {{-1.0f, -0.5f}, {-2.0f, 0.0f}, {-4.0f, 0.5f}};
+    for (int i = 0; i < 3; ++i) {
+        const glm::vec3 c{cards[i].x, 1.0f, cards[i].y};
+        const glm::vec3 toLamp = glm::normalize(glm::vec3(0.0f, 1.0f, 0.0f) - c);
+        const glm::quat turn   = glm::angleAxis(std::atan2(c.z, -c.x), glm::vec3(0.0f, 1.0f, 0.0f));
+        b.Box(O + c, {0.005f, 0.1f, 0.1f}, glm::vec3(0.5f), Surface::Paint, turn).roughness = 1.0f;
+        L.readings.push_back({"lamp_card_" + std::to_string(i + 1), O + c + toLamp * 0.005f, 3});
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // A container yard by night, seen through night vision. One comes in through a drain: a concrete
 // chamber (bars on one side, a lit cell behind them), then a pipe too low to stand in (1.5 m: a
 // crouched walk), out into a walled yard of shipping containers (single, stacked, one open to walk
@@ -1694,6 +1778,8 @@ Level BuildAnimationTestLevel() {
         AddPbrFurnace(L, {kPbrLabX, 0.0f, kPbrLabZ + 60.0f});
         AddBakeLab(L, {kBakeLabX, 0.0f, kBakeLabZ});
         AddLabAo(L, {kLabRowX, 0.0f, kLabRowZ});
+        AddLabCalib(L, {kLabRowX + 40.0f, 0.0f, kLabRowZ});
+        AddLabLamp(L, {kLabRowX + 80.0f, 0.0f, kLabRowZ});
         AddNightYard(L, {kNightYardX, 0.0f, kNightYardZ});
     }
 

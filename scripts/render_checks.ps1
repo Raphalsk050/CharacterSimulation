@@ -166,7 +166,8 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         Objects   = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[1] } else { -1 }
         OffScreen = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[2] } else { -1 }
         Errors  = @($bad)
-        Readings = @{} }
+        Readings = @{}
+        Sun      = $null }
     # The level's reading points in the first picture (the lab's rooms): radiance before the post
     # (R, G, B), the screen-space occlusion (Ao) and its grain (Noise), the depth buffer short of the
     # point (Gap, m).
@@ -174,6 +175,11 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         if ($l -match 'reading 0 (\S+) ([-\d\.eE+]+) ([-\d\.eE+]+) ([-\d\.eE+]+) ao ([-\d\.]+) noise ([-\d\.]+) gap ([-\d\.]+) px \S+ \S+( hidden)?') {
             $shot.Readings[$Matches[1]] = [pscustomobject]@{ R = [double]$Matches[2]; G = [double]$Matches[3]; B = [double]$Matches[4]
                 Ao = [double]$Matches[5]; Noise = [double]$Matches[6]; Gap = [double]$Matches[7]; Hidden = [bool]$Matches[8] }
+        }
+        # The sun as the frame drew it: the way its light goes, and colour x intensity.
+        if ($l -match 'sun 0 dir (\S+) (\S+) (\S+) light (\S+) (\S+) (\S+)') {
+            $shot.Sun = [pscustomobject]@{ Dir = @([double]$Matches[1], [double]$Matches[2], [double]$Matches[3])
+                Light = @([double]$Matches[4], [double]$Matches[5], [double]$Matches[6]) }
         }
     }
     $script:shots[$key] = $shot
@@ -553,6 +559,179 @@ if (Wanted "lab_ao") {
     if ($rd.ContainsKey("ao_ball_x10")) {
         "##        radiance by the ball over the open floor {0:N3}, its occlusion {1:N3} (the floor's albedo gives some back: multi-bounce)" -f ($rd["ao_ball_x10"].R / $rd["ao_ball_x40"].R), $rd["ao_ball_x10"].Ao
     }
+}
+
+# The engine's direct-light model, written out again (shading_standard.glsl, point_lights.glsl):
+# Burley's diffuse and a GGX highlight, times Kulla and Conty's compensation for the light the
+# single scatter loses, times the cosine. What one unit of light from $l gives a point facing $n
+# seen from $v (unit vectors), for albedo $rho (one channel), $metal, roughness $rough (the
+# material's, perceptual); $alpha, when given, is the lobe's own (a lamp widens it by its size).
+function Dot3($a, $b) { $a[0] * $b[0] + $a[1] * $b[1] + $a[2] * $b[2] }
+function Unit3($a) { $n = [math]::Sqrt((Dot3 $a $a)); @(($a[0] / $n), ($a[1] / $n), ($a[2] / $n)) }
+function Karis([double]$NoV, [double]$rough) {
+    $r = @((-1.0 * $rough + 1.0), (-0.0275 * $rough + 0.0425), (-0.572 * $rough + 1.04), (0.022 * $rough - 0.04))
+    $a004 = [math]::Min($r[0] * $r[0], [math]::Pow(2.0, -9.28 * $NoV)) * $r[0] + $r[1]
+    @((-1.04 * $a004 + $r[2]), (1.04 * $a004 + $r[3]))
+}
+function Direct($n, $l, $v, [double]$rho, [double]$metal, [double]$rough, [double]$alpha = -1.0, [switch]$Lambert, [switch]$OldEnergy, [switch]$Capped) {
+    $NoL = [math]::Max((Dot3 $n $l), 0.0)
+    if ($NoL -le 0.0) { return 0.0 }
+    $NoV = [math]::Max((Dot3 $n $v), 1e-4)
+    $h = Unit3 @(($l[0] + $v[0]), ($l[1] + $v[1]), ($l[2] + $v[2]))
+    $NoH = [math]::Min([math]::Max((Dot3 $n $h), 0.0), 1.0); $LoH = [math]::Max((Dot3 $l $h), 1e-4)
+    $a = if ($alpha -ge 0.0) { $alpha } else { [math]::Max($rough * $rough, 0.045) }
+    $a2 = $a * $a
+    $D = $a2 / ([math]::PI * [math]::Pow(1.0 - $NoH * $NoH + $NoH * $NoH * $a2, 2.0))
+    $Vis = 0.5 / ($NoL * [math]::Sqrt($NoV * $NoV * (1.0 - $a2) + $a2) + $NoV * [math]::Sqrt($NoL * $NoL * (1.0 - $a2) + $a2))
+    $f0 = 0.04 * (1.0 - $metal) + $rho * $metal
+    $F = $f0 + (1.0 - $f0) * [math]::Pow(1.0 - $LoH, 5.0)
+    $dfg = Karis $NoV $rough
+    $E = if ($OldEnergy) { $dfg[1] } else { $dfg[0] + $dfg[1] }
+    $comp = [math]::Min([math]::Max(1.0 + $f0 * (1.0 / [math]::Max($E, 0.1) - 1.0), 1.0), 2.0)
+    $f90 = 0.5 + 2.0 * $a * $LoH * $LoH
+    $burley = if ($Lambert) { 1.0 } else { (1.0 + ($f90 - 1.0) * [math]::Pow(1.0 - $NoL, 5.0)) * (1.0 + ($f90 - 1.0) * [math]::Pow(1.0 - $NoV, 5.0)) }
+    $spec = $D * $Vis * $F
+    if ($Capped) { $spec = [math]::Min($spec, 1.0) }  # (the test level's look cuts the peak: SetPhysicalShading)
+    ((1.0 - $metal) * $rho * $burley / [math]::PI + $spec * $comp) * $NoL
+}
+# The lab's rooms are placed from one corner (scene.ps1's $labrow): points here are from there.
+# They are measured as the finished places are lit (LOCO_PHYSICAL=1: no highlight's peak cut),
+# the world volume off (its probes are a light of their own).
+function LabShot([string]$view, [hashtable]$more = @{}) {
+    $with = @{ LOCO_FRAME_MS = "16.7-16.7"; LOCO_WORLD_GI = "0"; LOCO_PHYSICAL = "1" }
+    foreach ($k in $more.Keys) { $with[$k] = $more[$k] }
+    $s = Shot $view $with
+    foreach ($k in $with.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+    $s
+}
+function Mine($s, [string]$prefix) { @($s.Readings.Keys | Where-Object { $_ -match "^$prefix" -and -not $s.Readings[$_].Hidden }) }
+
+if (Wanted "lab_calib") {
+    "## --- the calibration boards (docs/lab_pbr.md): a ColorChecker's 24 albedos, matt, under the sun alone and under an even sky of 1 alone"
+    # (The checker's linear albedos, as Level.cpp's AddLabCalib lays them.)
+    $checker = @(@(0.171, 0.084, 0.058), @(0.539, 0.305, 0.223), @(0.122, 0.195, 0.337), @(0.095, 0.150, 0.056), @(0.235, 0.216, 0.440), @(0.136, 0.509, 0.402),
+        @(0.672, 0.209, 0.025), @(0.080, 0.105, 0.381), @(0.533, 0.102, 0.125), @(0.112, 0.045, 0.150), @(0.337, 0.503, 0.051), @(0.745, 0.366, 0.027),
+        @(0.040, 0.047, 0.305), @(0.061, 0.296, 0.067), @(0.429, 0.037, 0.045), @(0.799, 0.571, 0.014), @(0.497, 0.093, 0.301), @(0.002, 0.235, 0.356),
+        @(0.896, 0.896, 0.896), @(0.578, 0.578, 0.578), @(0.352, 0.352, 0.352), @(0.195, 0.195, 0.195), @(0.091, 0.091, 0.091), @(0.034, 0.034, 0.034))
+    # A straight line through the six greys of a board, one channel: radiance = k x albedo + s.
+    function Fit($s, [string]$tag, [int]$c) {
+        $xs = @(); $ys = @()
+        for ($i = 19; $i -le 24; ++$i) {
+            $r = $s.Readings[("cc_{0}_{1:D2}" -f $tag, $i)]
+            $xs += $checker[$i - 1][$c]; $ys += @($r.R, $r.G, $r.B)[$c]
+        }
+        $mx = ($xs | Measure-Object -Average).Average; $my = ($ys | Measure-Object -Average).Average
+        $sxy = 0.0; $sxx = 0.0
+        for ($j = 0; $j -lt 6; ++$j) { $sxy += ($xs[$j] - $mx) * ($ys[$j] - $my); $sxx += ($xs[$j] - $mx) * ($xs[$j] - $mx) }
+        $k = $sxy / $sxx
+        @($k, ($my - $k * $mx))
+    }
+    # The sun board: each patch against the engine's model for the sun's light and way and the eye
+    # (scene.ps1's calib_sun: eye 1.75 m up, 0.75 m south of the board's middle).
+    $sun = LabShot "calib_sun"
+    NoErrors $sun "calib_sun"
+    $seen = Mine $sun "cc_sun_"
+    Check "sun board: patches on the screen (of 24)" $seen.Count ">=" 24
+    if ($seen.Count -ge 24 -and $sun.Sun) {
+        $l = Unit3 @((-$sun.Sun.Dir[0]), (-$sun.Sun.Dir[1]), (-$sun.Sun.Dir[2]))
+        $grey = 0.0; $colour = 0.0; $worst = ""
+        for ($i = 1; $i -le 24; ++$i) {
+            $x = -0.30 + 0.12 * (($i - 1) % 6); $z = -0.18 + 0.12 * [math]::Floor(($i - 1) / 6)
+            $v = Unit3 @((0.0 - $x), (1.75 - 0.81), (0.75 - $z))
+            $r = $sun.Readings[("cc_sun_{0:D2}" -f $i)]
+            for ($c = 0; $c -lt 3; ++$c) {
+                $want = $sun.Sun.Light[$c] * (Direct @(0.0, 1.0, 0.0) $l $v $checker[$i - 1][$c] 0.0 1.0)
+                $got = @($r.R, $r.G, $r.B)[$c]
+                $off = ($got - $want) / [math]::Max($want, 0.2 * $sun.Sun.Light[$c] * $l[1] / [math]::PI)  # (dark ones: against a fifth of white)
+                if ($i -ge 19) { $grey = [math]::Max($grey, [math]::Abs($off)) }
+                elseif ([math]::Abs($off) -gt $colour) { $colour = [math]::Abs($off); $worst = "patch $i, channel $c" }
+            }
+        }
+        $fit = Fit $sun "sun" 0
+        "##        sun: light {0:N3} {1:N3} {2:N3}, height's cosine {3:N4}; greys' line (red): {4:N4} x albedo + {5:N4} (Lambert alone: {6:N4} x albedo)" -f $sun.Sun.Light[0], $sun.Sun.Light[1], $sun.Sun.Light[2], $l[1], $fit[0], $fit[1], ($sun.Sun.Light[0] * $l[1] / [math]::PI)
+        Check "sun board, the greys against the model (worst off, all channels)" ($grey * $pct) "<=" 1.0 "%"
+        Check "... the colours against the model (worst off: $worst)" ($colour * $pct) "<=" 2.0 "%"
+    }
+    # The sky board: an even sky of 1 lights a matt patch to its albedo; what the highlight takes
+    # off the diffuse it gives back (white furnace: albedo 1 reads 1).
+    $sky = LabShot "calib_sky"
+    NoErrors $sky "calib_sky"
+    $seen = Mine $sky "cc_sky_"
+    Check "sky board: patches on the screen (of 24)" $seen.Count ">=" 24
+    if ($seen.Count -ge 24) {
+        $fits = @(0, 1, 2 | ForEach-Object { , (Fit $sky "sky" $_) })
+        "##        sky: greys' line {0:N4} x albedo + {1:N4} (red), {2:N4} + {3:N4} (green), {4:N4} + {5:N4} (blue)" -f $fits[0][0], $fits[0][1], $fits[1][0], $fits[1][1], $fits[2][0], $fits[2][1]
+        $furnace = 0.0; $tint = 0.0; $colour = 0.0; $worst = ""
+        foreach ($f in $fits) { $furnace = [math]::Max($furnace, [math]::Abs($f[0] + $f[1] - 1.0)) }
+        for ($i = 1; $i -le 24; ++$i) {
+            $r = $sky.Readings[("cc_sky_{0:D2}" -f $i)]
+            if ($i -ge 19) { $tint = [math]::Max($tint, ([math]::Max($r.R, [math]::Max($r.G, $r.B)) - [math]::Min($r.R, [math]::Min($r.G, $r.B))) / $r.G); continue }
+            for ($c = 0; $c -lt 3; ++$c) {
+                $want = $fits[$c][0] * $checker[$i - 1][$c] + $fits[$c][1]
+                $off = [math]::Abs(@($r.R, $r.G, $r.B)[$c] - $want) / [math]::Max($want, 0.2)  # (dark ones: against a fifth of white)
+                if ($off -gt $colour) { $colour = $off; $worst = "patch $i, channel $c" }
+            }
+        }
+        Check "sky board: a white patch reads the sky (the greys' line at albedo 1, off)" $furnace "<=" 0.01
+        Check "... the diffuse's share, at least (what the highlight takes off it)" (($fits | ForEach-Object { $_[0] } | Measure-Object -Minimum).Minimum) ">=" 0.95
+        Check "... greys grey under a white sky (channels' spread over green)" ($tint * $pct) "<=" 0.5 "%"
+        Check "... the colours on the greys' line (worst off: $worst)" ($colour * $pct) "<=" 2.0 "%"
+    }
+}
+
+if (Wanted "lab_lamp") {
+    "## --- the lamp ruler (docs/lab_pbr.md): one lamp, intensity 1, 1 m over a grey strip (albedo 0.5) and three cards facing it, in the dark"
+    # The room's corner is at $labrow + (80, 0, 0); the lamp 1 m over it. Eyes as scene.ps1 has them.
+    $lamp = @(0.0, 1.0, 0.0)
+    function LampPoint([double[]]$p, [double[]]$n, [double[]]$eye, [double]$rho, [double]$metal, [double]$rough, [switch]$OldEnergy, [switch]$Capped) {
+        $to = @(($lamp[0] - $p[0]), ($lamp[1] - $p[1]), ($lamp[2] - $p[2])); $d2 = Dot3 $to $to
+        $alpha = [math]::Min([math]::Max($rough * $rough, 0.045) + 0.03 / [math]::Sqrt([math]::Max($d2, 0.01)), 1.0)  # (the lamp's size)
+        $window = [math]::Pow([math]::Max(1.0 - [math]::Pow($d2 / 1600.0, 2.0), 0.0), 2.0)
+        $v = Unit3 @(($eye[0] - $p[0]), ($eye[1] - $p[1]), ($eye[2] - $p[2]))
+        $window / [math]::Max($d2, 0.04) * (Direct $n (Unit3 $to) $v $rho $metal $rough $alpha -OldEnergy:$OldEnergy -Capped:$Capped)
+    }
+    $floor = LabShot "lamp_floor"
+    NoErrors $floor "lamp_floor"
+    $seen = Mine $floor "lamp_(floor|metal)"
+    Check "lamp_floor: its readings on the screen (of 7)" $seen.Count ">=" 7
+    $near = 0.0; $far = 0.0
+    foreach ($k in ($seen | Where-Object { $_ -match 'floor' } | Sort-Object { [int]($_ -replace '\D', '') })) {
+        $x = [double]($k -replace '\D', '') / 10.0
+        $want = LampPoint @($x, 0.0, 0.0) @(0.0, 1.0, 0.0) @(4.0, 4.5, 4.5) 0.5 0.0 1.0
+        $lambert = 0.5 / [math]::PI * [math]::Pow(1.0 + $x * $x, -1.5)
+        $off = $floor.Readings[$k].R / $want - 1.0
+        "##        {0,-16} {1:N5} (model {2:N5}, off {3:+0.0;-0.0} %; Lambert alone, no highlight {4:N5})" -f $k, $floor.Readings[$k].R, $want, ($off * $pct), $lambert
+        if ($x -le 2.0) { $near = [math]::Max($near, [math]::Abs($off)) } else { $far = [math]::Max($far, [math]::Abs($off)) }
+    }
+    Check "strip up to 2 m out against the model (worst off)" ($near * $pct) "<=" 1.0 "%"
+    Check "... at 4 and 8 m out, light near grazing (Burley's rise there, worst off)" ($far * $pct) "<=" 4.0 "%"
+    if ($floor.Readings.ContainsKey("lamp_metal") -and -not $floor.Readings["lamp_metal"].Hidden) {
+        $want = LampPoint @(0.5, 0.0, 0.6) @(0.0, 1.0, 0.0) @(4.0, 4.5, 4.5) 0.9 1.0 0.5
+        $old = LampPoint @(0.5, 0.0, 0.6) @(0.0, 1.0, 0.0) @(4.0, 4.5, 4.5) 0.9 1.0 0.5 -OldEnergy
+        "##        lamp_metal       {0:N4} (model {1:N4}; with the energy taken from the fit's bias alone, as it was: {2:N4})" -f $floor.Readings["lamp_metal"].R, $want, $old
+        Check "metal plate's highlight against the model (off)" ([math]::Abs($floor.Readings["lamp_metal"].R / $want - 1.0) * $pct) "<=" 3.0 "%"
+        # The test level's own look: the peak cut where D x V x F passes 1.
+        $cut = LabShot "lamp_floor" @{ LOCO_PHYSICAL = "0" }
+        $wantCut = LampPoint @(0.5, 0.0, 0.6) @(0.0, 1.0, 0.0) @(4.0, 4.5, 4.5) 0.9 1.0 0.5 -Capped
+        "##        lamp_metal, the test level's look: {0:N4} (model with the peak cut {1:N4})" -f $cut.Readings["lamp_metal"].R, $wantCut
+        Check "... in the test level's look, the cut where it says (off)" ([math]::Abs($cut.Readings["lamp_metal"].R / $wantCut - 1.0) * $pct) "<=" 3.0 "%"
+    }
+    # The cards face the lamp: the light falls as 1 / d², whatever the BRDF does with the angles.
+    $cards = LabShot "lamp_cards"
+    NoErrors $cards "lamp_cards"
+    $seen = Mine $cards "lamp_card_"
+    Check "lamp_cards: its readings on the screen (of 3)" $seen.Count ">=" 3
+    $worst = 0.0
+    $at = @{ lamp_card_1 = @(-1.0, -0.5); lamp_card_2 = @(-2.0, 0.0); lamp_card_3 = @(-4.0, 0.5) }
+    foreach ($k in ($seen | Sort-Object)) {
+        $c = $at[$k]; $n = Unit3 @((-$c[0]), 0.0, (-$c[1]))
+        $p = @(($c[0] + 0.005 * $n[0]), 1.0, ($c[1] + 0.005 * $n[2]))
+        $want = LampPoint $p $n @(0.6, 1.6, 2.6) 0.5 0.0 1.0
+        $off = $cards.Readings[$k].R / $want - 1.0
+        "##        {0,-16} {1:N5} (model {2:N5}, off {3:+0.0;-0.0} %, at {4:N2} m)" -f $k, $cards.Readings[$k].R, $want, ($off * $pct), [math]::Sqrt($c[0] * $c[0] + $c[1] * $c[1])
+        $worst = [math]::Max($worst, [math]::Abs($off))
+    }
+    Check "cards at 1.1, 2 and 4 m against the model (inverse square; worst off)" ($worst * $pct) "<=" 1.0 "%"
 }
 
 if (Wanted "sky") {

@@ -28,8 +28,8 @@ Ordem de construção. Status: feito, a fazer.
 | Sala | Para quê | Check | Status |
 |---|---|---|---|
 | ao | Oclusão de ambiente (GTAO e o blur) | Bola apoiada no chão: V = 1 - (r / sqrt(s² + r²))³, 0,646 com s = r; chão junto à parede 0,5; canto 0,25; parede atrás de caixa, poste e prateleira: sem anel | feito (`lab_ao`) |
-| calibração | Unidades da luz, cor, curva de tom | ColorChecker e cartão 18% sob sol E = π: cada patch iluminado igual ao gêmeo sem luz (emissivo com a cor linear) | a fazer |
-| inverso do quadrado | Queda de luz pontual e spot | Chão sob a lâmpada a h: L(x)/L(0) = (1 + x²/h²)^-1,5 (0,354 em x = h); cartões a 1, 2, 4 m em 1 : 0,25 : 0,0625 | a fazer |
+| calibração | Unidades da luz, cor, modelo da luz direta | ColorChecker fosco (24 albedos lineares) sob o sol sozinho: cada patch contra Burley + GGX x luz do sol x cosseno; sob céu uniforme 1 sozinho: patch branco lê 1 (fornalha branca), cores na reta dos cinzas | feito (`lab_calib`) |
+| inverso do quadrado | Queda de luz pontual | Lâmpada de intensidade 1 a 1 m de uma faixa cinza: chão de x = 0 a 8 m e cartões virados para ela a 1,1, 2 e 4 m contra o mesmo modelo x 1/d²; placa de metal (rugosidade 0,5) mede o especular sozinho | feito (`lab_lamp`) |
 | fornalha | Energia (já existe; ganha linhas) | Metal F0 = 1, rugosidade 0 a 1: esfera / fundo = 1,00 ± 0,02; dielétrico branco nunca acima de 1 | a ampliar |
 | bancada BRDF | Normalização de D, G, F e do IBL | Lambert segue o cosseno; céu metade claro, metade escuro: esfera Lambert = ρ L (1 + z) / 2 exato com SH L2 | a fazer |
 | GI fechada | Energia do bake e número de rebatidas | Caixa fechada, toda face emite Le com albedo ρ: L = Le / (1 - ρ) (2x com 0,5; 5x com 0,8), sem variação | a fazer |
@@ -47,6 +47,12 @@ salas do bake) continuam; as novas vão numa fileira própria.
 
 - `scripts\scene.ps1 -Only "^ao_"`: as vistas da sala, com as leituras (`reading ...`) embaixo de cada uma.
 - `scripts\render_checks.ps1 -Only "^lab_ao$"`: os checks da sala.
+- `scripts\scene.ps1 -Only "^(calib|lamp)_"` e `scripts\render_checks.ps1 -Only "^lab_(calib|lamp)$"`:
+  calibração e régua da lâmpada. Cada captura imprime também `## sun`: direção e luz (cor x
+  intensidade) do sol desenhado.
+- Os checks do lab rodam com `LOCO_PHYSICAL=1` (a luz dos lugares acabados: sem corte no pico do
+  brilho) e `LOCO_WORLD_GI=0`. O modelo da luz direta (Burley + GGX + compensação de energia) está
+  reescrito em `render_checks.ps1` (`Direct`): cada leitura é comparada com ele.
 - `Level::readings` (Level.h) e `SceneRenderer::ReadPoint`: um ponto novo é uma linha no nível.
 
 ## Resultados
@@ -69,7 +75,40 @@ fechada cortada em 0,24 m e em 0,6 m.
   0,068 com a média simples.
 - O volume de GI do mundo escurece os pés das paredes finas em manchas a cada 2 a 2,5 m (o chão
   aberto vai de 0,258 a 0,275 sem ele). Avisado à sessão de GI, que está corrigindo em
-  LightBake.cpp; os checks da sala rodam com `LOCO_WORLD_GI=0`.
+  LightBake.cpp; os checks da sala rodam com `LOCO_WORLD_GI=0`. Os checks leem a oclusão, não a
+  radiância: a sessão de GI mediu que, sem o volume, a parede sob céu uniforme fica clara demais
+  (o céu abaixo do horizonte a ilumina como se o chão não estivesse lá; o path tracer dá 1,30x a
+  verdade, o volume 1,02x). Radiância de parede com o volume desligado não é referência.
+
+### Calibração (x -100 z -200; céu em z -180)
+
+ColorChecker fosco (rugosidade 1), valores lineares do sRGB 2012 da X-Rite, deitado a 0,8 m.
+
+- Sol sozinho (luz 3,6 / 3,348 / 2,952, cosseno 0,743): os seis cinzas a até 0,54% do modelo, as
+  cores a até 0,68%. A reta dos cinzas (vermelho) é 0,855 x albedo + 0,011; Lambert puro daria
+  0,852 x albedo. O resto é o Burley (+0,1% aqui) e o brilho especular (o + 0,011).
+- Céu uniforme 1 sozinho: reta dos cinzas 0,985 x albedo + 0,014 nos três canais. Albedo 1 lê
+  1,000: o que o especular tira do difuso (1 - E, como no Filament) ele devolve. Cinzas sem
+  tinta (0,000%). Cores na reta a até 1,5% (resíduo absoluto até 0,006 contra branco 0,9).
+- A luz direta tira o difuso inteiro (sem 1 - E) e a do céu não: é a convenção do Filament.
+
+### Lâmpada (x -60 z -200)
+
+Lâmpada de intensidade 1 ("a do sol a 1 m") a 1 m sobre uma faixa de albedo 0,5, no escuro.
+
+- Faixa de x = 0 a 8 m e cartões a 1,1, 2 e 4 m: todos a até 0,33% do modelo. O inverso do
+  quadrado e a janela de alcance (40 m) estão certos.
+- Longe da lâmpada o chão lê bem acima de Lambert (x = 4 m: +17%; x = 8 m: +59%). É o difuso de
+  Burley com luz rasante e a vista do mesmo lado (retro-reflexão de superfície áspera): o modelo
+  prevê isso a 0,3%. O ambiente usa Lambert.
+- Defeito achado e corrigido (shading_standard.glsl): a compensação de energia do especular
+  (Kulla-Conty, `1 + f0 (1/E - 1)`) tomava como E só o termo de bias da aproximação de Karis
+  (perto de 0, segurado em 0,1), em vez de escala + bias. Todo brilho do sol e das lâmpadas saía
+  1,36x em tinta e 2x (o teto do clamp) em metal. Placa de metal rugosidade 0,5: 0,930 contra o
+  modelo 0,934; com o defeito, 1,392.
+- No visual do nível de teste (`LOCO_PHYSICAL` 0) `D x V x F` é cortado em 1 (o pico que piscava
+  antes do TAA): a mesma placa lê 0,659, o modelo com o corte 0,657. Os lugares acabados e o lab
+  não cortam.
 
 ### A medir na sala de reflexos
 

@@ -5571,6 +5571,13 @@ void GameLayer::RunDevHooks(float ts) {
         // The level's reading points in view: the scene's linear radiance there (no exposure, no
         // tone curve), the screen-space occlusion and its grain, and how far the depth buffer is from the point.
         const auto& scene = se::Application::Get().GetRenderer().GetSceneRenderer();
+        if (!sim_.GetLevel().readings.empty()) {
+            // And the sun they are lit by: the way its light goes, and that light (colour x intensity).
+            const auto      sun   = scene.GetDirectionalLight();
+            const glm::vec3 light = sun.Color * sun.Intensity;
+            std::printf("## sun %d dir %.5f %.5f %.5f light %.5f %.5f %.5f%s%c", static_cast<int>(nextCapture_), sun.Direction.x, sun.Direction.y, sun.Direction.z, light.r,
+                        light.g, light.b, sun.Active ? "" : " off", 10);
+        }
         for (const auto& rd : sim_.GetLevel().readings) {
             const auto p = scene.ReadPoint(rd.pos, rd.r);
             if (!p.onScreen) continue;
