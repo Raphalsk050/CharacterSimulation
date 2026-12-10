@@ -75,6 +75,9 @@ struct DebugDrawFlags {
     bool footPlan = false;
     // Motion matching (F6): what the capsule is about to do against what the playing frame does.
     bool motionMatch = true;
+    // The Physics panel's Ragdoll debug: every joint of a body off its animation, at its pivot, green
+    // inside its limits, yellow within 5 deg of them, red past them (with how far).
+    bool ragdollLimits = false;
 };
 
 // Shared between the layer and the debug panels.

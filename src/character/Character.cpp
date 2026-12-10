@@ -316,8 +316,33 @@ void Character::JumpHandOver(float dt) {
     jumpOffT_ += dt;
 }
 
+// A dead hand goes slack: the fingers ease, over half a second, from the grip they had to 15% of it
+// from the bind pose. (They stayed as they were, curled round a gun that was gone, and the
+// fingertips lay 3 to 4 cm into the floor, past the hand's box.)
+void Character::RelaxFingers(float dt) {
+    const auto& m = sk_->Map();
+    if (slackFrom_.empty()) {
+        slackFrom_.resize(static_cast<size_t>(sk_->Count()));
+        for (int b = 0; b < sk_->Count(); ++b) slackFrom_[static_cast<size_t>(b)] = pose_.local[b].rot;
+    }
+    const float k = 1.0f - std::exp(-4.0f * dt);
+    for (int s = 0; s < 2; ++s) {
+        for (int f = 0; f < 5; ++f) {
+            for (int j = 0; j < 3; ++j) {
+                const int b = m.finger[s][f][j];
+                if (b < 0) continue;
+                const glm::quat slack = glm::slerp((*sk_)[b].bindLocal.rot, slackFrom_[static_cast<size_t>(b)], 0.15f);
+                pose_.local[b].rot    = glm::normalize(glm::slerp(pose_.local[b].rot, slack, k));
+            }
+        }
+    }
+}
+
 void Character::SetState(BodyState s) {
     if (state_ == s) return;
+    if (s != BodyState::Dead) slackFrom_.clear();
+    // The dead lie on shapes fitted to the skin; the living keep the built ones (Ragdoll::FitToSkin).
+    ragdoll_.UseDeadShapes(s == BodyState::Dead);
     // Out of the water whichever way (a climb out, knocked limp, stood up): the capsule is the
     // standing one again, with its gravity.
     if (state_ == BodyState::Swim) {
@@ -1625,6 +1650,7 @@ void Character::UpdateRagdoll(float dt) {
     lastBodyMode_ = body_.Mode();
     ragdoll_.ClampSpeeds(14.0f, 22.0f);
     ragdoll_.ReadPose(*sk_, World(), pose_);
+    if (state_ == BodyState::Dead) RelaxFingers(dt);
     ComputeGlobals(*sk_, pose_, globals_);
     debug_.muscle = body_.State().strength;
     settleTime_   = ragdoll_.MaxSpeed() < 0.4f ? settleTime_ + dt : 0.0f;

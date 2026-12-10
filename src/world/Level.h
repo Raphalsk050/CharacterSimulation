@@ -301,6 +301,10 @@ struct Level {
     // A place made to look like one: every finish is drawn with its maps (Surfaces.h). false: the
     // test level, whose floors and walls stay the plain checker that speed and stride are read by.
     bool                    finished = false;
+    // Its solid plants (rocks, logs: no leaves) drawn as cluster geometry, their detail chosen
+    // cluster by cluster on the GPU (app/NatureRender, se::ClusterRenderer). LOCO_CLUSTER_LOD=0
+    // or 1 over it.
+    bool                    clusterLod = false;
     std::vector<CarSpawn>   cars;
     std::vector<LevelBox>   boxes;
     std::vector<LevelLabel> labels;
@@ -375,6 +379,9 @@ Level BuildRangeLevel();
 // The torch's lab (SimOptions::level = "gi", world/GiLab.cpp): scenes in the dark where the
 // torch is the only light, for the light it sends on off what it falls on.
 Level BuildGiLabLevel();
+// The cluster geometry's lab (SimOptions::level = "clusters", world/ClusterLab.cpp): rocks and
+// logs near and as far as the eye goes, drawn as cluster geometry (Level::clusterLod).
+Level BuildClusterLabLevel();
 // The validation lab (Level.cpp, AddPbrLab): scenes that show what the renderer does with light
 // and materials, each built to be checked. Its stations stand in a row along x from here; the
 // white furnace is a zone of its own beside it.

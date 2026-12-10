@@ -253,10 +253,9 @@ void PhysicsWorld::Step(float dt) {
     }
 }
 
-int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass, int layer, int mask, const BodyTag& tag, float friction,
-                          float restitution) {
-    BodyRec r;
-    r.desc = shape;
+// The Bullet shape for `shape` into r (r.shape, and the buffers and children it keeps alive):
+// nothing for a heightfield (AddBody makes it, where it needs the pose) or for one that is empty.
+static void MakeShape(const ShapeDesc& shape, BodyRec& r) {
     switch (shape.type) {
         case ShapeDesc::Box: r.shape = new btBoxShape(B(shape.half)); break;
         case ShapeDesc::Sphere: r.shape = new btSphereShape(shape.radius); break;
@@ -273,7 +272,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
         case ShapeDesc::Heightfield: break;
         case ShapeDesc::TriangleMesh: {
             if (!shape.meshVertices || !shape.meshIndices || shape.meshVertices->empty() || shape.meshIndices->size() < 3 || shape.meshIndices->size() % 3 != 0) {
-                return -1;
+                return;
             }
             btIndexedMesh part;
             part.m_numTriangles        = static_cast<int>(shape.meshIndices->size() / 3);
@@ -293,7 +292,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
             break;
         }
         case ShapeDesc::Compound: {
-            if (shape.children.empty()) return -1;
+            if (shape.children.empty()) return;
             auto* comp = new btCompoundShape(true, static_cast<int>(shape.children.size()));
             for (const auto& ch : shape.children) {
                 btCollisionShape* cs = nullptr;
@@ -319,7 +318,7 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
             }
             if (r.childShapes.empty()) {
                 delete comp;
-                return -1;
+                return;
             }
             const glm::vec3 sc = glm::max(glm::abs(shape.meshScale), glm::vec3(1e-4f));
             comp->setLocalScaling(B(sc));
@@ -327,6 +326,13 @@ int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass,
             break;
         }
     }
+}
+
+int PhysicsWorld::AddBody(const ShapeDesc& shape, const Xform& pose, float mass, int layer, int mask, const BodyTag& tag, float friction,
+                          float restitution) {
+    BodyRec r;
+    r.desc = shape;
+    MakeShape(shape, r);
     if (!r.shape && shape.type != ShapeDesc::Heightfield) return -1;
     Xform placed = pose;
     if (shape.type == ShapeDesc::Heightfield) {
@@ -559,6 +565,28 @@ void PhysicsWorld::SetHullPoints(int id, const std::vector<glm::vec3>& points) {
     r->body->activate(true);
 }
 
+bool PhysicsWorld::SetShape(int id, const ShapeDesc& shape) {
+    BodyRec* r = impl_->Rec(id);
+    if (!r || !r->body || shape.type == ShapeDesc::Heightfield || r->desc.type == ShapeDesc::Heightfield) return false;
+    BodyRec fresh;
+    MakeShape(shape, fresh);
+    if (!fresh.shape) return false;
+    r->body->setCollisionShape(fresh.shape);
+    // Cached contacts and the broadphase box belong to the old shape.
+    impl_->world.getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(r->body->getBroadphaseHandle(), impl_->world.getDispatcher());
+    impl_->world.updateSingleAabb(r->body);
+    delete r->shape;
+    delete r->meshInterface;
+    for (btCollisionShape* child : r->childShapes) delete child;
+    r->shape         = fresh.shape;
+    r->meshInterface = fresh.meshInterface;
+    r->childShapes   = std::move(fresh.childShapes);
+    r->desc          = shape;
+    r->serial        = ++gSerial;
+    r->body->activate(true);
+    return true;
+}
+
 void PhysicsWorld::SetInertia(int id, const glm::vec3& diagonal) {
     BodyRec* r = impl_->Rec(id);
     if (!r || r->mass <= 0.0f) return;
@@ -655,6 +683,14 @@ void PhysicsWorld::SetJointDrive(int joint, const JointDrive& drive) {
 void PhysicsWorld::SetJointEnabled(int joint, bool enabled) {
     if (joint < 0 || joint >= static_cast<int>(impl_->constraints.size())) return;
     if (MuscleConstraint* m = AsMuscle(impl_->constraints[joint])) m->enabled = enabled;
+}
+
+void PhysicsWorld::SetJointLimits(int joint, const JointDesc& desc) {
+    if (joint < 0 || joint >= static_cast<int>(impl_->constraints.size())) return;
+    if (MuscleConstraint* m = AsMuscle(impl_->constraints[joint])) {
+        m->desc = desc;
+        m->setOverrideNumSolverIterations(desc.iterations);
+    }
 }
 
 JointState PhysicsWorld::GetJointState(int joint) const {

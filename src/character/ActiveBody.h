@@ -39,6 +39,20 @@ struct ActiveBodyTuning {
     // Strongest torque of each muscle, N m.
     float hip = 300.0f, knee = 350.0f, ankle = 220.0f, spine = 350.0f, chest = 250.0f, neck = 60.0f;
     float shoulder = 80.0f, elbow = 50.0f, wrist = 12.0f;
+    // Dead (UpdateLimp): what each joint still resists moving, N m by part (Ragdoll::Part order;
+    // nothing pulls), and how fast that slows it, 1/s. (The user's values from the Ragdoll debug
+    // window, 2026-12-10: against the old ones, 6 N m at the hips and the back, 3.5 at a knee, the
+    // dead fell with joints 17 deg past their limits instead of 20, the bones 5 mm apart at a joint
+    // instead of 11, and the skin 2.7 cm into the floor instead of 3.7: `physical_dead_limits`.)
+    float limpResist[Ragdoll::PartCount] = {6.0f, 20.8f, 10.2f, 11.0f, 11.0f, 3.2f, 3.2f, 30.0f, 30.0f, 24.8f, 24.8f, 10.0f, 10.0f, 27.6f, 30.6f, 30.6f};
+    float limpDamping = 0.29f;
+    // ... and the tissue at the end of each joint's range (Muscle::endZone): N m by part at most, the
+    // zone it acts in from the limits (rad) and how fast it springs back (Hz). (The user's values,
+    // 2026-12-10, from the Ragdoll debug window.)
+    float limpEnd[Ragdoll::PartCount] = {0.0f, 25.0f, 6.0f, 8.0f, 8.0f, 5.0f, 5.0f, 16.5f, 16.5f, 25.8f, 25.8f, 7.6f, 7.6f, 25.0f, 1.5f, 1.5f};
+    // (limpEndRatio: the spring's damping ratio. The drive's damping acts all over the range, not
+    // only near the stops: it is also a joint friction, up to the N m above.)
+    float limpEndZone = 0.1745f /* 10 deg */, limpEndHz = 0.74f, limpEndRatio = 0.27f;
     // How fast they pull, Hz.
     // (The balance values with four decimals were found by scripts/tune_balance.py, a CMA-ES
     // search over pushes from eight directions and deliberate steps, on both the square Epic stance and
@@ -331,10 +345,12 @@ class ActiveBody {
     // Lying still.
     bool Resting(float seconds) const { return (st_.mode == BodyMode::Ground || st_.mode == BodyMode::Limp) && restTime_ >= seconds; }
     const ActiveBodyState& State() const { return st_; }
-    // The fastest any muscle pulls now, Hz (0: none pulls: a dead body, a limp one).
+    // The fastest any muscle pulls now, Hz (0: none pulls: a dead body, a limp one). The tissue at
+    // the end of a dead joint's range (Muscle::endZone on a `still` one) aims nowhere: not counted.
     float StrongestPull() const {
         float most = 0.0f;
-        for (const Muscle& m : muscle_) most = std::max(most, m.hertz);
+        for (const Muscle& m : muscle_)
+            if (!(m.still && m.endZone > 0.0f)) most = std::max(most, m.hertz);
         return most;
     }
     // This tick's muscle aims (world rotation of every part's body) and how each joint aims.

@@ -38,9 +38,10 @@ class DebugUI {
         float Max() const;
     };
     void Character(Simulation& sim, GameState& state);
-    void Animation(Simulation& sim);
+    void Animation(Simulation& sim, RenderWorld& render);
     void AnimSetPanel(Simulation& sim, GameState& state);
     void Physics(Simulation& sim, GameState& state);
+    void RagdollDebug(Simulation& sim, GameState& state);
     void LightBake(Simulation& sim, RenderWorld& render);
     void SoundFieldPanel(Simulation& sim, GameState& state);
     void CameraRender(Simulation& sim, RenderWorld& render, GameState& state);
@@ -55,6 +56,14 @@ class DebugUI {
     char fileBuffer_[260] = {};
     float reloadTimer_ = 0.0f;
     std::string status_;
+    // Ragdoll debug: the body looked at, the furthest each of its joints went past its limits since
+    // it was let go, left and right edited alike, and the muscles as they were (to go back to).
+    int              ragdollPick_ = 0;
+    float            ragdollWorst_[16] = {};
+    bool             ragdollWasSim_ = false, ragdollMirror_ = true, ragdollHaveBase_ = false, ragdollMusclesSet_ = false;
+    // NPCs kept calm while the window is open (no running off scared), and how they were before.
+    bool             ragdollCalm_ = true, ragdollWasOpen_ = false, ragdollReactWas_ = false;
+    ActiveBodyTuning ragdollBase_;
 };
 
 }  // namespace loco

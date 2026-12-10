@@ -87,9 +87,16 @@ void DebugUI::Draw(Simulation& sim, RenderWorld& render, GameState& state) {
     }
     ImGui::End();
     if (showCharacter_) Character(sim, state);
-    if (showAnimation_) Animation(sim);
+    if (showAnimation_) Animation(sim, render);
     if (showAnimSet_) AnimSetPanel(sim, state);
     if (showPhysics_) Physics(sim, state);
+    if (state.draw.ragdollLimits != ragdollWasOpen_) {
+        // Opened: the NPCs as they were kept, to be given back once it is closed.
+        if (state.draw.ragdollLimits) ragdollReactWas_ = sim.NpcsReact();
+        else sim.SetNpcsReact(ragdollReactWas_);
+        ragdollWasOpen_ = state.draw.ragdollLimits;
+    }
+    if (state.draw.ragdollLimits) RagdollDebug(sim, state);
     if (showCamera_) CameraRender(sim, render, state);
     if (showBake_) LightBake(sim, render);
     if (showSound_) SoundFieldPanel(sim, state);
@@ -166,7 +173,7 @@ void DebugUI::Character(Simulation& sim, GameState& state) {
 }
 
 // ------------------------------------------------------------------------------------------
-void DebugUI::Animation(Simulation& sim) {
+void DebugUI::Animation(Simulation& sim, RenderWorld& render) {
     loco::Character& p = sim.Player();
     const auto&      d = p.Debug();
     const auto&      m = p.Metrics();
@@ -175,6 +182,21 @@ void DebugUI::Animation(Simulation& sim) {
     if (!ImGui::Begin("Animation", &showAnimation_)) {
         ImGui::End();
         return;
+    }
+    // The model the characters are drawn with: any on this set's skeleton, bone for bone, so every
+    // clip plays on it as it is (the list is read from assets/packs when the box is opened).
+    {
+        const auto label = [](const std::string& path) {
+            const std::filesystem::path p(path);
+            return p.parent_path().filename().string() + "/" + p.stem().string();
+        };
+        const std::string current = label(render.CharacterModel(sim));
+        if (ImGui::BeginCombo("Character model", current.c_str())) {
+            for (const std::string& path : sim.CharacterModels()) {
+                if (ImGui::Selectable(label(path).c_str(), path == render.CharacterModel(sim))) render.SetCharacterModel(sim, path);
+            }
+            ImGui::EndCombo();
+        }
     }
     if (!d.clipName.empty()) ImGui::Text("Clip: %s", d.clipName.c_str());
     if (!d.blend.empty()) {
@@ -517,6 +539,11 @@ void DebugUI::Physics(Simulation& sim, GameState& state) {
             n.getUpDelay     = t.getUpDelay;
         }
     }
+    ImGui::Checkbox("Ragdoll debug (limits, muscles, live)", &state.draw.ragdollLimits);
+    tip("Opens the Ragdoll debug window and marks every joint of a body off its animation:\n"
+        "green inside its limits, yellow within 5 deg, red past them (with how far).\n"
+        "There: each joint of one body as it moves, and the limits and muscles of every body,\n"
+        "changed while it lies there. Copy values puts them on the clipboard.");
     ImGui::SeparatorText("People");
     for (size_t i = 1; i < sim.Characters().size(); ++i) {
         loco::Character& c = *sim.Characters()[i];
@@ -557,6 +584,302 @@ void DebugUI::Physics(Simulation& sim, GameState& state) {
         sim.AddProp(def, {p.Position() + p.Forward() * 1.0f + kUp * 1.0f, kQuatIdentity});
     }
     ImGui::Text("Bodies %d   props %zu", sim.Physics().BodyCount(), sim.Props().size());
+    ImGui::End();
+}
+
+// ------------------------------------------------------------------------------------------
+// Ragdoll debug: one body's joints against their limits as it moves, and the limits and muscles of
+// every body changed live (RagdollEditsNow for the limits, each body's ActiveBodyTuning for the
+// muscles). The marks in the world are GameLayer::DrawDebug's.
+void DebugUI::RagdollDebug(Simulation& sim, GameState& state) {
+    ImGui::SetNextWindowPos(ImVec2(1140.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 760.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Ragdoll debug", &state.draw.ragdollLimits)) {
+        ImGui::End();
+        return;
+    }
+    const auto tip = [](const char* text) {
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+    };
+    auto& people = sim.Characters();
+    if (!ragdollHaveBase_) ragdollBase_ = sim.Player().Body().tuning, ragdollHaveBase_ = true;
+    ragdollPick_ = std::clamp(ragdollPick_, 0, static_cast<int>(people.size()) - 1);
+    const auto name = [&](int i) {
+        const loco::Character& c = *people[static_cast<size_t>(i)];
+        char                   b[96];
+        std::snprintf(b, sizeof(b), "#%d %s  %s  hp %.0f%s", i, i == 0 ? "player" : "npc", ToString(c.State()), c.Health(), c.tuning.immortal ? "  imortal" : "");
+        return std::string(b);
+    };
+    if (ImGui::BeginCombo("Body", name(ragdollPick_).c_str())) {
+        for (int i = 0; i < static_cast<int>(people.size()); ++i)
+            if (ImGui::Selectable(name(i).c_str(), i == ragdollPick_)) ragdollPick_ = i, std::fill(std::begin(ragdollWorst_), std::end(ragdollWorst_), 0.0f);
+        ImGui::EndCombo();
+    }
+    loco::Character& c  = *people[static_cast<size_t>(ragdollPick_)];
+    Ragdoll&         rd = c.GetRagdoll();
+    if (ImGui::Button("Drop dead")) {
+        if (ragdollPick_ == 0) c.tuning.god = false;  // (god mode would keep the player alive)
+        HitInfo h;
+        h.part    = Ragdoll::Torso;
+        h.point   = c.ChestWorld();
+        h.dir     = -c.Forward();
+        h.impulse = 60.0f;
+        h.damage  = 500.0f;
+        c.OnHit(h);
+    }
+    tip("A round in the chest from the front that kills (as physical_limb_impact).\nThe player: god mode goes off. An immortal does not die: it falls and gets up.");
+    ImGui::SameLine();
+    if (ImGui::Button("Knock down")) c.ForceRagdoll(-c.Forward() * 150.0f + kUp * 40.0f);
+    ImGui::SameLine();
+    if (ImGui::Button("Get up again") && ragdollPick_ > 0) sim.ReviveNpc(ragdollPick_);
+    tip("This NPC on its feet again where it lies (made anew: health, muscles, all).");
+    ImGui::SameLine();
+    if (ImGui::Button("Clear worst")) std::fill(std::begin(ragdollWorst_), std::end(ragdollWorst_), 0.0f);
+    {
+        const int aimed = sim.AimedCharacter();
+        if (aimed > 0) ImGui::Text("Under the crosshair: #%d %s   U: on its feet again   ", aimed, ToString(people[static_cast<size_t>(aimed)]->State()));
+        else ImGui::TextDisabled("Under the crosshair: no one   (U on an NPC: on its feet again)   ");
+        ImGui::SameLine();
+        if (aimed > 0 && ImGui::SmallButton("look at it")) ragdollPick_ = aimed, std::fill(std::begin(ragdollWorst_), std::end(ragdollWorst_), 0.0f);
+    }
+    if (ImGui::Checkbox("NPCs calm (nobody runs off scared)", &ragdollCalm_)) sim.SetNpcsReact(ragdollCalm_ ? false : ragdollReactWas_);
+    if (ragdollCalm_ && sim.NpcsReact()) sim.SetNpcsReact(false);
+    tip("While this window is open: no NPC notices the gun on it or the shots, nor runs off.\nAs it was again once the window is closed. F5: everyone back on their feet.");
+
+    // The picked body's joints, now.
+    const bool simulated = rd.Built() && rd.Simulated();
+    if (simulated && !ragdollWasSim_) std::fill(std::begin(ragdollWorst_), std::end(ragdollWorst_), 0.0f);
+    ragdollWasSim_ = simulated;
+    ImGui::Text("%s   body mode %s", simulated ? "simulated" : "animated (not simulated: Drop dead or Knock down)", ToString(c.Body().Mode()));
+    if (rd.Built() && ImGui::BeginTable("joints", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("joint");
+        ImGui::TableSetupColumn("room left");
+        ImGui::TableSetupColumn("past now");
+        ImGui::TableSetupColumn("worst past");
+        ImGui::TableSetupColumn("muscle N m");
+        ImGui::TableSetupColumn("limit N m");
+        ImGui::TableSetupColumn("apart mm");
+        ImGui::TableHeadersRow();
+        for (int p = 1; p < Ragdoll::PartCount; ++p) {
+            const JointState j = rd.Joint(p);
+            if (simulated) ragdollWorst_[p] = std::max(ragdollWorst_[p], j.overLimit);
+            const float  left = std::min(j.swingLeft, j.twistLeft);
+            const ImVec4 col  = j.overLimit > Radians(2.0f) ? ImVec4(1.0f, 0.35f, 0.3f, 1.0f) : left < Radians(5.0f) ? ImVec4(1.0f, 0.85f, 0.3f, 1.0f) : ImVec4(0.4f, 0.9f, 0.45f, 1.0f);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(col, "%s", RagdollJointName(p));
+            ImGui::TableNextColumn();
+            ImGui::Text("%5.1f deg", Degrees(left));
+            ImGui::TableNextColumn();
+            ImGui::TextColored(col, "%5.1f deg", Degrees(j.overLimit));
+            ImGui::TableNextColumn();
+            ImGui::Text("%5.1f deg", Degrees(ragdollWorst_[p]));
+            ImGui::TableNextColumn();
+            ImGui::Text("%6.1f", glm::length(j.driveTorque));
+            ImGui::TableNextColumn();
+            ImGui::Text("%6.1f", std::abs(j.limitTorque[0]) + std::abs(j.limitTorque[1]));
+            ImGui::TableNextColumn();
+            ImGui::Text("%5.1f", j.separation * 1000.0f);
+        }
+        ImGui::EndTable();
+    }
+
+    // What every body takes from here on (and the bodies there now, at once).
+    RagdollEdits& e      = RagdollEditsNow();
+    const auto    reapply = [&] {
+        for (auto& who : people) who->GetRagdoll().ApplyEdits();
+    };
+    const auto mirrorOf = [](int p) {
+        switch (p) {
+            case Ragdoll::UpperArmL: return static_cast<int>(Ragdoll::UpperArmR);
+            case Ragdoll::ForeArmL: return static_cast<int>(Ragdoll::ForeArmR);
+            case Ragdoll::HandL: return static_cast<int>(Ragdoll::HandR);
+            case Ragdoll::ThighL: return static_cast<int>(Ragdoll::ThighR);
+            case Ragdoll::CalfL: return static_cast<int>(Ragdoll::CalfR);
+            case Ragdoll::FootL: return static_cast<int>(Ragdoll::FootR);
+            default: return -1;
+        }
+    };
+    static const int kOrder[] = {Ragdoll::Spine, Ragdoll::Torso, Ragdoll::Head, Ragdoll::UpperArmL, Ragdoll::UpperArmR, Ragdoll::ForeArmL, Ragdoll::ForeArmR, Ragdoll::HandL,
+                                 Ragdoll::HandR, Ragdoll::ThighL, Ragdoll::ThighR, Ragdoll::CalfL,  Ragdoll::CalfR,  Ragdoll::FootL,    Ragdoll::FootR};
+    const auto isRight = [&](int p) {
+        for (int l : {Ragdoll::UpperArmL, Ragdoll::ForeArmL, Ragdoll::HandL, Ragdoll::ThighL, Ragdoll::CalfL, Ragdoll::FootL})
+            if (mirrorOf(l) == p) return true;
+        return false;
+    };
+    const Ragdoll& ref = sim.Player().GetRagdoll();
+    ImGui::PushID("limits");
+    if (ImGui::CollapsingHeader("Limits, every body (deg)", ImGuiTreeNodeFlags_DefaultOpen) && ref.Built()) {
+        ImGui::Checkbox("Left and right alike (the right mirrored)", &ragdollMirror_);
+        ImGui::TextDisabled("bend: half the cone about the joint's bend axis; side: half across it;\ntwist: the roll about the bone, its two ends. Around the middle of the range.");
+        for (int p : kOrder) {
+            if (ragdollMirror_ && isRight(p)) continue;
+            const JointDesc& now = ref.Parts()[static_cast<size_t>(p)].joint;
+            float            v[4] = {Degrees(now.swingY), Degrees(now.swingZ), Degrees(now.twistLo), Degrees(now.twistHi)};
+            ImGui::PushID(p);
+            ImGui::SetNextItemWidth(300.0f);
+            if (ImGui::DragFloat4(RagdollJointName(p), v, 0.25f, -180.0f, 180.0f, "%.1f")) {
+                const RagdollJointEdit edit{true, Radians(std::max(v[0], 0.0f)), Radians(std::max(v[1], 0.0f)), Radians(std::min(v[2], v[3])), Radians(std::max(v[2], v[3]))};
+                e.joint[p] = edit;
+                if (ragdollMirror_ && mirrorOf(p) >= 0) e.joint[mirrorOf(p)] = {true, edit.swingY, edit.swingZ, -edit.twistHi, -edit.twistLo};
+                reapply();
+            }
+            tip("bend, side, twist from, twist to (deg)");
+            ImGui::SameLine();
+            if (e.joint[p].on) {
+                if (ImGui::SmallButton("built")) {
+                    e.joint[p].on = false;
+                    if (ragdollMirror_ && mirrorOf(p) >= 0) e.joint[mirrorOf(p)].on = false;
+                    reapply();
+                }
+                const JointDesc& b = ref.Parts()[static_cast<size_t>(p)].builtJoint;
+                char             was[96];
+                std::snprintf(was, sizeof(was), "Back to what Build works out: %.1f %.1f %.1f %.1f", Degrees(b.swingY), Degrees(b.swingZ), Degrees(b.twistLo), Degrees(b.twistHi));
+                tip(was);
+            } else {
+                ImGui::TextDisabled("built");
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::PopID();
+    ImGui::PushID("solver");
+    if (ImGui::CollapsingHeader("Limits, how hard they hold")) {
+        bool changed = false;
+        changed |= ImGui::SliderFloat("Limit stiffness (ERP)", &e.limitErp, 0.05f, 1.0f, "%.2f");
+        tip("Share of the way past a limit taken back each substep. Higher: a limb pushed past\nits stop comes back sooner (too high jitters).");
+        changed |= ImGui::SliderFloat("Limit look-ahead", &e.limitMargin, 0.0f, 1.0f, "%.2f rad");
+        tip("How near a limit (rad) its row starts to act, so a fast limb is stopped at it\ninstead of passing it for a step.");
+        changed |= ImGui::SliderFloat("Way back, at most", &e.limitRecover, 1.0f, 40.0f, "%.1f rad/s");
+        tip("Fastest a joint past its limit is brought back. Higher: a forearm bent past\nits stop on landing goes back at once (it can kick).");
+        changed |= ImGui::SliderInt("Solver iterations", &e.iterations, 4, 96);
+        tip("Rounds the solver spends on each joint per substep. More: the limits and the\nbones held together better under a load, at a cost.");
+        if (changed) e.solverOn = true, reapply();
+    }
+    ImGui::PopID();
+    ActiveBodyTuning& bt          = sim.Player().Body().tuning;
+    bool              musclesEdit = false;
+    // (Each section under an ID of its own, each row under its part's: the same joint names, "chest"
+    // and "neck", are labels in more than one section.)
+    ImGui::PushID("dead");
+    if (ImGui::CollapsingHeader("Dead body: what each joint resists (N m)")) {
+        ImGui::TextDisabled("Dead, nothing pulls: each joint only resists moving (cartilage, tissue).");
+        for (int p : kOrder) {
+            if (ragdollMirror_ && isRight(p)) continue;
+            ImGui::PushID(p);
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::SliderFloat(RagdollJointName(p), &bt.limpResist[p], 0.0f, 40.0f, "%.1f N m")) {
+                if (ragdollMirror_ && mirrorOf(p) >= 0) bt.limpResist[mirrorOf(p)] = bt.limpResist[p];
+                musclesEdit = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderFloat("damping", &bt.limpDamping, 0.0f, 20.0f, "%.2f /s");
+        tip("How fast the resistance slows a joint. 1: a dead arm let go swings two or three times.");
+    }
+    ImGui::PopID();
+    ImGui::PushID("deadEnd");
+    if (ImGui::CollapsingHeader("Dead body: tissue at the end of the range (N m)")) {
+        ImGui::TextDisabled("Pushes a dead joint back off its stop, harder the nearer:\nthe body lies with knees and elbows a little bent, not locked straight.");
+        for (int p : kOrder) {
+            if (ragdollMirror_ && isRight(p)) continue;
+            ImGui::PushID(p);
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::SliderFloat(RagdollJointName(p), &bt.limpEnd[p], 0.0f, 60.0f, "%.1f N m")) {
+                if (ragdollMirror_ && mirrorOf(p) >= 0) bt.limpEnd[mirrorOf(p)] = bt.limpEnd[p];
+                musclesEdit = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderAngle("zone from the stop", &bt.limpEndZone, 0.0f, 40.0f);
+        tip("How far before a limit the tissue starts pushing.");
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderFloat("spring", &bt.limpEndHz, 0.0f, 6.0f, "%.2f Hz");
+        tip("0: no tissue (the joints rest on their hard stops).");
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderFloat("spring damping", &bt.limpEndRatio, 0.0f, 2.0f, "%.2f");
+        tip("Damping ratio of the spring. It acts all over the range, as a joint friction\nup to the N m above plus the resist: lower is floppier.");
+    }
+    ImGui::PopID();
+    ImGui::PushID("live");
+    if (ImGui::CollapsingHeader("Live body: strongest pull (N m) and speed (Hz)")) {
+        ImGui::TextDisabled("Off its animation and alive: keeping its feet, falling, on the ground.\nTimes Muscle strength (Physics panel).");
+        float* strength[] = {&bt.hip, &bt.knee, &bt.ankle, &bt.spine, &bt.chest, &bt.neck, &bt.shoulder, &bt.elbow, &bt.wrist};
+        static const char* const kStrength[] = {"hip", "knee", "ankle", "waist (spine)", "chest", "neck", "shoulder", "elbow", "wrist"};
+        for (int i = 0; i < 9; ++i) {
+            ImGui::SetNextItemWidth(220.0f);
+            musclesEdit |= ImGui::SliderFloat(kStrength[i], strength[i], 0.0f, 1000.0f, "%.0f N m");
+        }
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderFloat("trunk Hz", &bt.trunkHz, 0.0f, 15.0f, "%.2f");
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderFloat("neck Hz", &bt.neckHz, 0.0f, 15.0f, "%.2f");
+        ImGui::SetNextItemWidth(220.0f);
+        musclesEdit |= ImGui::SliderFloat("arm Hz", &bt.armHz, 0.0f, 15.0f, "%.2f");
+    }
+    ImGui::PopID();
+    // The player's values to everyone (only those set here).
+    const auto copyMuscles = [&](const ActiveBodyTuning& from) {
+        for (auto& who : people) {
+            ActiveBodyTuning& t = who->Body().tuning;
+            std::copy(std::begin(from.limpResist), std::end(from.limpResist), std::begin(t.limpResist));
+            std::copy(std::begin(from.limpEnd), std::end(from.limpEnd), std::begin(t.limpEnd));
+            t.limpDamping = from.limpDamping;
+            t.limpEndZone = from.limpEndZone, t.limpEndHz = from.limpEndHz, t.limpEndRatio = from.limpEndRatio;
+            t.hip = from.hip, t.knee = from.knee, t.ankle = from.ankle, t.spine = from.spine, t.chest = from.chest, t.neck = from.neck;
+            t.shoulder = from.shoulder, t.elbow = from.elbow, t.wrist = from.wrist;
+            t.trunkHz = from.trunkHz, t.neckHz = from.neckHz, t.armHz = from.armHz;
+        }
+    };
+    // (Every frame once set here: a body made anew, revived, takes them too.)
+    ragdollMusclesSet_ = ragdollMusclesSet_ || musclesEdit;
+    if (ragdollMusclesSet_) copyMuscles(bt);
+
+    ImGui::Separator();
+    if (ImGui::Button("Copy values")) {
+        std::string out = "ragdoll debug values\nlimits (deg: bend, side, twist from, twist to)\n";
+        char        line[200];
+        for (int p : kOrder) {
+            if (!ref.Built()) break;
+            const JointDesc& d = ref.Parts()[static_cast<size_t>(p)].joint;
+            std::snprintf(line, sizeof(line), "  %-10s %6.1f %6.1f %6.1f %6.1f%s\n", RagdollJointName(p), Degrees(d.swingY), Degrees(d.swingZ), Degrees(d.twistLo), Degrees(d.twistHi),
+                          e.joint[p].on ? "  (changed)" : "");
+            out += line;
+        }
+        std::snprintf(line, sizeof(line), "limits hold: erp %.2f, look-ahead %.2f rad, way back %.1f rad/s, iterations %d%s\n", e.limitErp, e.limitMargin, e.limitRecover, e.iterations,
+                      e.solverOn ? "  (changed)" : "");
+        out += line;
+        out += "dead, resists (N m):";
+        for (int p : kOrder) {
+            std::snprintf(line, sizeof(line), " %s %.1f", RagdollJointName(p), bt.limpResist[p]);
+            out += line;
+        }
+        std::snprintf(line, sizeof(line), "; damping %.2f /s\n", bt.limpDamping);
+        out += line;
+        out += "dead, tissue at the end (N m):";
+        for (int p : kOrder) {
+            std::snprintf(line, sizeof(line), " %s %.1f", RagdollJointName(p), bt.limpEnd[p]);
+            out += line;
+        }
+        std::snprintf(line, sizeof(line), "; zone %.1f deg, spring %.2f Hz, damping %.2f\n", Degrees(bt.limpEndZone), bt.limpEndHz, bt.limpEndRatio);
+        out += line;
+        std::snprintf(line, sizeof(line), "live, N m: hip %.0f knee %.0f ankle %.0f waist %.0f chest %.0f neck %.0f shoulder %.0f elbow %.0f wrist %.0f; Hz: trunk %.2f neck %.2f arm %.2f\n", bt.hip,
+                      bt.knee, bt.ankle, bt.spine, bt.chest, bt.neck, bt.shoulder, bt.elbow, bt.wrist, bt.trunkHz, bt.neckHz, bt.armHz);
+        out += line;
+        ImGui::SetClipboardText(out.c_str());
+        std::printf("%s", out.c_str());
+    }
+    tip("Every value above as text, on the clipboard (and in the log): paste it back to have it made the default.");
+    ImGui::SameLine();
+    if (ImGui::Button("Back to built values")) {
+        e = RagdollEdits{};
+        reapply();
+        copyMuscles(ragdollBase_);
+        ragdollMusclesSet_ = false;
+    }
+    tip("Limits as Build works them out, the solving as it was, the muscles as they were\nwhen this window first opened.");
     ImGui::End();
 }
 

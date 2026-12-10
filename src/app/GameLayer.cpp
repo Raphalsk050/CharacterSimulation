@@ -8,6 +8,7 @@
 #include <future>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <tuple>
@@ -23,6 +24,7 @@
 #include "world/Islands.h"
 #include "world/TerrainPaint.h"
 #include "world/WeaponBake.h"
+#include "engine/renderer/ClusterRenderer.h"
 #include "engine/Application.h"
 #include "engine/ImGuiLayer.h"
 #include "engine/core/DiskCache.h"
@@ -45,7 +47,7 @@ const int kTrackedKeys[] = {se::Key::W,    se::Key::A,   se::Key::S,  se::Key::D
                             se::Key::P,    se::Key::Tab, se::Key::F1, se::Key::F2, se::Key::F3, se::Key::F4, se::Key::F5,    se::Key::F12,       se::Key::D1,          se::Key::D2,
                             se::Key::D3,   se::Key::F,   se::Key::D4, se::Key::D5, se::Key::D6,    se::Key::D7,        se::Key::D8,        se::Key::D9,
                             se::Key::N,    se::Key::V,   se::Key::M,  se::Key::F6, se::Key::F7, se::Key::D0,
-                            se::Key::F8,   se::Key::Z,   se::Key::Y,  se::Key::L};
+                            se::Key::F8,   se::Key::Z,   se::Key::Y,  se::Key::L,  se::Key::F9, se::Key::U};
 constexpr int kWheelSlices = 10;  // unarmed and the nine models (the last on key 0)
 
 WeaponModel WheelModel(int slice) {
@@ -456,6 +458,16 @@ bool GameLayer::ContinueLoading() {
         }
     }
 #endif
+    // LOCO_CHARACTER_MODEL=BodyKun.glb (or packs/bodykun/BodyKun.glb): the characters drawn with
+    // another model on the set's skeleton, as the Animation panel's Character model picks one.
+    if (const std::string want = Env("LOCO_CHARACTER_MODEL"); !want.empty()) {
+        const auto  name  = std::filesystem::path(want).filename();
+        std::string found;
+        for (const std::string& path : sim_.CharacterModels())
+            if (std::filesystem::path(path).filename() == name) found = path;
+        if (!found.empty()) render_.SetCharacterModel(sim_, found);
+        std::printf("## character model: %s\n", found.empty() ? ("not on this set's skeleton: " + want).c_str() : found.c_str());
+    }
     ready_ = true;
     return true;
 }
@@ -892,6 +904,10 @@ PlayerControls GameLayer::TourControls(float t) {
         // into the water, treading it, the strokes on top, a dive, along under it, up again, and out
         // over the wall.
         {30.0f, "", "Natacao: boiar, nadar, mergulhar (C), nadar submerso para onde a camera olha, subir (Espaco), sair pela borda"},
+        // Cluster geometry (segment 104; LOCO_LEVEL=clusters, render checks cluster_lod): the camera
+        // low through the lab's field of rocks and logs, then up over it; from 24 s the error a
+        // cluster may show goes from 1 pixel to 16 and back every 3 s, so what the choice does shows.
+        {36.0f, "", "Geometria em clusters: detalhe escolhido por cluster na GPU, erro abaixo de 1 pixel"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -978,6 +994,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 103 && !(sim_.WaterDepth({-15.0f, 2.0f, 4.0f}) > 1.0f)) {
             std::printf("## tour: segment 103 is the pool's: run with LOCO_LEVEL=scene:maps/test/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 104 && !sim_.GetLevel().FindMarker("clusters_field")) {
+            std::printf("## tour: segment 104 is the cluster lab's: run with LOCO_LEVEL=clusters\n");
             se::Application::Get().Close();
             return c;
         }
@@ -1144,6 +1165,20 @@ PlayerControls GameLayer::TourControls(float t) {
         case 13:  // another car
             if (lt > 0.5f && lt < 7.0f) pedals(1.0f);
             break;
+        case 104: {  // low through the cluster lab's field, up over it, then 1 px and 16 px in turn
+            const float     u   = std::clamp(lt / 14.0f, 0.0f, 1.0f);
+            const float     w   = std::clamp((lt - 14.0f) / 10.0f, 0.0f, 1.0f);
+            const float     up  = w * w * (3.0f - 2.0f * w);
+            const glm::vec3 eye = glm::mix(glm::vec3(0.0f, 1.6f, 2.0f), glm::vec3(0.0f, 2.2f, 70.0f), u) + glm::vec3(0.0f, 30.0f * up, 0.0f);
+            const glm::vec3 at3 = eye + 40.0f * glm::vec3(0.0f, -0.08f - 0.5f * up, 1.0f);
+            char            cam[200];
+            std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, at3.x, at3.y, at3.z);
+            dev_.camera       = cam;
+            const bool coarse = lt >= 24.0f && lt < 35.0f && static_cast<int>((lt - 24.0f) / 3.0f) % 2 == 1;
+            se::ClusterRenderer::Pixels() = coarse ? 16.0f : 1.0f;
+            caption_ = std::string(kSegments[index].caption) + (coarse ? "   |   ERRO ATE 16 PIXELS: agora a troca de detalhe aparece" : "");
+            break;
+        }
         case 102: {  // the torch in the lab's tunnel, then its colour room, swept slowly; its bounce on and off
             dev_.camera.clear();
             const bool tunnel = lt < 16.0f;
@@ -4273,6 +4308,18 @@ void GameLayer::OnUpdate(float ts) {
     }
     if (Pressed(se::Key::F1)) state_.showUI = !state_.showUI;
     if (Pressed(se::Key::F2)) state_.draw.skeleton = !state_.draw.skeleton;
+    // U, with the Ragdoll debug open: the NPC under the crosshair on its feet again where it lies.
+    if (state_.draw.ragdollLimits && Pressed(se::Key::U)) {
+        const int id = sim_.AimedCharacter();
+        std::printf("ragdoll debug: %s\n", id > 0 && sim_.ReviveNpc(id) ? ("#" + std::to_string(id) + " on its feet again").c_str() : "no NPC under the crosshair");
+    }
+    // F9: the cluster geometry's debug view, in turn: triangles, clusters, groups, levels, off
+    // (se::ClusterRenderer::View; SE_CLUSTER_VIEW=triangles... at the start).
+    if (Pressed(se::Key::F9)) {
+        int& view = se::ClusterRenderer::View();
+        view      = (view + 1) % se::ClusterRenderer::kViewModes;
+        std::printf("cluster view: %s\n", se::ClusterRenderer::ViewName(view));
+    }
     // F8: the Bag fit editor (app/BagFitEditor.h): the mouse free, the player still, a free camera.
     // (LOCO_BAGFIT=1: opened once the level is up with the nearest bag on, for a check run.)
     static bool bagFitAtStart = Env("LOCO_BAGFIT") == "1";
@@ -4699,6 +4746,27 @@ void GameLayer::DrawDebug() {
                 if (part.shape.type == ShapeDesc::Box) DrawBoxLines(x, part.shape.half, col);
                 else if (part.shape.type == ShapeDesc::Capsule) DrawCapsuleLines(x, part.shape.radius, part.shape.height, col);
                 else dbg.DrawSphere(x.pos, part.shape.radius, col, 10);
+            }
+        }
+    }
+    // Ragdoll debug: each joint of every body off its animation, at its pivot: green inside its
+    // limits, yellow within 5 deg, red past them, with how far.
+    if (d.ragdollLimits) {
+        const glm::vec3 eye = sim_.Camera().Position();
+        for (const auto& who : sim_.Characters()) {
+            const Ragdoll& rd = who->GetRagdoll();
+            if (!rd.Built() || !rd.Simulated() || glm::distance(rd.PartPose(Ragdoll::Pelvis).pos, eye) > 40.0f) continue;
+            for (int p = 1; p < Ragdoll::PartCount; ++p) {
+                const JointState j     = rd.Joint(p);
+                const glm::vec3  pivot = rd.JointPivot(p);
+                const bool       past  = j.overLimit > Radians(2.0f);
+                const glm::vec3  col   = past ? glm::vec3(1.0f, 0.2f, 0.15f) : std::min(j.swingLeft, j.twistLeft) < Radians(5.0f) ? glm::vec3(1.0f, 0.85f, 0.2f) : glm::vec3(0.3f, 0.9f, 0.35f);
+                dbg.DrawSphere(pivot, past ? 0.035f : 0.022f, col, 6);
+                if (past) {
+                    char text[48];
+                    std::snprintf(text, sizeof(text), "%s +%.0f", RagdollJointName(p), Degrees(j.overLimit));
+                    dbg.DrawText3D(pivot + kUp * 0.06f, text, col, 0.8f);
+                }
             }
         }
     }
@@ -5460,6 +5528,16 @@ void GameLayer::DrawHud() {
         ImVec2      pos(origin.x + (io.DisplaySize.x - ext.x) * 0.5f, origin.y + 22.0f);
         dl->AddRectFilled(ImVec2(pos.x - 14.0f, pos.y - 8.0f), ImVec2(pos.x + ext.x + 14.0f, pos.y + ext.y + 8.0f), IM_COL32(0, 0, 0, 165), 6.0f);
         dl->AddText(font, size, pos, IM_COL32(255, 235, 150, 255), caption_.c_str());
+    }
+    // The cluster geometry's debug view (F9), named bottom left, outlined.
+    if (const int view = se::ClusterRenderer::View(); view > 0) {
+        static const char* const names[] = {"", "triangulos", "clusters", "grupos", "niveis (azul 0, ciano, verde, amarelo, vermelho)"};
+        std::snprintf(buf, sizeof(buf), "Geometria em clusters: %s   (F9)", names[std::min(view, 4)]);
+        ImFont*      font = ImGui::GetFont();
+        const ImVec2 pos(origin.x + 24.0f, origin.y + io.DisplaySize.y - 48.0f);
+        for (const ImVec2 o : {ImVec2(-1.5f, 0.0f), ImVec2(1.5f, 0.0f), ImVec2(0.0f, -1.5f), ImVec2(0.0f, 1.5f)})
+            dl->AddText(font, 22.0f, ImVec2(pos.x + o.x, pos.y + o.y), IM_COL32(0, 0, 0, 255), buf);
+        dl->AddText(font, 22.0f, pos, IM_COL32(255, 255, 255, 255), buf);
     }
     // The test gun in hand, top right (under the mission, when there is one): the load's picture and
     // the rounds, in the magazine and spare, straight on the picture (both outlined in black, they

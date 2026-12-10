@@ -219,7 +219,7 @@ struct CharacterTuning {
     // raises it to the sights for a moment (characters that only fire aimed).
     bool  hipFire = true;
     float aimPoseAngle = 50.0f;  // degrees the "_aim_up" / "_aim_down" poses were made for, if they cannot be measured
-    float leanAmount = 1.0f, pelvisHalflife = 0.07f, footLockMaxDist = 0.22f;
+    float leanAmount = 1.0f, pelvisHalflife = 0.07f, footLockMaxDist = 0.12f;  // (0.12: the user's pick, 2026-12-10)
     // Physical reactions
     float ragdollImpulse = 60.0f;  // N*s in one hit that knocks a character down
     float flinchScale = 1.0f, getUpDelay = 1.1f;
@@ -1186,6 +1186,9 @@ class Character {
     float       flinchTime_ = -1.0f;
     // Ragdoll
     float ragdollTime_ = 0.0f, settleTime_ = 0.0f;
+    // A dead hand going slack (RelaxFingers): the fingers' turns the moment it died.
+    std::vector<glm::quat> slackFrom_;
+    void                   RelaxFingers(float dt);
     float aimSpread_ = 0.0f;
     glm::vec3 viewFrom_{0.0f}, viewAlong_{0.0f, 0.0f, 1.0f};
     float     viewTan_ = 0.0f;  // 0: no view (not the player)

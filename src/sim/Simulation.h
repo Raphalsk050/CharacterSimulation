@@ -260,14 +260,26 @@ class Simulation : public ICharacterHost {
     AnimSet&                                       Anims() { return anims_; }
     std::shared_ptr<se::SkinnedModelData>          ModelData() const { return model_; }
     const std::string&                             ModelPath() const { return modelPath_; }
+    // The character models that wear this set's animations as they are: every .glb in a folder of
+    // assets/packs whose skeleton is this one bone for bone (names, parents, rest pose, and the same
+    // way from the file to the character). The set's own model first. Read the first time asked.
+    const std::vector<std::string>&                CharacterModels();
     const std::vector<SimEvent>&                   Events() const { return events_; }  // from the last Step
     const glm::vec3&                               AimPoint() const { return aimPoint_; }
+    // The character whose body the crosshair is on (its index; -1: none), dead or alive.
+    int                                            AimedCharacter() const { return aimedCharacter_; }
     double                                         Time() const { return time_; }
     int                                            AddProp(const PropDef& def, const Xform& pose);
     // Throws a new prop from `from` so that it arrives at `target` at `speed` m/s (the drop under
     // gravity on the way is allowed for). Returns the prop.
     int                                            Launch(const PropDef& def, const glm::vec3& from, const glm::vec3& target, float speed);
     int                                            SpawnNpc(const NpcSpawn& spawn);
+    // An NPC on its feet again where its body lies, made anew as it was made (who it is, how it
+    // goes about, its colour, immortal or not), facing the way it faced. False: not an NPC.
+    bool                                           ReviveNpc(int id);
+    // NPCs noticing a weapon on them, shots and cars, and running off scared (SimOptions::npcsReact).
+    bool                                           NpcsReact() const { return options_.npcsReact; }
+    void                                           SetNpcsReact(bool on);
     void                                           TeleportPlayer(const glm::vec3& feet, float yaw);
     // The archipelago's ground (world/Islands.h): tiles of its height map in the physics near the
     // player, the cars and `extra`. Nothing on a level without a height map.
@@ -406,6 +418,8 @@ class Simulation : public ICharacterHost {
     AnimSet                                 anims_;
     std::shared_ptr<se::SkinnedModelData>   model_;
     std::string                             modelPath_;
+    float                                   modelHeight_ = 0.0f;
+    std::vector<std::string>                characterModels_;  // (CharacterModels, once read)
     std::vector<SimEvent>                   events_;
     std::vector<Debris>                     debris_;
     std::unique_ptr<Breakables>             breakables_;
@@ -426,6 +440,7 @@ class Simulation : public ICharacterHost {
     std::vector<KeptRounds>                 keptRounds_;  // models put away through the menu
     std::vector<ClimbEdge>                  climbEdges_;
     glm::vec3                               aimPoint_{0.0f, 1.5f, 30.0f};
+    int                                     aimedCharacter_ = -1;
     double                                  time_ = 0.0;
     int                                     pickCandidate_ = -1;
     bool                                    crouchState_ = false;

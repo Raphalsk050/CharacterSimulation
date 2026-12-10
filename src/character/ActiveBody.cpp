@@ -2241,20 +2241,22 @@ void ActiveBody::UpdateLimp(float dt) {
     // something after it had died). From the instant of death the body is weight on its joints,
     // and all that is left in a joint is that it does not swing freely (a few newton metres that
     // only ever oppose its movement: cartilage and tissue, not strength).
-    (void)T;
     (void)m;
-    // By the joint: what stiffens a hip or the back would hold a wrist or an ankle rigid (a hand
-    // weighs under half a kilo: 6 N m stopped it in a tick, and it landed like a board on the end
-    // of the forearm instead of flopping over).
+    // By the joint (ActiveBodyTuning::limpResist): what stiffens a hip or the back would hold a
+    // wrist or an ankle rigid (a hand weighs under half a kilo: 6 N m stopped it in a tick, and it
+    // landed like a board on the end of the forearm instead of flopping over).
+    // Each joint aims where it is (nothing pulls it anywhere), kept off its hard stops by the
+    // tissue at the end of its range (limpEnd: a spring that acts only within limpEndZone of them).
     for (int p = 0; p < Ragdoll::PartCount; ++p) {
-        const float resists = (p == Ragdoll::HandL || p == Ragdoll::HandR) ? 0.5f : (p == Ragdoll::FootL || p == Ragdoll::FootR) ? 1.2f
-                              : (p == Ragdoll::ForeArmL || p == Ragdoll::ForeArmR) ? 1.5f : (p == Ragdoll::UpperArmL || p == Ragdoll::UpperArmR || p == Ragdoll::Head) ? 3.0f
-                              : (p == Ragdoll::CalfL || p == Ragdoll::CalfR) ? 3.5f : 6.0f;
-        // (1 a second: a dead arm let go swings two or three times before it hangs still. At 4,
-        // twice that as the joint takes it, a limb lost half its speed in a tenth of a second and
-        // the body came down in one piece.)
-        muscle_[p]       = {0.0f, 0.0f, resists, 1.0f};
-        muscle_[p].still = true;
+        // (Damping 1 a second: a dead arm let go swings two or three times before it hangs still.
+        // At 4, twice that as the joint takes it, a limb lost half its speed in a tenth of a second
+        // and the body came down in one piece.)
+        target_[p]         = rd_->PartPose(p).rot;
+        mode_[p]           = DriveLocal;
+        const bool tissue  = T.limpEnd[p] > 0.0f && T.limpEndHz > 0.0f;
+        muscle_[p]         = {tissue ? T.limpEndHz : 0.0f, T.limpEndRatio, T.limpResist[p] + T.limpEnd[p], T.limpDamping};
+        muscle_[p].still   = true;
+        muscle_[p].endZone = tissue ? T.limpEndZone : 0.0f;
     }
 }
 

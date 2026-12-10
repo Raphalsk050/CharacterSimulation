@@ -212,6 +212,9 @@ class PhysicsWorld {
 
     // Vehicles. A hull body's shape can change while it lives (a crushed car is smaller).
     void      SetHullPoints(int id, const std::vector<glm::vec3>& points);
+    // A body's collision shape made anew (any but a heightfield). Its mass, inertia and pose stay:
+    // what it touches changes, not how it turns.
+    bool      SetShape(int id, const ShapeDesc& shape);
     void      SetInertia(int id, const glm::vec3& diagonal);  // body-local principal moments, kg m^2
     glm::vec3 LocalInertia(int id) const;
     glm::vec3 PointVelocity(int id, const glm::vec3& worldPoint) const;
@@ -254,6 +257,8 @@ class PhysicsWorld {
     int        AddJoint(int a, int b, const Xform& frameA, const Xform& frameB, const JointDesc& desc);
     void       SetJointDrive(int joint, const JointDrive& drive);
     void       SetJointEnabled(int joint, bool enabled);
+    // New limits and solving for a joint, at once (the Physics panel's Ragdoll debug).
+    void       SetJointLimits(int joint, const JointDesc& desc);
     JointState GetJointState(int joint) const;
     // How far into each other two bodies are where they stand now (m, > 0 when overlapping,
     // < 0 is the gap when they are within `margin`; -margin when farther apart).

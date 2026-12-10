@@ -16,12 +16,14 @@
 #include "core/Json.h"
 #include "core/Math.h"
 #include "engine/core/LoadProfile.h"
+#include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GroundCover.h"
 #include "engine/renderer/Impostor.h"
 #include "engine/renderer/LodModel.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/Texture.h"
+#include "engine/resources/ModelData.h"
 #include "engine/renderer/TextureMaterial.h"
 #include "engine/resources/MaterialManager.h"
 #include "world/Level.h"
@@ -125,8 +127,21 @@ struct NatureRender::Impl {
     std::shared_ptr<se::Material>                         material;
     std::map<std::string, std::shared_ptr<se::Texture>>   textures;
     std::map<std::string, std::shared_ptr<se::LodModel>>  models;  // "role#variant"
+    // The solid models (no leaves) as cluster geometry (se::ClusterRenderer), where the level asks
+    // for it (Level::clusterLod; LOCO_CLUSTER_LOD=0 or 1 over it): their levels chosen cluster by
+    // cluster on the GPU, in place of the LodModel's whole levels. Handed to the renderer at the
+    // first frame (id), their vertices then let go.
+    struct ClusterModel {
+        se::ClusterMesh                                   mesh;
+        std::vector<se::ModelVertex>                      vertices;
+        std::vector<std::shared_ptr<se::TextureMaterial>> looks;  // one a material of the mesh
+        int                                               id = -1;
+    };
+    std::map<std::string, ClusterModel> clusterModels;  // "role#variant"
+    bool                                clustersAdded = false;
     struct Plant {
         const se::LodModel* model = nullptr;
+        ClusterModel*       cluster = nullptr;  // drawn as cluster geometry
         const std::string*  key   = nullptr;  // its model's, "role#variant"
         glm::mat4           transform{1.0f};
         glm::vec3           centre{0.0f};
@@ -172,7 +187,7 @@ struct NatureRender::Impl {
     // One variant of a model file as a LodModel.
     // (cover: drawn as ground cover only, se::GroundCover, which thins its copies far off and grows
     // the rest itself: its blades grow less.)
-    std::shared_ptr<se::LodModel> Build(const Gltf& g, const NatureVariant& v, const std::string& label, bool cover) {
+    std::shared_ptr<se::LodModel> Build(const Gltf& g, const NatureVariant& v, const std::string& label, bool cover, ClusterModel* cluster = nullptr) {
         std::optional<se::LoadProfile::Scope> timed(std::in_place, "nature: vertices from the glTF");
         std::map<int, se::LodPartDesc> parts;  // by material
         std::map<int, std::shared_ptr<se::TextureMaterial>> looks;
@@ -222,6 +237,65 @@ struct NatureRender::Impl {
                 d.indices.reserve(d.indices.size() + idx.count);
                 for (size_t i = 0; i < idx.count; ++i) d.indices.push_back(base + Index(idx, i));
             }
+        }
+        // As cluster geometry too, if asked and nothing of it is leaves: a material for each part,
+        // with vertices of its own (the parts have them), and tangents (LOCO_CLUSTER_TANGENTS=0:
+        // none, as the LodModel has none; model.frag then works them out from the pixels' steps,
+        // which change with the triangles: a coarser cluster's normal map shaded differently).
+        bool solid = cluster != nullptr;
+        for (const auto& [mat, d] : parts) solid = solid && !(mat >= 0 && leafy[mat]);
+        if (solid) {
+            std::vector<uint32_t> indices, materials;
+            for (const auto& [mat, d] : parts) {
+                const uint32_t base = static_cast<uint32_t>(cluster->vertices.size()), m = static_cast<uint32_t>(cluster->looks.size());
+                for (size_t i = 0; i + 7 < d.vertices.size(); i += 8) {
+                    se::ModelVertex x;
+                    x.Position  = {d.vertices[i], d.vertices[i + 1], d.vertices[i + 2]};
+                    x.Normal    = {d.vertices[i + 3], d.vertices[i + 4], d.vertices[i + 5]};
+                    x.TexCoord  = {d.vertices[i + 6], d.vertices[i + 7]};
+                    x.Tangent   = glm::vec3(0.0f);
+                    x.Bitangent = glm::vec3(0.0f);
+                    cluster->vertices.push_back(x);
+                }
+                for (uint32_t i : d.indices) indices.push_back(base + i);
+                materials.insert(materials.end(), d.indices.size() / 3, m);
+                cluster->looks.push_back(mat >= 0 ? looks[mat] : nullptr);
+            }
+            static const bool tangents = [] {
+                const char* v = std::getenv("LOCO_CLUSTER_TANGENTS");
+                return !(v && v[0] == '0');
+            }();
+            if (tangents) {
+                std::vector<glm::vec3> tu(cluster->vertices.size(), glm::vec3(0.0f)), tv(cluster->vertices.size(), glm::vec3(0.0f));
+                for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+                    const se::ModelVertex &a = cluster->vertices[indices[t]], &b = cluster->vertices[indices[t + 1]], &c = cluster->vertices[indices[t + 2]];
+                    const glm::vec3 e1 = b.Position - a.Position, e2 = c.Position - a.Position;
+                    const glm::vec2 d1 = b.TexCoord - a.TexCoord, d2 = c.TexCoord - a.TexCoord;
+                    const float     det = d1.x * d2.y - d2.x * d1.y;
+                    if (std::abs(det) < 1e-12f) continue;
+                    const glm::vec3 u = (e1 * d2.y - e2 * d1.y) / det, w = (e2 * d1.x - e1 * d2.x) / det;
+                    for (int k = 0; k < 3; ++k) tu[indices[t + k]] += u, tv[indices[t + k]] += w;
+                }
+                for (size_t i = 0; i < cluster->vertices.size(); ++i) {
+                    se::ModelVertex& x = cluster->vertices[i];
+                    const glm::vec3  t = tu[i] - x.Normal * glm::dot(x.Normal, tu[i]);
+                    if (glm::dot(t, t) < 1e-20f) continue;
+                    x.Tangent   = glm::normalize(t);
+                    x.Bitangent = glm::cross(x.Normal, x.Tangent) * (glm::dot(glm::cross(x.Normal, x.Tangent), tv[i]) < 0.0f ? -1.0f : 1.0f);
+                }
+            }
+            se::ClusterMeshInput in;
+            in.Positions      = &cluster->vertices[0].Position.x;
+            in.VertexCount    = cluster->vertices.size();
+            in.PositionStride = sizeof(se::ModelVertex);
+            in.Normals        = &cluster->vertices[0].Normal.x;
+            in.NormalStride   = sizeof(se::ModelVertex);
+            in.UVs            = &cluster->vertices[0].TexCoord.x;
+            in.UVStride       = sizeof(se::ModelVertex);
+            in.Indices        = indices.data();
+            in.IndexCount     = indices.size();
+            in.Materials      = materials.data();
+            cluster->mesh     = se::ClusterMesh::Build(in);
         }
         std::vector<se::LodPartDesc> list;
         for (auto& [mat, d] : parts) {
@@ -284,6 +358,15 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
             if (std::find(v.begin(), v.end(), p.variant) == v.end()) v.push_back(p.variant);
             if (list == &level.plants) plantKey[p.role + "#" + std::to_string(p.variant)] = true;
         }
+    // (Not with the engine's cluster geometry off, SE_CLUSTERS=0: the LodModel then.)
+    const bool clusterLod = se::ClusterRenderer::Enabled() && [&] {
+        const char* v = std::getenv("LOCO_CLUSTER_LOD");
+        return v && v[0] ? v[0] == '1' : level.clusterLod;
+    }();
+    // LOCO_CLUSTER_PIXELS: how many pixels a cluster's error may cover (1; a tenth: nearly whole).
+    if (const char* v = std::getenv("LOCO_CLUSTER_PIXELS"); v && v[0]) se::ClusterRenderer::Pixels() = static_cast<float>(std::atof(v));
+    s.clusterModels.clear();
+    s.clustersAdded = false;
     for (const auto& [role, vars] : wanted) {
         const NatureModel& m = NatureModelFor(role);
         Gltf               g;
@@ -294,7 +377,10 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
         for (int var : vars) {
             if (var < 0 || var >= static_cast<int>(m.variants.size())) continue;
             const std::string key = role + "#" + std::to_string(var);
-            s.models[key] = s.Build(g, m.variants[static_cast<size_t>(var)], m.variants[static_cast<size_t>(var)].name, !plantKey.count(key));
+            Impl::ClusterModel cm;
+            const bool         asked = clusterLod && plantKey.count(key);
+            s.models[key] = s.Build(g, m.variants[static_cast<size_t>(var)], m.variants[static_cast<size_t>(var)].name, !plantKey.count(key), asked ? &cm : nullptr);
+            if (!cm.mesh.Empty()) s.clusterModels[key] = std::move(cm);
         }
     }
     // The trees' impostors: from where a texel of their pictures is a pixel and a half or less, a
@@ -347,6 +433,7 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
         d.radius    = d.model->Radius() * p.scale;
         d.scale     = p.scale;
         d.shadows   = p.shadows;
+        if (auto c = s.clusterModels.find(it->first); c != s.clusterModels.end()) d.cluster = &c->second;
         s.plants.push_back(d);
     }
     // The ground cover: a kind for each model it uses, its copies sorted into cells.
@@ -393,12 +480,14 @@ void NatureRender::Init(const Level& level, const std::shared_ptr<se::Material>&
                 std::printf("## nature lod: %s %s%s:%s\n", k.c_str(), part.name.c_str(), part.pieces ? " (pieces)" : "", line.c_str());
             }
         }
+    if (clusterLod) std::printf("nature: %zu models as cluster geometry\n", s.clusterModels.size());
     std::printf("nature: %zu plants, %zu models (%llu triangles at their finest), %zu textures, %.1f s\n", s.plants.size(), s.models.size(),
                 static_cast<unsigned long long>(tris), s.textures.size(), std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
 }
 
 void NatureRender::Shutdown() {
     impl_->cover = se::GroundCover{};
+    impl_->clusterModels.clear();
     impl_->plants.clear(), impl_->models.clear(), impl_->textures.clear(), impl_->material.reset();
 }
 
@@ -448,6 +537,26 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         return v && *v ? static_cast<float>(std::atof(v)) : 8.0f;
     }();
     s.batch.SetShadowCardFrom(shadowCard);
+    // The cluster models handed to the renderer (it keeps them from then on).
+    if (!s.clustersAdded && !s.clusterModels.empty()) {
+        s.clustersAdded = true;
+        se::ClusterRenderer& cr = r.Clusters();
+        cr.Clear();
+        for (auto& [key, cm] : s.clusterModels) {
+            cm.id = cr.Add(cm.vertices.data(), cm.vertices.size(), cm.mesh, {s.material}, cm.looks);
+            cm.vertices = {}, cm.mesh = se::ClusterMesh{};
+        }
+    }
+    // LOCO_STATS or LOCO_CLUSTER_STATS: what the GPU chose, every 120 frames, and what the CPU
+    // works out it should have (the camera's list).
+    if (!s.clusterModels.empty() && (std::getenv("LOCO_STATS") || std::getenv("LOCO_CLUSTER_STATS"))) {
+        se::ClusterRenderer::Stats c;
+        if (r.Clusters().TakeReport(c))
+            std::printf("## clusters: copies %u, drawn %u clusters %llu triangles of %llu, shadows %u clusters %llu triangles, cpu %u clusters %llu triangles%s\n", c.Copies,
+                        c.Clusters, static_cast<unsigned long long>(c.Triangles), static_cast<unsigned long long>(c.FullTriangles), c.ShadowClusters,
+                        static_cast<unsigned long long>(c.ShadowTriangles), c.CpuClusters, static_cast<unsigned long long>(c.CpuTriangles), c.Overflow ? ", OVERFLOW" : "");
+        if (s.frames % 120 == 0 || s.frames == 30) r.Clusters().RequestReport();  // (early too: a slow frame rate)
+    }
     for (size_t index = 0; index < s.plants.size(); ++index) {
         const Impl::Plant& p = s.plants[index];
         // What casts no shadow is not needed out of sight; what does may shade what is in it (the
@@ -456,6 +565,11 @@ void NatureRender::Frame(se::SceneRenderer& r) {
         // Shadows from near enough only: past 40 m the mist hides them (and they cost the most).
         const float distance = std::max(glm::length(p.centre - eye) - 0.5f * p.radius, 0.1f);
         const bool  cast     = p.shadows && distance < 40.0f;
+        if (p.cluster && p.cluster->id >= 0) {
+            r.Clusters().Place(p.cluster->id, p.transform, cast);
+            ++s.last.drawn;
+            continue;
+        }
         const uint64_t before = s.batch.Triangles();
         if (single) p.model->Submit(r, s.material, p.transform, cast);
         else if (timed) s.batch.Add(*p.model, p.transform, cast, static_cast<uint32_t>(index));

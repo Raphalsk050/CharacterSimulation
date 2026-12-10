@@ -1220,13 +1220,19 @@ void RenderWorld::Rebuild(Simulation& sim) {
     }
 }
 
+void RenderWorld::SetCharacterModel(Simulation& sim, const std::string& path) {
+    characterModel_ = path == sim.ModelPath() ? std::string() : path;
+    Rebuild(sim);
+}
+
 // The look of character `c` (the next one: there is one for each before it).
 bool RenderWorld::AddCharacter(Simulation& sim, size_t c) {
-    const std::string stem = std::filesystem::path(sim.ModelPath()).stem().string();
+    const std::string& path = CharacterModel(sim);
+    const std::string  stem = std::filesystem::path(path).stem().string();
     {
         // Dropping the cache entry makes each load a fresh model, so every character owns
         // materials it can tint.
-        auto model = se::SkinnedModelManager::Load(sim.ModelPath());
+        auto model = se::SkinnedModelManager::Load(path);
         se::SkinnedModelManager::Unload(stem);
         if (!model) {
             SE_LOG_ERROR("[loco] could not load the character model for rendering");

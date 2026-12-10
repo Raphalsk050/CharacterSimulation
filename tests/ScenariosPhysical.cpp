@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -390,8 +391,9 @@ void DeadBodySleeps(Simulation& sim, Report& r) {
     r.True("a shot wakes it", !npc->GetRagdoll().Asleep());
     float moved = 0.0f;
     Run(sim, 0.5f, nullptr, nullptr, [&](float) { moved = std::max(moved, glm::distance(chest, npc->GetRagdoll().PartPose(Ragdoll::Torso).pos)); });
-    // (How far depends on how the body came to lie: 4 to 8 mm. What is asked is that it moves at all.)
-    r.Min("the shot moves the chest", moved, 0.003f, "m");
+    // (How far depends on how the body came to lie: 4 to 8 mm, 2.6 since the dead joints resist as
+    // the user set them, 2026-12-10, the chest 20.8 N m. What is asked is that it moves at all.)
+    r.Min("the shot moves the chest", moved, 0.0022f, "m");
     float again = -1.0f;
     Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
         if (again < 0.0f && npc->GetRagdoll().Asleep()) again = t;
@@ -644,6 +646,340 @@ void DeadHasNoMuscles(Simulation& sim, Report& r) {
     r.prefix.clear();
 }
 
+// The part each bone moves with: the nearest of its ancestors (itself first) that a part is built
+// on; -1 for a bone outside the body (the root, IK and attachment bones).
+std::vector<int> PartOfBones(const Skeleton& sk, const Ragdoll& rd) {
+    std::vector<int> part(static_cast<size_t>(sk.Count()), -1);
+    const int        hips = rd.Parts()[Ragdoll::Pelvis].bone;
+    for (int b = 0; b < sk.Count(); ++b) {
+        bool underHips = false;
+        for (int a = b; a >= 0 && !underHips; a = sk[a].parent) underHips = a == hips;
+        if (!underHips) continue;
+        for (int a = b; a >= 0; a = sk[a].parent) {
+            int found = -1;
+            for (int i = 0; i < Ragdoll::PartCount && found < 0; ++i)
+                if (rd.Parts()[static_cast<size_t>(i)].bone == a) found = i;
+            if (found >= 0) {
+                part[static_cast<size_t>(b)] = found;
+                break;
+            }
+        }
+    }
+    return part;
+}
+
+// The bone a skin point follows most.
+int DominantBone(const SkinVertex& v) {
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (v.bone[k] >= 0 && v.weight[k] > v.weight[best]) best = k;
+    return std::max(v.bone[best], 0);
+}
+
+// How far a point (the part body's own space) is outside its collision shape, m (0 inside).
+float OutsideShape(const ShapeDesc& s, const glm::vec3& q) {
+    switch (s.type) {
+        case ShapeDesc::Compound: {
+            float d = 1e9f;
+            for (const ShapeDesc::CompoundChild& c : s.children) {
+                ShapeDesc one;
+                one.type   = c.kind == ShapeDesc::CompoundChild::Sphere ? ShapeDesc::Sphere : c.kind == ShapeDesc::CompoundChild::Capsule ? ShapeDesc::Capsule : ShapeDesc::Box;
+                one.radius = c.radius, one.height = c.height, one.half = c.half;
+                d          = std::min(d, OutsideShape(one, c.local.Inverse().Apply(q)));
+            }
+            return d;
+        }
+        case ShapeDesc::Sphere: return std::max(glm::length(q) - s.radius, 0.0f);
+        case ShapeDesc::Capsule: {
+            const float y = std::clamp(q.y, -0.5f * s.height, 0.5f * s.height);
+            return std::max(glm::length(q - glm::vec3(0.0f, y, 0.0f)) - s.radius, 0.0f);
+        }
+        case ShapeDesc::Box: return glm::length(glm::max(glm::abs(q) - s.half, glm::vec3(0.0f)));
+        default: return 0.0f;
+    }
+}
+
+// The values set by hand in the Ragdoll debug window on 2026-12-10 (the user's), for the bodies
+// made after: the limits held harder and further ahead, fewer iterations, the dead joints stiffer
+// (those became the defaults; the solving did not: alone it left the bones 14 mm apart, not 11).
+void UseUserRagdollValues(Simulation& sim, bool on) {
+    RagdollEdits& e = RagdollEditsNow();
+    e               = RagdollEdits{};
+    // (LOCO_USER_PART=solver or dead: only that half of them, to tell which does what.)
+    const char* part   = std::getenv("LOCO_USER_PART");
+    const bool  solver = on && (!part || std::string(part) == "solver"), dead = on && (!part || std::string(part) == "dead");
+    if (solver) {
+        e.solverOn = true, e.limitErp = 0.40f, e.limitMargin = 0.57f, e.limitRecover = 14.3f, e.iterations = 10;
+    }
+    const float resist[Ragdoll::PartCount] = {6.0f, 20.8f, 10.2f, 11.0f, 11.0f, 3.2f, 3.2f, 30.0f, 30.0f, 24.8f, 24.8f, 10.0f, 10.0f, 27.6f, 30.6f, 30.6f};
+    for (auto& c : sim.Characters()) {
+        ActiveBodyTuning& t = c->Body().tuning;
+        const ActiveBodyTuning d;
+        for (int i = 0; i < Ragdoll::PartCount; ++i) t.limpResist[i] = dead ? resist[i] : d.limpResist[i];
+        t.limpDamping = dead ? 1.37f : d.limpDamping;
+        // (For trying the tissue at the end of the range: LOCO_LIMP_END_HZ, _RATIO; 0 Hz: none.)
+        if (const char* v = std::getenv("LOCO_LIMP_END_HZ")) t.limpEndHz = static_cast<float>(std::atof(v));
+        if (const char* v = std::getenv("LOCO_LIMP_END_RATIO")) t.limpEndRatio = static_cast<float>(std::atof(v));
+        c->GetRagdoll().ApplyEdits();
+    }
+}
+
+// A body shot dead six ways (as physical_limb_impact), left 6 s, with the values as built and with
+// the user's (UseUserRagdollValues). Read off:
+//   - how far each joint went past its limits while it fell and while it lay still, and whether the
+//     pose drawn is the bodies';
+//   - the skin under the floor (what is seen going into the ground), falling and lying, by part;
+//   - the skin outside its part's collision shape at the bind pose (what nothing keeps off a floor);
+//   - joints lying against a stop (within 2 deg of a limit) and how bent elbows and knees lie.
+void DeadLimits(Simulation& sim, Report& r) {
+    for (int values = 0; values < 2; ++values) {
+        r.prefix = values == 0 ? "built: " : "user's: ";
+        float fall[Ragdoll::PartCount] = {}, rest[Ragdoll::PartCount] = {}, drawnOff[Ragdoll::PartCount] = {};
+        float skinFall[Ragdoll::PartCount] = {}, skinRest[Ragdoll::PartCount] = {}, shapeRest[Ragdoll::PartCount] = {};
+        float sep = 0.0f, atStops = 0.0f, elbows = 0.0f, knees = 0.0f, kneeFallMax = 0.0f, propped = 0.0f, settled = 0.0f;
+        bool  deadTook = true;
+        int   stopsWho[Ragdoll::PartCount] = {};
+        for (int which = 0; which < 6; ++which) {
+            const bool moving = which == 0 || which == 5;
+            sim.Reset();
+            UseUserRagdollValues(sim, values == 1);
+            sim.TeleportPlayerTo("track");
+            Character& p = sim.Player();
+            Run(sim, moving ? 2.0f : 0.5f, [&](float) {
+                PlayerControls c = which == 0 ? Move(1.0f) : which == 5 ? Move(0.4f) : PlayerControls{};
+                c.sprint         = which == 0;
+                return c;
+            });
+            const std::vector<int> partOf = PartOfBones(p.Rig(), p.GetRagdoll());
+            // The floor under the body (the track is flat).
+            float floorY = 0.0f;
+            {
+                RayHit          hit;
+                const glm::vec3 at = p.Position();
+                if (sim.Physics().Raycast(at + kUp * 0.5f, at - kUp * 2.0f, hit, Layer::Static)) floorY = hit.point.y;
+            }
+            HitInfo h;
+            h.part    = Ragdoll::Torso;
+            h.point   = p.ChestWorld();
+            const glm::vec3 left = glm::cross(kUp, p.Forward());
+            h.dir     = which == 2 ? left : which == 3 ? p.Forward() : which == 4 ? -left : -p.Forward();
+            h.impulse = moving ? 8.0f : 60.0f;
+            h.damage  = 500.0f;
+            h.bullet  = true;
+            p.OnHit(h);
+            const Ragdoll& rd = p.GetRagdoll();
+            const auto     skinDepth = [&](float* into) {
+                for (const SkinVertex& v : p.Rig().BodySkin()) {
+                    const int part = partOf[static_cast<size_t>(DominantBone(v))];
+                    if (part < 0) continue;
+                    const glm::vec3 w = p.World().Apply(p.Rig().Skinned(v, p.Globals()));
+                    into[part]        = std::max(into[part], floorY - w.y);
+                }
+            };
+            float still = -1.0f;
+            Run(sim, 6.0f, nullptr, nullptr, [&](float t) {
+                if (!rd.Simulated()) return;
+                float fastest = 0.0f;
+                for (int i = 0; i < Ragdoll::PartCount; ++i) fastest = std::max(fastest, glm::length(rd.PartVelocity(i)));
+                if (fastest > 0.05f) still = -1.0f;
+                else if (still < 0.0f) still = t;
+                for (int i = 1; i < Ragdoll::PartCount; ++i) {
+                    const JointState j = rd.Joint(i);
+                    fall[i]            = std::max(fall[i], j.overLimit);
+                    if (t > 5.0f) rest[i] = std::max(rest[i], j.overLimit);
+                    sep = std::max(sep, j.separation);
+                }
+                skinDepth(skinFall);
+                if (t < 1.0f) kneeFallMax = std::max({kneeFallMax, rd.HingeFlex(Ragdoll::CalfL), rd.HingeFlex(Ragdoll::CalfR)});
+            });
+            skinDepth(skinRest);
+            deadTook = deadTook && rd.DeadShapes() && !p.Alive();
+            if (std::getenv("LOCO_SKIN_DEEP")) {
+                for (const SkinVertex& v : p.Rig().BodySkin()) {
+                    const int part = partOf[static_cast<size_t>(DominantBone(v))];
+                    if (part < 0) continue;
+                    const glm::vec3 w = p.World().Apply(p.Rig().Skinned(v, p.Globals()));
+                    if (floorY - w.y < 0.025f) continue;
+                    const RagdollPart& rp = rd.Parts()[static_cast<size_t>(part)];
+                    std::printf("##     case %d: %s %.1f cm under, %.1f cm out of its shape (bone %s, weights", which, RagdollPartName(part), (floorY - w.y) * 100.0f,
+                                OutsideShape(rp.shape, rd.PartPose(part).Inverse().Apply(w)) * 100.0f, p.Rig()[DominantBone(v)].name.c_str());
+                    for (int k = 0; k < 4; ++k)
+                        if (v.bone[k] >= 0 && v.weight[k] > 0.05f) std::printf(" %s %.2f", p.Rig()[v.bone[k]].name.c_str(), v.weight[k]);
+                    std::printf(")\n");
+                }
+            }
+            settled += (still < 0.0f ? 6.0f : still) / 6.0f;
+            // The collision shapes themselves under the floor (the contacts giving).
+            for (int i = 0; i < Ragdoll::PartCount; ++i) {
+                const RagdollPart& rp = rd.Parts()[static_cast<size_t>(i)];
+                const ShapeDesc&   sh = rd.DeadShapes() ? rp.deadShape : rp.shape;
+                const auto lowest = [](const ShapeDesc::Type type, float radius, float height, const glm::vec3& half, const Xform& x) {
+                    float low = x.pos.y;
+                    if (type == ShapeDesc::Sphere) low -= radius;
+                    if (type == ShapeDesc::Capsule) low -= std::abs((x.rot * kUp).y) * 0.5f * height + radius;
+                    if (type == ShapeDesc::Box) {
+                        for (int a = 0; a < 3; ++a) low -= std::abs((x.rot * glm::vec3(a == 0, a == 1, a == 2)).y) * half[a];
+                    }
+                    return low;
+                };
+                float low = 1e9f;
+                if (sh.type == ShapeDesc::Compound) {
+                    for (const ShapeDesc::CompoundChild& c : sh.children) {
+                        const ShapeDesc::Type t = c.kind == ShapeDesc::CompoundChild::Sphere ? ShapeDesc::Sphere : c.kind == ShapeDesc::CompoundChild::Capsule ? ShapeDesc::Capsule : ShapeDesc::Box;
+                        low                     = std::min(low, lowest(t, c.radius, c.height, c.half, rd.PartPose(i) * c.local));
+                    }
+                } else {
+                    low = lowest(sh.type, sh.radius, sh.height, sh.half, rd.PartPose(i));
+                }
+                shapeRest[i] = std::max(shapeRest[i], floorY - low);
+            }
+            // A limb held up off the floor by stiff joints (a dead body lies down).
+            for (int i = 0; i < Ragdoll::PartCount; ++i) propped = std::max(propped, rd.PartPose(i).pos.y - floorY);
+            std::vector<Xform> g;
+            ComputeGlobals(p.Rig(), p.FinalPose(), g);
+            for (int i = 1; i < Ragdoll::PartCount; ++i) {
+                const glm::quat a = rd.BoneWorld(i).rot, b = (p.World() * g[static_cast<size_t>(rd.Parts()[static_cast<size_t>(i)].bone)]).rot;
+                drawnOff[i]       = std::max(drawnOff[i], 2.0f * std::acos(std::min(1.0f, std::abs(glm::dot(a, b)))));
+                const JointState j = rd.Joint(i);
+                if (std::min(j.swingLeft, j.twistLeft) < Radians(2.0f)) atStops += 1.0f / 6.0f, ++stopsWho[i];
+            }
+            elbows += (rd.HingeFlex(Ragdoll::ForeArmL) + rd.HingeFlex(Ragdoll::ForeArmR)) / 12.0f;
+            knees += (rd.HingeFlex(Ragdoll::CalfL) + rd.HingeFlex(Ragdoll::CalfR)) / 12.0f;
+        }
+        float worstFall = 0.0f, worstRest = 0.0f, worstOff = 0.0f, skinF = 0.0f, skinR = 0.0f;
+        for (int i = 0; i < Ragdoll::PartCount; ++i) {
+            std::printf("##   %s%-10s past limits: falling %5.1f, lying %4.1f deg (at a stop %d of 6) | skin under the floor: falling %4.1f, lying %4.1f cm (its shape %4.1f)\n", r.prefix.c_str(),
+                        i == 0 ? "pelvis" : RagdollJointName(i), Degrees(fall[i]), Degrees(rest[i]), stopsWho[i], skinFall[i] * 100.0f, skinRest[i] * 100.0f, shapeRest[i] * 100.0f);
+            worstFall = std::max(worstFall, fall[i]), worstRest = std::max(worstRest, rest[i]), worstOff = std::max(worstOff, drawnOff[i]);
+            skinF = std::max(skinF, skinFall[i]), skinR = std::max(skinR, skinRest[i]);
+        }
+        r.Info("worst past its limits while falling", Degrees(worstFall), "deg");
+        r.Info("worst past its limits lying still", Degrees(worstRest), "deg");
+        r.Info("worst drawn bone off its body", Degrees(worstOff), "deg");
+        r.Info("bones apart at a joint, at most", sep * 1000.0f, "mm");
+        r.Info("skin under the floor while falling, deepest", skinF * 100.0f, "cm");
+        r.Info("skin under the floor lying still, deepest", skinR * 100.0f, "cm");
+        r.Info("joints lying against a stop (of 15)", atStops);
+        r.Info("elbows lying bent (mean)", Degrees(elbows), "deg");
+        r.Info("knees lying bent (mean)", Degrees(knees), "deg");
+        r.Info("knees bent most in the first second", Degrees(kneeFallMax), "deg");
+        r.Info("highest part lying still (above the floor)", propped * 100.0f, "cm");
+        r.Info("time until no part moves faster than 5 cm/s (mean)", settled, "s");
+        float shapeR = 0.0f;
+        for (float d : shapeRest) shapeR = std::max(shapeR, d);
+        r.Info("a collision shape under the floor lying still, deepest", shapeR * 100.0f, "cm");
+        if (values == 0) {
+            r.True("the dead lie on the shapes fitted to the skin", deadTook);
+            // (Before: the head, the hips and the hands 6 to 9 cm into the floor, 8.8 joints of 15
+            // lying on a stop, the forearms falling 27 deg past theirs.)
+            r.Max("skin under the floor lying still (hands, the point of an elbow)", skinR * 100.0f, 3.5f, "cm");
+            r.Max("a collision shape under the floor (the contacts hold)", shapeR * 100.0f, 1.0f, "cm");
+            // (4.5 with the user's tissue, 2026-12-10: softer than the 1.5 it was first tuned to.)
+            r.Max("joints lying against a stop (of 15, mean of the six)", atStops, 5.5f);
+            r.Max("past its limits lying still", Degrees(worstRest), 1.0f, "deg");
+            r.Max("past its limits while falling", Degrees(worstFall), 22.0f, "deg");
+            r.Max("bones apart at a joint", sep * 1000.0f, 15.0f, "mm");
+            r.Max("no part held up off the floor (a dead body lies down)", propped * 100.0f, 50.0f, "cm");
+            r.Max("lying still within 3 s (mean)", settled, 3.0f, "s");
+        }
+    }
+    r.prefix.clear();
+    UseUserRagdollValues(sim, false);
+}
+
+// The skin outside its part's collision shape at the bind pose: what no shape keeps off a floor
+// (a body lying dead showed its hands, head and hips going into the ground).
+void ShapesCoverSkin(Simulation& sim, Report& r) {
+    sim.Reset();
+    {
+        const Character&       p      = sim.Player();
+        const Ragdoll&         rd     = p.GetRagdoll();
+        r.True("the living keep the shapes as built", p.Alive() && !rd.DeadShapes());
+        const std::vector<int> partOf = PartOfBones(p.Rig(), rd);
+        float                  out[Ragdoll::PartCount] = {};
+        int                    n[Ragdoll::PartCount] = {}, over2[Ragdoll::PartCount] = {};
+        for (const SkinVertex& v : p.Rig().BodySkin()) {
+            const int part = partOf[static_cast<size_t>(DominantBone(v))];
+            if (part < 0) continue;
+            // (Inside any part's shape is covered: the belly's skin follows the abdomen's bone but
+            // lies in the pelvis' shape.)
+            float d = 1e9f;
+            for (const RagdollPart& rp : rd.Parts()) d = std::min(d, OutsideShape(rp.deadShape, rp.bodyBind.Inverse().Apply(v.bind)));
+            out[part]               = std::max(out[part], d);
+            ++n[part];
+            if (d > 0.02f) ++over2[part];
+            if (d > 0.15f && std::getenv("LOCO_SKIN_FAR")) std::printf("##     far: %s %.2f m (bone %s)\n", RagdollPartName(part), d, p.Rig()[DominantBone(v)].name.c_str());
+        }
+        float worst = 0.0f, limbs = 0.0f, hands = 0.0f;
+        for (int i = 0; i < Ragdoll::PartCount; ++i) {
+            std::printf("##   %-10s skin outside its shape: at most %4.1f cm, %3d of %4d points more than 2 cm out\n", RagdollPartName(i), out[i] * 100.0f, over2[i], n[i]);
+            worst = std::max(worst, out[i]);
+            if (i == Ragdoll::HandL || i == Ragdoll::HandR) hands = std::max(hands, out[i]);
+            else if (i != Ragdoll::Spine && i != Ragdoll::Torso && i != Ragdoll::FootL && i != Ragdoll::FootR) limbs = std::max(limbs, out[i]);
+        }
+        r.Info("skin outside its part's shape at the bind pose, at most", worst * 100.0f, "cm");
+        // (Before the shapes were fitted to the skin: the head 4.8 cm, the hips 4.2, the upper arms
+        // 4.0, the calves 4.4, the hands 6.5. The feet are kept as built: the soles stood on.)
+        r.Max("head, hips and limbs: skin out of the shapes", limbs * 100.0f, 2.5f, "cm");
+        r.Max("hands: skin out of the box (the thumb)", hands * 100.0f, 4.5f, "cm");
+        r.Max("trunk: skin out of the shapes", std::max(out[Ragdoll::Spine], out[Ragdoll::Torso]) * 100.0f, 6.0f, "cm");
+    }
+}
+
+// The Ragdoll debug's tools. Happy path: an NPC shot dead gets up again where it lies (alive, on
+// its feet, full health, its body animated again); a limit changed reaches the bodies there now and
+// the ones made after, and goes back to what Build works out; the NPCs calmed. Off path: the player
+// and an index past the last are not revived.
+void RagdollDebugTools(Simulation& sim, Report& r) {
+    sim.Reset();
+    int id = -1;
+    for (size_t i = 1; i < sim.Characters().size() && id < 0; ++i)
+        if (!sim.Characters()[i]->tuning.immortal) id = static_cast<int>(i);
+    r.True("a mortal NPC to shoot", id > 0);
+    if (id <= 0) return;
+    {
+        Character& c = *sim.Characters()[static_cast<size_t>(id)];
+        HitInfo    h;
+        h.part    = Ragdoll::Torso;
+        h.point   = c.ChestWorld();
+        h.dir     = -c.Forward();
+        h.impulse = 60.0f;
+        h.damage  = 500.0f;
+        c.OnHit(h);
+    }
+    Run(sim, 3.0f, nullptr);
+    const Character& dead = *sim.Characters()[static_cast<size_t>(id)];
+    r.True("shot: dead", !dead.Alive());
+    const glm::vec3 lay = Flatten(dead.GetRagdoll().PartPose(Ragdoll::Pelvis).pos);
+    r.True("revived", sim.ReviveNpc(id));
+    Run(sim, 1.0f, nullptr);
+    const Character& up = *sim.Characters()[static_cast<size_t>(id)];
+    r.True("alive again", up.Alive());
+    r.True("on its feet (walking about)", up.State() == BodyState::Locomotion);
+    r.Near("full health", up.Health(), up.tuning.maxHealth, 0.01f);
+    r.True("its body animated again", !up.GetRagdoll().Simulated());
+    r.Max("where it lay", glm::length(Flatten(up.Position()) - lay), 0.6f, "m");
+    r.True("the player is not revived this way", !sim.ReviveNpc(0));
+    r.True("nor an NPC that is not there", !sim.ReviveNpc(static_cast<int>(sim.Characters().size())));
+
+    // A limit changed: the bodies there now take it, and the ones made after.
+    RagdollEdits& e   = RagdollEditsNow();
+    const float   was = sim.Player().GetRagdoll().Parts()[Ragdoll::ForeArmL].joint.swingY;
+    e.joint[Ragdoll::ForeArmL] = {true, 0.9f, 0.1f, -0.2f, 0.2f};
+    for (auto& c : sim.Characters()) c->GetRagdoll().ApplyEdits();
+    r.Near("an elbow's bend changed on a body there now", sim.Player().GetRagdoll().Parts()[Ragdoll::ForeArmL].joint.swingY, 0.9f, 1e-6f);
+    sim.ReviveNpc(id);
+    r.Near("... and on one made after", sim.Characters()[static_cast<size_t>(id)]->GetRagdoll().Parts()[Ragdoll::ForeArmL].joint.swingY, 0.9f, 1e-6f);
+    e = RagdollEdits{};
+    for (auto& c : sim.Characters()) c->GetRagdoll().ApplyEdits();
+    r.Near("back to what Build works out", sim.Player().GetRagdoll().Parts()[Ragdoll::ForeArmL].joint.swingY, was, 1e-6f);
+
+    const bool react = sim.NpcsReact();
+    sim.SetNpcsReact(false);
+    r.True("NPCs calmed", !sim.NpcsReact());
+    sim.SetNpcsReact(react);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> PhysicalScenarios() {
@@ -657,6 +993,9 @@ std::vector<kit::Scenario> PhysicalScenarios() {
         {"physical_death_on_the_run", DeathOnTheRun},
         {"physical_dead_body_sleeps", DeadBodySleeps},
         {"physical_limb_impact", LimbImpact},
+        {"physical_dead_limits", DeadLimits},
+        {"ragdoll_shapes_cover_skin", ShapesCoverSkin},
+        {"ragdoll_debug_tools", RagdollDebugTools},
         {"npc_immortals", Immortals},
     };
 }

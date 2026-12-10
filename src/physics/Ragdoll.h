@@ -39,6 +39,8 @@ struct RagdollPart {
     float       restitution = 0.05f;
     int         constraint = -1;  // joint to the parent
     JointDesc   joint;
+    JointDesc   builtJoint;       // the joint as Build worked it out, before any RagdollEdits
+    ShapeDesc   deadShape;        // the shape once dead: fitted to the skin (FitToSkin, UseDeadShapes)
     Xform       frameA, frameB;   // joint frames in the parent's and this body's space
     glm::vec3   hingeAxis{0.0f};  // hinge joints: axis in the parent body's frame (zero otherwise)
     // Muscle state
@@ -46,6 +48,23 @@ struct RagdollPart {
     glm::quat   lastParentTarget{1.0f, 0.0f, 0.0f, 0.0f};
     bool        hasLastTarget = false;
 };
+
+// Limits and joint solving set by hand (the Physics panel's Ragdoll debug): bodies built after
+// take them, and Ragdoll::ApplyEdits gives them to a body there now. A joint not `on` keeps what
+// Build works out for it; the solving, while `solverOn` is false, too.
+struct RagdollJointEdit {
+    bool  on = false;
+    float swingY = 0.0f, swingZ = 0.0f, twistLo = 0.0f, twistHi = 0.0f;  // rad, as in JointDesc
+};
+struct RagdollEdits {
+    RagdollJointEdit joint[16];
+    bool             solverOn = false;
+    float            limitErp = 0.3f, limitMargin = 0.3f, limitRecover = 8.0f;
+    int              iterations = 24;
+    // The joint as Build worked it out, with these edits.
+    JointDesc Apply(int part, const JointDesc& built) const;
+};
+RagdollEdits& RagdollEditsNow();
 
 // How a joint's muscle aims (Ragdoll::Drive).
 enum DriveMode : unsigned char {
@@ -69,6 +88,11 @@ struct Muscle {
     // this the aim's own speed is the joint's speed, the damping has nothing to act against, and a
     // limb that was moving goes on moving (a forearm swung between its stops for seconds).
     bool      still = false;
+    // With `still`: the aim is kept this far inside the joint's limits (rad), so the spring acts only
+    // near them, harder the nearer. The tissue of a joint stiffens towards the end of its range (the
+    // passive moment rises steeply there: Davy and Audu 1987, Silder et al. 2007); without it a body
+    // lying dead rests on its hard stops, back arched and knees and elbows locked straight.
+    float     endZone = 0.0f;
 };
 
 // Measured from the animation before the body is built: the axes elbows and knees really fold
@@ -95,6 +119,8 @@ class Ragdoll {
     static int  SideOf(int p);
 
     void Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float totalMass = 78.0f, const RagdollCalibration* cal = nullptr);
+    // Every joint's limits and solving again from RagdollEditsNow() (and Build's own where none).
+    void ApplyEdits();
     // Fold axes from sample poses (character-space globals): the turn from the straight limb to
     // the bent one, averaged over the poses bent more than 0.5 rad.
     static RagdollCalibration Calibrate(const Skeleton& sk, const std::vector<std::vector<Xform>>& poses);
@@ -121,6 +147,9 @@ class Ragdoll {
     // A body lying still for good (the dead): every part sleeps until something touches it.
     void Sleep();
     bool Asleep() const;  // every part is asleep
+    // The dead's shapes (RagdollPart::deadShape, fitted to the skin) or the living's (as built).
+    void UseDeadShapes(bool on);
+    bool DeadShapes() const { return deadShapes_; }
     void KeepAwake();     // woken: the parts stay awake again while the body moves
 
     // --- Muscles ---------------------------------------------------------------------------
@@ -179,6 +208,8 @@ class Ragdoll {
     PhysicsWorld*                   World() const { return world_; }
 
    private:
+    void                     FitToSkin(const Skeleton& sk, float share, float growth);
+    bool                     deadShapes_ = false;
     PhysicsWorld*            world_ = nullptr;
     std::vector<RagdollPart> parts_;
     bool                     simulated_ = false;
@@ -196,6 +227,7 @@ class Ragdoll {
     // come apart (Activate, FreePressedPairs).
     std::vector<std::pair<int, int>> pressed_;
     void                             FreePressedPairs();
+    void                             PressOverlapping();  // every pair overlapping now into pressed_
     // Support joints (world to pelvis, world to chest) and the last aims they were given.
     int       support_[2] = {-1, -1};
     glm::quat supportLast_[2]{glm::quat(1.0f, 0.0f, 0.0f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f)};
@@ -203,5 +235,7 @@ class Ragdoll {
 };
 
 const char* RagdollPartName(int part);
+// The joint between a part and its parent, by its anatomical name ("elbow_l"); "" for the pelvis.
+const char* RagdollJointName(int part);
 
 }  // namespace loco

@@ -25,6 +25,7 @@ $bake      = @(-140.0, 0.0, -340.0)   # the bake's test rooms (Level.cpp, AddBak
 $labrow    = @(-140.0, 0.0, -200.0)   # the lab's rooms with a known answer (Level.cpp, AddLabAo..., docs/lab_pbr.md)
 $water     = @(0.0, 0.0, 0.0)         # the water lab (LOCO_LEVEL=water, WaterLab.cpp)
 $gi        = @(0.0, 0.0, 0.0)         # the torch's lab (LOCO_LEVEL=gi, GiLab.cpp)
+$clusters  = @(0.0, 0.0, 0.0)         # the cluster geometry's lab (LOCO_LEVEL=clusters, ClusterLab.cpp)
 $views = [ordered]@{
     "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
     "apartment_kitchen"  = @("apartment",   $apartment, @(4.3, 1.6, 4.5),    @(0.6, 1.0, 2.6))
@@ -126,6 +127,12 @@ $views = [ordered]@{
     "city_awnings"       = @("spawn",              $gym, @(-3.2, 1.7, 21.0), @(-7.6, 1.4, 2.0), "city")
     # Down the city's middle street, its far end some 120 m off (what the sun's last cascade covers).
     "city_street_long"   = @("spawn",              $gym, @(3.0, 1.7, 58.0), @(3.0, 1.0, -60.0), "city")
+    # The cluster geometry's lab (LOCO_LEVEL=clusters, render_checks cluster_*): its row of rocks
+    # and logs close by, and its field of them out to 400 m.
+    "clusters_near"      = @("spawn",              $clusters, @(0.0, 1.7, 2.0), @(0.0, 0.8, 12.0), "clusters")
+    "clusters_field"     = @("spawn",              $clusters, @(0.0, 4.0, 16.0), @(0.0, 1.0, 140.0), "clusters")
+    # ... and from inside the boulder at x 40 (twice its size): the near plane cuts its clusters.
+    "clusters_inside"    = @("spawn",              $clusters, @(40.0, 0.5, 0.0), @(40.0, 0.5, 12.0), "clusters")
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
@@ -175,6 +182,9 @@ foreach ($name in $views.Keys) {
     # (The ground cover, se::GroundCover: how many of its copies drawn, in how many draws.)
     $cover = ($log | Where-Object { $_ -match '^## nature: cover drawn' } | Select-Object -Last 1)
     if ($cover) { "    " + $cover.Substring(3) }
+    # (Cluster geometry, se::ClusterRenderer: what the GPU chose, and what the CPU says it should have.)
+    $clu = ($log | Where-Object { $_ -match '^## clusters: ' } | Select-Object -Last 1)
+    if ($clu) { "    " + $clu.Substring(3) }
     $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
     if ($passes) { "    " + $passes.Substring(3) }
     $vk = ($log | Where-Object { $_ -match '^## vk frame' } | Select-Object -Last 1)

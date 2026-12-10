@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -683,6 +684,34 @@ void CharacterLod(Simulation& sim, Report& r) {
     se::AutoLod::SetEnabled(was);
 }
 
+// The models the Animation panel offers for the characters (Simulation::CharacterModels): only
+// those on the set's skeleton bone for bone, so every clip plays on them as it is. Happy path: the
+// set's own model first, Epic's segmented dummy and BodyKun beside it. Off path: the UAL models (65
+// bones, another rig) are left out, and a model left out cannot be asked for by name at the start.
+void CharacterModels(Simulation& sim, Report& r) {
+    const std::vector<std::string> models = sim.CharacterModels();
+    const auto has = [&](const char* file) {
+        for (const std::string& m : models)
+            if (std::filesystem::path(m).filename() == file) return true;
+        return false;
+    };
+    r.Info("models offered", static_cast<float>(models.size()));
+    r.True("the set's own model first", !models.empty() && models.front() == sim.ModelPath());
+    r.True("BodyKun offered", has("BodyKun.glb"));
+    r.True("Epic's segmented dummy offered", has("Mannequin_Dummy.glb"));
+    r.True("UAL1 (another rig) left out", !has("UAL1_Standard_RM.glb") && !has("UAL1_Standard.glb"));
+    r.True("UAL2's mannequin (another rig) left out", !has("Mannequin_F.glb"));
+    // Each one offered: read, a humanoid, and the same bones as the set's.
+    bool same = true;
+    for (const std::string& m : models) {
+        const auto data = se::SkinnedModelLoader::Load(m);
+        Skeleton   sk;
+        same = same && data && sk.Build(*data, sim.Skel().Height()) && sk.Count() == sim.Skel().Count();
+    }
+    r.True("each one offered is read and has the set's bones", same);
+    r.True("asked again: the same list", sim.CharacterModels() == models);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> CityScenarios() {
@@ -693,5 +722,6 @@ std::vector<kit::Scenario> CityScenarios() {
         {"marks", MarksLaid},
         {"mesh_lod", MeshLodLevels},
         {"lod_character", CharacterLod},
+        {"character_models", CharacterModels},
     };
 }

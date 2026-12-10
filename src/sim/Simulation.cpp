@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 
 #include "engine/animation/SkinnedModelLoader.h"
@@ -53,7 +54,9 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
         std::fflush(stdout);
     };
     if (!AnimSet::ReadCharacter(json, modelRel, height, error)) return false;
-    modelPath_ = AssetPath(modelRel);
+    modelPath_   = AssetPath(modelRel);
+    modelHeight_ = height;
+    characterModels_.clear();
     auto data  = se::SkinnedModelLoader::Load(modelPath_);
     if (!data) {
         if (error) *error = "could not load character model " + modelPath_;
@@ -87,7 +90,7 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
             return false;
         }
     } else {
-        level_ = options_.level == "city" ? BuildCityLevel() : options_.level == "islands" ? BuildIslandsLevel() : options_.level == "police" ? BuildPoliceLevel() : options_.level == "water" ? BuildWaterLevel() : options_.level == "forest" ? BuildForestLevel() : options_.level == "range" ? BuildRangeLevel() : options_.level == "gi" ? BuildGiLabLevel() : options_.vehicleLevel ? BuildVehicleTestLevel() : options_.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
+        level_ = options_.level == "city" ? BuildCityLevel() : options_.level == "islands" ? BuildIslandsLevel() : options_.level == "police" ? BuildPoliceLevel() : options_.level == "water" ? BuildWaterLevel() : options_.level == "forest" ? BuildForestLevel() : options_.level == "range" ? BuildRangeLevel() : options_.level == "gi" ? BuildGiLabLevel() : options_.level == "clusters" ? BuildClusterLabLevel() : options_.vehicleLevel ? BuildVehicleTestLevel() : options_.flatLevel ? BuildFlatLevel() : BuildAnimationTestLevel();
     }
     lap("level laid out");
     if (options_.levelReady) options_.levelReady();
@@ -111,6 +114,46 @@ bool Simulation::Init(const SimOptions& options, std::string* error) {
     }
     lap("climbable edges");
     return true;
+}
+
+namespace {
+// Two skeletons the same bone for bone: names, parents, rest pose, and the same scale and turn from
+// the file to the character (what the drawn mesh is posed through: RenderWorld's ToEnginePose).
+bool SameRig(const Skeleton& a, const Skeleton& b) {
+    if (a.Count() != b.Count() || std::abs(a.BindScale() - b.BindScale()) > 1e-5f * std::abs(a.BindScale())) return false;
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+            if (std::abs(a.GlobalInverse()[c][r] - b.GlobalInverse()[c][r]) > 1e-4f) return false;
+    for (int i = 0; i < a.Count(); ++i) {
+        const Bone& x = a[i];
+        const Bone& y = b[i];
+        if (x.name != y.name || x.parent != y.parent) return false;
+        if (glm::distance(x.bindLocal.pos, y.bindLocal.pos) > 1e-4f || std::abs(glm::dot(x.bindLocal.rot, y.bindLocal.rot)) < 1.0f - 1e-6f) return false;
+    }
+    return true;
+}
+}  // namespace
+
+const std::vector<std::string>& Simulation::CharacterModels() {
+    if (!characterModels_.empty() || modelPath_.empty()) return characterModels_;
+    namespace fs = std::filesystem;
+    characterModels_.push_back(modelPath_);
+    std::vector<std::string> found;
+    std::error_code          ec;
+    const fs::path           packs = AssetPath("packs");
+    for (auto it = fs::recursive_directory_iterator(packs, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it.depth() > 0) it.disable_recursion_pending();  // (packs/<pack>/<file>.glb)
+        if (!it->is_regular_file(ec)) continue;
+        std::string ext = it->path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (ext != ".glb" || fs::equivalent(it->path(), modelPath_, ec)) continue;
+        const auto data = se::SkinnedModelLoader::Load(it->path().string());
+        Skeleton   other;
+        if (data && other.Build(*data, modelHeight_) && SameRig(skeleton_, other)) found.push_back(it->path().string());
+    }
+    std::sort(found.begin(), found.end());
+    characterModels_.insert(characterModels_.end(), found.begin(), found.end());
+    return characterModels_;
 }
 
 void Simulation::Shutdown() {
@@ -411,6 +454,34 @@ int Simulation::Launch(const PropDef& def, const glm::vec3& from, const glm::vec
 }
 
 int Simulation::SpawnNpc(const NpcSpawn& spawn) { return MakeNpc(static_cast<int>(characters_.size()), spawn); }
+
+bool Simulation::ReviveNpc(int id) {
+    if (id <= 0 || id >= static_cast<int>(characters_.size())) return false;
+    const Character& c  = *characters_[static_cast<size_t>(id)];
+    const NpcBrain&  b  = brains_[static_cast<size_t>(id - 1)];
+    const Ragdoll&   rd = c.GetRagdoll();
+    glm::vec3        at = rd.Built() && rd.Simulated() ? rd.PartPose(Ragdoll::Pelvis).pos : c.Position();
+    // (On the floor under where the hips are.)
+    RayHit hit;
+    if (physics_->Raycast(at + kUp * 1.0f, at - kUp * 3.0f, hit, Layer::Static)) at = hit.point;
+    else at.y = c.Position().y;
+    NpcSpawn s;
+    s.pos       = at;
+    s.yaw       = c.Yaw();
+    s.behaviour = b.behaviour;
+    s.waypoints = b.waypoints;
+    s.tint      = b.tint;
+    s.immortal  = c.tuning.immortal;
+    MakeNpc(id, s);
+    return true;
+}
+
+void Simulation::SetNpcsReact(bool on) {
+    options_.npcsReact = on;
+    if (on) return;
+    // Calm at once: no running off, no crouching where it stopped.
+    for (NpcBrain& b : brains_) b.fleeFor = b.dodgeFor = b.aimedFor = 0.0f, b.fleeing = false, b.how = Mood{};
+}
 
 int Simulation::MakeNpc(int id, const NpcSpawn& spawn) {
     auto npc = std::make_unique<Character>();
@@ -1715,6 +1786,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     glm::vec3 dir  = camera_.Forward();
     glm::vec3 from = camera_.Position() + dir * (camera_.Distance() * 0.9f);
     aimPoint_      = camera_.Position() + dir * 90.0f;
+    aimedCharacter_ = -1;
     {
         glm::vec3 start = from;
         RayHit    hit;
@@ -1725,6 +1797,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
                 continue;
             }
             aimPoint_ = hit.point;
+            if (hit.tag.kind == BodyKind::RagdollBone) aimedCharacter_ = hit.tag.owner;
             break;
         }
     }

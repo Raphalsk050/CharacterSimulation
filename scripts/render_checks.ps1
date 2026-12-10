@@ -180,7 +180,7 @@ public static class GiWall {
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
 # Switches every picture of a section is taken with (unless it sets them itself).
 $script:pinned = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -225,6 +225,12 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
         # (The scene pass's draws a frame: what was submitted to it, what of that was off the screen.)
         Objects   = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[1] } else { -1 }
         OffScreen = if ($all1 -match 'objects (\d+), off screen (\d+)') { [int]$Matches[2] } else { -1 }
+        # (Cluster geometry: the GPU's camera list, its triangles, the whole of every copy's; the
+        # shadows' list; the camera's list as the CPU works it out; whether a list ran out of room.)
+        Clu     = if ($all1 -match 'clusters: copies (\d+), drawn (\d+) clusters (\d+) triangles of (\d+), shadows (\d+) clusters (\d+) triangles, cpu (\d+) clusters (\d+) triangles(, OVERFLOW)?') {
+                      [pscustomobject]@{ Copies = [long]$Matches[1]; Clusters = [long]$Matches[2]; Triangles = [long]$Matches[3]; Full = [long]$Matches[4]
+                          ShadowClusters = [long]$Matches[5]; ShadowTriangles = [long]$Matches[6]; CpuClusters = [long]$Matches[7]; CpuTriangles = [long]$Matches[8]
+                          Overflow = [bool]$Matches[9] } } else { $null }
         Errors  = @($bad)
         Readings = @{}
         NextReadings = @{}   # the same in the second picture ($next)
@@ -1430,6 +1436,53 @@ if (Wanted "sun") {
         Check "$view`: the GPU's time for the sun's shadow maps, of what it was" ($now.SunMs / [Math]::Max($was.SunMs, 0.001)) "<=" 0.95
         "##        {0,-66} {1,9:N3} ms now ({2}), {3:N3} ms before ({4})" -f "... the sun's shadow maps on the GPU", $now.SunMs, $now.SunLine, $was.SunMs, $was.SunLine
     }
+}
+if (Wanted "cluster_lod") {
+    "## --- cluster geometry (LOCO_LEVEL=clusters: rocks and logs near and out to 400 m, se::ClusterRenderer)"
+    # Its detail is chosen cluster by cluster on the GPU, each error under a pixel: what it leaves
+    # out must not show. Against the same view drawn nearly whole (an error of a tenth of a pixel),
+    # and drawn coarse (8 pixels) to show the comparison does see a difference.
+    $seen = @{}
+    foreach ($view in "clusters_near", "clusters_field") {
+        $one    = Shot $view @{ LOCO_CLUSTER_PIXELS = "1" } "6"
+        $fine   = Shot $view @{ LOCO_CLUSTER_PIXELS = "0.1" } "6"
+        $coarse = Shot $view @{ LOCO_CLUSTER_PIXELS = "8" } "6"
+        $seen[$view] = $one
+        NoErrors $one $view
+        $d = Changed $one $fine $whole 8; $c = Changed $coarse $fine $whole 8
+        $dOne = ($d[0] + $d[1]) * $pct; $dCoarse = ($c[0] + $c[1]) * $pct
+        Check "$view`: errors under 1 px against nearly whole, pixels changed by over 8 of 255" $dOne "<=" 0.5 "%"
+        Check "... under 8 px against nearly whole (the comparison sees what LOD does)" $dCoarse ">=" ([Math]::Max(4.0 * $dOne, 0.05)) "%"
+        if ($one.Clu) {
+            Check "... the GPU chose the clusters the CPU works out (difference, of the CPU's)" ([Math]::Abs($one.Clu.Clusters - $one.Clu.CpuClusters) / [Math]::Max($one.Clu.CpuClusters, 1)) "<=" 0.001
+            Check "... triangles drawn, share of every copy whole" ($one.Clu.Triangles / [Math]::Max($one.Clu.Full, 1) * $pct) "<=" 2.0 "%"
+            Check "... no list ran out of room (overflow)" ([int]$one.Clu.Overflow) "<=" 0
+            "##        {0,-66} {1:N2} M of {2:N0} M triangles, {3} clusters; shadows {4:N2} M; frame {5:N2} ms, GPU {6:N2} ms" -f "... $view drawn", ($one.Clu.Triangles * 1e-6), ($one.Clu.Full * 1e-6), $one.Clu.Clusters, ($one.Clu.ShadowTriangles * 1e-6), $one.Ms, $one.GpuMs
+        } else { Check "... the game reports its cluster lists (## clusters line)" 0 ">=" 1 }
+    }
+    # Off the path. The LodModel (LOCO_CLUSTER_LOD=0) and the engine's cluster geometry off
+    # (SE_CLUSTERS=0, the LodModel then too): the same field, the same plants.
+    $lod = Shot "clusters_field" @{ LOCO_CLUSTER_LOD = "0" } "6"
+    $off = Shot "clusters_field" @{ SE_CLUSTERS = "0" } "6"
+    NoErrors $lod "clusters_field, the LodModel"
+    Check "the LodModel: no cluster lists" ([int]($null -ne $lod.Clu)) "<=" 0
+    $l = Changed $lod $seen["clusters_field"] $whole 8
+    Check "... its field against the clusters' (the LodModel strays by up to 3 px), pixels changed" (($l[0] + $l[1]) * $pct) "<=" 3.0 "%"
+    $o = Changed $off $lod $whole 2
+    Check "the engine's clusters off: the LodModel's picture, pixels changed" (($o[0] + $o[1]) * $pct) "<=" 0.1 "%"
+    Cost "cluster geometry against the LodModel (clusters_field)" $seen["clusters_field"] $lod
+    # The eye inside a boulder: clusters behind the near plane and around the eye.
+    $in = Shot "clusters_inside" @{} "6"
+    NoErrors $in "clusters_inside"
+    if ($in.Clu) { Check "clusters_inside: the GPU's choice is the CPU's (difference, of the CPU's)" ([Math]::Abs($in.Clu.Clusters - $in.Clu.CpuClusters) / [Math]::Max($in.Clu.CpuClusters, 1)) "<=" 0.001 }
+    else { Check "clusters_inside: the game reports its cluster lists" 0 ">=" 1 }
+    # A list too short (SE_CLUSTER_CAPACITY=2000): said, and what fits drawn, nothing broken.
+    $short = Shot "clusters_field" @{ SE_CLUSTER_CAPACITY = "2000" } "6"
+    NoErrors $short "clusters_field, lists of 2000"
+    if ($short.Clu) {
+        Check "lists of 2000: the overflow is reported" ([int]$short.Clu.Overflow) ">=" 1
+        Check "... and no more than 2000 clusters drawn" $short.Clu.Clusters "<=" 2000
+    } else { Check "lists of 2000: the game reports its cluster lists" 0 ">=" 1 }
 }
 "## ==== render checks: {0} passed, {1} failed ({2} pictures)" -f $script:passed, $script:failed, $script:shots.Count
 if (-not $Keep) { Remove-Item $Out -Recurse -Force -ErrorAction SilentlyContinue }

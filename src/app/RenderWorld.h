@@ -130,6 +130,10 @@ class RenderWorld {
     // Props and characters are recreated (after Simulation::Reset or when counts change).
     void Rebuild(Simulation& sim);
     bool AddCharacter(Simulation& sim, size_t c);
+    // The model the characters are drawn with: the set's own (empty), or another on the same
+    // skeleton (Simulation::CharacterModels); the characters are made again with it.
+    void               SetCharacterModel(Simulation& sim, const std::string& path);
+    const std::string& CharacterModel(const Simulation& sim) const { return characterModel_.empty() ? sim.ModelPath() : characterModel_; }
     void ApplySettings();
     int  DrawnCharacters() const { return static_cast<int>(characters_.size()); }
     int  CarTriangles() const { return carTriangles_; }
@@ -400,6 +404,7 @@ class RenderWorld {
     std::unordered_map<uint64_t, std::shared_ptr<se::Texture>> textures_;
     std::vector<se::Entity>                                  levelEntities_, walkwayEntities_;
     std::vector<CharacterVisual>                             characters_;
+    std::string                                              characterModel_;  // (SetCharacterModel; empty: the set's)
     se::Entity                                               sun_;
     se::Entity                                               arrow_;
     glm::vec3                                                arrowFrom_{0.0f}, arrowTo_{0.0f};

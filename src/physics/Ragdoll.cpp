@@ -35,6 +35,47 @@ glm::quat Basis(const glm::vec3& x, const glm::vec3& y, const glm::vec3& z) { re
 
 const char* RagdollPartName(int part) { return part >= 0 && part < Ragdoll::PartCount ? kNames[part] : "?"; }
 
+const char* RagdollJointName(int part) {
+    static const char* const kJoints[Ragdoll::PartCount] = {"",      "chest",   "neck",  "shoulder_l", "shoulder_r", "elbow_l", "elbow_r", "hip_l",
+                                                            "hip_r", "knee_l",  "knee_r", "ankle_l",   "ankle_r",    "waist",   "wrist_l", "wrist_r"};
+    return part >= 0 && part < Ragdoll::PartCount ? kJoints[part] : "?";
+}
+
+static_assert(Ragdoll::PartCount == 16, "RagdollEdits holds one joint per part");
+
+RagdollEdits& RagdollEditsNow() {
+    static RagdollEdits edits;
+    return edits;
+}
+
+JointDesc RagdollEdits::Apply(int part, const JointDesc& built) const {
+    JointDesc d = built;
+    if (part >= 0 && part < Ragdoll::PartCount && joint[part].on) {
+        d.swingY  = joint[part].swingY;
+        d.swingZ  = joint[part].swingZ;
+        d.twistLo = joint[part].twistLo;
+        d.twistHi = joint[part].twistHi;
+    }
+    if (solverOn) {
+        d.limitErp     = limitErp;
+        d.limitMargin  = limitMargin;
+        d.limitRecover = limitRecover;
+        d.iterations   = iterations;
+    }
+    return d;
+}
+
+void Ragdoll::ApplyEdits() {
+    if (!world_) return;
+    const RagdollEdits& e = RagdollEditsNow();
+    for (int i = 0; i < static_cast<int>(parts_.size()); ++i) {
+        RagdollPart& p = parts_[i];
+        if (p.constraint < 0) continue;
+        p.joint = e.Apply(i, p.builtJoint);
+        world_->SetJointLimits(p.constraint, p.joint);
+    }
+}
+
 int Ragdoll::SideOf(int p) {
     switch (p) {
         case UpperArmL: case ForeArmL: case HandL: case ThighL: case CalfL: case FootL: return kLeft;
@@ -66,6 +107,134 @@ RagdollCalibration Ragdoll::Calibrate(const Skeleton& sk, const std::vector<std:
         cal.kneeAxis[s]  = fold(m.thigh[s], m.calf[s], m.foot[s]);
     }
     return cal;
+}
+
+namespace {
+
+// How far a point (the shape's own space) is outside a ragdoll shape, m (0 inside).
+float OutsideShape(const ShapeDesc& s, const glm::vec3& q) {
+    switch (s.type) {
+        case ShapeDesc::Sphere: return std::max(glm::length(q) - s.radius, 0.0f);
+        case ShapeDesc::Capsule: {
+            const float y = std::clamp(q.y, -0.5f * s.height, 0.5f * s.height);
+            return std::max(glm::length(q - glm::vec3(0.0f, y, 0.0f)) - s.radius, 0.0f);
+        }
+        case ShapeDesc::Box: return glm::length(glm::max(glm::abs(q) - s.half, glm::vec3(0.0f)));
+        default: return 0.0f;
+    }
+}
+
+float Percentile(std::vector<float> v, float share) {
+    if (v.empty()) return 0.0f;
+    std::sort(v.begin(), v.end());
+    return v[std::min(static_cast<size_t>(share * static_cast<float>(v.size())), v.size() - 1)];
+}
+
+}  // namespace
+
+// The shapes a dead body takes (RagdollPart::deadShape, UseDeadShapes), grown to the model's skin
+// (Skeleton::BodySkin at the bind pose) as an engine makes a body's shapes from its mesh: each part's
+// capsule, sphere or box just wide enough that `share` of the skin it carries (by the bone each
+// point follows most) is inside the shapes, no thinner than built and at most `growth` times as wide
+// (a box side 2.5 cm more at least: a hand's box is 3.4 cm thick, the fingers curl past it); a
+// limb's capsule longer past either end for the skin that follows it there, up to 6 cm an end: the
+// point of the elbow (skin of the forearm a few cm up the upper arm, which swings out behind the
+// joint as the elbow bends), the buttock under a thigh's top. With the shapes laid out by the height
+// alone, up to 6 cm inside the skin of a stocky model, a body lying dead had its head, hips and
+// hands 6 to 9 cm into the floor. The feet stay as built (the soles), and the living keep the built
+// shapes: their balance, steps and falls were tuned on them (fitted, a stagger went down 7 times in
+// 9 instead of 9, and a crate beside a body getting up was pushed 47 cm).
+void Ragdoll::FitToSkin(const Skeleton& sk, float share, float growth) {
+    const float      scale = sk.Height() / 1.8f;
+    std::vector<int> partOf(static_cast<size_t>(sk.Count()), -1);
+    const int        hips = parts_[Pelvis].bone;
+    for (int b = 0; b < sk.Count(); ++b) {
+        bool underHips = false;
+        for (int a = b; a >= 0 && !underHips; a = sk[a].parent) underHips = a == hips;
+        if (!underHips) continue;  // (IK and attachment bones: no skin of the body)
+        for (int a = b; a >= 0; a = sk[a].parent) {
+            int found = -1;
+            for (int i = 0; i < PartCount && found < 0; ++i)
+                if (parts_[static_cast<size_t>(i)].bone == a) found = i;
+            if (found >= 0) {
+                partOf[static_cast<size_t>(b)] = found;
+                break;
+            }
+        }
+    }
+    const auto partOfPoint = [&](const SkinVertex& v) {
+        int best = 0;
+        for (int k = 1; k < 4; ++k)
+            if (v.bone[k] >= 0 && v.weight[k] > v.weight[best]) best = k;
+        if (v.bone[best] < 0) return -1;
+        const int part = partOf[static_cast<size_t>(v.bone[best])];
+        return part == FootL || part == FootR ? -1 : part;
+    };
+    ShapeDesc shape[PartCount];
+    for (int i = 0; i < PartCount; ++i) shape[i] = parts_[static_cast<size_t>(i)].shape;
+    // Per part: how wide its shape must be for each of its points (0 for one inside some shape).
+    std::vector<float> need[PartCount], needAxis[PartCount][3];
+    for (const SkinVertex& v : sk.BodySkin()) {
+        const int part = partOfPoint(v);
+        if (part < 0) continue;
+        float outside = 1e9f;
+        for (const RagdollPart& o : parts_) outside = std::min(outside, OutsideShape(o.shape, o.bodyBind.Inverse().Apply(v.bind)));
+        const RagdollPart& p  = parts_[static_cast<size_t>(part)];
+        const glm::vec3    q  = p.bodyBind.Inverse().Apply(v.bind);
+        const bool         in = outside <= 0.002f;
+        if (p.shape.type == ShapeDesc::Box) {
+            for (int a = 0; a < 3; ++a) needAxis[part][a].push_back(in ? 0.0f : std::abs(q[a]));
+        } else if (p.shape.type == ShapeDesc::Sphere) {
+            need[part].push_back(in ? 0.0f : glm::length(q));
+        } else if (p.shape.type == ShapeDesc::Capsule) {
+            const float y = std::clamp(q.y, -0.5f * p.shape.height, 0.5f * p.shape.height);
+            need[part].push_back(in ? 0.0f : glm::length(q - glm::vec3(0.0f, y, 0.0f)));
+        }
+    }
+    for (int i = 0; i < PartCount; ++i) {
+        ShapeDesc& s = shape[i];
+        if (s.type == ShapeDesc::Box) {
+            for (int a = 0; a < 3; ++a) {
+                const float h = s.half[a];
+                s.half[a]     = std::clamp(Percentile(needAxis[i][a], share), h, std::max(h * growth, h + 0.025f * scale));
+            }
+        } else if (s.type == ShapeDesc::Sphere) {
+            s.radius = std::clamp(Percentile(need[i], share), s.radius, s.radius * growth);
+        } else if (s.type == ShapeDesc::Capsule) {
+            const float r = std::clamp(Percentile(need[i], share), s.radius, s.radius * growth);
+            s.height      = std::max(s.height - 2.0f * (r - s.radius), 0.02f);
+            s.radius      = r;
+        }
+    }
+    // The limbs' capsules longer past their ends, by the part's own points.
+    std::vector<float> past[PartCount][2];
+    for (const SkinVertex& v : sk.BodySkin()) {
+        const int part = partOfPoint(v);
+        if (part < 0 || !(IsArm(part) || IsLeg(part)) || shape[part].type != ShapeDesc::Capsule) continue;
+        const ShapeDesc& s   = shape[part];
+        const glm::vec3  q   = parts_[static_cast<size_t>(part)].bodyBind.Inverse().Apply(v.bind);
+        const float      rho = std::sqrt(q.x * q.x + q.z * q.z), over = std::abs(q.y) - 0.5f * s.height;
+        const float      e   = over > 0.0f && rho < s.radius ? over - std::sqrt(s.radius * s.radius - rho * rho) : 0.0f;
+        past[part][q.y > 0.0f ? 1 : 0].push_back(std::max(e, 0.0f));
+        past[part][q.y > 0.0f ? 0 : 1].push_back(0.0f);
+    }
+    for (int i = 0; i < PartCount; ++i) {
+        RagdollPart& p = parts_[static_cast<size_t>(i)];
+        p.deadShape    = shape[i];
+        if (past[i][0].empty()) continue;
+        const float lo = std::min(Percentile(past[i][0], share), 0.06f * scale), hi = std::min(Percentile(past[i][1], share), 0.06f * scale);
+        if (lo <= 0.0f && hi <= 0.0f) continue;
+        // (Longer at one end than the other: the capsule a child of a compound, moved along its
+        // axis, as the body's centre of mass stays where it was.)
+        ShapeDesc::CompoundChild c;
+        c.kind      = ShapeDesc::CompoundChild::Capsule;
+        c.radius    = shape[i].radius;
+        c.height    = shape[i].height + lo + hi;
+        c.local     = {glm::vec3(0.0f, 0.5f * (hi - lo), 0.0f), kQuatIdentity};
+        p.deadShape = ShapeDesc{};
+        p.deadShape.type = ShapeDesc::Compound;
+        p.deadShape.children.push_back(c);
+    }
 }
 
 void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float totalMass, const RagdollCalibration* cal) {
@@ -167,6 +336,14 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
         box(FootL + s, {glm::vec3(ankle.x, halfY, (heel + tip) * 0.5f), kQuatIdentity}, glm::vec3(0.05f * scale, halfY, (tip - heel) * 0.5f));
     }
 
+    // (LOCO_RAGDOLL_FIT=0: the dead keep the shapes as laid out by the height alone.)
+    static const bool fit = [] {
+        const char* v = std::getenv("LOCO_RAGDOLL_FIT");
+        return !(v && v[0] == '0');
+    }();
+    for (auto& p : parts_) p.deadShape = p.shape;
+    if (fit) FitToSkin(sk, 0.95f, 1.6f);
+
     for (int i = 0; i < PartCount; ++i) {
         RagdollPart& p = parts_[i];
         p.boneToBody   = sk[p.bone].bindGlobal.Inverse() * p.bodyBind;
@@ -202,6 +379,8 @@ void Ragdoll::Build(PhysicsWorld* world, const Skeleton& sk, int ownerId, float 
         p.joint.twistLo  = twistLo;
         p.joint.twistHi  = twistHi;
         p.joint.boxSwing = box;
+        p.builtJoint     = p.joint;
+        p.joint          = RagdollEditsNow().Apply(part, p.builtJoint);
         p.constraint     = world_->AddJoint(parts_[p.parent].body, p.body, p.frameA, p.frameB, p.joint);
     };
     // `dir` turned by `angle` about `axis` (the middle of a range that is not centred on the bind).
@@ -328,6 +507,7 @@ void Ragdoll::Destroy() {
     support_[0] = support_[1] = -1;  // removed with their bodies
     supportOn_  = false;
     simulated_  = false;
+    deadShapes_ = false;
 }
 
 void Ragdoll::DriveKinematic(const Xform& charWorld, const std::vector<Xform>& globals, float dt) {
@@ -399,19 +579,34 @@ void Ragdoll::Activate() {
     // Parts the pose has pressed into each other (forearms on the chest round a carried crate, a
     // hand on the hip, an arm across the body aiming): left to collide, the solver throws them apart
     // in the first substep. They pass through each other until they have come a centimetre apart.
-    if (selfMask_) {
-        for (int a = 0; a < PartCount; ++a) {
-            for (int b = a + 1; b < PartCount; ++b) {
-                if (parts_[a].parent == b || parts_[b].parent == a) continue;
-                if (std::find(ignored_.begin(), ignored_.end(), std::pair<int, int>{a, b}) != ignored_.end()) continue;
-                if (world_->Overlap(parts_[a].body, parts_[b].body, 0.02f) <= 0.0f) continue;
-                world_->IgnorePair(parts_[a].body, parts_[b].body, true);
-                pressed_.push_back({a, b});
-            }
-        }
-    }
+    PressOverlapping();
     Relax(0.0f, 0.0f);
     simulated_ = true;
+}
+
+void Ragdoll::PressOverlapping() {
+    if (!selfMask_) return;
+    for (int a = 0; a < PartCount; ++a) {
+        for (int b = a + 1; b < PartCount; ++b) {
+            if (parts_[a].parent == b || parts_[b].parent == a) continue;
+            const std::pair<int, int> ab{a, b};
+            if (std::find(ignored_.begin(), ignored_.end(), ab) != ignored_.end()) continue;
+            if (std::find(pressed_.begin(), pressed_.end(), ab) != pressed_.end()) continue;
+            if (world_->Overlap(parts_[a].body, parts_[b].body, 0.02f) <= 0.0f) continue;
+            world_->IgnorePair(parts_[a].body, parts_[b].body, true);
+            pressed_.push_back(ab);
+        }
+    }
+}
+
+void Ragdoll::UseDeadShapes(bool on) {
+    if (on == deadShapes_ || parts_.empty() || !world_) return;
+    deadShapes_ = on;
+    for (auto& p : parts_)
+        if (p.body >= 0) world_->SetShape(p.body, on ? p.deadShape : p.shape);
+    // Grown, parts the pose has close together (a hand on the thigh, the arms on the chest) are
+    // pressed into each other: they pass through each other until apart, as at Activate.
+    if (on) PressOverlapping();
 }
 
 void Ragdoll::FreePressedPairs() {
@@ -512,7 +707,7 @@ void Ragdoll::Drive(const glm::quat* targetRot, const unsigned char* mode, const
         // An aim past the joint's limits is aimed at the nearest place inside them: the muscle
         // would otherwise pull at its full strength into the limit every substep, the limit row
         // pushing back (a stiff joint, and one that shivers).
-        q = ClampToLimits(p.joint, q, 0.02f);
+        q = ClampToLimits(p.joint, q, std::max(0.02f, mu.endZone));
         if (p.hasLastTarget && glm::dot(q, p.lastTarget) < 0.0f) q = -q;
         d.target = q;
         if (m == DriveKeepParent) {
