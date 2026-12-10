@@ -607,8 +607,41 @@ class LocoSceneProps(bpy.types.PropertyGroup):
     )
     sun_angles: FloatVectorProperty(
         name="Sun Angles (Elev, Azim)",
+        description="Where the sun stands: height over the horizon and bearing, in degrees. With the day cycle on, where it stands at noon",
         size=2,
         default=(45.0, -35.0),
+    )
+    sun_intensity: FloatProperty(
+        name="Sun Intensity",
+        description="The sun's strength in the game (3.6 is the game's own)",
+        default=3.6,
+        min=0.0,
+        soft_max=10.0,
+    )
+    physical_sky: BoolProperty(
+        name="Physical Sky",
+        description="The sky worked out from where the sun is: sky colour, sun disc and the clouds' light move with the sun. "
+        "Off: the photographed sky, its sun painted where it was taken",
+        default=True,
+    )
+    day_cycle: BoolProperty(
+        name="Day Cycle",
+        description="The sun goes round, from sunrise at 6:00 to sunset at 18:00, with the moon and the stars at night",
+        default=False,
+    )
+    day_hour: FloatProperty(
+        name="Hour",
+        description="The hour the game starts at (0 to 24)",
+        default=12.0,
+        min=0.0,
+        max=24.0,
+    )
+    day_minutes: FloatProperty(
+        name="Minutes per Day",
+        description="Real minutes a whole day takes in the game",
+        default=24.0,
+        min=0.5,
+        soft_max=240.0,
     )
 
     # Unreal-style Asset Browser state

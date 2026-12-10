@@ -1043,6 +1043,25 @@ void BakeSky::Physical(const glm::vec3& toSun) {
     table = made;
 }
 
+void BakeSky::PhysicalAt(const glm::vec3& toSun, float gain, int threads) {
+    auto             made = std::make_shared<std::vector<glm::vec3>>(static_cast<size_t>(kTableW) * kTableH);
+    const glm::dvec3 sun  = glm::normalize(glm::dvec3(toSun));
+    std::atomic<int> next{0};
+    const auto       rows = [&] {
+        for (int y = next++; y < kTableH; y = next++) {
+            for (int x = 0; x < kTableW; ++x) {
+                const glm::vec3 d = TableDirection(x, y);
+                (*made)[static_cast<size_t>(y) * kTableW + x] = glm::vec3(AirLight(glm::normalize(glm::dvec3(d.x, std::max(d.y, 1e-3f), d.z)), sun)) * gain;
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (int t = 1; t < std::clamp(threads, 1, kTableH); ++t) pool.emplace_back(rows);
+    rows();
+    for (std::thread& t : pool) t.join();
+    table = made;
+}
+
 glm::vec3 BakeSky::Radiance(const glm::vec3& dir) const {
     if (panorama && panoramaW > 1 && panoramaH > 1) {
         // The texel looking along dir (PanoramaDirection the other way round), read between four.

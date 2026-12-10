@@ -192,6 +192,10 @@ void RenderWorld::RebuildLevelGeometry(Simulation& sim) {
 
 void RenderWorld::RebuildFullLevel(Simulation& sim) {
     if (!scene_) return;
+    // The map read again (an edit in the editor): its sun, sky and clock as they are now saved,
+    // those that changed (the clock is not set back by an edit to something else).
+    ApplyLevelSky(sim.GetLevel(), true);
+    ApplySettings();
     sceneMeshCache_.clear();
     RebuildLevelGeometry(sim);
     Rebuild(sim);

@@ -2,7 +2,7 @@
 
 // MapLiveEdit.h - Bidirectional HTTP REST live-editing bridge (Blender <-> loco_lab, port 7890).
 // Mounts /health, /scene, /scene/update, /scene/spawn, /scene/entity/<guid>, /scene/reload,
-// /camera, /game/{state,pause,quit} and /scene/outgoing onto a DevServer instance. RenderWorld callbacks are optional so
+// /scene/sky, /camera, /game/{state,pause,quit} and /scene/outgoing onto a DevServer instance. RenderWorld callbacks are optional so
 // the full live-edit HTTP protocol can also be verified headless inside loco_tests.
 
 #include <functional>
@@ -25,6 +25,7 @@ struct LiveEditRenderHooks {
     std::function<void(bool)>                    setPaused;  // POST /game/pause
     std::function<bool()>                        isPaused;
     std::function<void()>                        quit;  // POST /game/quit
+    std::function<void()>                        applySky;  // POST /scene/sky: the level's sun, sky and clock changed
 };
 
 struct OutgoingChange {
@@ -52,6 +53,7 @@ class MapLiveEdit {
     HttpResponse HandleArchetype(const HttpRequest& req);
     HttpResponse HandleDelete(const HttpRequest& req);
     HttpResponse HandleReload(const HttpRequest& req);
+    HttpResponse HandleSky(const HttpRequest& req);
     HttpResponse HandleGetCamera(const HttpRequest& req);
     HttpResponse HandleSetCamera(const HttpRequest& req);
     HttpResponse HandleGameState(const HttpRequest& req);

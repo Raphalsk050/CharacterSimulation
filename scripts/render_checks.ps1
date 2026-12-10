@@ -123,6 +123,39 @@ public static class Img {
         }
         return n > 0 ? (double)hits / n : 0.0;
     }
+    // The share of the pixels whose brightness is off the one under them by over `thr` (0..255):
+    // rows of a picture that do not belong together (holes along a horizon, a row at a time).
+    public static double RowJumps(byte[] a, int w, int h, int stride, double x0, double y0, double x1, double y1, double thr) {
+        long n = 0, hits = 0;
+        for (int y = (int)(y0 * h); y < (int)(y1 * h) - 1 && y < h - 1; ++y) for (int x = (int)(x0 * w); x < (int)(x1 * w); ++x) {
+            ++n;
+            if (System.Math.Abs(Luma(a, y * stride + x * 4) - Luma(a, (y + 1) * stride + x * 4)) > thr) ++hits;
+        }
+        return n > 0 ? (double)hits / n : 0.0;
+    }
+    // The undersides of clouds: a pixel is cloud where the picture differs from the same view
+    // without clouds by over thr, and an underside where the pixel under it is not. { underside
+    // pixels, the share of them in straight runs of run pixels or more (the edge allowed to
+    // wander one row) }: a cloud cut off by a plane shows long straight lines along its bottom.
+    public static double[] FlatBottoms(byte[] a, byte[] clear, int w, int h, int stride, double thr, int run) {
+        System.Func<int, int, bool> cloud = (x, y) => {
+            int i = y * stride + x * 4;
+            return System.Math.Max(System.Math.Abs(a[i] - clear[i]), System.Math.Max(System.Math.Abs(a[i + 1] - clear[i + 1]), System.Math.Abs(a[i + 2] - clear[i + 2]))) > thr;
+        };
+        var under = new bool[w * h];
+        long edges = 0, straight = 0;
+        for (int y = 0; y < h - 1; ++y) for (int x = 0; x < w; ++x) if (cloud(x, y) && !cloud(x, y + 1)) { under[y * w + x] = true; ++edges; }
+        for (int y = 0; y < h - 2; ++y) {
+            int x = 0;
+            while (x < w) {
+                if (!(under[y * w + x] || under[(y + 1) * w + x])) { ++x; continue; }
+                int x0 = x;
+                while (x < w && (under[y * w + x] || under[(y + 1) * w + x])) ++x;
+                if (x - x0 >= run) for (int k = x0; k < x; ++k) if (under[y * w + k]) ++straight;
+            }
+        }
+        return new double[] { edges, edges > 0 ? (double)straight / edges : 0.0 };
+    }
     // The mean step in brightness from one picture to the next, pixel by pixel (0..255).
     public static double Flicker(byte[] a, byte[] b, int w, int h, int stride, double x0, double y0, double x1, double y1) {
         double s = 0; long n = 0;
@@ -209,7 +242,7 @@ public static class GiWall {
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
 # Switches every picture of a section is taken with (unless it sets them itself).
 $script:pinned = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY", "SE_AUTO_CLUSTERS", "SE_AUTO_CLUSTER_MIN", "SE_CLUSTER_VIEW", "SE_SKINNED_CLUSTERS", "LOCO_CROWD", "LOCO_CROWD_SHARE", "LOCO_CROWD_RATE", "LOCO_CROWD_TIME", "LOCO_AO"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY", "SE_AUTO_CLUSTERS", "SE_AUTO_CLUSTER_MIN", "SE_CLUSTER_VIEW", "SE_SKINNED_CLUSTERS", "LOCO_CROWD", "LOCO_CROWD_SHARE", "LOCO_CROWD_RATE", "LOCO_CROWD_TIME", "LOCO_AO", "LOCO_PHYSICAL_SKY", "LOCO_DAY_CYCLE", "LOCO_HOUR", "LOCO_DAY_MINUTES", "LOCO_CLOUDS"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -317,6 +350,7 @@ function Sharp($a, $region, $acrossOnly = $false) { [Img]::Sharp($a.Px, $a.W, $a
 function Share($a, $region, $kind) { [Img]::Share($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $kind) }
 function Mean($a, $region) { [Img]::Mean($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
 function Specks($a, $region, $every = 0) { [Img]::Specks($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], 0.5, 6.0, $every) }
+function RowJumps($a, $region) { [Img]::RowJumps($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], 25.0) }
 function Flicker($a, $region) { [Img]::Flicker($a.Px, $a.NextPx, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
 function Rim($a, $region) { [Img]::Rim($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
 $whole = @(0.0, 0.0, 1.0, 1.0)
@@ -861,6 +895,148 @@ if (Wanted "sky") {
     Check "... and paler than overhead (its blue over red, as a share)" (($horizon[2] / [Math]::Max($horizon[0], 1)) / ($top[2] / [Math]::Max($top[0], 1))) "<=" 0.85
     Check "a shadow in the open: blue over red (it was 5.1 under the three colours)" ($shade[2] / [Math]::Max($shade[0], 1)) "<=" 3.8
     Check "... and darker than the sunlit ground beside it" ($shade[3] / [Math]::Max($sunlit[3], 1)) "<=" 0.6
+}
+if (Wanted "clouds_horizon") {
+    "## --- the sky's clouds down to the horizon (the edited map's layer, from eye height, 6 degrees up)"
+    # A ray looked along low crossed only the first few kilometres of the layer before its steps ran
+    # out: a row of pixels that went through a gap showed the sky beside one that met cloud (6.4% of
+    # the band over the horizon jumped by over 25 from one row to the next). And far clouds made to
+    # let the picture behind them through let the stars through.
+    $band = @(0.0, 0.49, 1.0, 0.6); $over = @(0.0, 0.0, 1.0, 0.48)
+    $still = @{ LOCO_PHYSICAL_SKY = "1"; LOCO_DAY_CYCLE = "1"; LOCO_DAY_MINUTES = "100000" }
+    $photo = Shot "sky_horizon"
+    NoErrors $photo "clouds_horizon"
+    Check "photographed sky: the band over the horizon, rows jumping (%)" ((RowJumps $photo $band) * $pct) "<=" 2.0
+    $w = $still.Clone(); $w["LOCO_HOUR"] = "12"; $noon = Shot "sky_horizon" $w
+    Check "physical sky at noon: the same (%)" ((RowJumps $noon $band) * $pct) "<=" 0.5
+    $w = $still.Clone(); $w["LOCO_HOUR"] = "0"; $night = Shot "sky_horizon" $w
+    $w["LOCO_CLOUDS"] = "0"; $clear = Shot "sky_horizon" $w
+    Check "midnight: the same (%)" ((RowJumps $night $band) * $pct) "<=" 0.5
+    $seen = Specks $night $over; $starsClear = Specks $clear $over
+    "##        stars over the horizon: {0:N5} of the pixels with the clouds, {1:N5} without" -f $seen, $starsClear
+    Check "midnight: stars seen with the clouds, against a clear sky (share)" ($seen / [Math]::Max($starsClear, 1e-9)) "<=" 0.6
+}
+if (Wanted "cloud_base") {
+    "## --- the undersides of the sky's clouds (the water lab's sky from just over the sea, 6 degrees up)"
+    # Every cloud's density started at the layer's one base height: each was sliced flat at the same
+    # height, long straight lines along their bottoms (0.29 of the underside in straight runs of
+    # 24 px). Now the base varies from cloud to cloud and hangs in lobes under each (0.095).
+    $up = Shot "sea_sky"
+    NoErrors $up "cloud_base"
+    $clear = Shot "sea_sky" @{ LOCO_CLOUDS = "0" }
+    $fb = [Img]::FlatBottoms($up.Px, $clear.Px, $up.W, $up.H, $up.Stride, 10.0, 24)
+    "##        cloud undersides: {0} pixels, {1:N3} of them in straight runs of 24 px" -f $fb[0], $fb[1]
+    Check "cloud undersides seen (pixels)" $fb[0] ">=" 300
+    Check "... in straight runs of 24 px (share)" $fb[1] "<=" 0.22
+    "##        cost: the clouds {0:N2} ms ({1:N2} with, {2:N2} without)" -f ($up.Ms - $clear.Ms), $up.Ms, $clear.Ms
+}
+if (Wanted "sky_swap") {
+    "## --- the sky made again as the sun moves (the day's clock at 6 minutes a day: a new sky every third of a second)"
+    # Each sky that came in left the state its maps were drawn with behind (the viewport at a mip's
+    # size): the next frame was drawn into a corner and the rest was black, 74 of 368 frames.
+    $dir = Join-Path $Out "sky_swap"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Get-ChildItem $dir -Filter *.png | Remove-Item -Force
+    $set = @{ LOCO_LEVEL = "scene:maps/test/scene.json"; LOCO_UI = "0"; LOCO_HUD = "0"; LOCO_NIGHT_VISION = "0"; LOCO_DUST = "0"
+        LOCO_CAMERA = "look:0,1.7,0,0,12.3,-100"; LOCO_CAPTURE = "$dir\"; LOCO_CAPTURE_EVERY = "1"; LOCO_CAPTURE_SCALE = "8"; LOCO_QUIT_AT = "7"
+        LOCO_PHYSICAL_SKY = "1"; LOCO_DAY_CYCLE = "1"; LOCO_HOUR = "17.4"; LOCO_DAY_MINUTES = "6" }
+    foreach ($k in $set.Keys) { Set-Item "env:$k" $set[$k] }
+    Push-Location "$BuildDir\run"
+    try { $log = & "$BuildDir\RelWithDebInfo\loco_lab.exe" 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location }
+    foreach ($k in $set.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+    $made = if (($log -join " ") -match '## sky: (\d+) made in all') { [int]$Matches[1] } else { 0 }
+    $luma = @(Get-ChildItem $dir -Filter frame_*.png | Sort-Object Name | ForEach-Object { $p = Pixels $_.FullName; (Mean $p $whole)[3] })
+    $blinks = 0
+    for ($i = 1; $i -lt $luma.Count - 1; ++$i) {
+        if ($luma[$i] -lt 0.5 * [Math]::Min($luma[$i - 1], $luma[$i + 1])) { ++$blinks }
+    }
+    "##        {0} frames, {1} skies made" -f $luma.Count, $made
+    Check "skies made while it ran (the clock moved the sun)" $made ">=" 10
+    Check "frames darker than half of both neighbours" $blinks "<=" 0
+    # Each new sky's maps were made in one frame (thousands of samples a texel, new textures each
+    # time): the frames round it ran 10.6 ms against 5.2 (p90 18.8 against 6.9). Now a piece a frame.
+    if (($log -join " ") -match '## sky frames: round a new sky median ([\d.]+) ms, p90 ([\d.]+), worst [\d.]+ \| other frames median ([\d.]+) ms, p90 ([\d.]+)') {
+        $swapP90 = [double]$Matches[2]; $otherP90 = [double]$Matches[4]
+        "##        frames round a new sky: median {0} ms, p90 {1}; the others: median {2}, p90 {3}" -f $Matches[1], $swapP90, $Matches[3], $otherP90
+        Check "p90 of the frames round a new sky over the others' (ms)" ($swapP90 - $otherP90) "<=" 2.0
+    } else {
+        Check "the frame times round each new sky were printed" 0 ">=" 1
+    }
+}
+if (Wanted "water_glint") {
+    "## --- the sun's glint on the test level's pool: no black hole in it"
+    # The colour grading's shadows/highlights weights grew with the square of an HDR luminance:
+    # the glint (hundreds) came out negative, black after its clamp.
+    $skies = [ordered]@{ "photo" = @{}; "physical" = @{ LOCO_PHYSICAL_SKY = "1" }
+        "sunset" = @{ LOCO_PHYSICAL_SKY = "1"; LOCO_DAY_CYCLE = "1"; LOCO_HOUR = "17.6"; LOCO_DAY_MINUTES = "100000" } }
+    foreach ($name in $skies.Keys) {
+        $dir = Join-Path $Out "water_glint_$name"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Get-ChildItem $dir -Filter *.png | Remove-Item -Force
+        $set = @{ LOCO_LEVEL = "scene:maps/test/scene.json"; LOCO_UI = "0"; LOCO_HUD = "0"; LOCO_NIGHT_VISION = "0"; LOCO_DUST = "0"
+            LOCO_CAMERA = "look:-15.6,5.63,12,-17.2,0.73,3.4"; LOCO_CAPTURE = "$dir\"; LOCO_CAPTURE_TIMES = "4.5"; LOCO_CAPTURE_SCALE = "1"; LOCO_QUIT_AT = "5" }
+        foreach ($k in $skies[$name].Keys) { $set[$k] = $skies[$name][$k] }
+        foreach ($k in $set.Keys) { Set-Item "env:$k" $set[$k] }
+        Push-Location "$BuildDir\run"
+        try { $null = & "$BuildDir\RelWithDebInfo\loco_lab.exe" 2>&1 } finally { Pop-Location }
+        foreach ($k in $set.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+        $shot = Get-ChildItem $dir -Filter *.png | Select-Object -First 1
+        $black = -1
+        if ($shot) {
+            $p = Pixels $shot.FullName
+            $black = 0
+            for ($y = [int]($p.H * 0.3); $y -lt [int]($p.H * 0.8); ++$y) {
+                for ($x = [int]($p.W * 0.3); $x -lt [int]($p.W * 0.7); ++$x) {
+                    $i = $y * $p.Stride + $x * 4
+                    if ([Math]::Max($p.Px[$i], [Math]::Max($p.Px[$i + 1], $p.Px[$i + 2])) -lt 3) { ++$black }
+                }
+            }
+        }
+        Check "$name sky: black pixels round the glint (no picture: -1)" $black "<=" 0
+        if ($black -lt 0) { Check "$name sky: a picture was taken" 0 ">=" 1 }
+    }
+    # The sea at 17:12 looking at the low sun (the water lab): the glint a path of separate points
+    # (owGlitter), as in _assets/reference/water/sun_glint_*; before, a smooth smear with none.
+    $dir = Join-Path $Out "water_glitter"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Get-ChildItem $dir -Filter *.png | Remove-Item -Force
+    $set = @{ LOCO_LEVEL = "water"; LOCO_UI = "0"; LOCO_HUD = "0"; LOCO_NIGHT_VISION = "0"; LOCO_DUST = "0"; LOCO_CAMERA = "look:-10,3,10,24.3,0,29.7"
+        LOCO_CAPTURE = "$dir\"; LOCO_CAPTURE_TIMES = "5"; LOCO_CAPTURE_SCALE = "1"; LOCO_QUIT_AT = "5.5"
+        LOCO_PHYSICAL_SKY = "1"; LOCO_DAY_CYCLE = "1"; LOCO_HOUR = "17.2"; LOCO_DAY_MINUTES = "100000" }
+    foreach ($k in $set.Keys) { Set-Item "env:$k" $set[$k] }
+    Push-Location "$BuildDir\run"
+    try { $null = & "$BuildDir\RelWithDebInfo\loco_lab.exe" 2>&1 } finally { Pop-Location }
+    foreach ($k in $set.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+    $shot = Get-ChildItem $dir -Filter *.png | Select-Object -First 1
+    $inPath = -1; $aside = -1
+    if ($shot) {
+        $p = Pixels $shot.FullName
+        # Points: a pixel brighter than 235 and than its 8 neighbours by 25 (a lone point, not a smear).
+        $offsets = @((-2 * $p.Stride - 8), (-2 * $p.Stride + 8), (2 * $p.Stride - 8), (2 * $p.Stride + 8))
+        $count = {
+            param($x0, $x1, $y0, $y1)
+            $n = 0
+            for ($y = [int]($p.H * $y0); $y -lt [int]($p.H * $y1); ++$y) {
+                for ($x = [int]($p.W * $x0); $x -lt [int]($p.W * $x1); ++$x) {
+                    $i = $y * $p.Stride + $x * 4
+                    $l = [Math]::Max($p.Px[$i], [Math]::Max($p.Px[$i + 1], $p.Px[$i + 2]))
+                    if ($l -lt 235) { continue }
+                    $lone = $true
+                    foreach ($d in $offsets) {
+                        $j = $i + $d
+                        if ([Math]::Max($p.Px[$j], [Math]::Max($p.Px[$j + 1], $p.Px[$j + 2])) -gt $l - 25) { $lone = $false; break }
+                    }
+                    if ($lone) { ++$n }
+                }
+            }
+            $n
+        }
+        $inPath = & $count 0.40 0.62 0.55 0.98
+        $aside  = & $count 0.03 0.25 0.55 0.98
+    }
+    "##        glitter points: {0} on the sun's path, {1} to the side" -f $inPath, $aside
+    Check "points of light on the sun's path (a smooth glint: 18)" $inPath ">=" 100
+    Check "points of light well to the side of it" $aside "<=" 3
 }
 if (Wanted "ghost") {
     "## --- the body in the picture's depth (seen from low, against the sky)"

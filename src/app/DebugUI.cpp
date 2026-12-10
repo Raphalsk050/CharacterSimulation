@@ -905,11 +905,19 @@ void DebugUI::CameraRender(Simulation& sim, RenderWorld& render, GameState& stat
     if (ImGui::CollapsingHeader("Lighting", ImGuiTreeNodeFlags_DefaultOpen)) {
         RenderSettings& r       = render.settings;
         bool            changed = false;
-        changed |= ImGui::SliderFloat("Exposure", &r.exposure, 0.2f, 2.5f);
+        changed |= ImGui::Checkbox("Auto exposure", &r.autoExposure);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: the exposure follows the picture's brightness, as an eye does.\nOff: fixed; Exposure alone sets it.");
+        changed |= ImGui::SliderFloat("Exposure", &r.exposureEv, -6.0f, 6.0f, "%+.1f EV");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stops brighter (+) or darker (-), on top of the auto exposure or the fixed one.\nRight-click: back to 0.");
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) r.exposureEv = 0.0f, changed = true;
         changed |= ImGui::SliderFloat("Sun intensity", &r.sunIntensity, 0.0f, 8.0f);
-        changed |= ImGui::SliderFloat("Sun pitch", &r.sunAngles.x, 5.0f, 89.0f);
-        changed |= ImGui::SliderFloat("Sun yaw", &r.sunAngles.y, -180.0f, 180.0f);
+        changed |= ImGui::SliderFloat(r.day.on ? "Sun height at noon" : "Sun pitch", &r.sunAngles.x, 5.0f, 89.0f);
+        changed |= ImGui::SliderFloat(r.day.on ? "Sun bearing at noon" : "Sun yaw", &r.sunAngles.y, -180.0f, 180.0f);
         changed |= ImGui::ColorEdit3("Sun colour", &r.sunColor.x);
+        changed |= ImGui::Checkbox("Physical sky", &r.physicalSky);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The sky worked out from where the sun is: it moves with the sun angle, and the clouds' light\n"
+                              "with it. Off: the photographed sky, its sun painted where it was taken. The day cycle turns it on.");
         changed |= ImGui::Checkbox("Shadows", &r.shadows);
         ImGui::SameLine();
         changed |= ImGui::Checkbox("Post-process", &r.postProcess);
@@ -917,6 +925,29 @@ void DebugUI::CameraRender(Simulation& sim, RenderWorld& render, GameState& stat
         changed |= ImGui::Checkbox("SSGI", &r.ssgi);
         changed |= ImGui::Checkbox("Show stair walkways", &r.showWalkways);
         if (changed) render.ApplySettings();
+    }
+    if (ImGui::CollapsingHeader("Day and night", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::PushID("day");
+        RenderSettings& r       = render.settings;
+        bool            changed = ImGui::Checkbox("Day cycle", &r.day.on);
+        const int       hh = static_cast<int>(r.day.hour) % 24, mm = static_cast<int>((r.day.hour - std::floor(r.day.hour)) * 60.0f) % 60;
+        char            clock[32];
+        std::snprintf(clock, sizeof clock, "%02d:%02d", hh, mm);
+        changed |= ImGui::SliderFloat("Hour", &r.day.hour, 0.0f, 24.0f, clock);
+        changed |= ImGui::SliderFloat("Minutes per day", &r.day.dayMinutes, 0.5f, 240.0f, "%.1f min", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Real minutes a whole day takes (24: an hour of the day each minute). The clock stops while the game is paused.");
+        const float hours[4] = {6.0f, 12.0f, 18.0f, 0.0f};
+        const char* names[4] = {"06:00", "12:00", "18:00", "00:00"};
+        for (int i = 0; i < 4; ++i) {
+            if (i) ImGui::SameLine();
+            if (ImGui::Button(names[i])) r.day.hour = hours[i], changed = true;
+        }
+        const DayLight& d = render.Day();
+        ImGui::Text("Sun %+.1f deg   %s   night %.0f%%", d.sunElevation, d.moon ? "moonlight" : "sunlight", d.night * 100.0f);
+        if (render.PhysicalSkyOn())
+            ImGui::Text("Skies made %d   last %.0f ms (thread) + %.1f ms (maps)", render.SkiesMade(), render.SkyCpuMs(), render.SkyGpuMs());
+        if (changed) render.ApplySettings();
+        ImGui::PopID();
     }
     if (ImGui::CollapsingHeader("Debug drawing", ImGuiTreeNodeFlags_DefaultOpen)) {
         DebugDrawFlags& d = state.draw;

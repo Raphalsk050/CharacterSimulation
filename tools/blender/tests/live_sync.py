@@ -191,6 +191,28 @@ def main():
             return [tower.name]
         edit_and_measure(live, scene, "property", prop, lambda: find_inst(game_scene(LINK), tower.loco.guid).get("castShadows") is False)
 
+        # The sun, the sky and the clock (Scene > Map): no object changes, no reload.
+        def sky():
+            scene.loco.sun_intensity = 5.25
+            scene.loco.sun_angles = (22.0, 140.0)
+            scene.loco.day_cycle = True
+            scene.loco.day_hour = 17.5
+            return []
+        def sky_ok():
+            d = game_scene(LINK)
+            day = d.get("dayCycle", {})
+            return (abs(d.get("sunIntensity", 0) - 5.25) < 1e-3 and abs(d.get("sunAngles", [0, 0])[1] - 140.0) < 1e-3
+                    and day.get("on") is True and abs(day.get("hour", 0) - 17.5) < 1e-3)
+        n_reloads = live.S.catalogs
+        edit_and_measure(live, scene, "sun, sky and clock", sky, sky_ok)
+        check("... without reloading the map", live.S.catalogs == n_reloads)
+        want_physical = not scene.loco.physical_sky
+        def sky_part():
+            scene.loco.physical_sky = want_physical
+            return []
+        edit_and_measure(live, scene, "physical sky alone", sky_part,
+                         lambda: bool(game_scene(LINK).get("physicalSky", False)) is want_physical and abs(game_scene(LINK).get("sunIntensity", 0) - 5.25) < 1e-3)
+
         # Light energy, and a new light
         if light is not None:
             def le():

@@ -73,6 +73,9 @@ void MapLiveEdit::Mount(DevServer& server) {
     server.Route("POST", "/scene/reload", [&server, this](const HttpRequest& req) {
         return server.ExecuteOnMainThread([this, req] { return HandleReload(req); });
     });
+    server.Route("POST", "/scene/sky", [&server, this](const HttpRequest& req) {
+        return server.ExecuteOnMainThread([this, req] { return HandleSky(req); });
+    });
     server.Route("GET", "/camera", [&server, this](const HttpRequest& req) {
         return server.ExecuteOnMainThread([this, req] { return HandleGetCamera(req); });
     });
@@ -559,6 +562,40 @@ HttpResponse MapLiveEdit::HandleGameState(const HttpRequest&) {
     j.Set("yaw", Json(sim_.Camera().Yaw()));
     j.Set("pitch", Json(sim_.Camera().Pitch()));
     if (const LevelScene* sc = sim_.GetLevel().scene.get()) j.Set("revision", Json(static_cast<double>(sc->revision)));
+    return HttpResponse::Json(j.Dump());
+}
+
+// The sun, the sky and the day's clock, as the editor has them now (scene.json's sunAngles,
+// sunIntensity, physicalSky, dayCycle): any of them, the rest left as they are. Into the level
+// (so that a reload or a save keeps them) and from there into the picture.
+HttpResponse MapLiveEdit::HandleSky(const HttpRequest& req) {
+    Json        body;
+    std::string err;
+    if (!Json::Parse(req.body, body, &err) || !body.IsObject()) return HttpResponse::Error(400, "invalid JSON: " + err);
+    Level& level = sim_.GetLevel();
+    if (body["sunAngles"].IsArray() && body["sunAngles"].Items().size() >= 2) {
+        const auto& a   = body["sunAngles"].Items();
+        level.sunAngles = {a[0].Float(level.sunAngles.x), a[1].Float(level.sunAngles.y)};
+    }
+    if (body.Has("sunIntensity")) level.sunIntensity = std::max(body["sunIntensity"].Float(level.sunIntensity), 0.0f);
+    if (body.Has("physicalSky")) level.physicalSky = body["physicalSky"].Bool(level.physicalSky);
+    if (body["dayCycle"].IsObject()) {
+        const Json& d         = body["dayCycle"];
+        level.day.on          = d["on"].Bool(level.day.on);
+        level.day.hour        = std::clamp(d["hour"].Float(level.day.hour), 0.0f, 24.0f);
+        level.day.dayMinutes  = std::max(d["dayMinutes"].Float(level.day.dayMinutes), 0.01f);
+    }
+    if (hooks_.applySky) hooks_.applySky();
+    Json j = Json::Object();
+    j.Set("ok", Json(true));
+    Json a = Json::Array();
+    a.Push(Json(level.sunAngles.x));
+    a.Push(Json(level.sunAngles.y));
+    j.Set("sunAngles", std::move(a));
+    j.Set("sunIntensity", Json(level.sunIntensity));
+    j.Set("physicalSky", Json(level.physicalSky));
+    j.Set("dayCycleOn", Json(level.day.on));
+    j.Set("hour", Json(level.day.hour));
     return HttpResponse::Json(j.Dump());
 }
 

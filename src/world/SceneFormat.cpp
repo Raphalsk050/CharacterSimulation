@@ -866,6 +866,14 @@ bool LoadSceneFromJson(const Json& root, const std::string& baseDir, Level& outL
     outLevel.playerSpawn = ReadVec3(root["playerSpawn"], {0.0f, 0.0f, 0.0f});
     outLevel.playerYaw   = root["playerYaw"].Float(0.0f);
     outLevel.sunAngles   = ReadVec2(root["sunAngles"], {0.0f, 0.0f});
+    outLevel.sunIntensity = root["sunIntensity"].Float(0.0f);
+    outLevel.physicalSky  = root["physicalSky"].Bool(false);
+    if (root["dayCycle"].IsObject()) {
+        const Json& jd            = root["dayCycle"];
+        outLevel.day.on           = jd["on"].Bool(false);
+        outLevel.day.hour         = jd["hour"].Float(12.0f);
+        outLevel.day.dayMinutes   = jd["dayMinutes"].Float(24.0f);
+    }
 
     // Archetypes (XRefs + LOD chains + colliders)
     for (const Json& ja : root["archetypes"].Items()) {
@@ -1321,6 +1329,16 @@ Json SaveSceneToJson(const Level& level) {
     root.Set("playerSpawn", WriteVec3(level.playerSpawn));
     root.Set("playerYaw", Json(level.playerYaw));
     root.Set("sunAngles", WriteVec2(level.sunAngles));
+    // (Written where they differ from a map without them, as the editor writes them.)
+    if (level.sunIntensity > 0.0f) root.Set("sunIntensity", Json(level.sunIntensity));
+    if (level.physicalSky) root.Set("physicalSky", Json(true));
+    if (level.day.on || level.day.hour != 12.0f || level.day.dayMinutes != 24.0f) {
+        Json day = Json::Object();
+        day.Set("on", Json(level.day.on));
+        day.Set("hour", Json(level.day.hour));
+        day.Set("dayMinutes", Json(level.day.dayMinutes));
+        root.Set("dayCycle", day);
+    }
 
     Json archetypes = Json::Array();
     if (sc) {

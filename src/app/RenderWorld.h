@@ -14,8 +14,10 @@
 #include <vector>
 
 #include "engine/ecs/Entity.h"
+#include "engine/renderer/IBLProcessor.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "sim/Simulation.h"
+#include "world/DayCycle.h"
 #include "world/Flashlight.h"
 #include "world/LightBake.h"
 #include "world/Marks.h"
@@ -41,6 +43,24 @@ namespace loco {
 
 struct RenderSettings {
     float     exposure       = 0.95f;
+    // Stops added to the exposure, the eye-like one or the fixed one (LOCO_EXPOSURE_EV; the
+    // debug window's Exposure, and the engine's own tone mapping slider, set it).
+    float     exposureEv     = 0.0f;
+    // The sky worked out from where the sun is (DayCycle's MakeDaySky), drawn with its sun and,
+    // by night, its stars; off: the photographed sky, its sun painted in where it was taken. The
+    // day's clock turns it on. LOCO_PHYSICAL_SKY=1.
+    bool      physicalSky    = false;
+    // The day's clock (DayCycle.h): with it on, sunAngles is where the sun stands at noon.
+    // LOCO_DAY_CYCLE=1, LOCO_HOUR=<0..24>, LOCO_DAY_MINUTES=<real minutes a day>.
+    DayCycleSettings day;
+    // With the sky worked out from the sun: the air itself on the GPU (the engine's
+    // AtmospherePass), drawing the sky, the sun's disc and the air over the world and the clouds,
+    // and giving the sun its colour on the ground. LOCO_ATMOSPHERE=0: the sky made on the CPU.
+    // haze: the Angstrom turbidity (0.05 a clear summer's day; the sun's colour was set by it).
+    // LOCO_HAZE=<turbidity>.
+    bool      atmosphere     = true;
+    float     haze           = 0.05f;
+    float     starLight      = 40.0f;  // a bright star's peak, in skies straight up at that hour
     float     sunIntensity   = 3.6f;
     float     iblIntensity   = 0.85f;
     glm::vec3 sunColor{1.0f, 0.93f, 0.82f};
@@ -163,6 +183,17 @@ class RenderWorld {
     const Flashlight& Torch() const { return flashlight_; }
     bool Night() const { return night_; }
     int  LampsLit() const { return lampsLit_; }  // point lights sent to the renderer last frame
+    // The day: this frame's light (where the sun and the moon are, how much night it is), and
+    // the sky made for it (RenderSettings::physicalSky, day).
+    const DayLight& Day() const { return dayLight_; }
+    bool            PhysicalSkyOn() const { return (settings.physicalSky || settings.day.on) && dayIbl_ != nullptr; }
+    int             SkiesMade() const { return skiesMade_; }
+    float           SkyCpuMs() const { return skyCpuMs_; }  // the last sky's making on its thread
+    float           SkyGpuMs() const { return skyGpuMs_; }  // ... and its maps, on this one
+    // The level's sun, sky and clock (Level::sunAngles, sunIntensity, physicalSky, day) into the
+    // settings: all of them, or (onlyChanged) those changed since they were last taken, so that a
+    // map reloaded for another edit does not set the clock back.
+    void            ApplyLevelSky(const Level& level, bool onlyChanged);
 
     // Data-driven scene rendering (Blender-exported archetypes, HD..SLOD4 LODs, MILO interiors).
     struct SceneRenderStats {
@@ -348,6 +379,48 @@ class RenderWorld {
     void SyncArrow();
     void SetupLighting();
     void SyncLights(Simulation& sim);
+    // The day, each frame: the clock, the light from afar (ApplySun), the sky (SyncSky).
+    void SyncDay(Simulation& sim);
+    void ApplySun();
+    // The air for this frame to the renderer (when on): the sun, the moon, the haze.
+    void SyncAtmosphere();
+    bool AtmosphereOn() const { return PhysicalSkyOn() && settings.atmosphere && !night_; }
+    se::AtmosphereSettings Air() const;
+    void SyncSky();
+    void FreeLiveSky();
+    DayLight dayLight_;
+    double   dayClock_ = -1.0;
+    struct SkyResult {
+        DaySkyPicture picture;
+        float         gain = 1.0f;
+    };
+    std::future<SkyResult>       skyJob_;
+    bool                         skyBusy_ = false, skyMade_ = false;
+    DayLight                     skyFor_;                       // the light the last sky was started for
+    float                        skyGain_ = 0.0f;               // noon's air sky to the level's own (DaySkyGain)
+    glm::vec2                    skyGainFor_{-999.0f};          // ... for this noon
+    float                        dayGroundLight_ = 0.0f;        // the photographed sky's light on level ground
+    glm::vec3                    dayBelow_{0.03f, 0.07f, 0.06f};// ... and what it shows under the horizon
+    std::shared_ptr<se::IBLData> liveSky_;                      // the sky made for the sun now (null: none yet)
+    se::IBLRefresher             skyMaps_;                      // its maps, drawn a piece a frame
+    SkyResult                    skyPending_;                   // the sky whose maps are being drawn
+    bool                         skyBuilding_ = false;
+    float                        skyZenith_ = 0.0f, skyCpuMs_ = 0.0f, skyGpuMs_ = 0.0f;
+    int                          skiesMade_ = 0;
+    // Frame times round each new sky (the frame it came in and the two after) against the rest, and
+    // the worst time its maps took on this thread: what a hitch at each new sky would show.
+    std::chrono::steady_clock::time_point skyLastFrame_{};
+    int                          skySinceSwap_ = 99;
+    std::vector<float>           skySwapFrameMs_, skyOtherFrameMs_;
+    float                        skyWorstMapsMs_ = 0.0f, skyWorstApplyMs_ = 0.0f;
+    float                        toneSet_ = -1.0f;              // the exposure last given the tone mapping
+    struct LevelSky {
+        glm::vec2        sunAngles{0.0f};
+        float            sunIntensity = 0.0f;
+        bool             physicalSky  = false;
+        DayCycleSettings day;
+        bool             taken = false;
+    } levelSky_;
     void PollBake(Simulation& sim);
     std::future<bool>                     bakeJob_;
     bool                                  bakeBusy_ = false, bakeChosen_ = false;

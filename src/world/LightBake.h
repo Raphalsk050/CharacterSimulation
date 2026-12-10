@@ -114,6 +114,11 @@ struct BakeSky {
     // Fills the table for a sun that way: the air's colours, scaled so that level ground under
     // the open sky gets as much light (luminance) as under the three colours.
     void      Physical(const glm::vec3& toSun);
+    // The same table at `gain` times the air's own light, not scaled to the three colours: the
+    // skies of one day in step with each other (DayCycle), dimming as the sun goes down. The
+    // sun may be under the horizon (the earth's shadow takes the air it covers). Rows over
+    // `threads` threads.
+    void      PhysicalAt(const glm::vec3& toSun, float gain, int threads = 1);
     static constexpr int kTableW = 256, kTableH = 64;
 };
 

@@ -72,6 +72,7 @@ class _State:
         self.batches = 0
         self.catalogs = 0  # game maps read (one after connecting, one after each reload)
         self.tick_ms = 0.0
+        self.sky_sent = None  # the sun, sky and clock last sent (sky_snapshot)
 
 
 S = _State()
@@ -289,6 +290,7 @@ def _apply_replies(scene):
             S.full_scan = True
             S.catalog_ok = True
             S.catalogs += 1
+            S.sky_sent = None  # (a game started again has its scene.json's sun: the editor's sent again)
         elif rep.tag == "outgoing" and rep.ok:
             _apply_outgoing(scene, rep.data.get("changes", []))
         elif rep.tag == "reload":
@@ -297,7 +299,7 @@ def _apply_replies(scene):
                 LINK.send("GET", "/scene", tag="catalog", timeout=5.0)
             else:
                 problem(f"game reload failed: {rep.error}")
-        elif rep.tag in ("update", "spawn") and rep.context:
+        elif rep.tag in ("update", "spawn", "sky") and rep.context:
             t0, n = rep.context
             if rep.ok:
                 S.lat_ms.append((rep.done_at - t0) * 1000.0)
@@ -333,6 +335,29 @@ def _apply_outgoing(scene, changes):
         S.suppress = False
 
 
+def sky_snapshot(scene):
+    sp = scene.loco
+    return (
+        round(float(sp.sun_angles[0]), 3),
+        round(float(sp.sun_angles[1]), 3),
+        round(float(sp.sun_intensity), 4),
+        bool(sp.physical_sky),
+        bool(sp.day_cycle),
+        round(float(sp.day_hour), 4),
+        round(float(sp.day_minutes), 4),
+    )
+
+
+def sky_payload(scene):
+    sp = scene.loco
+    return {
+        "sunAngles": [float(sp.sun_angles[0]), float(sp.sun_angles[1])],
+        "sunIntensity": float(sp.sun_intensity),
+        "physicalSky": bool(sp.physical_sky),
+        "dayCycle": {"on": bool(sp.day_cycle), "hour": float(sp.day_hour), "dayMinutes": float(sp.day_minutes)},
+    }
+
+
 def tick(scene, now=None):
     """One sync pass. Public so the headless checks can drive it without Blender's timers."""
     now = time.perf_counter() if now is None else now
@@ -349,6 +374,12 @@ def tick(scene, now=None):
     if S.full_scan:
         S.dirty.update(o.name for o in scene.objects if live_kind(o))
         S.full_scan = False
+    # The selected objects looked at every tick: a change made in a panel (a light's power, a
+    # zone's numbers kept in custom properties) does not always reach the depsgraph handler.
+    try:
+        S.dirty.update(o.name for o in bpy.context.view_layer.objects.selected)
+    except (AttributeError, RuntimeError):
+        pass
 
     # Mesh edits: re-send the archetype (all instances using it change in the game).
     if S.geom_dirty and bpy.context.mode == "OBJECT":
@@ -394,6 +425,12 @@ def tick(scene, now=None):
     if updates:
         LINK.send("POST", "/scene/update", {"updates": updates}, tag="update", context=(now, len(updates)))
         S.batches += 1
+
+    # The sun, the sky and the day's clock (Scene > Map): straight into the game, no reload.
+    sky = sky_snapshot(scene)
+    if sky != S.sky_sent:
+        S.sky_sent = sky
+        LINK.send("POST", "/scene/sky", sky_payload(scene), tag="sky", coalesce="sky", context=(now, 1))
 
     for g in deleted:
         kind = S.kind_of.pop(g, "")

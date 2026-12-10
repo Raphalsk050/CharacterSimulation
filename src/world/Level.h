@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "physics/Water.h"
+#include "world/DayCycle.h"
 #include "world/Props.h"
 
 namespace loco {
@@ -338,6 +339,12 @@ struct Level {
     // Where the sun is, its height and its bearing in degrees (as RenderSettings::sunAngles).
     // Height 0: the settings' (the test level's).
     glm::vec2               sunAngles{0.0f};
+    // The sun's strength (0: the renderer's own), the sky worked out from where the sun is (off:
+    // the photographed one, its sun painted in), and the day's clock (with it on, sunAngles is
+    // where the sun stands at noon).
+    float                   sunIntensity = 0.0f;
+    bool                    physicalSky  = false;
+    DayCycleSettings        day;
     // Named spots the tests teleport to.
     struct Marker {
         std::string name;

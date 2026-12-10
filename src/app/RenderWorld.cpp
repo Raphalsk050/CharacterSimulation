@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <thread>
 
 #include <gtx/matrix_decompose.hpp>
 
@@ -235,6 +236,18 @@ void ToEnginePose(const Skeleton& sk, const Pose& pose, se::anim::Pose& out) {
 
 void SetWorld(se::Entity e, const glm::mat4& m) {
     if (e.IsValid()) e.GetComponent<se::TransformComponent>().WorldMatrix = m;
+}
+
+// The way to the level's own sun (noon's, with the day's clock on), worked out as the engine
+// turns its light from the angles (TransformComponent::GetForward): what the bake is made under
+// and kept by, whatever the hour.
+glm::vec3 ReferenceToSun(const RenderSettings& s) {
+    return glm::rotate(glm::quat(glm::radians(s.sunAngles)), glm::vec3(0.0f, 0.0f, -1.0f));
+}
+
+float EnvFloat(const char* name, float fallback) {
+    const char* v = std::getenv(name);
+    return v && v[0] ? static_cast<float>(std::atof(v)) : fallback;
 }
 
 // The baked light itself, worked out (no drawing: it runs on any thread): the probes of each zone
@@ -755,6 +768,19 @@ void RenderWorld::SetupLighting() {
             for (int i = 0; i < 9; ++i) ibl.SphericalHarmonics[i] = nine[i];
             std::printf("## sky light on a body: up %.2f, level %.2f, down %.2f\n", SkyIrradianceAt(nine, {0.0f, 1.0f, 0.0f}).g, SkyIrradianceAt(nine, {1.0f, 0.0f, 0.0f}).g,
                         SkyIrradianceAt(nine, {0.0f, -1.0f, 0.0f}).g);
+            // What the air's sky is matched to (the physical sky, the day's clock): this one's light
+            // on level ground at noon, and the ground it shows under the horizon (rows from the lowest).
+            const glm::vec3 up = SkyIrradianceAt(nine, {0.0f, 1.0f, 0.0f});
+            dayGroundLight_    = 0.2126f * up.r + 0.7152f * up.g + 0.0722f * up.b;
+            glm::dvec3 under(0.0);
+            size_t     n = 0;
+            for (int y = 0; y < h / 2; y += 4) {
+                for (int x = 0; x < w; x += 4, ++n) {
+                    const float* c = sky + (static_cast<size_t>(y) * w + x) * static_cast<size_t>(channels);
+                    under += glm::dvec3(std::min(c[0], 8.0f), std::min(c[1], 8.0f), std::min(c[2], 8.0f));
+                }
+            }
+            if (n > 0) dayBelow_ = glm::vec3(under / static_cast<double>(n));
         }
         if (sky) stbi_image_free(sky);
     } else {
@@ -798,20 +824,30 @@ void RenderWorld::ApplySettings() {
     if (!lightingReady_) return;
     auto& renderer = se::Application::Get().GetRenderer().GetSceneRenderer();
     renderer.SetPostProcessEnabled(settings.postProcess);
-    renderer.SetExposure(zoneExposure_ > 0.0f ? zoneExposure_ : night_ ? settings.nightExposure : settings.exposure);
+    renderer.SetExposure((zoneExposure_ > 0.0f ? zoneExposure_ : night_ ? settings.nightExposure : settings.exposure) * std::exp2(settings.exposureEv));
     renderer.SetSSGIEnabled(settings.ssgi);
     if (dayIbl_) {
         // The shaders also add light from the sky's first SH term and colour that the intensity
         // does not scale (a fill for deep shadows, a rim): at night those go down with it.
         // A zone with an open sky is lit by that sky (made in code, and its light worked out from
         // it), not by the test level's panorama.
-        const bool  own = zoneIndex_ >= 0 && static_cast<size_t>(zoneIndex_) < zoneIbl_.size() && zoneIbl_[static_cast<size_t>(zoneIndex_)];
-        se::IBLData ibl = own ? *zoneIbl_[static_cast<size_t>(zoneIndex_)] : *dayIbl_;
-        ibl.Intensity   = (own ? zoneSkyLight_ : settings.iblIntensity) * zoneAmbient_;
+        // With the sky worked out from the sun (physicalSky, the day's clock) that sky is the one,
+        // in every zone but one marked night: it holds the hour's light itself.
+        const bool  live = PhysicalSkyOn() && liveSky_ && !night_;
+        const bool  own  = !live && zoneIndex_ >= 0 && static_cast<size_t>(zoneIndex_) < zoneIbl_.size() && zoneIbl_[static_cast<size_t>(zoneIndex_)];
+        se::IBLData ibl  = live ? *liveSky_ : own ? *zoneIbl_[static_cast<size_t>(zoneIndex_)] : *dayIbl_;
+        ibl.Intensity    = (own ? zoneSkyLight_ : settings.iblIntensity) * zoneAmbient_;
         // Only light that is there: none of the shaders' fills (a floor under the ambient, an
         // all-round ambient, a rim light), and a shadow is a shadow.
         ibl.AmbientFloorCut = settings.fills ? 0.0f : 1.0f;
-        ibl.SkyOpen         = zoneOpenSky_ ? (own && ibl.SkyOpen > 1.5f ? 2.0f : 1.0f) : 0.0f;
+        ibl.SkyOpen         = live ? 2.0f : zoneOpenSky_ ? (own && ibl.SkyOpen > 1.5f ? 2.0f : 1.0f) : 0.0f;
+        // (The clock running before its first sky is made: the photographed one dimmed by the hour.)
+        if (!live && settings.day.on && !night_) {
+            const float k = std::max(dayLight_.skyLight, 0.01f);
+            for (auto& sh : ibl.SphericalHarmonics) sh *= k;
+            ibl.Intensity *= k;
+            ibl.SkyIntensity = k;
+        }
         if (night_) {
             const float k = settings.nightIbl / std::max(settings.iblIntensity, 1e-3f);
             for (auto& sh : ibl.SphericalHarmonics) sh *= k;
@@ -851,22 +887,182 @@ void RenderWorld::ApplySettings() {
     if (int v = env("LOCO_CASCADE_CULL"); v >= 0) renderer.SetCascadeCulling(v != 0);
     if (int v = env("LOCO_SSGI"); v >= 0) renderer.SetSSGIEnabled(v != 0);
     if (int v = env("LOCO_POST"); v >= 0) renderer.SetPostProcessEnabled(v != 0);
-    auto& t = sun_.GetComponent<se::TransformComponent>();
-    t.SetPosition({12.0f, 30.0f, 10.0f});
-    t.SetRotation(settings.sunAngles);
-    auto& light       = sun_.GetComponent<se::DirectionalLightComponent>();
-    light.Color       = night_ ? settings.moonColor : settings.sunColor;
-    light.Intensity   = (night_ ? settings.moonIntensity : settings.sunIntensity) * zoneSun_;
-    light.CastShadows = settings.shadows;
+    ApplySun();
     for (auto& e : walkwayEntities_) {
         if (e.IsValid()) e.GetComponent<se::MeshRenderComponent>().IsVisible = settings.showWalkways;
     }
 }
 
+void RenderWorld::ApplySun() {
+    if (!sun_.IsValid()) return;
+    auto& t           = sun_.GetComponent<se::TransformComponent>();
+    auto& light       = sun_.GetComponent<se::DirectionalLightComponent>();
+    light.CastShadows = settings.shadows;
+    t.SetPosition({12.0f, 30.0f, 10.0f});
+    // A part of the level marked night has the moon where the sun would be; with no clock the
+    // sun stands where it was put, as it is.
+    if (night_ || !settings.day.on) {
+        t.SetRotation(settings.sunAngles);
+        light.Color     = night_ ? settings.moonColor : settings.sunColor;
+        light.Intensity = (night_ ? settings.moonIntensity : settings.sunIntensity) * zoneSun_;
+        return;
+    }
+    const glm::vec2 a = AnglesFromToSun(dayLight_.toLight);
+    t.SetRotation({a.x, a.y, 0.0f});
+    light.Color     = (dayLight_.moon ? settings.moonColor : settings.sunColor) * dayLight_.light;
+    light.Intensity = (dayLight_.moon ? settings.moonIntensity : settings.sunIntensity) * zoneSun_;
+    // With the air on the GPU, the sun's colour on the ground is that air's: the light above it
+    // times what comes through, against noon's (the level's sun is its light at noon).
+    if (AtmosphereOn() && !dayLight_.moon) {
+        const se::AtmosphereSettings air = Air();
+        const glm::vec3 noon = se::AtmosphereTransmittance(air, 0.002f, ToSunFromAngles(glm::vec2(settings.sunAngles)));
+        const glm::vec3 now  = se::AtmosphereTransmittance(air, 0.002f, dayLight_.toSun);
+        light.Color          = settings.sunColor * now / glm::max(noon, glm::vec3(1e-4f)) * dayLight_.sunUp;
+    }
+}
+
+se::AtmosphereSettings RenderWorld::Air() const {
+    se::AtmosphereSettings air;
+    // Haze by its Angstrom turbidity: extinction beta / H * lambda^-1.3 at 680, 550 and 440 nm
+    // (H its 1.2 km), nine tenths of it scattered.
+    const float     beta = settings.haze;
+    const glm::vec3 ext  = beta / air.MieHeightKm * glm::vec3(std::pow(0.68f, -1.3f), std::pow(0.55f, -1.3f), std::pow(0.44f, -1.3f));
+    air.MieExtinct = ext;
+    air.MieScatter = ext * 0.9f;
+    air.MieG       = 0.76f;
+    return air;
+}
+
+void RenderWorld::SyncAtmosphere() {
+    auto&                  renderer = se::Application::Get().GetRenderer().GetSceneRenderer();
+    se::AtmosphereSettings air      = Air();
+    air.Enabled                     = AtmosphereOn();
+    if (air.Enabled) {
+        // The light above the air: the level's noon sun divided by what the air lets through at
+        // noon. The moon's the same way, from its own light.
+        const glm::vec3 noon = glm::max(se::AtmosphereTransmittance(air, 0.002f, ToSunFromAngles(glm::vec2(settings.sunAngles))), glm::vec3(1e-4f));
+        air.ToSun            = dayLight_.toSun;
+        air.SunLight         = settings.sunColor * settings.sunIntensity / noon;
+        air.ToMoon           = dayLight_.toMoon;
+        air.MoonLight        = settings.moonColor * settings.moonIntensity / noon * dayLight_.moonUp;
+        // Its sky as bright against the sun as the photographed one the level was lit and tuned
+        // by (the same match the sky made on the CPU has, DaySkyGain): that sky's light on level
+        // ground at noon.
+        air.MatchSkyLight = dayGroundLight_;
+        air.MatchToSun    = ToSunFromAngles(glm::vec2(settings.sunAngles));
+    }
+    renderer.SetAtmosphere(air);
+}
+
+void RenderWorld::SyncDay(Simulation& sim) {
+    // The clock runs by the simulation's time: a paused game holds the hour.
+    const double now = sim.Time();
+    if (settings.day.on && dayClock_ >= 0.0) {
+        const double dt   = std::clamp(now - dayClock_, 0.0, 0.25);
+        settings.day.hour = AdvanceHour(settings.day.hour, static_cast<float>(dt), settings.day.dayMinutes);
+    }
+    dayClock_ = now;
+    dayLight_ = settings.day.on ? DayAt(settings.day.hour, glm::vec2(settings.sunAngles)) : StillDay(glm::vec2(settings.sunAngles));
+    ApplySun();
+    SyncAtmosphere();
+    SyncSky();
+}
+
+void RenderWorld::FreeLiveSky() {
+    if (skyBusy_) {
+        skyJob_.wait();
+        (void)skyJob_.get();
+        skyBusy_ = false;
+    }
+    skyBuilding_ = false;
+    skyMaps_.Release();
+    liveSky_.reset();
+    skyMade_ = false;
+}
+
+void RenderWorld::SyncSky() {
+    if (!PhysicalSkyOn()) {
+        if (liveSky_ || skyBusy_) FreeLiveSky(), appliedLook_ = -1;
+        return;
+    }
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (skyLastFrame_.time_since_epoch().count() != 0) {
+            const float ms = std::chrono::duration<float, std::milli>(now - skyLastFrame_).count();
+            (skySinceSwap_ < 3 ? skySwapFrameMs_ : skyOtherFrameMs_).push_back(ms);
+        }
+        skyLastFrame_ = now;
+        ++skySinceSwap_;
+    }
+    // A sky made on its thread: its maps drawn here (the graphics card's) a piece a frame, into
+    // textures kept from sky to sky (IBLRefresher: no frame waits on them), then used.
+    if (skyBusy_ && skyJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        skyPending_ = skyJob_.get();
+        skyBusy_    = false;
+        skyGain_    = skyPending_.gain;
+        const auto           started = std::chrono::steady_clock::now();
+        const DaySkyPicture& p       = skyPending_.picture;
+        skyBuilding_                 = skyMaps_.Begin(p.rgb.data(), p.width, p.height, 256);
+        skyGpuMs_                    = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+        skyWorstMapsMs_              = std::max(skyWorstMapsMs_, skyGpuMs_);
+    } else if (skyBuilding_) {
+        const auto  started = std::chrono::steady_clock::now();
+        const bool  done    = skyMaps_.Step();
+        const float ms      = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+        skyGpuMs_ += ms;
+        skyWorstMapsMs_ = std::max(skyWorstMapsMs_, ms);
+        if (done) {
+            skyBuilding_                = false;
+            const se::IBLResult& made   = skyMaps_.Current();
+            const DaySkyPicture& p      = skyPending_.picture;
+            auto ibl                    = std::make_shared<se::IBLData>(*dayIbl_);  // (its DFG table: the same for every sky)
+            ibl->EnvironmentCubemap     = made.EnvironmentCubemap;
+            ibl->EnvironmentCubemapSize = made.CubemapSize;
+            ibl->IrradianceCubemap      = made.IrradianceCubemap;
+            ibl->PrefilteredCubemap     = made.PrefilteredCubemap;
+            ibl->PrefilteredMipLevels   = made.PrefilteredMipLevels;
+            for (int k = 0; k < 9; ++k) ibl->SphericalHarmonics[k] = p.nine[k];
+            ibl->SkyOpen      = 2.0f;
+            ibl->SkyIntensity = 1.0f;
+            liveSky_          = ibl;
+            skyZenith_        = p.zenith;
+            skyCpuMs_         = p.seconds * 1000.0f;
+            skySinceSwap_     = 0;
+            appliedLook_      = -1;  // (drawn with it from this frame)
+            if (++skiesMade_ <= 3 || skiesMade_ % 50 == 0)
+                std::printf("## sky: made for the sun at %.1f deg (%s), %.1f ms on its thread, %.2f ms for the maps on this one, zenith %.4f\n", dayLight_.sunElevation,
+                            dayLight_.moon ? "moonlit" : "sunlit", skyCpuMs_, skyGpuMs_, skyZenith_);
+        }
+    }
+    if (skyBusy_ || skyBuilding_) return;
+    // Another when the sun or the moon has gone a third of a degree (about a second and a half of
+    // a day that takes 24 minutes), or the noon it is matched to changed.
+    const DayLight& d     = dayLight_;
+    const glm::vec2 noon  = glm::vec2(settings.sunAngles);
+    const bool      moved = !skyMade_ || glm::dot(d.toSun, skyFor_.toSun) < std::cos(Radians(0.33f)) || std::abs(d.moonUp - skyFor_.moonUp) > 0.02f ||
+                       std::abs(d.skyLight - skyFor_.skyLight) > 0.02f * std::max(skyFor_.skyLight, 0.05f) || noon != skyGainFor_;
+    if (!moved) return;
+    const bool  newGain = noon != skyGainFor_;
+    const float gain = skyGain_, ground = dayGroundLight_ > 0.0f ? dayGroundLight_ : 1.0f;
+    const float moonShare = settings.nightIbl / std::max(settings.iblIntensity, 1e-3f);
+    const glm::vec3 below = dayBelow_;
+    const int threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, 8);
+    skyFor_     = d;
+    skyGainFor_ = noon;
+    skyMade_    = true;
+    skyBusy_    = true;
+    skyJob_     = std::async(std::launch::async, [d, noon, newGain, gain, ground, moonShare, below, threads] {
+        SkyResult r;
+        r.gain    = newGain ? DaySkyGain(noon, ground, threads) : gain;
+        r.picture = MakeDaySky(d, r.gain, moonShare, below, 512, 256, threads);
+        return r;
+    });
+}
+
 void RenderWorld::BakeLight(Simulation& sim) {
     const Level& level = sim.GetLevel();
     probes_.assign(level.zones.size() + 1, ProbeVolume{});
-    const glm::vec3 toSun = sun_.GetComponent<se::TransformComponent>().GetForward();
+    const glm::vec3 toSun = ReferenceToSun(settings);
     // The light of each open sky: a small panorama of it drawn here, turned by the engine into
     // the maps its shaders light with (what a surface under it receives, what a mirror shows).
     zoneIbl_.assign(level.zones.size(), nullptr);
@@ -1049,7 +1245,7 @@ void RenderWorld::StartBake(Simulation& sim, int quality) {
     settings.bakeQuality = std::clamp(quality, 0, 3);
     bakeChosen_          = true;
     const Level*          level = &sim.GetLevel();
-    const glm::vec3       toSun = sun_.GetComponent<se::TransformComponent>().GetForward();
+    const glm::vec3       toSun = ReferenceToSun(settings);
     const RenderSettings  now   = settings;
     char                  name[32];
     std::snprintf(name, sizeof name, "light_%016llx.bin", static_cast<unsigned long long>(BakeKey(*level, toSun, now)));
@@ -1132,13 +1328,40 @@ void RenderWorld::BuildPlants(Simulation& sim) {
     plantsMade_ = true;
 }
 
+void RenderWorld::ApplyLevelSky(const Level& level, bool onlyChanged) {
+    const bool all = !onlyChanged || !levelSky_.taken;
+    if ((all || level.sunAngles != levelSky_.sunAngles) && level.sunAngles.x > 0.0f) settings.sunAngles = {level.sunAngles.x, level.sunAngles.y, 0.0f};
+    if ((all || level.sunIntensity != levelSky_.sunIntensity) && level.sunIntensity > 0.0f) settings.sunIntensity = level.sunIntensity;
+    if (all || level.physicalSky != levelSky_.physicalSky) settings.physicalSky = level.physicalSky;
+    if (all || level.day.on != levelSky_.day.on) settings.day.on = level.day.on;
+    if (all || level.day.hour != levelSky_.day.hour) settings.day.hour = std::clamp(level.day.hour, 0.0f, 24.0f);
+    if (all || level.day.dayMinutes != levelSky_.day.dayMinutes) settings.day.dayMinutes = std::max(level.day.dayMinutes, 0.01f);
+    levelSky_.sunAngles    = level.sunAngles;
+    levelSky_.sunIntensity = level.sunIntensity;
+    levelSky_.physicalSky  = level.physicalSky;
+    levelSky_.day          = level.day;
+    levelSky_.taken        = true;
+}
+
 void RenderWorld::InitStep(se::Scene& scene, Simulation& sim, int step) {
     const auto started = std::chrono::steady_clock::now();
     switch (step) {
         case 0:
             scene_    = &scene;
             material_ = se::MaterialManager::GetDefaultMaterial();
-            if (const glm::vec2 sun = sim.GetLevel().sunAngles; sun.x > 0.0f) settings.sunAngles = {sun.x, sun.y, 0.0f};
+            ApplyLevelSky(sim.GetLevel(), false);
+            {
+                const char* sky = std::getenv("LOCO_PHYSICAL_SKY");
+                if (sky && sky[0]) settings.physicalSky = sky[0] != '0';
+                const char* cycle = std::getenv("LOCO_DAY_CYCLE");
+                if (cycle && cycle[0]) settings.day.on = cycle[0] != '0';
+                settings.day.hour       = std::clamp(EnvFloat("LOCO_HOUR", settings.day.hour), 0.0f, 24.0f);
+                settings.day.dayMinutes = std::max(EnvFloat("LOCO_DAY_MINUTES", settings.day.dayMinutes), 0.01f);
+                settings.exposureEv     = EnvFloat("LOCO_EXPOSURE_EV", settings.exposureEv);
+                const char* air = std::getenv("LOCO_ATMOSPHERE");
+                if (air && air[0]) settings.atmosphere = air[0] != '0';
+                settings.haze = std::max(EnvFloat("LOCO_HAZE", settings.haze), 0.0f);
+            }
             SetupLighting();
             break;
         case 1: BuildPlants(sim); break;
@@ -1371,6 +1594,17 @@ void RenderWorld::SyncBlasts(Simulation& sim) {
 }
 
 void RenderWorld::Shutdown() {
+    if (skiesMade_ > 0) std::printf("## sky: %d made in all, the last %.1f ms on its thread\n", skiesMade_, skyCpuMs_);
+    if (skiesMade_ > 0 && !skySwapFrameMs_.empty() && skyOtherFrameMs_.size() > 10) {
+        // (The first seconds left out of both: the level still settling.)
+        std::vector<float> other = skyOtherFrameMs_, swap = skySwapFrameMs_;
+        std::sort(other.begin(), other.end());
+        std::sort(swap.begin(), swap.end());
+        const auto at = [](const std::vector<float>& v, float q) { return v[static_cast<size_t>(q * static_cast<float>(v.size() - 1))]; };
+        std::printf("## sky frames: round a new sky median %.2f ms, p90 %.2f, worst %.2f | other frames median %.2f ms, p90 %.2f, worst %.2f | maps worst %.2f ms a frame on this thread, settings %.2f ms\n",
+                    at(swap, 0.5f), at(swap, 0.9f), swap.back(), at(other, 0.5f), at(other, 0.9f), other.back(), skyWorstMapsMs_, skyWorstApplyMs_);
+    }
+    FreeLiveSky();
     if (islands_ || waterDraw_ || nature_) se::Application::Get().GetRenderer().GetSceneRenderer().SetSubmitHook(nullptr);
     if (nature_) nature_->Shutdown(), nature_.reset();
     if (islands_) {
@@ -1653,6 +1887,7 @@ void RenderWorld::SyncLights(Simulation& sim) {
     zoneFog_[2]   = zone ? zone->fogBase : 0.0f;
     zoneFogFar_   = zone ? zone->fogFar : 600.0f;
     zoneDust_     = zone ? zone->dust : 0.0f;
+    SyncDay(sim);
     if (zoneIndex != probeZone_) {
         probeZone_ = zoneIndex;
         auto& sceneRenderer = se::Application::Get().GetRenderer().GetSceneRenderer();
@@ -1704,9 +1939,14 @@ void RenderWorld::SyncLights(Simulation& sim) {
         }
         sceneRenderer.SetReflectionProbes(rooms);
     }
+    // (The clock running before its first sky: the photographed one dimmed frame by frame.)
+    if (settings.day.on && !liveSky_) appliedLook_ = -1;
     if (const int look = (zoneIndex + 1) * 4 + (night_ ? 2 : 0) + (nightVision_ ? 1 : 0); look != appliedLook_) {
         appliedLook_ = look;
+        const auto started = std::chrono::steady_clock::now();
         ApplySettings();
+        if (skySinceSwap_ == 0 && skiesMade_ > 1)
+            skyWorstApplyMs_ = std::max(skyWorstApplyMs_, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 
     // The lamps nearest the camera (the shaders take 96): the torch first (the first spot asking
@@ -1943,13 +2183,24 @@ void RenderWorld::SyncLights(Simulation& sim) {
             // The key is the scene's mean brought to the screen. With that curve 0.22 lands near
             // code 118, inside sunlit photos' 122-159 once the sky's share is in; a lit night
             // street's photos sit at 54-77, key 0.08. The older gamma curve needed its own.
-            const float key = physical_ ? (night_ ? 0.08f : 0.22f) : (night_ ? 0.10f : 0.22f);
-            tone->SetAutoExposure(eye, key, night_ ? 0.8f : 0.45f, night_ ? 7.0f : 2.8f * std::max(zone, 1.0f));
-            tone->SetExposure(0.898f * (eye ? 1.0f : zone));
+            // The day's clock takes it from the day's to the night's as the night falls.
+            const float dark = night_ ? 1.0f : settings.day.on ? dayLight_.night : 0.0f;
+            const float key  = physical_ ? glm::mix(0.22f, 0.08f, dark) : glm::mix(0.22f, 0.10f, dark);
+            tone->SetAutoExposure(eye, key, glm::mix(0.45f, 0.8f, dark), glm::mix(2.8f * std::max(zone, 1.0f), 7.0f, dark));
+            // Stops more or less (RenderSettings::exposureEv): the debug window's, or the engine's
+            // own tone mapping slider when it was moved since this was last set (it is read back as
+            // stops, not set over every frame).
+            const float base = 0.898f * (eye ? 1.0f : zone);
+            if (toneSet_ > 0.0f && std::abs(tone->GetExposure() - toneSet_) > 1e-4f)
+                settings.exposureEv = std::clamp(std::log2(std::max(tone->GetExposure(), 1e-3f) / base), -8.0f, 8.0f);
+            toneSet_ = base * std::exp2(settings.exposureEv);
+            tone->SetExposure(toneSet_);
         }
     }
     // The air of the place: what it scatters of the sun and the lamps (mist round a street lamp).
-    const glm::vec3 airLight = night_ ? glm::vec3(0.004f, 0.006f, 0.010f) : zoneAirLight_.x >= 0.0f ? zoneAirLight_ : glm::vec3(0.30f, 0.38f, 0.50f);
+    const glm::vec3 nightAir = glm::vec3(0.004f, 0.006f, 0.010f);
+    glm::vec3       airLight = night_ ? nightAir : zoneAirLight_.x >= 0.0f ? zoneAirLight_ : glm::vec3(0.30f, 0.38f, 0.50f);
+    if (settings.day.on && !night_) airLight = glm::mix(airLight * dayLight_.skyLight, nightAir, dayLight_.night);
     // LOCO_FOG_SCALE: the air's haze and fog times this (0: clear air), to measure what the air
     // takes from a picture's contrast.
     static const float fogScale = [] {
@@ -1985,8 +2236,9 @@ void RenderWorld::SyncLights(Simulation& sim) {
             under.Surface    = top;
             under.Extinction = glm::pow(ratio, glm::vec3(1.5f)) / std::max(v.clarity, 1.0f);
             under.Down       = under.Extinction * 0.8f;
-            under.Glow       = v.tint * (0.32f * zoneSun_ * (night_ ? 0.03f : 1.0f));
-            under.Shafts     = night_ ? 0.0f : 1.0f;
+            const float dark = night_ ? 1.0f : settings.day.on ? dayLight_.night : 0.0f;
+            under.Glow       = v.tint * (0.32f * zoneSun_ * glm::mix(1.0f, 0.03f, dark));
+            under.Shafts     = 1.0f - dark;
             // (no air haze down there)
             renderer.SetVolumetric(0.0f, glm::vec3(0.0f));
             renderer.SetHeightFog(0.0f, zoneFog_[1], zoneFog_[2], zoneFogFar_);
@@ -2040,9 +2292,31 @@ void RenderWorld::SyncLights(Simulation& sim) {
         return v && v[0] == '0';
     }();
     {
+        // (The light from afar as it is now: the sun, or the moon, with the hour's colour.)
         const glm::vec3 toSun = sun_.IsValid() ? sun_.GetComponent<se::TransformComponent>().GetForward() : glm::vec3(0.0f, 1.0f, 0.0f);
-        const glm::vec3 sun   = (night_ ? settings.moonColor * settings.moonIntensity : settings.sunColor * settings.sunIntensity) * zoneSun_;
+        const auto&     dl    = sun_.GetComponent<se::DirectionalLightComponent>();
+        const glm::vec3 sun   = dl.Color * dl.Intensity;
         renderer.SetGroundBounce(groundOff ? glm::vec3(0.0f) : sun * (0.4f * std::max(toSun.y, 0.0f)));
+    }
+    // The light baked under the level's own sun, out in the open, as the day turns: the share of
+    // it that came from the sun goes with the sun on the ground now (its colour too), the share
+    // from the sky with the sky's light, and by night what the moon and the night sky give. Rooms
+    // keep what was baked for them (their lamps are in it).
+    {
+        const bool outdoors = zoneIndex < 0 || zoneOpenSky_;
+        if (settings.day.on && outdoors && !night_) {
+            const float     noonSin = std::max(std::sin(Radians(std::max(settings.sunAngles.x, 1.0f))), 0.05f);
+            const float     ground  = dayLight_.moon ? 0.0f : dayLight_.sunUp * std::max(dayLight_.toSun.y, 0.0f) / noonSin;
+            const glm::vec3 scale   = 0.65f * dayLight_.sunTint * ground + glm::vec3(0.35f * dayLight_.skyLight) +
+                                    glm::vec3(0.5f * dayLight_.night * settings.nightIbl / std::max(settings.iblIntensity, 1e-3f));
+            renderer.SetBakedLightScale(glm::min(scale, glm::vec3(1.5f)), true);
+        } else {
+            renderer.SetBakedLightScale(glm::vec3(1.0f), false);
+        }
+        // Stars over the sky worked out from the sun, as the night comes (a bright one some tens
+        // of times the sky straight up then).
+        const float dark = settings.day.on && !night_ ? dayLight_.night : 0.0f;
+        renderer.SetStars(liveSky_ && PhysicalSkyOn() ? dark * dark * settings.starLight * std::max(skyZenith_, 1e-4f) : 0.0f);
     }
     // A rough surface's reflection of the screen blurred by its roughness (LOCO_SSR_BLUR=0: sharp, as it was).
     static const bool blurOff = [] {

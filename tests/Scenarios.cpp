@@ -595,6 +595,7 @@ std::vector<kit::Scenario> WaveScenarios();
 std::vector<kit::Scenario> ForestScenarios();
 std::vector<kit::Scenario> PoliceScenarios();
 std::vector<kit::Scenario> SoundScenarios();
+std::vector<kit::Scenario> DayCycleScenarios();
 std::vector<kit::Scenario> SoundDeviceScenarios();
 std::vector<kit::Scenario> CapsuleScenarios();
 std::vector<kit::Scenario> TurnScenarios();
@@ -641,6 +642,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : CityScenarios()) all.push_back(sc);
     for (auto& sc : PoliceScenarios()) all.push_back(sc);
     for (auto& sc : SoundScenarios()) all.push_back(sc);
+    for (auto& sc : DayCycleScenarios()) all.push_back(sc);
     for (auto& sc : SoundDeviceScenarios()) all.push_back(sc);
     for (auto& sc : CapsuleScenarios()) all.push_back(sc);
     for (auto& sc : TurnScenarios()) all.push_back(sc);

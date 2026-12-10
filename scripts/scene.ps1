@@ -53,6 +53,8 @@ $views = [ordered]@{
     "gym_player"         = @("",            $gym,       @(0.3, 0.45, -3.4),  @(0.0, 2.1, 0.6))    # from low behind the player at the spawn, against the sky
     "gym_track"          = @("track",       $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # behind the player on the running track
     "gym_walk"           = @("",            $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the game's own camera at the spawn (with LOCO_WALK_AT: walking away)
+    "sky_horizon"        = @("",            $gym,       @(0.0, 1.7, 0.0),    @(0.0, 12.3, -100.0), "scene:maps/test/scene.json")  # the edited map's sky layer from eye height, 6 degrees up, down to the horizon
+    "sea_sky"            = @("agua_praia",     $water,  @(0.0, 2.0, 46.0),   @(0.0, 12.0, 146.0),  "water")  # the open sea's sky from just over the water, 6 degrees up: the clouds' undersides to the horizon
     "lab_furnace"        = @("pbr_furnace",  $furnace,  @(0.0, 4.9, -4.6),   @(0.0, 4.9, 0.0))
     # The occlusion room: a ball on the floor, a wall, an inside corner, a far wall behind a box and a pole.
     "ao_ball"            = @("lab_ao",         $labrow, @(0.0, 0.9, 1.2),    @(0.0, 0.0, 0.0))

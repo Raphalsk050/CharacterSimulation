@@ -191,6 +191,13 @@ def import_scene_json_to_blender(scene, json_path: str, clear_scene: bool = True
     sp.finished_look = bool(data.get("finished", False))
     sun = data.get("sunAngles", [0.0, 0.0])
     sp.sun_angles = (float(sun[0]), float(sun[1]))
+    if "sunIntensity" in data:
+        sp.sun_intensity = float(data["sunIntensity"])
+    sp.physical_sky = bool(data.get("physicalSky", False))
+    day = data.get("dayCycle") or {}
+    sp.day_cycle = bool(day.get("on", False))
+    sp.day_hour = float(day.get("hour", 12.0))
+    sp.day_minutes = float(day.get("dayMinutes", 24.0))
 
     # Build organized Collections
     root_col = scene.collection

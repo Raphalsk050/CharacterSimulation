@@ -443,6 +443,10 @@ bool GameLayer::ContinueLoading() {
             hooks.setPaused = [this](bool p) { state_.paused = p; };
             hooks.isPaused  = [this]() { return state_.paused; };
             hooks.quit      = []() { se::Application::Get().Close(); };
+            hooks.applySky  = [this]() {
+                render_.ApplyLevelSky(sim_.GetLevel(), true);
+                render_.ApplySettings();
+            };
             liveEdit_ = std::make_unique<MapLiveEdit>(sim_, std::move(hooks));
             liveEdit_->Mount(*devServer_);
             devServer_->ServeDirectory("/workbench", std::string(LOCO_SOURCE_DIR) + "/tools/workbench");

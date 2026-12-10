@@ -750,6 +750,19 @@ def export_scene(scene, out_dir_path: str) -> dict:
     # ------------------------------------------------------------------
     # Stage 4: Serialize — write scene.json
     # ------------------------------------------------------------------
+    # The sun's strength, the physical sky and the day's clock, written only where they differ
+    # from a map without them (the game's own sun, the photographed sky, no clock).
+    sky_fields = {}
+    if abs(float(sc_props.sun_intensity) - 3.6) > 1e-4:
+        sky_fields["sunIntensity"] = float(sc_props.sun_intensity)
+    if sc_props.physical_sky:
+        sky_fields["physicalSky"] = True
+    if sc_props.day_cycle or abs(sc_props.day_hour - 12.0) > 1e-4 or abs(sc_props.day_minutes - 24.0) > 1e-4:
+        sky_fields["dayCycle"] = {
+            "on": bool(sc_props.day_cycle),
+            "hour": float(sc_props.day_hour),
+            "dayMinutes": float(sc_props.day_minutes),
+        }
     payload = {
         "formatVersion": 1,
         "name": sc_props.map_name.strip() or "blender_map",
@@ -758,6 +771,7 @@ def export_scene(scene, out_dir_path: str) -> dict:
         "playerSpawn": player_spawn,
         "playerYaw": player_yaw,
         "sunAngles": [float(sc_props.sun_angles[0]), float(sc_props.sun_angles[1])],
+        **sky_fields,
         "archetypes": list(archetypes_map.values()),
         "instances": instances_out,
         "interiors": interiors_out,
