@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -31,6 +32,7 @@ class Texture;
 class VertexArray;
 class VertexBuffer;
 class SkinnedModel;
+class Animator;
 struct TextureMaterial;
 struct IBLData;
 }  // namespace se
@@ -192,6 +194,31 @@ class RenderWorld {
         Ribbon                            strap;  // the long gun's
     };
     void SyncStrap(CharacterVisual& v, const Character& c);
+    // The crowd (Level::extras): a model for each of its tints, shared by every figure in it (its
+    // meshes made cluster geometry once, drawn as many times as there are figures), and a pose for
+    // each figure every frame.
+    struct ExtraVisual {
+        se::Entity  entity;
+        glm::mat4   world{1.0f};  // (written every frame: the scene's own update writes over it)
+        const Clip* clip  = nullptr;
+        float       rate  = 1.0f;
+        float       phase = 0.0f;
+    };
+    std::vector<ExtraVisual>                       extras_;
+    std::vector<std::shared_ptr<se::SkinnedModel>> extraModels_;
+    const LevelExtra*                              extrasOf_       = nullptr;  // (the level's list they were made from)
+    size_t                                         extrasCount_    = 0;
+    int                                            extrasClips_    = -1;  // the animset's version their clips are from
+    // Their poses: each clip's frames at the crowd's rate (LOCO_CROWD_RATE, 30 a second) worked
+    // out once and kept, every figure on one of them handed it (se::AnimatorComponent::sharedPose),
+    // as an animation bank. LOCO_CROWD_SHARE=0: each figure posed by itself every frame.
+    std::map<std::pair<const Clip*, int>, std::shared_ptr<std::vector<glm::mat4>>> extraPoses_;
+    std::shared_ptr<se::Animator>                  extraAnimator_;  // (works the bank's poses out)
+    bool                                           extrasSkinOn_ = false;  // skinned cluster geometry turned on for them
+    double                                         extrasMs_       = 0.0;
+    int                                            extrasFrames_   = 0;
+    void SyncExtras(Simulation& sim);
+    void ClearExtras();
     // The ribbon along `pts`, its flat side out of the nearest of `body` it lies on; hidden with
     // fewer than two points.
     void DrawRibbon(Ribbon& r, const std::vector<glm::vec3>& pts, const std::vector<se::RopeCapsule>& body, const glm::vec3& colour, float halfWidth, float halfThick,

@@ -5,7 +5,10 @@
 // glass, and a coarser level of another are not. A copy drawn as glass is drawn as before. A mesh
 // whose VertexArray goes is taken out of the renderer, the others keep what they are; a renderer
 // cleared under a mesh leaves it drawn as before. Each look a mesh is placed with is a list of its
-// own, culled by a sphere round its copies.
+// own, culled by a sphere round its copies. A skinned mesh's bind pose is made too (SE_SKINNED_
+// CLUSTERS): its bones and weights packed as the fetch reads them, a figure's pose handed over once
+// for all its meshes, its copy culled by its sphere alone (never its clusters by where the bind
+// pose has them); taken out when its mesh goes, never built when off.
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 
@@ -101,6 +104,35 @@ out vec4 o;
 void main() { o = vec4(1.0); })";
 
 using State = se::VertexArray::ClusterSlot::State;
+
+// The sheet as a skinned mesh's bind pose: its left half follows bone 0, its right half bone 0
+// for 0.3 and bone 1 for 0.7.
+std::shared_ptr<se::SkinnedClusterSource> MakeSkinned(int n, float x0) {
+    const Sheet s   = MakeSheet(n, 8, x0);
+    auto        src = std::make_shared<se::SkinnedClusterSource>();
+    for (size_t k = 0; k + 8 <= s.v.size(); k += 8) {
+        se::SkinnedVertex v;
+        v.Position  = {s.v[k], s.v[k + 1], s.v[k + 2]};
+        v.Normal    = {s.v[k + 3], s.v[k + 4], s.v[k + 5]};
+        v.TexCoord  = {s.v[k + 6], s.v[k + 7]};
+        v.Tangent   = {1.0f, 0.0f, 0.0f};
+        v.Bitangent = {0.0f, 0.0f, 1.0f};
+        const bool right = v.Position.x > x0 + 2.0f;
+        v.BoneIds[0] = 0, v.BoneWeights[0] = right ? 0.3f : 1.0f;
+        if (right) v.BoneIds[1] = 1, v.BoneWeights[1] = 0.7f;
+        src->vertices.push_back(v);
+    }
+    src->indices = s.i;
+    return src;
+}
+
+se::SkinnedVertex Skin(std::initializer_list<std::pair<int, float>> bones) {
+    se::SkinnedVertex v;
+    int               k = 0;
+    for (const auto& [b, w] : bones) v.BoneIds[k] = b, v.BoneWeights[k] = w, ++k;
+    return v;
+}
+uint32_t WeightSum(glm::uvec2 p) { return (p.y & 0xFFu) + ((p.y >> 8) & 0xFFu) + ((p.y >> 16) & 0xFFu) + (p.y >> 24); }
 
 }  // namespace
 
@@ -246,6 +278,81 @@ int RunAutoClusterCheck(int /*argc*/, char** /*argv*/) {
         Check(cr.Meshes() == 1 && d->Cluster().mesh >= 0, "a mesh made before it going takes out nothing of the new renderer (its old number " + std::to_string(oldA) + ")");
         cr.BeginScene();
         Check(!ac.Place(cr, c, look, at, true) && cr.Copies() == 0, "a mesh made before it: drawn as it is, nothing placed");
+
+        std::printf("## --- autoclusters_skinned: a skinned mesh's bind pose, posed by its bones\n");
+        {
+            const bool wasSkinned = se::AutoClusters::SkinnedEnabled();
+            Check(se::AutoClusters::PackSkin(Skin({{7, 1.0f}})) == glm::uvec2(7u, 255u), "one bone: its number, all of the weight");
+            const glm::uvec2 thirds = se::AutoClusters::PackSkin(Skin({{1, 1.0f / 3.0f}, {2, 1.0f / 3.0f}, {3, 1.0f / 3.0f}}));
+            Check(thirds.x == (1u | 2u << 8 | 3u << 16) && WeightSum(thirds) == 255u, "three bones a third each: the weights sum to 255 (" + std::to_string(WeightSum(thirds)) + ")");
+            const glm::uvec2 part = se::AutoClusters::PackSkin(Skin({{2, 0.2f}, {5, 0.2f}}));
+            Check(WeightSum(part) == 255u && (part.y & 0xFFu) >= 127u && ((part.y >> 8) & 0xFFu) >= 127u, "weights of 0.4 in all: scaled to the whole, half each");
+            const glm::uvec2 past = se::AutoClusters::PackSkin(Skin({{300, 0.5f}, {4, 0.5f}}));
+            Check(((past.x >> 8) & 0xFFu) == 4u && (past.y & 0xFFu) == 0u && ((past.y >> 8) & 0xFFu) == 255u, "a bone past 255 left out, the other has all of the weight");
+            Check(se::AutoClusters::PackSkin(Skin({})) == glm::uvec2(0u), "no bone at all: nothing (drawn as the bind pose)");
+
+            se::AutoClusters::SetSkinnedEnabled(true);
+            const glm::mat4 bones[2] = {glm::mat4(1.0f), glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.0f))};
+            const glm::vec4 sphere(62.0f, 0.0f, 2.0f, 4.0f);
+            auto            src    = MakeSkinned(24, 60.0f);
+            const size_t    before = cr.Meshes();
+            uint32_t        pose   = 0;
+            cr.BeginScene();
+            Check(!ac.PlaceSkinned(cr, src, look, at, bones, 2, pose, sphere, true) && src->slot.state == State::kBuilding, "first seen: drawn as before while it is built");
+            ac.Finish(cr);
+            Check(src->slot.state == State::kReady && cr.Meshes() == before + 1 && ac.Stats().SkinnedMade >= 1, "built: ready, in the renderer");
+            Check(src->vertices.empty() && src->indices.empty(), "its copy of the bind pose let go");
+            cr.BeginScene();
+            pose               = 0;
+            const bool   first = ac.PlaceSkinned(cr, src, look, at, bones, 2, pose, sphere, true);
+            const size_t one   = cr.Bones();
+            const bool   again = ac.PlaceSkinned(cr, src, lookBlue, at, bones, 2, pose, sphere, true);
+            Check(first && again && cr.Copies() == 2, "placed twice (two meshes of one figure)");
+            Check(pose != 0 && one == 2 && cr.Bones() == 2, "the figure's pose handed over once for both (" + std::to_string(cr.Bones()) + " matrices)");
+            uint32_t other = 0;
+            ac.PlaceSkinned(cr, src, look, glm::translate(at, glm::vec3(0.0f, 0.0f, 10.0f)), bones, 2, other, sphere + glm::vec4(0.0f, 0.0f, 10.0f, 0.0f), true);
+            Check(other != 0 && other != pose && cr.Bones() == 4, "another figure: a pose of its own");
+            uint32_t none = 0;
+            Check(!ac.PlaceSkinned(cr, src, look, at, nullptr, 0, none, sphere, true) && none == 0, "no bones: drawn as before");
+            Check(!ac.PlaceSkinned(cr, src, lookGlass, at, bones, 2, none, sphere, true), "a copy drawn as glass: drawn as before");
+
+            // Culled by its copy's sphere alone: its clusters are where its pose puts them, which
+            // may be far from where the bind pose has them.
+            const glm::mat4 proj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 500.0f);
+            auto            drawn = [&](const glm::vec4& where, const glm::mat4& view) {
+                cr.BeginScene();
+                uint32_t p = 0;
+                ac.PlaceSkinned(cr, src, look, at, bones, 2, p, where, true);
+                return cr.CpuSelect(view, proj, 1080.0f).first;
+            };
+            const glm::mat4 onIt  = glm::lookAt(glm::vec3(62, 6, -8), glm::vec3(62, 0, 2), glm::vec3(0, 1, 0));
+            const glm::mat4 away  = glm::lookAt(glm::vec3(62, 6, -8), glm::vec3(62, 0, -30), glm::vec3(0, 1, 0));
+            const glm::mat4 there = glm::lookAt(glm::vec3(-62, 6, -8), glm::vec3(-62, 0, 2), glm::vec3(0, 1, 0));
+            const uint32_t  inView = drawn(sphere, onIt);
+            Check(inView > 0, "in view: drawn (" + std::to_string(inView) + " clusters)");
+            Check(drawn(sphere, away) == 0, "its sphere behind the eye: nothing drawn");
+            Check(drawn(glm::vec4(-62.0f, 0.0f, 2.0f, 4.0f), there) > 0, "its bind pose out of view, its sphere in: drawn");
+
+            auto small = MakeSkinned(4, 0.0f);
+            const uint32_t minimum = se::AutoClusters::MinTriangles();
+            se::AutoClusters::MinTriangles() = 1000;
+            uint32_t p = 0;
+            Check(!ac.PlaceSkinned(cr, small, look, at, bones, 2, p, sphere, true) && small->slot.state == State::kRefused, "32 triangles, 1000 the fewest: refused");
+            se::AutoClusters::MinTriangles() = minimum;
+            auto broken = MakeSkinned(8, 0.0f);
+            broken->indices.back() = 100000;
+            Check(!ac.PlaceSkinned(cr, broken, look, at, bones, 2, p, sphere, true) && broken->slot.state == State::kRefused, "an index past its vertices: refused");
+
+            const size_t withIt = cr.Meshes();
+            src.reset();
+            ac.Update(cr);
+            Check(cr.Meshes() == withIt - 1, "its mesh gone: taken out of the renderer at the next frame");
+
+            se::AutoClusters::SetSkinnedEnabled(false);
+            auto offSrc = MakeSkinned(16, 0.0f);
+            Check(!ac.PlaceSkinned(cr, offSrc, look, at, bones, 2, p, sphere, true) && offSrc->slot.state == State::kUnseen, "off: drawn as before, never built");
+            se::AutoClusters::SetSkinnedEnabled(wasSkinned);
+        }
 
         std::printf("## --- autoclusters_off: SetEnabled(false)\n");
         auto late = MakeMesh(16, Kind::Static);

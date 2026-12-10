@@ -39,6 +39,7 @@
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/renderer/VolumetricPass.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Material.h"
 #include "engine/renderer/VertexArray.h"
@@ -1382,6 +1383,7 @@ void RenderWorld::Shutdown() {
     arrow_ = se::Entity{};
     grenadeBalls_.clear(), fireBalls_.clear(), smokeBalls_.clear();
     characters_.clear();
+    extras_.clear(), extraModels_.clear(), extraPoses_.clear(), extraAnimator_.reset(), extrasOf_ = nullptr, extrasCount_ = 0;
     props_.clear();
     debris_.clear();
     shards_.clear(), shardsVersion_ = -1, shardGlass_.reset();
@@ -2447,6 +2449,126 @@ void RenderWorld::Sync(Simulation& sim) {
         if (!anim.animator) continue;
         ToEnginePose(sim.Skel(), c.FinalPose(), enginePose);
         anim.animator->ApplyPose(enginePose);
+    }
+    SyncExtras(sim);
+}
+
+void RenderWorld::ClearExtras() {
+    for (ExtraVisual& e : extras_)
+        if (e.entity.IsValid()) scene_->DestroyEntity(e.entity);
+    extras_.clear(), extraModels_.clear(), extraPoses_.clear(), extraAnimator_.reset();
+    extrasOf_ = nullptr, extrasCount_ = 0, extrasClips_ = -1;
+    if (extrasSkinOn_) se::AutoClusters::SetSkinnedEnabled(false), extrasSkinOn_ = false;
+}
+
+void RenderWorld::SyncExtras(Simulation& sim) {
+    const std::vector<LevelExtra>& list = sim.GetLevel().extras;
+    if (list.data() != extrasOf_ || list.size() != extrasCount_) {
+        ClearExtras();
+        if (list.empty()) return;
+        // Drawn as cluster geometry while they are there (their models made with their bind
+        // poses kept for it), unless SE_SKINNED_CLUSTERS=0: the crowd is what that is for.
+        const char* skin = std::getenv("SE_SKINNED_CLUSTERS");
+        if (!(skin && skin[0] == '0') && se::AutoClusters::Enabled() && !se::AutoClusters::SkinnedEnabled())
+            se::AutoClusters::SetSkinnedEnabled(true), extrasSkinOn_ = true;
+        // Four tints, a model each: the character's, loaded afresh for materials of its own.
+        static const glm::vec3 kTints[] = {{0.55f, 0.30f, 0.22f}, {0.25f, 0.33f, 0.45f}, {0.62f, 0.60f, 0.52f}, {0.30f, 0.40f, 0.26f}};
+        const std::string& path = CharacterModel(sim);
+        const std::string  stem = std::filesystem::path(path).stem().string();
+        for (const glm::vec3& tint : kTints) {
+            auto model = se::SkinnedModelManager::Load(path);
+            se::SkinnedModelManager::Unload(stem);
+            if (!model) {
+                SE_LOG_ERROR("[loco] could not load the character model for the crowd");
+                extraModels_.clear();
+                return;
+            }
+            for (auto& mesh : model->GetMeshes()) {
+                mesh.SetMaterialInstance(nullptr);
+                auto tm = mesh.GetMaterial();
+                if (!tm) tm = std::make_shared<se::TextureMaterial>(), mesh.SetMaterial(tm);
+                tm->BaseColor       = glm::vec4(tint, 1.0f);
+                tm->RoughnessFactor = 0.58f;
+                tm->MetallicFactor  = 0.04f;
+            }
+            extraModels_.push_back(model);
+        }
+        extras_.reserve(list.size());
+        for (size_t i = 0; i < list.size(); ++i) {
+            const LevelExtra& x = list[i];
+            const auto&       model = extraModels_[static_cast<size_t>(x.look) % extraModels_.size()];
+            ExtraVisual       v;
+            v.entity = scene_->CreateEntity("Extra_" + std::to_string(i));
+            v.entity.AddComponent<se::SkinnedModelComponent>(model);
+            v.entity.AddComponent<se::AnimatorComponent>().Init(model->GetModelData());
+            v.world = glm::rotate(glm::translate(glm::mat4(1.0f), x.pos), x.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+            v.phase = x.phase;
+            extras_.push_back(v);
+        }
+        extrasOf_ = list.data(), extrasCount_ = list.size();
+    }
+    // Their clips, again whenever the animset changes (a clip reloaded is a new one).
+    if (extrasClips_ != sim.Anims().Version()) {
+        extrasClips_ = sim.Anims().Version();
+        extraPoses_.clear();
+        for (size_t i = 0; i < extras_.size(); ++i) {
+            extras_[i].clip = sim.Anims().Get(list[i].clip);
+            if (!extras_[i].clip) extras_[i].clip = sim.Anims().Get("idle");
+            extras_[i].rate = sim.Anims().Rate(list[i].clip);
+        }
+    }
+    static const bool share = [] {
+        const char* v = std::getenv("LOCO_CROWD_SHARE");
+        return !(v && v[0] == '0');
+    }();
+    static const float rate = [] {
+        const char* v = std::getenv("LOCO_CROWD_RATE");
+        const float r = v && v[0] ? static_cast<float>(std::atof(v)) : 30.0f;
+        return std::clamp(r, 1.0f, 240.0f);
+    }();
+    if (share && !extraAnimator_ && !extraModels_.empty()) extraAnimator_ = std::make_shared<se::Animator>(extraModels_[0]->GetModelData().get());
+    // LOCO_CROWD_TIME: every figure held at that time (pictures to compare, whatever a frame costs).
+    static const float held = [] {
+        const char* v = std::getenv("LOCO_CROWD_TIME");
+        return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f;
+    }();
+    if (extras_.empty()) return;
+    const auto  t0 = std::chrono::steady_clock::now();
+    const float now = held >= 0.0f ? held : static_cast<float>(sim.Time());
+    Pose           pose;
+    se::anim::Pose enginePose;
+    for (ExtraVisual& e : extras_) {
+        SetWorld(e.entity, e.world);
+        if (!e.clip || !e.clip->Valid()) continue;
+        auto& anim = e.entity.GetComponent<se::AnimatorComponent>();
+        if (!anim.animator) continue;
+        const float t = now * e.rate + e.phase * e.clip->duration;
+        if (share && extraAnimator_) {
+            // The frame of the bank it is on: its clip's time at the crowd's rate, within one cycle.
+            const int frames = std::max(1, static_cast<int>(std::lround(e.clip->duration * rate)));
+            int       frame  = static_cast<int>(std::floor(t * rate)) % frames;
+            if (frame < 0) frame += frames;
+            auto& kept = extraPoses_[{e.clip, frame}];
+            if (!kept) {
+                e.clip->Sample(static_cast<float>(frame) / rate, pose, sim.Skel());
+                ToEnginePose(sim.Skel(), pose, enginePose);
+                extraAnimator_->ApplyPose(enginePose);
+                kept = std::make_shared<std::vector<glm::mat4>>(extraAnimator_->GetBoneMatrices());
+            }
+            anim.sharedPose = kept;
+        } else {
+            anim.sharedPose.reset();
+            e.clip->Sample(t, pose, sim.Skel());
+            ToEnginePose(sim.Skel(), pose, enginePose);
+            anim.animator->ApplyPose(enginePose);
+        }
+    }
+    extrasMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (++extrasFrames_ == 120) {
+        std::printf("## crowd: %zu figures, %zu models, posed in %.2f ms a frame, %s\n", extras_.size(), extraModels_.size(), extrasMs_ / extrasFrames_,
+                    share ? ("poses shared: " + std::to_string(extraPoses_.size()) + " in the bank at " + std::to_string(static_cast<int>(rate)) + " a second").c_str()
+                          : "each posed by itself");
+        extrasMs_ = 0.0, extrasFrames_ = 0;
     }
 }
 

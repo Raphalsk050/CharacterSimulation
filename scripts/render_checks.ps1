@@ -28,6 +28,35 @@ public static class Img {
         if (n == 0) n = 1;
         return new double[] { (double)darker / n, (double)brighter / n, ma / n, mb / n };
     }
+    // What two pictures hold that a third (the same place without it) does not, outline against
+    // outline: a pixel is held where its colour is off the third's by over `thr` (the three
+    // channels' differences summed); the share of the pixels one holds with none the other holds a
+    // pixel round them (an edge's antialiasing let through), of those either holds (0: the same
+    // outline, whatever the shading inside it), and the share of the picture either holds.
+    static bool Held(byte[] p, byte[] e, int i, double thr) {
+        return System.Math.Abs(p[i] - e[i]) + System.Math.Abs(p[i + 1] - e[i + 1]) + System.Math.Abs(p[i + 2] - e[i + 2]) > thr;
+    }
+    public static double[] Outline(byte[] empty, byte[] a, byte[] b, int w, int h, int stride, double thr) {
+        bool[] ma = new bool[w * h], mb = new bool[w * h];
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            int i = y * stride + x * 4;
+            ma[y * w + x] = Held(a, empty, i, thr); mb[y * w + x] = Held(b, empty, i, thr);
+        }
+        System.Func<bool[], int, int, bool> near = (m, x, y) => {
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                int u = x + dx, v = y + dy;
+                if (u >= 0 && v >= 0 && u < w && v < h && m[v * w + u]) return true;
+            }
+            return false;
+        };
+        long either = 0, one = 0;
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            bool ia = ma[y * w + x], ib = mb[y * w + x];
+            if (ia || ib) ++either;
+            if ((ia && !near(mb, x, y)) || (ib && !near(ma, x, y))) ++one;
+        }
+        return new double[] { either > 0 ? (double)one / either : 0.0, (double)either / ((double)w * h) };
+    }
     // How sharp: the mean step in brightness from a pixel to the next (across only, or both ways).
     public static double Sharp(byte[] a, int w, int h, int stride, double x0, double y0, double x1, double y1, bool acrossOnly) {
         double s = 0; long n = 0;
@@ -180,7 +209,7 @@ public static class GiWall {
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
 # Switches every picture of a section is taken with (unless it sets them itself).
 $script:pinned = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY", "SE_AUTO_CLUSTERS", "SE_AUTO_CLUSTER_MIN", "SE_CLUSTER_VIEW"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY", "SE_AUTO_CLUSTERS", "SE_AUTO_CLUSTER_MIN", "SE_CLUSTER_VIEW", "SE_SKINNED_CLUSTERS", "LOCO_CROWD", "LOCO_CROWD_SHARE", "LOCO_CROWD_RATE", "LOCO_CROWD_TIME", "LOCO_AO"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -237,9 +266,12 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
                           ShadowClusters = [long]$Matches[5]; ShadowTriangles = [long]$Matches[6]; CpuClusters = [long]$Matches[7]; CpuTriangles = [long]$Matches[8]
                           Overflow = [bool]$Matches[9] } } else { $null }
         # (Every static mesh as cluster geometry: made, refused, and the last frame's copies placed.)
-        Auto    = if ($all1 -match 'auto clusters: ready (\d+) \((\d+) triangles, (\d+) meshes in the renderer\), building (\d+), refused (\d+).*?placed (\d+), declined (\d+)') {
+        Auto    = if ($all1 -match 'auto clusters: ready (\d+) \((\d+) triangles, (\d+) meshes in the renderer\), building (\d+), refused (\d+).*?placed (\d+), declined (\d+), skinned made (\d+) placed (\d+), bones (\d+)') {
                       [pscustomobject]@{ Ready = [long]$Matches[1]; Triangles = [long]$Matches[2]; Meshes = [long]$Matches[3]; Building = [long]$Matches[4]
-                          Refused = [long]$Matches[5]; Placed = [long]$Matches[6]; Declined = [long]$Matches[7] } } else { $null }
+                          Refused = [long]$Matches[5]; Placed = [long]$Matches[6]; Declined = [long]$Matches[7]; SkinnedMade = [long]$Matches[8]; SkinnedPlaced = [long]$Matches[9]; Bones = [long]$Matches[10] } } else { $null }
+        # (The crowd's lab: its figures, what posing them cost the CPU a frame, its bank of poses.)
+        Crowd   = if ($all1 -match 'crowd: (\d+) figures, \d+ models, posed in ([\d\.]+) ms a frame, (poses shared: (\d+) in the bank|each posed by itself)') {
+                      [pscustomobject]@{ Figures = [long]$Matches[1]; PoseMs = [double]$Matches[2]; Bank = if ($Matches[4]) { [long]$Matches[4] } else { 0 } } } else { $null }
         Errors  = @($bad)
         Readings = @{}
         NextReadings = @{}   # the same in the second picture ($next)
@@ -280,6 +312,7 @@ function Pixels([string]$png) {
     $p
 }
 function Changed($a, $b, $region, $thr) { [Img]::Diff($a.Px, $b.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $thr) }
+function Outline($empty, $a, $b, $thr) { [Img]::Outline($empty.Px, $a.Px, $b.Px, $a.W, $a.H, $a.Stride, $thr) }
 function Sharp($a, $region, $acrossOnly = $false) { [Img]::Sharp($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $acrossOnly) }
 function Share($a, $region, $kind) { [Img]::Share($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3], $kind) }
 function Mean($a, $region) { [Img]::Mean($a.Px, $a.W, $a.H, $a.Stride, $region[0], $region[1], $region[2], $region[3]) }
@@ -1532,6 +1565,73 @@ if (Wanted "auto_clusters") {
     Check "the engine's clusters off: nothing made" ([int]($null -ne $none.Auto -and $none.Auto.Ready -gt 0)) "<=" 0
     $n = Changed $none $off $whole 8
     Check "... the meshes drawn as before, pixels changed (two runs differ by 0.2: an NPC's idle)" (($n[0] + $n[1]) * $pct) "<=" 0.5 "%"
+}
+if (Wanted "skinned_clusters") {
+    "## --- skinned meshes as cluster geometry (the crowd's lab, se::AutoClusters::PlaceSkinned)"
+    # Its 400 figures posed by their bones in the cluster fetch, from a bank of poses: the picture
+    # must be the one the skinned shader drew (the same bank: only the drawing differs), the GPU's
+    # choice the CPU's, its far figures drawn coarser (their bind pose in centimetres, z up, must
+    # be read where the pose puts it), and the debug view must colour the figures.
+    # (The figures held at one time, LOCO_CROWD_TIME: the moment a picture is taken at depends on
+    # what a frame costs, and the bank's poses change 30 times a second.)
+    foreach ($view in "crowd_close", "crowd_wide") {
+        $on  = Shot $view @{ LOCO_CROWD_TIME = "3" } "10"
+        $off = Shot $view @{ LOCO_CROWD_TIME = "3"; SE_SKINNED_CLUSTERS = "0" } "10"
+        $viz = Shot $view @{ LOCO_CROWD_TIME = "3"; SE_CLUSTER_VIEW = "clusters" } "10"
+        $vizOff = Shot $view @{ LOCO_CROWD_TIME = "3"; SE_CLUSTER_VIEW = "clusters"; SE_SKINNED_CLUSTERS = "0" } "10"
+        NoErrors $on $view
+        if ($on.Auto -and $on.Crowd) {
+            Check "$view`: every figure placed as cluster geometry (copies, of the figures)" ($on.Auto.SkinnedPlaced / [Math]::Max($on.Crowd.Figures, 1)) ">=" 1.0
+            Check "... posed from the bank: what posing costs the CPU a frame" $on.Crowd.PoseMs "<=" 0.5 "ms"
+            "##        {0,-66} {1} figures, {2} skinned meshes made, {3} poses in the bank" -f "... $view", $on.Crowd.Figures, $on.Auto.SkinnedMade, $on.Crowd.Bank
+        } else { Check "$view`: the game reports the crowd and what was made (## crowd, ## auto clusters)" 0 ">=" 1 }
+        # The figures' outlines and shadows against the skinned shader's (the lab without them the
+        # ground both are read off; the ambient occlusion off, which the skinned shader never had).
+        # Inside the outline the shading differs: model.frag lights them as the world (its ambient,
+        # the occlusion), skinned_model.frag with its own ambient: reported, not checked.
+        $empty = Shot $view @{ LOCO_CROWD = "0"; LOCO_AO = "0" } "10"
+        $onAo  = Shot $view @{ LOCO_CROWD_TIME = "3"; LOCO_AO = "0" } "10"
+        $offAo = Shot $view @{ LOCO_CROWD_TIME = "3"; LOCO_AO = "0"; SE_SKINNED_CLUSTERS = "0" } "10"
+        $o = Outline $empty $onAo $offAo 30
+        Check "... outlines and shadows against the skinned shader's: pixels in one only, of either's" ($o[0] * $pct) "<=" 1.0 "%"
+        $gone = Outline $empty $onAo $empty 30
+        Check "... the measure sees figures gone (the crowd against the empty lab)" ($gone[0] * $pct) ">=" 90.0 "%"
+        "##        {0,-66} {1:N1} % of the picture" -f "... the figures and their shadows cover", ($o[1] * $pct)
+        $d = Changed $on $off $whole 8
+        "##        {0,-66} {1:N2} % darker, {2:N2} % brighter (by over 8 of 255; mean luma {3:N1} against {4:N1})" -f "... shading against the skinned shader's", ($d[0] * $pct), ($d[1] * $pct), $d[2], $d[3]
+        $v = Changed $viz $vizOff $whole 8
+        Check "... the debug view colours the figures (against it with them drawn as before)" (($v[0] + $v[1]) * $pct) ">=" 3.0 "%"
+        if ($on.Clu) {
+            Check "... the GPU chose the clusters the CPU works out (difference, of the CPU's)" ([Math]::Abs($on.Clu.Clusters - $on.Clu.CpuClusters) / [Math]::Max($on.Clu.CpuClusters, 1)) "<=" 0.001
+            Check "... no list ran out of room (overflow)" ([int]$on.Clu.Overflow) "<=" 0
+            Check "... drawn coarser with distance: triangles drawn, of the copies' whole" ($on.Clu.Triangles / [Math]::Max($on.Clu.Full, 1) * $pct) "<=" 30.0 "%"
+            "##        {0,-66} {1:N0} of {2:N0} triangles, {3} clusters; shadows {4:N0}" -f "... $view drawn", $on.Clu.Triangles, $on.Clu.Full, $on.Clu.Clusters, $on.Clu.ShadowTriangles
+        } else { Check "... the game reports its cluster lists (## clusters line)" 0 ">=" 1 }
+        Cost "the crowd as cluster geometry ($view)" $on $off
+        "##        {0,-66} {1,9:N2} ms ({2:N2} with, {3:N2} without)" -f "... on the GPU", ($on.GpuMs - $off.GpuMs), $on.GpuMs, $off.GpuMs
+    }
+    # The bank against each figure posed by itself: the CPU's time a frame.
+    $alone = Shot "crowd_wide" @{ LOCO_CROWD_SHARE = "0" } "10"
+    $bank  = Shot "crowd_wide" @{} "10"
+    if ($alone.Crowd -and $bank.Crowd) {
+        "##        {0,-66} {1,9:N2} ms ({2:N2} with the bank, {3:N2} each by itself)" -f "posing 400 figures", ($bank.Crowd.PoseMs - $alone.Crowd.PoseMs), $bank.Crowd.PoseMs, $alone.Crowd.PoseMs
+        Check "each posed by itself (LOCO_CROWD_SHARE=0): no bank" $alone.Crowd.Bank "<=" 0
+        # Figures on one pose share its bones on the GPU too: handed over once a pose, not once a figure.
+        if ($alone.Auto -and $bank.Auto) {
+            Check "... the bank's bones handed to the GPU once a pose: of those each figure by itself hands" ($bank.Auto.Bones / [Math]::Max($alone.Auto.Bones, 1) * 100) "<=" 60.0 "%"
+            "##        {0,-66} {1} matrices a frame with the bank, {2} each by itself" -f "... bones handed over", $bank.Auto.Bones, $alone.Auto.Bones
+        }
+    }
+    # Off the path: the test level leaves it off (its characters drawn as before); on there
+    # (SE_SKINNED_CLUSTERS=1) its 17 characters are made, the picture the same.
+    $plain = Shot "gym_spawn" @{} "10"
+    Check "the test level: no skinned mesh made unless asked" ([int]($null -ne $plain.Auto -and $plain.Auto.SkinnedMade -gt 0)) "<=" 0
+    $asked = Shot "gym_spawn" @{ SE_SKINNED_CLUSTERS = "1" } "10"
+    NoErrors $asked "gym_spawn, skinned meshes as clusters"
+    if ($asked.Auto) { Check "... asked (SE_SKINNED_CLUSTERS=1): its characters placed as cluster geometry" $asked.Auto.SkinnedPlaced ">=" 17 }
+    $g = Changed $asked $plain $whole 8
+    Check "... the picture against them drawn as before, pixels changed by over 8 of 255" (($g[0] + $g[1]) * $pct) "<=" 1.5 "%"
+    Cost "17 characters as cluster geometry (gym_spawn)" $asked $plain
 }
 "## ==== render checks: {0} passed, {1} failed ({2} pictures)" -f $script:passed, $script:failed, $script:shots.Count
 if (-not $Keep) { Remove-Item $Out -Recurse -Force -ErrorAction SilentlyContinue }

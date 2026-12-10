@@ -914,6 +914,10 @@ PlayerControls GameLayer::TourControls(float t) {
         // to 60 m, then the apartment's living room (lightmapped); the debug view (F9) in turn:
         // off, triangles, clusters, groups, levels, 3.6 s each.
         {36.0f, "", "Clusters automaticos: toda malha estatica da cena de teste vira geometria em clusters"},
+        // A crowd as cluster geometry (segment 106; LOCO_LEVEL=crowd, LOCO_CROWD figures,
+        // loco_tests autoclusters, render checks skinned_clusters): along its first row, then up
+        // over all of it; from 24 s the debug view (F9) in turn, 2.4 s each.
+        {36.0f, "", "Multidao em clusters: cada figurante posado pelos ossos dentro da busca de vertices, poses de um banco"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -1000,6 +1004,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 103 && !(sim_.WaterDepth({-15.0f, 2.0f, 4.0f}) > 1.0f)) {
             std::printf("## tour: segment 103 is the pool's: run with LOCO_LEVEL=scene:maps/test/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 106 && !sim_.GetLevel().FindMarker("crowd_back")) {
+            std::printf("## tour: segment 106 is the crowd lab's: run with LOCO_LEVEL=crowd\n");
             se::Application::Get().Close();
             return c;
         }
@@ -1208,6 +1217,21 @@ PlayerControls GameLayer::TourControls(float t) {
             const float inPart = gym ? lt : lt - 18.0f;
             se::ClusterRenderer::View() = lt >= 35.0f ? 0 : std::min(static_cast<int>(inPart / 3.6f), se::ClusterRenderer::kViewModes - 1);
             caption_ = std::string(kSegments[index].caption) + "   |   " + (gym ? "academia, camera se afastando" : "apartamento (com lightmap)");
+            break;
+        }
+        case 106: {  // along the crowd's first row, then up over all of it; F9's views in turn from 24 s
+            const float     u   = std::clamp(lt / 12.0f, 0.0f, 1.0f);
+            const float     w   = std::clamp((lt - 12.0f) / 10.0f, 0.0f, 1.0f);
+            const float     k   = u * u * (3.0f - 2.0f * u), up = w * w * (3.0f - 2.0f * w);
+            const glm::vec3 eye = glm::mix(glm::vec3(-16.0f, 1.6f, 2.5f), glm::vec3(14.0f, 1.6f, 2.5f), k) + up * glm::vec3(-14.0f, 16.0f, -12.0f);
+            const glm::vec3 at3 = glm::mix(glm::vec3(eye.x + 4.0f, 1.0f, 9.0f), glm::vec3(0.0f, 0.0f, 24.0f), up);
+            char            cam[200];
+            std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, at3.x, at3.y, at3.z);
+            dev_.camera = cam;
+            se::ClusterRenderer::View() = lt < 24.0f || lt >= 35.0f ? 0 : std::min(static_cast<int>((lt - 24.0f) / 2.4f), se::ClusterRenderer::kViewModes - 1);
+            const se::AutoClusterStats& a = se::Application::Get().GetRenderer().GetSceneRenderer().AutoClustering().Stats();
+            caption_ = std::string(kSegments[index].caption) + "   |   " + std::to_string(sim_.GetLevel().extras.size()) + " figurantes, " +
+                       std::to_string(a.SkinnedPlaced) + " em clusters";
             break;
         }
         case 102: {  // the torch in the lab's tunnel, then its colour room, swept slowly; its bounce on and off
@@ -5803,9 +5827,9 @@ void GameLayer::RunDevHooks(float ts) {
             std::string why;
             for (int k = 0; k < se::AutoClusterStats::kReasons; ++k)
                 if (a.RefusedBy[k]) why += (why.empty() ? "" : ", ") + std::to_string(a.RefusedBy[k]) + " " + se::AutoClusterStats::ReasonName(k);
-            std::printf("## auto clusters: ready %u (%llu triangles, %zu meshes in the renderer), building %u, refused %u%s%s%s, placed %u, declined %u\n", a.Ready,
-                        static_cast<unsigned long long>(a.Triangles), scene.Clusters().Meshes(), a.Building, a.Refused, why.empty() ? "" : " (", why.c_str(),
-                        why.empty() ? "" : ")", a.Placed, a.Declined);
+            std::printf("## auto clusters: ready %u (%llu triangles, %zu meshes in the renderer), building %u, refused %u%s%s%s, placed %u, declined %u, skinned made %u placed %u, bones %zu\n",
+                        a.Ready, static_cast<unsigned long long>(a.Triangles), scene.Clusters().Meshes(), a.Building, a.Refused, why.empty() ? "" : " (", why.c_str(),
+                        why.empty() ? "" : ")", a.Placed, a.Declined, a.SkinnedMade, a.SkinnedPlaced, scene.Clusters().Bones());
         }
     }
     if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");

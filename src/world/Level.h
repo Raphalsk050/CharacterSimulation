@@ -284,6 +284,16 @@ struct LevelPlant {
     bool        shadows = true;  // casts any (the ground cover does not: too small to be missed)
 };
 
+// A figure of the crowd: drawn and posed, nothing more (no body, no mind, no collision). It plays
+// one clip in place, from its own point in it (app/RenderWorld, SyncExtras).
+struct LevelExtra {
+    glm::vec3   pos{0.0f};
+    float       yaw   = 0.0f;
+    std::string clip  = "idle";  // an animset slot
+    float       phase = 0.0f;    // 0..1 of the clip
+    int         look  = 0;       // which of the crowd's tints
+};
+
 struct Level {
     std::vector<LevelClouds> clouds;
     std::vector<LevelPlant>  plants;
@@ -310,6 +320,7 @@ struct Level {
     std::vector<LevelLabel> labels;
     std::vector<PropSpawn>  props;
     std::vector<NpcSpawn>   npcs;
+    std::vector<LevelExtra> extras;  // the crowd: figures only drawn and posed
     std::vector<LevelLight>  lights;
     std::vector<LevelPortal> portals;
     std::vector<LevelZone>   zones;
@@ -382,6 +393,9 @@ Level BuildGiLabLevel();
 // The cluster geometry's lab (SimOptions::level = "clusters", world/ClusterLab.cpp): rocks and
 // logs near and as far as the eye goes, drawn as cluster geometry (Level::clusterLod).
 Level BuildClusterLabLevel();
+// The crowd's lab (SimOptions::level = "crowd", world/CrowdLab.cpp): hundreds of figures, each
+// posed every frame, in rows in front of the spawn, for what drawing and posing them costs.
+Level BuildCrowdLevel();
 // The validation lab (Level.cpp, AddPbrLab): scenes that show what the renderer does with light
 // and materials, each built to be checked. Its stations stand in a row along x from here; the
 // white furnace is a zone of its own beside it.

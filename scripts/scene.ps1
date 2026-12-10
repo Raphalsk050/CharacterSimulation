@@ -26,6 +26,7 @@ $labrow    = @(-140.0, 0.0, -200.0)   # the lab's rooms with a known answer (Lev
 $water     = @(0.0, 0.0, 0.0)         # the water lab (LOCO_LEVEL=water, WaterLab.cpp)
 $gi        = @(0.0, 0.0, 0.0)         # the torch's lab (LOCO_LEVEL=gi, GiLab.cpp)
 $clusters  = @(0.0, 0.0, 0.0)         # the cluster geometry's lab (LOCO_LEVEL=clusters, ClusterLab.cpp)
+$crowd     = @(0.0, 0.0, 0.0)         # the crowd's lab (LOCO_LEVEL=crowd, CrowdLab.cpp; LOCO_CROWD figures)
 $views = [ordered]@{
     "gym_spawn"          = @("",            $gym,       @(-6.0, 2.2, -5.0),  @(4.0, 1.0, 8.0))
     "apartment_kitchen"  = @("apartment",   $apartment, @(4.3, 1.6, 4.5),    @(0.6, 1.0, 2.6))
@@ -133,6 +134,9 @@ $views = [ordered]@{
     "clusters_field"     = @("spawn",              $clusters, @(0.0, 4.0, 16.0), @(0.0, 1.0, 140.0), "clusters")
     # ... and from inside the boulder at x 40 (twice its size): the near plane cuts its clusters.
     "clusters_inside"    = @("spawn",              $clusters, @(40.0, 0.5, 0.0), @(40.0, 0.5, 12.0), "clusters")
+    # The crowd's lab (LOCO_LEVEL=crowd): its first rows close, the whole of it from above.
+    "crowd_close"        = @("spawn",              $crowd,    @(-1.0, 1.6, 1.5), @(1.0, 1.0, 8.0), "crowd")
+    "crowd_wide"         = @("spawn",              $crowd,    @(0.0, 9.0, -6.0), @(0.0, 0.0, 22.0), "crowd")
 }
 $exe = "$BuildDir\$Config\loco_lab.exe"
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
@@ -188,6 +192,9 @@ foreach ($name in $views.Keys) {
     # (Every static mesh as cluster geometry, se::AutoClusters: made, building, refused and why.)
     $auto = ($log | Where-Object { $_ -match '^## auto clusters: ' } | Select-Object -Last 1)
     if ($auto) { "    " + $auto.Substring(3) }
+    # (The crowd's lab: how many figures, and what posing them costs the CPU.)
+    $crowdLine = ($log | Where-Object { $_ -match '^## crowd: ' } | Select-Object -Last 1)
+    if ($crowdLine) { "    " + $crowdLine.Substring(3) }
     $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
     if ($passes) { "    " + $passes.Substring(3) }
     $vk = ($log | Where-Object { $_ -match '^## vk frame' } | Select-Object -Last 1)
