@@ -133,6 +133,7 @@ void Car::Update(float dt, double time) {
 void Car::OnImpact(const glm::vec3& point, const glm::vec3& normal, float impulse, int otherBody, double time, const ImpactEvent* detail) {
     const VehicleSpec& spec = def.spec;
     float              dv   = impulse / spec.mass;
+    if (dv > 0.02f) vehicle.Struck();
     if (dv < 0.35f) return;  // resting and scraping: a car lying on its roof is not being crashed
     Xform     o = vehicle.Origin();
     glm::vec3 p = o.Inverse().Apply(point), n = glm::conjugate(o.rot) * normal;
@@ -205,6 +206,21 @@ void Car::OnImpact(const glm::vec3& point, const glm::vec3& normal, float impuls
     crashes.push_back(rec);
     if (crashes.size() > 32) crashes.erase(crashes.begin());
 }
+
+int Car::TrunkSlots() const {
+    const float floor = def.spec.size.x * def.spec.size.z;
+    return std::clamp(static_cast<int>(std::lround(floor * 0.75f)), 4, 14);
+}
+
+bool Car::TrunkOpen() const {
+    const int part = TrunkPart();
+    if (part < 0) return true;
+    return body.Parts()[static_cast<size_t>(part)].angle > 0.5f * model->parts[static_cast<size_t>(part)].openAngle;
+}
+
+glm::vec3 Car::TrunkStand() const { return vehicle.ToWorld({0.0f, 0.0f, model->boundsMin.z - 0.55f}); }
+
+glm::vec3 Car::TrunkMouth() const { return vehicle.ToWorld({0.0f, std::min(0.95f, model->boundsMax.y * 0.6f), model->boundsMin.z + 0.35f}); }
 
 int Car::RayWheel(const glm::vec3& from, const glm::vec3& to, float* fraction) const {
     int   best  = -1;

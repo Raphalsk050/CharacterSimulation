@@ -315,6 +315,12 @@ class Simulation : public ICharacterHost {
     Xform                       FixturePartPose(int fixture, int part) const;  // in the world, as it is now
     glm::vec3                   FixtureHandle(int fixture) const;
     int                         FixtureCandidate() const { return fixtureCandidate_; }  // what "interact" would work, or -1
+    // The boot the player stands at (a car's index, -1 none) and what the interact key would do
+    // there: "open boot", "put <thing> in the boot", "take <thing> out", "shut boot", "boot full".
+    int                         TrunkCandidate() const { return trunkCandidate_; }
+    std::string                 TrunkPrompt() const;
+    // The interact key at that boot. False: nothing was done.
+    bool                        UseTrunk(int car);
     // Works a fixture as a touch of its handle does: a door opens or closes, a dispenser starts.
     bool                        UseFixture(int fixture);
     int                         FindFixture(const std::string& name) const;
@@ -387,6 +393,7 @@ class Simulation : public ICharacterHost {
     void                                    RippleSplash(const SimEvent& e);
     void                                    WaterInput(const Character& c, CharacterInput& in) const;
     std::vector<std::unique_ptr<Car>>       cars_;
+    int                                     trunkCandidate_ = -1;
     std::vector<size_t>                     carCrashSeen_;
     std::vector<Prop>                       props_;
     std::vector<glm::vec3>                  propPrevVel_;

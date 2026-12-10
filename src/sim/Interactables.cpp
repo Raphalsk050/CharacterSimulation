@@ -59,6 +59,66 @@ int Simulation::FindFixture(const std::string& name) const {
 
 void Simulation::Log(const std::string& what, const std::string& name, int value) { journal_.push_back({what, name, time_, value}); }
 
+std::string Simulation::TrunkPrompt() const {
+    const Car* car = trunkCandidate_ >= 0 ? cars_[static_cast<size_t>(trunkCandidate_)].get() : nullptr;
+    if (!car) return "";
+    const int part = car->TrunkPart();
+    if (!car->TrunkOpen()) return part >= 0 && car->body.Parts()[static_cast<size_t>(part)].jammed ? "boot jammed" : "open boot";
+    const int held = characters_[0]->HandProp();
+    const std::string count = " (" + std::to_string(car->trunk.size()) + "/" + std::to_string(car->TrunkSlots()) + ")";
+    if (held >= 0) return static_cast<int>(car->trunk.size()) < car->TrunkSlots() ? "put " + props_[static_cast<size_t>(held)].def.name + " in the boot" + count : "boot full" + count;
+    if (!car->trunk.empty()) return "take " + props_[static_cast<size_t>(car->trunk.back())].def.name + " out" + count;
+    return part >= 0 ? "shut boot" : "boot empty";
+}
+
+bool Simulation::UseTrunk(int index) {
+    Car* car = GetCar(index);
+    if (!car || !car->model) return false;
+    Character& player = Player();
+    const int  part   = car->TrunkPart();
+    if (!car->TrunkOpen()) {
+        if (car->body.Parts()[static_cast<size_t>(part)].jammed) return false;
+        car->body.Drive(part, car->model->parts[static_cast<size_t>(part)].openAngle, 2.5f);
+        Note(player.Id(), "trunk_open", -1);
+        return true;
+    }
+    const int held = player.HandProp();
+    if (held >= 0) {
+        if (static_cast<int>(car->trunk.size()) >= car->TrunkSlots()) return false;
+        // Out of the hands and into the boot: out of the world until it is taken out again.
+        player.LetGo(held);
+        Prop& p = props_[static_cast<size_t>(held)];
+        physics_->SetVelocity(p.body, glm::vec3(0.0f), glm::vec3(0.0f));
+        physics_->SetKinematic(p.body, true);
+        physics_->SetLayer(p.body, Layer::Held, 0);
+        physics_->SetPose(p.body, {glm::vec3(0.0f, -500.0f, 0.0f), kQuatIdentity});
+        p.inBag          = true;
+        p.inTrunk        = index;
+        p.noCollideTimer = 0.0f;
+        car->trunk.push_back(held);
+        Note(player.Id(), "trunk_put", held);
+        return true;
+    }
+    if (!car->trunk.empty()) {
+        const int taken = car->trunk.back();
+        car->trunk.pop_back();
+        Prop& p   = props_[static_cast<size_t>(taken)];
+        p.inBag   = false;
+        p.inTrunk = -1;
+        physics_->SetPose(p.body, {car->TrunkMouth(), car->vehicle.Origin().rot});
+        physics_->SetKinematic(p.body, false);
+        physics_->SetLayer(p.body, Layer::Prop, kPropCollisionMask);
+        physics_->SetVelocity(p.body, glm::vec3(0.0f), glm::vec3(0.0f));
+        player.TakeInHand(taken);
+        Note(player.Id(), "trunk_take", taken);
+        return true;
+    }
+    if (part < 0) return false;
+    car->body.Drive(part, 0.0f, 3.0f);  // (let go of, and latched, once it is down: Simulation's step)
+    Note(player.Id(), "trunk_shut", -1);
+    return true;
+}
+
 int Simulation::Happened(const std::string& what, const std::string& name) const {
     int n = 0;
     for (const JournalEntry& e : journal_) n += e.what == what && (name.empty() || e.name == name) ? 1 : 0;

@@ -84,6 +84,9 @@ class Vehicle {
 
     void SetInput(const DriveInput& in) { input_ = in; }
     void SetEngine(bool on) { engineOn_ = on; }
+    // The body has just struck something: the helpers let go for a moment (what they read as a
+    // slide is the wall turning the car, and holding against that drives it along the wall).
+    void Struck() { aidOn_ = 0.0f; }
     void SetParked(bool parked) { parked_ = parked; }  // handbrake held with nobody inside
     bool EngineOn() const { return engineOn_; }
 

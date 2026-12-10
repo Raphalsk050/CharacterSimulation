@@ -1,4 +1,5 @@
 #include "world/Sound.h"
+#include "world/EngineSynth.h"
 
 #include <algorithm>
 #include <cctype>
@@ -616,6 +617,9 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
             s.rpm      = t.rpm;
             s.throttle = t.throttle;
             s.speed    = std::abs(t.speed);
+            s.roll     = static_cast<float>(t.wheelsOnGround) * 0.25f;
+            const EngineSpec& eng = car->def.spec.engine;
+            s.kind     = static_cast<uint8_t>(eng.diesel ? EngineKind::Diesel : eng.cylinders >= 8 ? EngineKind::Eight : eng.cylinders >= 6 ? EngineKind::Six : EngineKind::Four);
             s.on       = car->vehicle.EngineOn() && car->occupant[0] >= 0;
             float slide = 0.0f;
             for (int w = 0; w < 4; ++w) {

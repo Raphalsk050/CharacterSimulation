@@ -1778,6 +1778,26 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
                 if (score < nearest) nearest = score, fixtureCandidate_ = f;
             }
         }
+        // A boot lid being shut by hand: let go of once it is down, where it latches.
+        for (auto& car : cars_) {
+            const int lid = car->TrunkPart();
+            if (lid < 0) continue;
+            const LivePart& lp = car->body.Parts()[static_cast<size_t>(lid)];
+            if (lp.driven && lp.target == 0.0f && lp.angle < 0.03f) car->body.Release(lid);
+        }
+        // A boot stood at, facing the car, the car standing still.
+        trunkCandidate_ = -1;
+        if (fixtureCandidate_ < 0 && !player.InVehicle() && player.State() == BodyState::Locomotion) {
+            float best = 0.9f;
+            for (int k = 0; k < static_cast<int>(cars_.size()); ++k) {
+                const Car& car = *cars_[static_cast<size_t>(k)];
+                if (!car.model || glm::length(car.vehicle.Velocity()) > 0.8f || car.vehicle.Telemetry().upsideDown) continue;
+                const glm::vec3 to = Flatten(car.TrunkStand() - player.Position());
+                const glm::vec3 in = Flatten(car.vehicle.Origin().rot * kFwd);
+                if (glm::length(to) < best && glm::dot(facing, in) > 0.3f) best = glm::length(to), trunkCandidate_ = k;
+            }
+        }
+        if (controls.interact && trunkCandidate_ >= 0 && player.PickupCandidate() < 0 && UseTrunk(trunkCandidate_)) in.interact = false;
         const int prop = player.PickupCandidate();
         if (fixtureCandidate_ >= 0 && prop >= 0) {
             // Between a handle and a thing to pick up: the one looked at; neither looked at, the nearer.

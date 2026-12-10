@@ -1,6 +1,8 @@
 // The loudspeaker (see Audio.h), on the engine's sound (se::AudioSystem, OpenAL Soft underneath).
 #include "app/Audio.h"
 
+#include "world/EngineSynth.h"
+
 #include <engine/audio/Acoustics.h>
 #include <engine/audio/Audio.h>
 #include <engine/audio/AudioManager.h>
@@ -17,7 +19,7 @@ namespace loco {
 namespace {
 
 constexpr int kVoices  = 46;  // sounds at once, besides the cars
-constexpr int kEngines = 6;   // cars heard at once (three voices each: low, high, tyres)
+constexpr int kEngines = 6;   // cars heard at once (four voices each: two of the engine, tyres sliding, tyres rolling)
 // What a recording of a kind has nothing of under it (Hz): there the packs hold a microphone's
 // rumble, that outlasts the sound and is heard as a hum at its end (2026-12-07: the last 0.1 s of a
 // concrete step 86% under 70 Hz, its body 1.6%; cloth 15 to 77% under 150 Hz). 0: kept as it is.
@@ -47,41 +49,7 @@ se::PcmData Store(const std::vector<float>& x, float peak = 0.9f) {
     return out;
 }
 
-// A second of engine that joins on to itself: the firing frequency and its harmonics (and the
-// half orders, which are what makes four cylinders sound like an engine and not like an organ),
-// with a breath of noise that comes and goes with each firing. `fire`: Hz. `bright`: how slowly
-// the harmonics fall off.
-se::PcmData MakeEngine(float fire, float bright, float breath, Dice& dice) {
-    const int          n = kRate;
-    std::vector<float> x(static_cast<size_t>(n), 0.0f);
-    const float        w = kTwoPi / static_cast<float>(n);
-    for (int k = 1; k <= 48; ++k) {
-        const float hz = fire * 0.5f * static_cast<float>(k);  // (whole numbers of Hz: a whole number of turns in the second)
-        if (hz > 4200.0f) break;
-        const float amp   = (k % 2 == 0 ? 1.0f : 0.38f) / std::pow(static_cast<float>(k) * 0.5f, bright) * (0.75f + 0.5f * dice.Next());
-        const float phase = kTwoPi * dice.Next();
-        for (int i = 0; i < n; ++i) x[static_cast<size_t>(i)] += amp * std::sin(w * hz * static_cast<float>(i) + phase);
-    }
-    // The breath: a few hundred tones at whole frequencies with phases thrown at random are noise
-    // that repeats every second without a join.
-    std::vector<float> air(static_cast<size_t>(n), 0.0f);
-    for (int k = 0; k < 260; ++k) {
-        const float hz    = std::floor(180.0f + 3400.0f * dice.Next() * dice.Next());
-        const float amp   = 1.0f / std::sqrt(hz / 180.0f);
-        const float phase = kTwoPi * dice.Next();
-        for (int i = 0; i < n; ++i) air[static_cast<size_t>(i)] += amp * std::sin(w * hz * static_cast<float>(i) + phase);
-    }
-    float airMost = 1e-6f, most = 1e-6f;
-    for (float v : air) airMost = std::max(airMost, std::abs(v));
-    for (float v : x) most = std::max(most, std::abs(v));
-    for (int i = 0; i < n; ++i) {
-        const float pulse = 0.55f + 0.45f * std::sin(w * fire * static_cast<float>(i));
-        x[static_cast<size_t>(i)] = x[static_cast<size_t>(i)] / most + breath * pulse * air[static_cast<size_t>(i)] / airMost;
-    }
-    return Store(x, 0.8f);
-}
-
-// A second of tyres sliding: a squeal (three tones that waver) over a hiss of rubber on road.
+// Tyres sliding: a second that joins on to itself.
 se::PcmData MakeSkid(Dice& dice) {
     const int          n = kRate;
     std::vector<float> x(static_cast<size_t>(n), 0.0f);
@@ -443,13 +411,21 @@ struct Audio::Impl {
     std::vector<float>                  groundGain[kGrounds][2];  // each one's level, to bring it to its set's middle
     int                                 groundLast[kGrounds][2];
     std::vector<std::string>            names;  // clips made here, unloaded at Shutdown
-    const se::AudioClip *engineLow = nullptr, *engineHigh = nullptr, *skid = nullptr;
+    // The engines (world/EngineSynth.h): each kind's loops, lowest revs first.
+    const se::AudioClip* engine[static_cast<int>(EngineKind::Count)][kEngineLoops] = {};
+    const se::AudioClip *skid = nullptr, *roll = nullptr;
     const se::AudioClip* deep   = nullptr;  // the sound of being under water (a loop)
     se::SoundId          deepId = 0;
     float                under  = 0.0f;  // m the listener is under water (0: in the air)
     struct Car {
-        se::SoundId low = 0, high = 0, skid = 0;
-        int         car = -1;
+        // Two voices for the engine: one plays the even loops, the other the odd ones, so the two
+        // loops either side of the revs are always one on each, and a voice changes loop only
+        // while it is silent.
+        se::SoundId voice[2] = {0, 0};
+        int         loop[2]  = {-1, -1};
+        se::SoundId skid = 0, roll = 0;
+        int         car = -1, kind = -1;
+        float       load = 0.0f;  // the pedal, eased: an engine does not change its note in a frame
     } cars[kEngines];
     glm::vec3 ear{0.0f};
     float     volume     = 0.8f;
@@ -518,8 +494,9 @@ struct Audio::Impl {
     }
 
     void StopCar(Car& car) {
-        for (se::SoundId* id : {&car.low, &car.high, &car.skid}) Sys()->Stop(*id), *id = 0;
-        car.car = -1;
+        for (se::SoundId* id : {&car.voice[0], &car.voice[1], &car.skid, &car.roll}) Sys()->Stop(*id), *id = 0;
+        car.loop[0] = car.loop[1] = -1;
+        car.car = car.kind = -1;
     }
 
     se::SoundId Loop(const se::AudioClip* clip, const glm::vec3& pos) {
@@ -558,7 +535,7 @@ bool Audio::Open(const std::string& soundsDir) {
     Impl& a = *impl_;
     if (!se::AudioSystem::GetAudioSystem()) {
         se::AudioOptions o;
-        o.voices = kVoices + kEngines * 3;
+        o.voices = kVoices + kEngines * 4;
         if (!a.recordTo.empty()) {
             o.loopback = true, o.loopbackRate = kRecordRate;
             o.hrtf = a.recordHrtf == 1 ? se::HrtfMode::On : a.recordHrtf == 0 ? se::HrtfMode::Off : se::HrtfMode::Auto;
@@ -687,9 +664,14 @@ bool Audio::Open(const std::string& soundsDir) {
     for (int k = 0; k < 3; ++k) {
         if (const auto* crash = a.Made("loco/crash" + std::to_string(k), MakeCrash(a.dice))) a.bank[static_cast<int>(Cue::CarCrash)].push_back(crash);
     }
-    a.engineLow  = a.Made("loco/engine_low", MakeEngine(30.0f, 0.95f, 0.10f, a.dice));    // 900 revs a minute, four cylinders
-    a.engineHigh = a.Made("loco/engine_high", MakeEngine(120.0f, 0.70f, 0.22f, a.dice));  // 3600
-    a.skid       = a.Made("loco/skid", MakeSkid(a.dice));
+    for (int kind = 0; kind < static_cast<int>(EngineKind::Count); ++kind) {
+        for (int k = 0; k < kEngineLoops; ++k) {
+            const std::vector<float> loop = MakeEngineLoop(static_cast<EngineKind>(kind), kEngineRpm[k], static_cast<uint32_t>(kind * 16 + k + 1));
+            a.engine[kind][k] = a.Made("loco/engine_" + std::to_string(kind) + "_" + std::to_string(k), Store(loop, 0.9f));
+        }
+    }
+    a.skid = a.Made("loco/skid", MakeSkid(a.dice));
+    a.roll = a.Made("loco/roll", Store(MakeRollLoop(7u), 0.8f));
     // The water's.
     const struct {
         Cue         cue;
@@ -742,13 +724,14 @@ void Audio::Shutdown() {
     }
     a.names.clear();
     for (auto& set : a.bank) set.clear();
-    a.engineLow = a.engineHigh = a.skid = nullptr;
+    for (auto& kind : a.engine) for (auto& clip : kind) clip = nullptr;
+    a.skid = a.roll = nullptr;
     a.deep = nullptr, a.deepId = 0, a.under = 0.0f;
     a.recordings                        = 0;
     a.owns                              = false;
 }
 
-bool Audio::Ready() const { return Impl::Sys() != nullptr && impl_->engineLow != nullptr; }
+bool Audio::Ready() const { return Impl::Sys() != nullptr && impl_->engine[0][0] != nullptr; }
 
 void Audio::SetListener(const glm::vec3& pos, const glm::vec3& forward) {
     impl_->ear = pos;
@@ -798,31 +781,51 @@ void Audio::Engines(const std::vector<EngineSound>& engines) {
         for (int k = 0; k < kEngines && slot < 0; ++k) slot = a.cars[k].car == e->car ? k : -1;
         for (int k = 0; k < kEngines && slot < 0; ++k) slot = a.cars[k].car < 0 ? k : -1;
         if (slot < 0) continue;
-        Impl::Car& car = a.cars[slot];
-        if (car.car != e->car || !sys->IsPlaying(car.low)) {
+        Impl::Car& car  = a.cars[slot];
+        const int  kind = std::clamp(static_cast<int>(e->kind), 0, static_cast<int>(EngineKind::Count) - 1);
+        if (car.car != e->car || car.kind != kind || !sys->IsPlaying(car.skid)) {
             a.StopCar(car);
             car.car  = e->car;
-            car.low  = a.Loop(a.engineLow, e->pos);
-            car.high = a.Loop(a.engineHigh, e->pos);
+            car.kind = kind;
             car.skid = a.Loop(a.skid, e->pos);
+            car.roll = a.Loop(a.roll, e->pos);
+            car.load = e->throttle;
         }
-        used[slot]      = true;
-        const Heard h   = Hear(glm::distance(e->pos, a.ear), 9.0f);
-        const float rpm = std::clamp(e->rpm, 650.0f, 7500.0f);
-        // Low in the revs it is the low loop, high it is the high one; between, both.
-        const float mix   = Saturate((rpm - 1400.0f) / 2600.0f);
-        const float level = (e->on ? (0.30f + 0.55f * Saturate(e->throttle)) * h.gain * 0.55f : 0.0f) * (a.under > 0.0f ? 0.3f : 1.0f);
-        // (heard from under water: faint and dull)
-        const float     dull = a.under > 0.0f ? AirLowpass(500.0f) : 1.0f;
-        const glm::vec3 air  = AirBands(glm::distance(e->pos, a.ear));
-        sys->SetPosition(car.low, e->pos), sys->SetPosition(car.high, e->pos), sys->SetPosition(car.skid, e->pos);
-        sys->SetPitch(car.low, std::clamp(rpm / 900.0f, 0.5f, 11.0f));
-        sys->SetPitch(car.high, std::clamp(rpm / 3600.0f, 0.2f, 4.0f));
-        sys->SetVolume(car.low, level * std::cos(mix * kPi * 0.5f));
-        sys->SetVolume(car.high, level * std::sin(mix * kPi * 0.5f));
+        used[slot]             = true;
+        const float       dist = glm::distance(e->pos, a.ear);
+        const Heard       h    = Hear(dist, 9.0f);
+        const EngineBlend mix  = BlendEngine(e->rpm);
+        const int         want[2] = {mix.a % 2 == 0 ? mix.a : mix.b, mix.a % 2 == 0 ? mix.b : mix.a};
+        for (int v = 0; v < 2; ++v) {
+            if (car.loop[v] == want[v] && sys->IsPlaying(car.voice[v])) continue;
+            sys->Stop(car.voice[v]);
+            car.voice[v] = a.Loop(a.engine[kind][want[v]], e->pos);
+            car.loop[v]  = want[v];
+        }
+        // The pedal: louder, and brighter. Off it the engine is turned by the car and only its low
+        // part is heard.
+        car.load += (Saturate(e->throttle) - car.load) * 0.18f;
+        const float wet   = a.under > 0.0f ? 0.3f : 1.0f;  // (heard from under water: faint and dull)
+        const float level = (e->on ? (0.22f + 0.60f * car.load) * h.gain * 0.55f : 0.0f) * wet;
+        const float dull  = a.under > 0.0f ? AirLowpass(500.0f) : AirLowpass(900.0f + 5200.0f * car.load);
+        const glm::vec3 air = AirBands(dist);
+        for (int v = 0; v < 2; ++v) {
+            const bool  lower = car.loop[v] == mix.a;
+            const float part  = lower ? std::cos(mix.mix * kPi * 0.5f) : std::sin(mix.mix * kPi * 0.5f);
+            sys->SetPosition(car.voice[v], e->pos);
+            sys->SetPitch(car.voice[v], std::clamp(lower ? mix.pitchA : mix.pitchB, 0.4f, 2.5f));
+            sys->SetVolume(car.voice[v], level * part);
+            sys->SetLowpass(car.voice[v], dull), sys->SetBands(car.voice[v], air, air);
+        }
+        const float deep = a.under > 0.0f ? AirLowpass(500.0f) : 1.0f;
+        sys->SetPosition(car.skid, e->pos), sys->SetPosition(car.roll, e->pos);
         sys->SetPitch(car.skid, std::clamp(0.8f + 0.02f * e->speed, 0.7f, 1.4f));
-        sys->SetVolume(car.skid, Saturate(e->skid) * 0.5f * Hear(glm::distance(e->pos, a.ear), 12.0f).gain);
-        for (se::SoundId id : {car.low, car.high, car.skid}) sys->SetLowpass(id, dull), sys->SetBands(id, air, air);
+        sys->SetVolume(car.skid, Saturate(e->skid) * 0.5f * Hear(dist, 12.0f).gain);
+        // Rolling: nothing standing still, all of it by 100 km/h; its note rises a little with the speed.
+        const float rolling = Saturate(e->roll * e->speed / 28.0f);
+        sys->SetPitch(car.roll, std::clamp(0.7f + 0.025f * e->speed, 0.7f, 1.6f));
+        sys->SetVolume(car.roll, rolling * rolling * 0.45f * Hear(dist, 6.0f).gain * wet);
+        for (se::SoundId id : {car.skid, car.roll}) sys->SetLowpass(id, deep), sys->SetBands(id, air, air);
     }
     for (int k = 0; k < kEngines; ++k) {
         if (!used[k] && a.cars[k].car >= 0) a.StopCar(a.cars[k]);

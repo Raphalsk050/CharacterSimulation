@@ -64,6 +64,17 @@ class Car {
     CarDef                              def;
     int                                 occupant[6] = {-1, -1, -1, -1, -1, -1};  // character id per seat
     std::vector<CrashRecord>            crashes;  // the last few, newest last
+    // The boot: the props put in it (indices into the level's props), the last one in on top.
+    std::vector<int> trunk;
+    int              TrunkPart() const { return model ? model->FindPart(PartKind::Trunk, 0) : -1; }
+    // How many things it takes: by the floor of the car, a pickup's bed and a van's box more.
+    int              TrunkSlots() const;
+    // Open far enough to reach in. A car with no lid of its own (a hatch welded to its body, a
+    // pickup's bed) is always open.
+    bool             TrunkOpen() const;
+    // Where someone stands to use it, and where the load lies (world).
+    glm::vec3        TrunkStand() const;
+    glm::vec3        TrunkMouth() const;
     float                               steeringWheelAngle = 0.0f;
     int                                 index = -1;
 

@@ -13,6 +13,7 @@
 #include "TestKit.h"
 #include "sim/Police.h"
 #include "world/Nature.h"
+#include "world/EngineSynth.h"
 #include "world/Sound.h"
 #include "world/TerrainPaint.h"
 
@@ -428,6 +429,104 @@ void SoundCost(Simulation&, Report& r) {
     r.Max("sounds a second in thirty seconds of fight, on average", static_cast<float>(total) / 30.0f, 60.0f);
     r.Min("the squad's shots are heard", static_cast<float>(director.shots), 5.0f);
     r.Min("... and their feet", static_cast<float>(director.steps), 20.0f);
+}
+
+// The engine loops (world/EngineSynth.h), by measurement: each joins on to itself, its strongest
+// tone is the firing, its resonances stay put while the revs go up eight times, a V8 is not a four,
+// and the two loops the loudspeaker plays at any revs are neighbours, bent only a little.
+float ToneAt(const std::vector<float>& x, float hz) {
+    double re = 0.0, im = 0.0;
+    const double w = 6.283185307179586 * hz / kEngineRate;
+    for (size_t i = 0; i < x.size(); ++i) re += x[i] * std::cos(w * i), im += x[i] * std::sin(w * i);
+    return static_cast<float>(std::sqrt(re * re + im * im) / x.size());
+}
+float Centre(const std::vector<float>& x) {
+    double up = 0.0, down = 0.0;
+    for (float hz = 160.0f; hz <= 6000.0f; hz += 20.0f) {  // (over the firing itself at idle: the part the pipe and the body colour)
+        const float a = ToneAt(x, hz);
+        up += a * a * hz, down += a * a;
+    }
+    return static_cast<float>(up / std::max(down, 1e-12));
+}
+void SoundEngineLoops(Simulation&, Report& r) {
+    const char* names[] = {"four", "six", "eight", "diesel"};
+    float       half[4] = {};
+    for (int kind = 0; kind < static_cast<int>(EngineKind::Count); ++kind) {
+        r.prefix = names[kind];
+        float worstSeam = 0.0f, worstTone = 1e9f, lowCentre = 0.0f, highCentre = 0.0f, quiet = 1e9f, loud = 0.0f;
+        for (int k = 0; k < kEngineLoops; ++k) {
+            const std::vector<float> x = MakeEngineLoop(static_cast<EngineKind>(kind), kEngineRpm[k], static_cast<uint32_t>(kind * 16 + k + 1));
+            r.True("a second long", static_cast<int>(x.size()) == kEngineRate);
+            float step = 0.0f, most = 0.0f;
+            double sq = 0.0;
+            for (size_t i = 1; i < x.size(); ++i) step = std::max(step, std::abs(x[i] - x[i - 1]));
+            for (float v : x) most = std::max(most, std::abs(v)), sq += v * v;
+            worstSeam = std::max(worstSeam, std::abs(x.front() - x.back()) / std::max(step, 1e-6f));
+            r.Max("no clipping", most, 1.0f);
+            const float rms = static_cast<float>(std::sqrt(sq / x.size()));
+            quiet = std::min(quiet, rms), loud = std::max(loud, rms);
+            // The firing and its first overtones against a tone that is none of the engine's.
+            const float fire = EngineFiringHz(static_cast<EngineKind>(kind), kEngineRpm[k]);
+            const float own  = ToneAt(x, fire) + ToneAt(x, 2.0f * fire) + ToneAt(x, 3.0f * fire);
+            const float off  = ToneAt(x, 1.37f * fire) + ToneAt(x, 2.37f * fire) + ToneAt(x, 3.37f * fire);
+            worstTone        = std::min(worstTone, own / std::max(off, 1e-9f));
+            if (k == 0) lowCentre = Centre(x);
+            if (k == kEngineLoops - 1) highCentre = Centre(x);
+            if (k == 1) half[kind] = ToneAt(x, 0.5f * fire) / std::max(ToneAt(x, fire), 1e-9f);
+        }
+        r.Max("the join: the step across it against the largest step inside", worstSeam, 1.0f);
+        r.Min("the firing and its overtones against tones between them, the least", worstTone, 6.0f);
+        r.Min("level: the quietest loop against the loudest", quiet / loud, 0.5f);
+        r.Info("middle of the sound at 840 revs", lowCentre, "Hz");
+        r.Info("middle of the sound at 7080 revs", highCentre, "Hz");
+        // The revs go up 8.4 times; a loop played faster would take its middle up as much.
+        r.Max("the middle of the sound rises far less than the revs", highCentre / lowCentre, 4.5f);
+        r.Min("... but it does rise", highCentre / lowCentre, 1.15f);
+    }
+    r.prefix.clear();
+    r.Info("half the firing rate against the firing: four", half[0]);
+    r.Info("half the firing rate against the firing: eight", half[2]);
+    r.Min("a V8 burbles: half the firing rate, against a four's", half[2] / std::max(half[0], 1e-6f), 3.0f);
+    {
+        const std::vector<float> a = MakeEngineLoop(EngineKind::Four, 2280.0f, 1u), b = MakeEngineLoop(EngineKind::Diesel, 2280.0f, 1u);
+        auto band = [](const std::vector<float>& x) {
+            float in = 0.0f, all = 0.0f;
+            for (float hz = 60.0f; hz <= 4000.0f; hz += 20.0f) {
+                const float t = ToneAt(x, hz);
+                all += t * t;
+                if (hz >= 1800.0f && hz <= 3000.0f) in += t * t;
+            }
+            return in / std::max(all, 1e-12f);
+        };
+        r.Min("a diesel has more of its clatter than a four (2 to 3 kHz against the whole)", band(b) / std::max(band(a), 1e-9f), 1.5f);
+    }
+    {
+        const std::vector<float> roll = MakeRollLoop(7u);
+        float                    step = 0.0f;
+        for (size_t i = 1; i < roll.size(); ++i) step = std::max(step, std::abs(roll[i] - roll[i - 1]));
+        r.Max("rolling tyres: the join", std::abs(roll.front() - roll.back()) / std::max(step, 1e-6f), 1.0f);
+    }
+    // Which loops play: neighbours, each bent little while it is heard, never a jump in what is heard.
+    float bent = 0.0f, power = 0.0f, jump = 0.0f;
+    bool  neighbours = true;
+    float lastA = -1.0f, lastB = -1.0f;
+    int   lastLoopA = -1;
+    for (float rpm = 600.0f; rpm <= 8200.0f; rpm += 5.0f) {
+        const EngineBlend b = BlendEngine(rpm);
+        neighbours          = neighbours && b.b == b.a + 1 && b.a >= 0 && b.b < kEngineLoops;
+        const float wa = std::cos(b.mix * 1.5707963f), wb = std::sin(b.mix * 1.5707963f);
+        if (wa > 0.3f) bent = std::max(bent, std::abs(std::log2(b.pitchA)));
+        if (wb > 0.3f) bent = std::max(bent, std::abs(std::log2(b.pitchB)));
+        power = std::max(power, std::abs(wa * wa + wb * wb - 1.0f));
+        // Going over to the next pair, the loop both pairs share keeps its level.
+        if (lastLoopA >= 0 && b.a != lastLoopA) jump = std::max(jump, std::abs(wa - lastB));
+        else if (lastLoopA >= 0) jump = std::max(jump, std::max(std::abs(wa - lastA), std::abs(wb - lastB)));
+        lastA = wa, lastB = wb, lastLoopA = b.a;
+    }
+    r.True("the two loops played are neighbours, at any revs", neighbours);
+    r.Max("a loop that is heard is bent by, the most", bent, 0.75f, "octaves");
+    r.Max("the two together: power off 1", power, 0.001f);
+    r.Max("level of a loop from one step of the revs to the next, the most", jump, 0.05f);
 }
 
 }  // namespace
@@ -859,7 +958,7 @@ void SoundGroundLevel(Simulation&, Report& r) {
 std::vector<kit::Scenario> SoundScenarios() {
     return {
         {"sound_hear", SoundHear}, {"sound_steps", SoundSteps}, {"sound_weapons", SoundWeapons}, {"sound_impacts", SoundImpacts},
-        {"sound_engines", SoundEngines}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost}, {"sound_rooms", SoundRooms},
+        {"sound_engines", SoundEngines}, {"sound_engine_loops", SoundEngineLoops}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost}, {"sound_rooms", SoundRooms},
         {"sound_water", SoundWater}, {"sound_ground", SoundGround}, {"sound_ground_level", SoundGroundLevel},
     };
 }

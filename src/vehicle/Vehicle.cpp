@@ -168,7 +168,8 @@ void Vehicle::Drivetrain(float dt, float torque[4], float inertia[4]) {
         for (int i = 0; i < 4; ++i) {
             if (share[i] > 0.0f && wheels_[i].grounded) worst = std::max(worst, std::abs(wheels_[i].slipRatio));
         }
-        thr *= 1.0f - 0.75f * Saturate((worst - 0.14f) / 0.12f);
+        // (A car that is let slide needs its wheels to spin to do it.)
+        thr *= 1.0f - 0.75f * Saturate((worst - 0.14f - 1.2f * spec_.slideAllow) / 0.12f);
     }
     // A hurt engine gives less, and misses more the worse it gets.
     float health = 0.35f + 0.65f * engineHealth_;
@@ -515,6 +516,7 @@ void Vehicle::Update(float dt) {
         const float muG   = 0.5f * (spec_.axle[0].grip + spec_.axle[1].grip) * 9.81f;
         for (float& b : aidBrake_) b = 0.0f;
         aidCut_ = 0.0f, aidRearBrake_ = 1.0f;
+        const float allow = spec_.slideAllow;
         if (aid > 0.0f) {
             // 1. No more lock than the front tyres can use: the angle that turns the car as hard as
             // its tyres hold at this speed, and the slip angle at which they hold most.
@@ -528,9 +530,12 @@ void Vehicle::Update(float dt) {
             // the wheel and the speed, and no more than its tyres could hold.
             const float limit  = 0.9f * muG / std::max(speed, 3.0f);
             const float should = std::clamp(speed * std::tan(steer_ * lock) / base, -limit, limit);
-            const float over   = std::copysign(std::max(std::abs(beta) - Radians(2.5f), 0.0f), beta);
+            const float over   = std::copysign(std::max(std::abs(beta) - Radians(2.5f) - allow, 0.0f), beta);
             // + : it needs turning to the right (it turns left more than it should, or its tail is out to the right).
-            const float need = std::clamp(1.4f * (yaw - should) - 5.0f * over, -1.0f, 1.0f);
+            // (Inside the slide it is let have, a car turning faster than its front wheels ask is the
+            // slide itself: that is left alone.)
+            const float inSlide = allow > 0.0f ? Saturate(std::abs(beta) / Radians(2.5f) - 1.0f) * (1.0f - Saturate((std::abs(beta) - allow) / Radians(4.0f))) : 0.0f;
+            const float need    = std::clamp(1.4f * (yaw - should) * (1.0f - inSlide) - 5.0f * over, -1.0f, 1.0f);
             // (With the pedal hard down the four wheels are at their limit already: a little turning
             // is left alone there, or the helper's one wheel pulls the car aside.)
             const float quiet = brake_ > 0.5f ? 0.10f : 0.02f;
@@ -549,7 +554,7 @@ void Vehicle::Update(float dt) {
             // 4. And the throttle eased while it slides, and the rear brakes with it: braked hard in a
             // corner, the rear wheels have little weight on them and none of their grip left to hold the tail.
             aidRearBrake_ = 1.0f - aid * 0.85f * Saturate((std::abs(beta) - Radians(1.5f)) / Radians(4.0f));
-            aidCut_ = aid * 0.9f * Saturate((std::abs(beta) - Radians(3.5f)) / Radians(6.0f));
+            aidCut_ = aid * 0.9f * Saturate((std::abs(beta) - Radians(3.5f) - allow) / Radians(6.0f));
         }
         bool  back   = std::abs(target) < std::abs(steer_) || target * steer_ < 0.0f;
         float rate   = (back ? spec_.steerReturn : spec_.steerSpeed) * dt;
@@ -603,6 +608,7 @@ namespace VehicleLibrary {
 VehicleSpec Hatchback() {
     VehicleSpec s;
     s.name  = "hatchback";
+    s.slideAllow = Radians(6.0f);
     s.mass  = 1180.0f;
     s.size  = {1.60f, 1.24f, 3.95f};
     s.com   = {0.0f, 0.55f, 0.22f};
@@ -610,11 +616,11 @@ VehicleSpec Hatchback() {
     s.drive = DriveLayout::Front;
     AxleSpec& f = s.axle[0];
     f.z = 1.19f, f.halfTrack = 0.705f, f.radius = 0.268f, f.width = 0.200f, f.wheelMass = 15.0f;
-    f.frequency = 1.25f, f.dampingBump = 0.30f, f.dampingRebound = 0.55f, f.travelUp = 0.09f, f.travelDown = 0.11f, f.antiRoll = 0.42f;
+    f.frequency = 1.12f, f.dampingBump = 0.30f, f.dampingRebound = 0.55f, f.travelUp = 0.09f, f.travelDown = 0.11f, f.antiRoll = 0.29f;
     f.maxSteer = Radians(35.0f), f.brakeTorque = 2100.0f, f.grip = 1.0f, f.peakSlipAngle = Radians(8.5f), f.slideGrip = 0.82f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.19f, r.frequency = 1.40f, r.antiRoll = 0.22f, r.maxSteer = 0.0f, r.brakeTorque = 1050.0f, r.handbrake = true, r.grip = 1.02f;
+    r.z = -1.19f, r.frequency = 1.26f, r.antiRoll = 0.15f, r.maxSteer = 0.0f, r.brakeTorque = 1050.0f, r.handbrake = true, r.grip = 1.02f;
     s.engine.torque     = {{1000, 130}, {2000, 165}, {4000, 178}, {5500, 165}, {6500, 132}};
     s.engine.redlineRpm = 6500.0f;
     s.engine.launchRpm  = 2400.0f;
@@ -629,6 +635,7 @@ VehicleSpec Hatchback() {
 VehicleSpec Pickup() {
     VehicleSpec s;
     s.name  = "pickup";
+    s.slideAllow = Radians(14.0f);
     s.mass  = 1780.0f;
     s.size  = {1.58f, 1.26f, 4.29f};
     s.com   = {0.0f, 0.64f, 0.13f};
@@ -639,11 +646,11 @@ VehicleSpec Pickup() {
     s.diffLock = 0.35f;
     AxleSpec& f = s.axle[0];
     f.z = 1.276f, f.halfTrack = 0.663f, f.radius = 0.307f, f.width = 0.187f, f.wheelMass = 24.0f;
-    f.frequency = 1.15f, f.dampingBump = 0.26f, f.dampingRebound = 0.48f, f.travelUp = 0.14f, f.travelDown = 0.17f, f.antiRoll = 0.20f;
+    f.frequency = 1.03f, f.dampingBump = 0.26f, f.dampingRebound = 0.48f, f.travelUp = 0.14f, f.travelDown = 0.17f, f.antiRoll = 0.14f;
     f.maxSteer = Radians(34.0f), f.brakeTorque = 2600.0f, f.grip = 0.92f, f.peakSlipAngle = Radians(10.5f), f.slideGrip = 0.84f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.276f, r.frequency = 1.45f, r.antiRoll = 0.10f, r.maxSteer = 0.0f, r.brakeTorque = 950.0f, r.handbrake = true, r.grip = 0.92f, r.slideGrip = 0.88f;
+    r.z = -1.276f, r.frequency = 1.30f, r.antiRoll = 0.07f, r.maxSteer = 0.0f, r.brakeTorque = 950.0f, r.handbrake = true, r.grip = 0.92f, r.slideGrip = 0.88f;
     s.engine.torque      = {{800, 270}, {1800, 340}, {3500, 365}, {4800, 325}, {5600, 270}};
     s.engine.idleRpm     = 700.0f;
     s.engine.redlineRpm  = 5600.0f;
@@ -660,12 +667,14 @@ VehicleSpec Pickup() {
     s.steerFade          = 22.0f;
     s.crush.depthPerMs   = 0.016f;
     s.crush.maxDepth     = 0.45f;
+    s.engine.cylinders   = 6;
     return s;
 }
 
 VehicleSpec Sports() {
     VehicleSpec s;
     s.name  = "sports";
+    s.slideAllow = Radians(24.0f);
     s.mass  = 1380.0f;
     s.size  = {2.18f, 1.01f, 4.36f};
     s.com   = {0.0f, 0.42f, -0.10f};
@@ -676,11 +685,11 @@ VehicleSpec Sports() {
     s.diffLock = 0.55f;
     AxleSpec& f = s.axle[0];
     f.z = 1.272f, f.halfTrack = 0.821f, f.radius = 0.322f, f.width = 0.277f, f.wheelMass = 17.0f;
-    f.frequency = 2.10f, f.dampingBump = 0.36f, f.dampingRebound = 0.70f, f.travelUp = 0.07f, f.travelDown = 0.08f, f.antiRoll = 0.50f;
+    f.frequency = 1.78f, f.dampingBump = 0.36f, f.dampingRebound = 0.70f, f.travelUp = 0.07f, f.travelDown = 0.08f, f.antiRoll = 0.25f;
     f.maxSteer = Radians(30.0f), f.brakeTorque = 3300.0f, f.grip = 1.25f, f.peakSlipAngle = Radians(6.0f), f.slideGrip = 0.78f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.272f, r.halfTrack = 0.852f, r.radius = 0.360f, r.width = 0.373f, r.wheelMass = 21.0f, r.frequency = 2.30f, r.antiRoll = 0.38f, r.maxSteer = 0.0f;
+    r.z = -1.272f, r.halfTrack = 0.852f, r.radius = 0.360f, r.width = 0.373f, r.wheelMass = 21.0f, r.frequency = 1.95f, r.antiRoll = 0.19f, r.maxSteer = 0.0f;
     r.brakeTorque = 2300.0f, r.handbrake = true, r.grip = 1.30f;
     s.engine.torque      = {{1500, 300}, {3000, 400}, {5000, 440}, {7000, 420}, {8200, 360}};
     s.engine.idleRpm     = 950.0f;
@@ -698,12 +707,14 @@ VehicleSpec Sports() {
     s.steerSpeed         = 4.2f;
     s.steerFade          = 34.0f;
     s.crush.depthPerMs   = 0.023f;
+    s.engine.cylinders   = 8;
     return s;
 }
 
 VehicleSpec Suv() {
     VehicleSpec s;
     s.name  = "suv";
+    s.slideAllow = Radians(8.0f);
     s.mass  = 2050.0f;
     s.size  = {1.82f, 1.47f, 4.21f};
     s.com   = {0.0f, 0.72f, 0.10f};
@@ -713,11 +724,11 @@ VehicleSpec Suv() {
     s.frontShare = 0.4f, s.diffLock = 0.25f;
     AxleSpec& f = s.axle[0];
     f.z = 1.323f, f.halfTrack = 0.780f, f.radius = 0.351f, f.width = 0.231f, f.wheelMass = 28.0f;
-    f.frequency = 1.25f, f.dampingBump = 0.28f, f.dampingRebound = 0.52f, f.travelUp = 0.12f, f.travelDown = 0.14f, f.antiRoll = 0.30f;
+    f.frequency = 1.12f, f.dampingBump = 0.28f, f.dampingRebound = 0.52f, f.travelUp = 0.12f, f.travelDown = 0.14f, f.antiRoll = 0.21f;
     f.maxSteer = Radians(34.0f), f.brakeTorque = 2800.0f, f.grip = 0.97f, f.peakSlipAngle = Radians(9.5f), f.slideGrip = 0.83f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.323f, r.frequency = 1.42f, r.antiRoll = 0.18f, r.maxSteer = 0.0f, r.brakeTorque = 1700.0f, r.handbrake = true, r.grip = 0.95f;
+    r.z = -1.323f, r.frequency = 1.28f, r.antiRoll = 0.13f, r.maxSteer = 0.0f, r.brakeTorque = 1700.0f, r.handbrake = true, r.grip = 0.95f;
     s.engine.torque      = {{1000, 300}, {2000, 420}, {3800, 440}, {5200, 400}, {6200, 330}};
     s.engine.redlineRpm  = 6200.0f;
     s.engine.inertia     = 0.26f;
@@ -732,6 +743,7 @@ VehicleSpec Suv() {
     s.steerSpeed         = 2.8f;
     s.steerFade          = 24.0f;
     s.tractionControl    = true;
+    s.engine.cylinders   = 6;
     return s;
 }
 
@@ -749,12 +761,12 @@ VehicleSpec Truck() {
     s.diffLock = 0.3f;
     AxleSpec& f = s.axle[0];
     f.z = 1.981f, f.halfTrack = 0.886f, f.radius = 0.432f, f.width = 0.247f, f.wheelMass = 55.0f;
-    f.frequency = 1.60f, f.dampingBump = 0.30f, f.dampingRebound = 0.55f, f.travelUp = 0.10f, f.travelDown = 0.12f, f.antiRoll = 0.30f;
+    f.frequency = 1.44f, f.dampingBump = 0.30f, f.dampingRebound = 0.55f, f.travelUp = 0.10f, f.travelDown = 0.12f, f.antiRoll = 0.21f;
     f.maxSteer = Radians(40.0f), f.brakeTorque = 9000.0f, f.grip = 0.85f, f.peakSlipAngle = Radians(11.0f), f.slideGrip = 0.85f;
     AxleSpec& r = s.axle[1];
     r = f;
     r.z = -1.981f, r.halfTrack = 0.830f, r.radius = 0.433f, r.width = 0.476f, r.wheelMass = 95.0f;  // twin tyres on each side
-    r.frequency = 1.90f, r.antiRoll = 0.20f, r.maxSteer = 0.0f, r.brakeTorque = 7500.0f, r.handbrake = true, r.grip = 0.85f;
+    r.frequency = 1.71f, r.antiRoll = 0.14f, r.maxSteer = 0.0f, r.brakeTorque = 7500.0f, r.handbrake = true, r.grip = 0.85f;
     s.engine.torque      = {{700, 520}, {1200, 760}, {1800, 780}, {2400, 700}, {2900, 560}};
     s.engine.idleRpm     = 650.0f;
     s.engine.redlineRpm  = 2900.0f;
@@ -772,6 +784,8 @@ VehicleSpec Truck() {
     s.steerFade          = 18.0f;
     s.crush.depthPerMs   = 0.016f;
     s.crush.maxDepth     = 0.45f;
+    s.engine.cylinders   = 6;
+    s.engine.diesel      = true;
     return s;
 }
 
@@ -782,6 +796,7 @@ VehicleSpec Truck() {
 VehicleSpec Sedan() {
     VehicleSpec s;
     s.name  = "sedan";
+    s.slideAllow = Radians(16.0f);
     s.mass  = 1680.0f;
     s.size  = {1.93f, 1.43f, 4.98f};
     s.com   = {0.0f, 0.55f, 0.12f};
@@ -792,11 +807,11 @@ VehicleSpec Sedan() {
     s.diffLock = 0.2f;
     AxleSpec& f = s.axle[0];
     f.z = 1.425f, f.halfTrack = 0.823f, f.radius = 0.353f, f.width = 0.259f, f.wheelMass = 20.0f;
-    f.frequency = 1.20f, f.dampingBump = 0.28f, f.dampingRebound = 0.52f, f.travelUp = 0.10f, f.travelDown = 0.12f, f.antiRoll = 0.36f;
+    f.frequency = 1.08f, f.dampingBump = 0.28f, f.dampingRebound = 0.52f, f.travelUp = 0.10f, f.travelDown = 0.12f, f.antiRoll = 0.25f;
     f.maxSteer = Radians(34.0f), f.brakeTorque = 2700.0f, f.grip = 1.0f, f.peakSlipAngle = Radians(8.5f), f.slideGrip = 0.82f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.425f, r.frequency = 1.35f, r.antiRoll = 0.20f, r.maxSteer = 0.0f, r.brakeTorque = 1500.0f, r.handbrake = true, r.grip = 1.0f;
+    r.z = -1.425f, r.frequency = 1.22f, r.antiRoll = 0.14f, r.maxSteer = 0.0f, r.brakeTorque = 1500.0f, r.handbrake = true, r.grip = 1.0f;
     s.engine.torque      = {{1000, 250}, {2500, 330}, {4200, 350}, {5600, 320}, {6400, 270}};
     s.engine.redlineRpm  = 6400.0f;
     s.engine.inertia     = 0.22f;
@@ -810,6 +825,7 @@ VehicleSpec Sedan() {
     s.steerSpeed         = 3.0f;
     s.steerFade          = 26.0f;
     s.tractionControl    = true;
+    s.engine.cylinders   = 6;
     return s;
 }
 
@@ -817,6 +833,7 @@ VehicleSpec Sedan() {
 VehicleSpec Coupe() {
     VehicleSpec s;
     s.name  = "coupe";
+    s.slideAllow = Radians(24.0f);
     s.mass  = 1490.0f;
     s.size  = {1.94f, 1.29f, 4.47f};
     s.com   = {0.0f, 0.45f, 0.05f};
@@ -827,11 +844,11 @@ VehicleSpec Coupe() {
     s.diffLock = 0.5f;
     AxleSpec& f = s.axle[0];
     f.z = 1.179f, f.halfTrack = 0.727f, f.radius = 0.339f, f.width = 0.268f, f.wheelMass = 17.0f;
-    f.frequency = 1.95f, f.dampingBump = 0.34f, f.dampingRebound = 0.66f, f.travelUp = 0.075f, f.travelDown = 0.085f, f.antiRoll = 0.48f;
+    f.frequency = 1.66f, f.dampingBump = 0.34f, f.dampingRebound = 0.66f, f.travelUp = 0.075f, f.travelDown = 0.085f, f.antiRoll = 0.34f;
     f.maxSteer = Radians(31.0f), f.brakeTorque = 3200.0f, f.grip = 1.2f, f.peakSlipAngle = Radians(6.5f), f.slideGrip = 0.78f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.179f, r.halfTrack = 0.796f, r.width = 0.267f, r.frequency = 2.15f, r.antiRoll = 0.34f, r.maxSteer = 0.0f;
+    r.z = -1.179f, r.halfTrack = 0.796f, r.width = 0.267f, r.frequency = 1.83f, r.antiRoll = 0.24f, r.maxSteer = 0.0f;
     r.brakeTorque = 2200.0f, r.handbrake = true, r.grip = 1.24f;
     s.engine.torque      = {{1200, 320}, {2800, 470}, {4500, 520}, {6200, 480}, {7200, 410}};
     s.engine.idleRpm     = 850.0f;
@@ -849,6 +866,7 @@ VehicleSpec Coupe() {
     s.steerSpeed         = 4.0f;
     s.steerFade          = 32.0f;
     s.crush.depthPerMs   = 0.022f;
+    s.engine.cylinders   = 8;
     return s;
 }
 
@@ -856,6 +874,7 @@ VehicleSpec Coupe() {
 VehicleSpec SuvLarge() {
     VehicleSpec s;
     s.name  = "suv_large";
+    s.slideAllow = Radians(6.0f);
     s.mass  = 2550.0f;
     s.size  = {2.15f, 1.87f, 5.93f};
     s.com   = {0.0f, 0.80f, 0.12f};
@@ -866,11 +885,11 @@ VehicleSpec SuvLarge() {
     s.frontShare = 0.4f, s.diffLock = 0.3f;
     AxleSpec& f = s.axle[0];
     f.z = 1.83f, f.halfTrack = 0.852f, f.radius = 0.443f, f.width = 0.30f, f.wheelMass = 34.0f;
-    f.frequency = 1.15f, f.dampingBump = 0.27f, f.dampingRebound = 0.50f, f.travelUp = 0.13f, f.travelDown = 0.16f, f.antiRoll = 0.30f;
+    f.frequency = 1.03f, f.dampingBump = 0.27f, f.dampingRebound = 0.50f, f.travelUp = 0.13f, f.travelDown = 0.16f, f.antiRoll = 0.21f;
     f.maxSteer = Radians(35.0f), f.brakeTorque = 3600.0f, f.grip = 0.95f, f.peakSlipAngle = Radians(10.0f), f.slideGrip = 0.84f;
     AxleSpec& r = s.axle[1];
     r = f;
-    r.z = -1.83f, r.frequency = 1.32f, r.antiRoll = 0.16f, r.maxSteer = 0.0f, r.brakeTorque = 2200.0f, r.handbrake = true, r.grip = 0.94f;
+    r.z = -1.83f, r.frequency = 1.19f, r.antiRoll = 0.11f, r.maxSteer = 0.0f, r.brakeTorque = 2200.0f, r.handbrake = true, r.grip = 0.94f;
     s.engine.torque      = {{900, 380}, {2000, 540}, {4000, 570}, {5200, 520}, {5800, 450}};
     s.engine.idleRpm     = 700.0f;
     s.engine.redlineRpm  = 5800.0f;
@@ -888,6 +907,7 @@ VehicleSpec SuvLarge() {
     s.tractionControl    = true;
     s.crush.depthPerMs   = 0.019f;  // (a body on a frame: at 0.017 the roof and the nose gave a hair under what a car's do)
     s.crush.maxDepth     = 0.45f;
+    s.engine.cylinders   = 8;
     return s;
 }
 
@@ -896,6 +916,7 @@ VehicleSpec SuvLarge() {
 VehicleSpec PickupLarge() {
     VehicleSpec s;
     s.name  = "pickup_large";
+    s.slideAllow = Radians(8.0f);
     s.mass  = 3000.0f;
     s.size  = {1.95f, 2.02f, 5.54f};
     s.com   = {0.0f, 0.92f, 0.20f};
@@ -927,6 +948,8 @@ VehicleSpec PickupLarge() {
     s.steerFade          = 20.0f;
     s.crush.depthPerMs   = 0.014f;
     s.crush.maxDepth     = 0.5f;
+    s.engine.cylinders   = 8;
+    s.engine.diesel      = true;
     return s;
 }
 

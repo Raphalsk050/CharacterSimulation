@@ -5226,6 +5226,8 @@ void GameLayer::DrawHud() {
         ImVec2 at;
         if (const int fixture = sim_.FixtureCandidate(); fixture >= 0) {
             if (onScreen(sim_.FixtureHandle(fixture), at)) keyIcon(at, sim_.InteractPrompt()), shownInWorld = true;
+        } else if (const int boot = sim_.TrunkCandidate(); boot >= 0 && sim_.PickedProp() < 0) {
+            if (onScreen(sim_.GetCar(boot)->TrunkMouth() + kUp * 0.25f, at)) keyIcon(at, sim_.TrunkPrompt()), shownInWorld = true;
         } else if (const int cand = sim_.PickedProp(); cand >= 0 && sim_.Props()[static_cast<size_t>(cand)].body >= 0) {
             const glm::vec3 where = sim_.Physics().GetPose(sim_.Props()[static_cast<size_t>(cand)].body).pos + kUp * 0.12f;
             if (onScreen(where, at)) keyIcon(at, "pick up " + sim_.Props()[static_cast<size_t>(cand)].def.name), shownInWorld = true;

@@ -628,6 +628,13 @@ class Character {
     // rifle off the back, which has further to come round.
     float                     DrawSplit() const { return drawKind_ == WeaponKind::Rifle ? 0.45f : 0.5f; }
     int                       WeaponProp(WeaponKind k) const { return k == WeaponKind::Pistol ? pistolProp_ : k == WeaponKind::Rifle ? rifleProp_ : -1; }
+    // What the hands hold: the two-hand load, else a hand's item, else the weapon out. -1: nothing.
+    int HandProp() const {
+        return twoHand_ >= 0 ? twoHand_ : item_[kRight] >= 0 ? item_[kRight] : item_[kLeft] >= 0 ? item_[kLeft] : equipped_ != WeaponKind::None ? WeaponProp(equipped_) : -1;
+    }
+    // Into a car's boot and out of it (Simulation::UseTrunk): let go of where it is, taken in hand.
+    void LetGo(int prop) { ReleaseProp(prop, glm::vec3(0.0f), glm::vec3(0.0f)); }
+    void TakeInHand(int prop) { GrabProp(prop); }
     int                       ItemInHand(Side s) const { return item_[s]; }
     int                       TwoHandItem() const { return twoHand_; }
     int                       Ammo() const;

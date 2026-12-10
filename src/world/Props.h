@@ -126,6 +126,7 @@ struct Prop {
     int       ammo    = 0;            // rounds in the weapon
     int       reserve = 0;            // spare rounds carried with it
     int       sips    = 0;            // a drink: sips left
+    int       inTrunk = -1;           // the car whose boot it lies in (out of the world, as inBag), -1 none
     int       stowed  = 0, stowedValue = 0;  // a bag: pieces of loot in it and what they are worth together
     bool      inBag   = false;        // loot that went into a bag: out of the world
     WeaponAnim anim;

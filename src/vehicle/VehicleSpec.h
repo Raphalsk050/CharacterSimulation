@@ -53,6 +53,8 @@ struct EngineSpec {
     float inertia     = 0.18f;  // kg m^2 of everything that spins with the crankshaft
     float brakeTorque = 55.0f;  // N m of engine braking at the redline with the throttle closed
     float launchRpm   = 2600.0f;  // where the clutch holds the engine while pulling away
+    int   cylinders   = 4;        // what it sounds like (world/EngineSynth.h)
+    bool  diesel      = false;
 
     float Torque(float rpm) const {
         if (torque.empty()) return 0.0f;
@@ -136,6 +138,10 @@ struct VehicleSpec {
     // a car turning more or less than it is steered is braked on one wheel back into line and its
     // throttle eased. Off while the handbrake is on: that slide is asked for.
     float stability = 1.0f;
+    // How far out the tail may be, radians of side slip at the rear axle, before the helpers take
+    // the car back: inside this the driver slides it with the pedal and the wheel, and the helpers
+    // only keep the front wheels pointing the way the car goes. 0 is a car on rails.
+    float slideAllow = 0.0f;
 
     CrushSpec crush;
 

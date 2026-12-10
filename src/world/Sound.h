@@ -139,6 +139,8 @@ struct EngineSound {
     float     rpm = 0.0f, throttle = 0.0f;
     float     skid = 0.0f;   // 0..1: how hard its tyres are sliding
     float     speed = 0.0f;  // m/s
+    float     roll  = 0.0f;  // 0..1: how many of its wheels are on the ground
+    uint8_t   kind  = 0;     // EngineKind (world/EngineSynth.h)
     bool      on = false;
 };
 
