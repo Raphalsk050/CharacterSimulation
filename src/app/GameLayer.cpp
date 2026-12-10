@@ -24,6 +24,7 @@
 #include "world/Islands.h"
 #include "world/TerrainPaint.h"
 #include "world/WeaponBake.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/Application.h"
 #include "engine/ImGuiLayer.h"
@@ -908,6 +909,11 @@ PlayerControls GameLayer::TourControls(float t) {
         // low through the lab's field of rocks and logs, then up over it; from 24 s the error a
         // cluster may show goes from 1 pixel to 16 and back every 3 s, so what the choice does shows.
         {36.0f, "", "Geometria em clusters: detalhe escolhido por cluster na GPU, erro abaixo de 1 pixel"},
+        // Every static mesh as cluster geometry (segment 105; the test level, se::AutoClusters,
+        // loco_tests autoclusters, render checks auto_clusters): the gym from its spawn drawn back
+        // to 60 m, then the apartment's living room (lightmapped); the debug view (F9) in turn:
+        // off, triangles, clusters, groups, levels, 3.6 s each.
+        {36.0f, "", "Clusters automaticos: toda malha estatica da cena de teste vira geometria em clusters"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -994,6 +1000,11 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         if (index == 103 && !(sim_.WaterDepth({-15.0f, 2.0f, 4.0f}) > 1.0f)) {
             std::printf("## tour: segment 103 is the pool's: run with LOCO_LEVEL=scene:maps/test/scene.json%c", 10);
+            se::Application::Get().Close();
+            return c;
+        }
+        if (index == 105 && sim_.GetLevel().FindMarker("clusters_field")) {
+            std::printf("## tour: segment 105 is the test level's: run without LOCO_LEVEL\n");
             se::Application::Get().Close();
             return c;
         }
@@ -1177,6 +1188,26 @@ PlayerControls GameLayer::TourControls(float t) {
             const bool coarse = lt >= 24.0f && lt < 35.0f && static_cast<int>((lt - 24.0f) / 3.0f) % 2 == 1;
             se::ClusterRenderer::Pixels() = coarse ? 16.0f : 1.0f;
             caption_ = std::string(kSegments[index].caption) + (coarse ? "   |   ERRO ATE 16 PIXELS: agora a troca de detalhe aparece" : "");
+            break;
+        }
+        case 105: {  // the gym drawn back from its spawn, then the apartment's living room; F9's views in turn
+            const bool      gym = lt < 18.0f;
+            const float     u   = gym ? std::clamp(lt / 16.0f, 0.0f, 1.0f) : std::clamp((lt - 18.0f) / 16.0f, 0.0f, 1.0f);
+            const float     k   = u * u * (3.0f - 2.0f * u);
+            glm::vec3       eye, at3;
+            if (gym) {
+                eye = glm::mix(glm::vec3(-6.0f, 2.2f, -5.0f), glm::vec3(-40.0f, 14.0f, -48.0f), k);
+                at3 = glm::vec3(4.0f, 1.0f, 8.0f);
+            } else {  // (the apartment: 140 m west, 30 m up; scene.ps1's apartment_living, turned slowly)
+                eye = glm::vec3(-140.0f, 30.0f, 0.0f) + glm::vec3(1.2f, 1.6f, 4.9f);
+                at3 = glm::vec3(-140.0f, 30.0f, 0.0f) + glm::mix(glm::vec3(6.6f, 0.8f, 5.0f), glm::vec3(4.0f, 0.9f, 0.5f), k);
+            }
+            char cam[200];
+            std::snprintf(cam, sizeof cam, "look:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", eye.x, eye.y, eye.z, at3.x, at3.y, at3.z);
+            dev_.camera = cam;
+            const float inPart = gym ? lt : lt - 18.0f;
+            se::ClusterRenderer::View() = lt >= 35.0f ? 0 : std::min(static_cast<int>(inPart / 3.6f), se::ClusterRenderer::kViewModes - 1);
+            caption_ = std::string(kSegments[index].caption) + "   |   " + (gym ? "academia, camera se afastando" : "apartamento (com lightmap)");
             break;
         }
         case 102: {  // the torch in the lab's tunnel, then its colour room, swept slowly; its bounce on and off
@@ -4291,6 +4322,10 @@ void GameLayer::OnUpdate(float ts) {
     auto& input  = se::InputManager::Get();
     float realDt = std::min(ts, 1.0f / 20.0f);
     for (int key : kTrackedKeys) keyDown_[key] = input.IsKeyDown(static_cast<se::KeyCode>(key));
+    // A key pressed by hand in a run that quits by itself (a check's picture): counted, and said
+    // at the exit, so the check knows the run was not the one it scripted.
+    if (dev_.quitAt > 0.0f)
+        for (int key : kTrackedKeys) handKeys_ += keyDown_[key] && !keyPrev_[key];
     for (int b = 0; b < 3; ++b) mouseDown_[b] = input.IsMouseButtonDown(static_cast<se::MouseButton>(b));
     RunDevHooks(ts);
 
@@ -5752,6 +5787,27 @@ void GameLayer::RunDevHooks(float ts) {
         if (rs.CascadeCasters > 0) shadowCasters_ = rs.CascadeCasters, shadowCulled_ = rs.CascadeCulled, sunMapDrawn_ = rs.SunMapDrawn;
         drawCalls_ += rs.DrawCalls, drawObjects_ += rs.TotalObjects, drawOffScreen_ += rs.FrustumCulled, ++drawFrames_;
     }
+    // LOCO_STATS or LOCO_CLUSTER_STATS: what the GPU chose of the cluster geometry, every 120
+    // frames, and what the CPU works out it should have (the camera's list); and what of the
+    // static meshes was made cluster geometry (se::AutoClusters).
+    if (static const bool clusterStats = dev_.stats || !Env("LOCO_CLUSTER_STATS").empty(); clusterStats) {
+        auto&                     scene = se::Application::Get().GetRenderer().GetSceneRenderer();
+        se::ClusterRenderer::Stats c;
+        if (scene.Clusters().TakeReport(c))
+            std::printf("## clusters: copies %u, drawn %u clusters %llu triangles of %llu, shadows %u clusters %llu triangles, cpu %u clusters %llu triangles%s\n", c.Copies,
+                        c.Clusters, static_cast<unsigned long long>(c.Triangles), static_cast<unsigned long long>(c.FullTriangles), c.ShadowClusters,
+                        static_cast<unsigned long long>(c.ShadowTriangles), c.CpuClusters, static_cast<unsigned long long>(c.CpuTriangles), c.Overflow ? ", OVERFLOW" : "");
+        if ((frames_ % 120 == 0 || frames_ == 30) && scene.Clusters().Copies() > 0) scene.Clusters().RequestReport();  // (early too: a slow frame rate)
+        if (frames_ % 120 == 0 && se::AutoClusters::Enabled()) {
+            const se::AutoClusterStats& a = scene.AutoClustering().Stats();
+            std::string why;
+            for (int k = 0; k < se::AutoClusterStats::kReasons; ++k)
+                if (a.RefusedBy[k]) why += (why.empty() ? "" : ", ") + std::to_string(a.RefusedBy[k]) + " " + se::AutoClusterStats::ReasonName(k);
+            std::printf("## auto clusters: ready %u (%llu triangles, %zu meshes in the renderer), building %u, refused %u%s%s%s, placed %u, declined %u\n", a.Ready,
+                        static_cast<unsigned long long>(a.Triangles), scene.Clusters().Meshes(), a.Building, a.Refused, why.empty() ? "" : " (", why.c_str(),
+                        why.empty() ? "" : ")", a.Placed, a.Declined);
+        }
+    }
     if (Pressed(se::Key::F12)) SavePng("screenshot_" + std::to_string(screenshot_++) + ".png");
     if (!dev_.record.empty() && !recordFailed_ && frames_ > 3) {
         int w = 0, h = 0;
@@ -5824,6 +5880,7 @@ void GameLayer::RunDevHooks(float ts) {
     if (dev_.quitAt > 0.0f && realTime_ >= dev_.quitAt) {
         std::printf("## exit: quit at %.2f s, %llu frames%c", std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStarted_).count(),
                     static_cast<unsigned long long>(frames_), 10);
+        if (handKeys_ > 0) std::printf("## input: %d keys pressed by hand: not the scripted run%c", handKeys_, 10);
         std::fflush(stdout);
         dev_.quitAt = -1.0f;
         se::Application::Get().Close();

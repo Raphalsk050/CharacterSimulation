@@ -139,6 +139,9 @@ struct NatureRender::Impl {
     };
     std::map<std::string, ClusterModel> clusterModels;  // "role#variant"
     bool                                clustersAdded = false;
+    // The meshes handed to the renderer, taken out of it again when the level goes (the renderer
+    // also holds every other static mesh: se::AutoClusters).
+    std::vector<int>                    clusterIds;
     struct Plant {
         const se::LodModel* model = nullptr;
         ClusterModel*       cluster = nullptr;  // drawn as cluster geometry
@@ -541,22 +544,15 @@ void NatureRender::Frame(se::SceneRenderer& r) {
     if (!s.clustersAdded && !s.clusterModels.empty()) {
         s.clustersAdded = true;
         se::ClusterRenderer& cr = r.Clusters();
-        cr.Clear();
+        cr.Remove(s.clusterIds);
+        s.clusterIds.clear();
         for (auto& [key, cm] : s.clusterModels) {
             cm.id = cr.Add(cm.vertices.data(), cm.vertices.size(), cm.mesh, {s.material}, cm.looks);
+            if (cm.id >= 0) s.clusterIds.push_back(cm.id);
             cm.vertices = {}, cm.mesh = se::ClusterMesh{};
         }
     }
-    // LOCO_STATS or LOCO_CLUSTER_STATS: what the GPU chose, every 120 frames, and what the CPU
-    // works out it should have (the camera's list).
-    if (!s.clusterModels.empty() && (std::getenv("LOCO_STATS") || std::getenv("LOCO_CLUSTER_STATS"))) {
-        se::ClusterRenderer::Stats c;
-        if (r.Clusters().TakeReport(c))
-            std::printf("## clusters: copies %u, drawn %u clusters %llu triangles of %llu, shadows %u clusters %llu triangles, cpu %u clusters %llu triangles%s\n", c.Copies,
-                        c.Clusters, static_cast<unsigned long long>(c.Triangles), static_cast<unsigned long long>(c.FullTriangles), c.ShadowClusters,
-                        static_cast<unsigned long long>(c.ShadowTriangles), c.CpuClusters, static_cast<unsigned long long>(c.CpuTriangles), c.Overflow ? ", OVERFLOW" : "");
-        if (s.frames % 120 == 0 || s.frames == 30) r.Clusters().RequestReport();  // (early too: a slow frame rate)
-    }
+    // (What the GPU chose of the cluster geometry is reported by GameLayer: ## clusters.)
     for (size_t index = 0; index < s.plants.size(); ++index) {
         const Impl::Plant& p = s.plants[index];
         // What casts no shadow is not needed out of sight; what does may shade what is in it (the

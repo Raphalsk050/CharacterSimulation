@@ -180,7 +180,7 @@ public static class GiWall {
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
 # Switches every picture of a section is taken with (unless it sets them itself).
 $script:pinned = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY"
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK", "LOCO_CLUSTER_LOD", "LOCO_CLUSTER_PIXELS", "SE_CLUSTERS", "SE_CLUSTER_CAPACITY", "SE_AUTO_CLUSTERS", "SE_AUTO_CLUSTER_MIN", "SE_CLUSTER_VIEW"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
@@ -197,7 +197,12 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
     $env:LOCO_DUST = "0"; $env:LOCO_AUTOEXPOSURE = "0"; $env:LOCO_NIGHT_VISION = "0"  # (the goggles' grain is random too)
     foreach ($k in $with.Keys) { Set-Item "env:$k" $with[$k] }
     $dir  = Join-Path $Out ("s{0:D2}" -f $script:shots.Count)
-    $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision -Next $next -BuildDir $BuildDir | ForEach-Object { "$_" }
+    # A run someone pressed keys in (F9, walking the player off) is taken again, twice at most.
+    for ($try = 0; $try -lt 3; ++$try) {
+        $line = & "$PSScriptRoot\scene.ps1" -Only "^$view`$" -Out $dir -Scale 2 -Seconds $seconds -NoNightVision -Next $next -BuildDir $BuildDir | ForEach-Object { "$_" }
+        if (-not ($line -match 'keys pressed by hand')) { break }
+        Write-Host "##        ($view taken again: keys were pressed in its window)"  # (Write-Host: what Shot returns is the shot alone)
+    }
     foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $bad = $line | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' }
     $png = Join-Path $dir "$view.png"
@@ -231,6 +236,10 @@ function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [st
                       [pscustomobject]@{ Copies = [long]$Matches[1]; Clusters = [long]$Matches[2]; Triangles = [long]$Matches[3]; Full = [long]$Matches[4]
                           ShadowClusters = [long]$Matches[5]; ShadowTriangles = [long]$Matches[6]; CpuClusters = [long]$Matches[7]; CpuTriangles = [long]$Matches[8]
                           Overflow = [bool]$Matches[9] } } else { $null }
+        # (Every static mesh as cluster geometry: made, refused, and the last frame's copies placed.)
+        Auto    = if ($all1 -match 'auto clusters: ready (\d+) \((\d+) triangles, (\d+) meshes in the renderer\), building (\d+), refused (\d+).*?placed (\d+), declined (\d+)') {
+                      [pscustomobject]@{ Ready = [long]$Matches[1]; Triangles = [long]$Matches[2]; Meshes = [long]$Matches[3]; Building = [long]$Matches[4]
+                          Refused = [long]$Matches[5]; Placed = [long]$Matches[6]; Declined = [long]$Matches[7] } } else { $null }
         Errors  = @($bad)
         Readings = @{}
         NextReadings = @{}   # the same in the second picture ($next)
@@ -1483,6 +1492,46 @@ if (Wanted "cluster_lod") {
         Check "lists of 2000: the overflow is reported" ([int]$short.Clu.Overflow) ">=" 1
         Check "... and no more than 2000 clusters drawn" $short.Clu.Clusters "<=" 2000
     } else { Check "lists of 2000: the game reports its cluster lists" 0 ">=" 1 }
+}
+if (Wanted "auto_clusters") {
+    "## --- every static mesh as cluster geometry (the test level, se::AutoClusters)"
+    # Made by itself as it is first drawn (its clusters built on workers, kept in the cache): the
+    # picture must be the one the meshes drew before, the GPU's choice the CPU's, and the debug view
+    # (F9, SE_CLUSTER_VIEW) must colour what is drawn, the apartment's lightmapped rooms too.
+    foreach ($view in "gym_spawn", "apartment_living", "yard_containers") {
+        $on  = Shot $view @{} "10"
+        $off = Shot $view @{ SE_AUTO_CLUSTERS = "0" } "10"
+        $viz = Shot $view @{ SE_CLUSTER_VIEW = "clusters" } "10"
+        NoErrors $on $view
+        if ($on.Auto) {
+            Check "$view`: static meshes made cluster geometry" $on.Auto.Ready ">=" 1
+            Check "... none still building at the picture" $on.Auto.Building "<=" 0
+            Check "... copies placed as clusters in the last frame" $on.Auto.Placed ">=" 1
+            "##        {0,-66} {1} made ({2:N0} triangles), {3} refused, {4} placed, {5} drawn as before" -f "... $view", $on.Auto.Ready, $on.Auto.Triangles, $on.Auto.Refused, $on.Auto.Placed, $on.Auto.Declined
+        } else { Check "$view`: the game reports what was made (## auto clusters line)" 0 ">=" 1 }
+        $d = Changed $on $off $whole 8
+        Check "... against the meshes drawn as before (SE_AUTO_CLUSTERS=0), pixels changed by over 8 of 255" (($d[0] + $d[1]) * $pct) "<=" 0.5 "%"
+        $v = Changed $viz $on $whole 8
+        Check "... the debug view colours what is drawn, pixels changed" (($v[0] + $v[1]) * $pct) ">=" 20.0 "%"
+        if ($on.Clu) {
+            Check "... the GPU chose the clusters the CPU works out (difference, of the CPU's)" ([Math]::Abs($on.Clu.Clusters - $on.Clu.CpuClusters) / [Math]::Max($on.Clu.CpuClusters, 1)) "<=" 0.001
+            Check "... no list ran out of room (overflow)" ([int]$on.Clu.Overflow) "<=" 0
+            "##        {0,-66} {1:N0} of {2:N0} triangles, {3} clusters; shadows {4:N0}" -f "... $view drawn", $on.Clu.Triangles, $on.Clu.Full, $on.Clu.Clusters, $on.Clu.ShadowTriangles
+        } else { Check "... the game reports its cluster lists (## clusters line)" 0 ">=" 1 }
+        Cost "every static mesh as cluster geometry ($view)" $on $off
+        "##        {0,-66} {1,9:N2} ms ({2:N2} with, {3:N2} without)" -f "... on the GPU (the frame's time above is the CPU's, it varies 3 ms)", ($on.GpuMs - $off.GpuMs), $on.GpuMs, $off.GpuMs
+    }
+    # Off the path: off, the debug view has nothing to colour; the engine's clusters off altogether,
+    # the meshes drawn as before.
+    $offViz = Shot "gym_spawn" @{ SE_AUTO_CLUSTERS = "0"; SE_CLUSTER_VIEW = "clusters" } "10"
+    $off    = Shot "gym_spawn" @{ SE_AUTO_CLUSTERS = "0" } "10"
+    $v = Changed $offViz $off $whole 8
+    Check "off: the debug view colours nothing, pixels changed (two runs differ by 0.2: an NPC's idle)" (($v[0] + $v[1]) * $pct) "<=" 0.5 "%"
+    $none = Shot "gym_spawn" @{ SE_CLUSTERS = "0" } "10"
+    NoErrors $none "gym_spawn, the engine's clusters off"
+    Check "the engine's clusters off: nothing made" ([int]($null -ne $none.Auto -and $none.Auto.Ready -gt 0)) "<=" 0
+    $n = Changed $none $off $whole 8
+    Check "... the meshes drawn as before, pixels changed (two runs differ by 0.2: an NPC's idle)" (($n[0] + $n[1]) * $pct) "<=" 0.5 "%"
 }
 "## ==== render checks: {0} passed, {1} failed ({2} pictures)" -f $script:passed, $script:failed, $script:shots.Count
 if (-not $Keep) { Remove-Item $Out -Recurse -Force -ErrorAction SilentlyContinue }

@@ -278,6 +278,7 @@ int RunPerfSweep(int argc, char** argv);
 int RunWeaponTools(int argc, char** argv);
 int RunIslandsPerf(int argc, char** argv);
 int RunTextureCheck(int argc, char** argv);
+int RunAutoClusterCheck(int argc, char** argv);
 
 int        RunServeScene(int argc, char** argv);
 static int RunDumpLevel(int argc, char** argv) {
@@ -317,6 +318,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) return RunPerfSweep(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "islands_perf") == 0) return RunIslandsPerf(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "textures") == 0) return RunTextureCheck(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "autoclusters") == 0) return RunAutoClusterCheck(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "mannequin") == 0) return RunMannequin(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "balance") == 0) return RunBalanceAudit(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], "loops") == 0) return RunLoopCheck(argc, argv);

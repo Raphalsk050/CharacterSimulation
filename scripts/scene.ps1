@@ -185,6 +185,9 @@ foreach ($name in $views.Keys) {
     # (Cluster geometry, se::ClusterRenderer: what the GPU chose, and what the CPU says it should have.)
     $clu = ($log | Where-Object { $_ -match '^## clusters: ' } | Select-Object -Last 1)
     if ($clu) { "    " + $clu.Substring(3) }
+    # (Every static mesh as cluster geometry, se::AutoClusters: made, building, refused and why.)
+    $auto = ($log | Where-Object { $_ -match '^## auto clusters: ' } | Select-Object -Last 1)
+    if ($auto) { "    " + $auto.Substring(3) }
     $passes = ($log | Where-Object { $_ -match '^## passes gpu' } | Select-Object -Last 1)
     if ($passes) { "    " + $passes.Substring(3) }
     $vk = ($log | Where-Object { $_ -match '^## vk frame' } | Select-Object -Last 1)
@@ -194,6 +197,8 @@ foreach ($name in $views.Keys) {
     # The level's reading points in view (the lab's rooms): radiance before the post, occlusion; the sun.
     # ... and, with the torch's bounce on, its patches summed by the game at each reading ("## torch": light falling there).
     $log | Where-Object { $_ -match '^## (reading|sun|torch) ' } | ForEach-Object { "    " + $_.Substring(3) }
+    # (Keys pressed by hand in the window while it ran: the picture is not the scripted one.)
+    $log | Where-Object { $_ -match '^## input: ' } | ForEach-Object { "    " + $_.Substring(3) }
     # A shader that does not compile, a texture that does not load: said here, not left in the log.
     $log | Where-Object { $_ -match '\[error\]|\[critical\]|ERROR' -and $_ -notmatch 'GLFW library is not initialized' } | Select-Object -First 6 | ForEach-Object { "    $_" }
 }

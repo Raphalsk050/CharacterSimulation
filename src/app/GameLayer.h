@@ -166,6 +166,7 @@ class GameLayer : public se::Layer {
 
     double             realTime_ = 0.0;
     int                frames_ = 0;
+    int                handKeys_ = 0;  // keys pressed by hand in a run that quits by itself
     size_t             nextCapture_ = 0;
     int                screenshot_ = 0;
     std::FILE*                            trace_ = nullptr;  // LOCO_TRACE
