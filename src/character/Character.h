@@ -60,6 +60,9 @@ struct CharacterInput {
     glm::vec3 coverFace{0.0f};  // which way along it to look (level; 0: the stick, else the view)
     // Swimming (held, not edges): up towards the surface, down under it (from the surface: a dive).
     bool      swimUp = false, swimDown = false;
+    // Something held that points where one looks (a torch): standing, the body comes round once
+    // the view is 50 degrees off its facing, and goes on until it faces the view.
+    bool      faceView = false;
 };
 
 struct HitInfo {
@@ -987,6 +990,7 @@ class Character {
     float      yaw_ = 0.0f, yawVel_ = 0.0f, visualOffsetY_ = 0.0f, visualOffsetVel_ = 0.0f, lastFeetY_ = 0.0f;
     bool       lastOnFeet_ = false;
     bool       crouched_ = false, wantAim_ = false, wantHip_ = false, jumpQueued_ = false;
+    bool       viewTurn_ = false;  // standing, coming round after the view (CharacterInput::faceView)
     glm::vec3  simVel_{0.0f}, simAcc_{0.0f};  // spring-smoothed desired velocity (world)
     glm::vec3  airVel_{0.0f};
 

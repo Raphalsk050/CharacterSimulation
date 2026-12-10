@@ -145,7 +145,9 @@ class RenderWorld {
     bool NightVision() const { return nightVision_; }
     // The torch (L; LOCO_FLASHLIGHT=1 lit from the start): on the chest by the left shoulder,
     // pointing where the crosshair is; its light sent on off what it falls on (world/Flashlight.h;
-    // LOCO_TORCH_BOUNCE=0: not). Out in a car.
+    // LOCO_TORCH_BOUNCE=0: not). Out in a car. The renderer's probes follow the light on after
+    // the beam's first bounce themselves (LocalGiPass's feedback; LOCO_TORCH_FEEDBACK=0: the
+    // game's own three bounces sent as patches instead, as before).
     void              ToggleFlashlight() { flashlightOn_ = !flashlightOn_; }
     void              SetFlashlight(bool on) { flashlightOn_ = on; }
     bool              FlashlightOn() const { return flashlightOn_; }
@@ -335,6 +337,10 @@ class RenderWorld {
     }();
     bool                         torchBounce_ = [] {
         const char* v = std::getenv("LOCO_TORCH_BOUNCE");
+        return !(v && v[0] == '0');
+    }();
+    bool                         torchFeedback_ = [] {
+        const char* v = std::getenv("LOCO_TORCH_FEEDBACK");
         return !(v && v[0] == '0');
     }();
     double                       flashlightTime_ = -1.0;

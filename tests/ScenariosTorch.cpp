@@ -12,6 +12,8 @@
 //                  wall behind it dark), no bounce asked for, held still (the same patches every
 //                  frame, and from another torch held the same), swept across a door frame (the
 //                  light on the floor changes by small steps)
+//   torch_turn     the torch up, standing: the body comes round after the view; a small look or
+//                  no torch leaves it
 //   torch_level    in the torch's lab (LOCO_LEVEL=gi), through the physics: a wall's face by its colour as the
 //                  bake takes it, glass let through, the player's own body passed through, a prop
 //                  stopping it and sending nothing
@@ -506,6 +508,47 @@ void TorchLevel(Simulation&, Report& r) {
     }
 }
 
+// The torch up, standing: the body comes round after the view (the beam is held within 75 degrees
+// of the facing, so a body that stood still left the beam stuck at its side).
+void TorchTurn(Simulation&, Report& r) {
+    const auto away = [](Simulation& sim) {
+        return std::abs(AngleDiff(YawOf(Flatten(sim.Camera().Forward())), sim.Player().Yaw())) * 57.29578f;
+    };
+    const auto run = [&](bool torch, float turnFor, float rest, float& most, float& moved) {
+        Simulation  sim;
+        SimOptions  opt;
+        std::string err;
+        opt.level = "gi";
+        if (!sim.Init(opt, &err)) return -1.0f;
+        Run(sim, 0.5f, [&](float) { return PlayerControls{}; });
+        const glm::vec3 from = sim.Player().Position();
+        most = 0.0f;
+        // The view turned at 60 degrees a second, then held.
+        Run(sim, turnFor + rest, [&](float t) {
+            PlayerControls c;
+            c.faceView = torch;
+            if (t < turnFor) c.lookYaw = 60.0f / 57.29578f / 60.0f;
+            most = std::max(most, away(sim));
+            return c;
+        });
+        moved = glm::length(Flatten(sim.Player().Position() - from));
+        return away(sim);
+    };
+    float most = 0.0f, moved = 0.0f;
+    // All the way round and half again: 540 degrees.
+    const float end = run(true, 9.0f, 1.5f, most, moved);
+    r.True("turn: the torch's lab loads", end >= 0.0f);
+    r.Max("turn: the view taken all the way round, the most the body is ever off it (deg)", most, 70.0f);
+    r.Max("turn: ... and once it stops, the body facing it (deg)", end, 10.0f);
+    r.Max("turn: ... without leaving its place (m)", moved, 0.25f);
+    // A small look to the side: the body stays.
+    const float side = run(true, 0.5f, 1.0f, most, moved);
+    r.Min("turn: the view 30 degrees to the side, the body left where it was (deg off)", side, 25.0f);
+    // No torch: the view goes round alone, as before.
+    const float free = run(false, 2.0f, 0.5f, most, moved);
+    r.Min("turn: no torch, the view 120 degrees round, the body left where it was (deg off)", free, 100.0f);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> TorchScenarios() {
@@ -515,5 +558,6 @@ std::vector<kit::Scenario> TorchScenarios() {
         {"torch_room", TorchRoom},
         {"torch_off_paths", TorchOffPaths},
         {"torch_level", TorchLevel},
+        {"torch_turn", TorchTurn},
     };
 }

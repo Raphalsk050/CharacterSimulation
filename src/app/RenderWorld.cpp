@@ -663,6 +663,7 @@ void RenderWorld::BuildLevel(Simulation& sim) {
             o.Half     = glm::max(box.half - glm::vec3(box.bevel), glm::vec3(0.0005f));
             o.Kind     = box.shape == BoxShape::Sphere ? 1 : box.shape == BoxShape::Cylinder ? 2 : 0;
             if (o.Kind != 0) o.Half.x *= 0.995f;  // a ball's or a cylinder's facets lie up to 0.3% inside its round
+            o.Color    = BoxAlbedo(box);           // (what the torch's light finds there, sent on by the probes)
             shapes.push_back(o);
         }
         if (const LevelScene* sc = sim.GetLevel().scene.get()) {
@@ -673,6 +674,7 @@ void RenderWorld::BuildLevel(Simulation& sim) {
                 o.Rotation = occ.rot;
                 o.Half     = glm::max(occ.half, glm::vec3(0.0005f));
                 o.Kind     = 0;
+                o.Color    = glm::vec3(0.3f);  // (other ground, as the torch's rays take it)
                 shapes.push_back(o);
             }
         }
@@ -1763,9 +1765,13 @@ void RenderWorld::SyncLights(Simulation& sim) {
         flashlight_.Update(from, torchDir_, lit && torchBounce_, LevelFlashlightCast(sim.Physics(), sim.GetLevel(), boxOfBody_, torchFixed_ ? -1 : me.Id()));
         // What it lights, sent on: into the probes round the player (the engine's LocalGiPass).
         {
+            // With the probes following the light on themselves (torchFeedback_), the beam's first
+            // bounce alone: the second and third are still worked out, for the checks.
             std::vector<se::LocalGiPatch> patches;
             patches.reserve(flashlight_.Patches().size());
+            renderer.SetLocalGiFeedback(torchFeedback_);
             for (const BouncePatch& b : flashlight_.Patches()) {
+                if (torchFeedback_ && b.bounce != 1) continue;
                 se::LocalGiPatch p;
                 p.Position  = b.pos;
                 p.Radius2   = b.radius2;
@@ -1800,6 +1806,45 @@ void RenderWorld::SyncLights(Simulation& sim) {
             // own bounce, a few rays to the pixel, must not take it again and grain it.)
             const FlashlightSettings& t = flashlight_.Settings();
             renderer.SetLocalGiLight(from, torchDir_, std::cos(Radians(t.spillAngle)), lit && torchBounce_ ? t.range : 0.0f);
+            // Bodies within 12 m, as the physics has them: each limb a capsule that shades the first
+            // bounce (LOCO_TORCH_FIRST=0: the first bounce left to the probes, no such shade).
+            static const bool firstOn = [] {
+                const char* v = std::getenv("LOCO_TORCH_FIRST");
+                return !(v && v[0] == '0');
+            }();
+            std::vector<se::LocalGiPass::Blocker> blockers;
+            if (firstOn && torchFeedback_ && !patches.empty()) {
+                const PhysicsWorld& physics = sim.Physics();
+                const glm::vec3     round   = me.Position();
+                physics.ForEachBody([&](int id) {
+                    if (physics.Tag(id).kind != BodyKind::RagdollBone || static_cast<int>(blockers.size()) >= se::LocalGiPass::kMaxBlockers) return;
+                    const Xform pose = physics.GetPose(id);
+                    if (glm::distance(pose.pos, round) > 12.0f) return;
+                    const ShapeDesc&      s = physics.Shape(id);
+                    se::LocalGiPass::Blocker b;
+                    b.A = b.B = pose.pos;
+                    if (s.type == ShapeDesc::Capsule) {
+                        const glm::vec3 half = pose.rot * glm::vec3(0.0f, 0.5f * s.height, 0.0f);
+                        b.A = pose.pos - half, b.B = pose.pos + half, b.Radius = s.radius;
+                    } else if (s.type == ShapeDesc::Sphere) {
+                        b.Radius = s.radius;
+                    } else if (s.type == ShapeDesc::Box) {
+                        // (A box as the capsule along its longest side, as thick as the other two.)
+                        int along = 0;
+                        for (int a = 1; a < 3; ++a)
+                            if (s.half[a] > s.half[along]) along = a;
+                        const float thick = 0.5f * (s.half[(along + 1) % 3] + s.half[(along + 2) % 3]);
+                        glm::vec3   axis(0.0f);
+                        axis[along]       = std::max(s.half[along] - thick, 0.0f);
+                        const glm::vec3 h = pose.rot * axis;
+                        b.A = pose.pos - h, b.B = pose.pos + h, b.Radius = thick;
+                    } else {
+                        return;
+                    }
+                    blockers.push_back(b);
+                });
+            }
+            renderer.SetLocalGiBlockers(blockers, firstOn && torchFeedback_);
         }
         if (lit) {
             const FlashlightSettings& t = flashlight_.Settings();

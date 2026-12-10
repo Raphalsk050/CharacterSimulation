@@ -1257,7 +1257,13 @@ void Character::UpdateMotion(const CharacterInput& in, float dt) {
                 float       hlTurn = base * (1.0f + 0.35f * Saturate(glm::length(simVel_) / tuning.sprintSpeed));
                 turnTo(YawOf(desired), hlTurn);
             } else {
-                yawVel_ *= std::exp(-dt * 12.0f);
+                // Standing with a torch up (in.faceView): a person turns with it. Once the view is
+                // 50 degrees off the facing the body comes round, and goes on until it faces it.
+                const glm::vec3 view = Flatten(in.aimDir);
+                const float     off  = glm::length(view) > 0.1f ? std::abs(AngleDiff(YawOf(view), animFacing ? simYaw_ : yaw_)) : 0.0f;
+                viewTurn_            = in.faceView && off > Radians(viewTurn_ ? 6.0f : 50.0f);
+                if (viewTurn_) turnTo(YawOf(view), 0.2f);
+                else yawVel_ *= std::exp(-dt * 12.0f);
             }
             mover_.Move(simVel_, dt);
             if (state_ == BodyState::JumpStart && dt > 1e-5f) {

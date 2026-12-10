@@ -246,6 +246,26 @@ jogo imprime `## torch`: a soma dos pedaços em cada leitura, para comparar com 
 - `gi_textured` (x 90): a sala de cores em concreto com relevo. Os pontos que a lanterna antiga
   deixava eram brilhos nos relevos. Confere que não há pontos: pixels mais de 50% e 6/255 acima
   da média dos 5 × 5 em volta (0% medido); a mesma conta acha pontos postos de propósito.
+- `gi_shadow` (x 150): sala fechada 6 × 3 × 7 m, chão branco (0,85), paredes e teto claros
+  (0,7), a parede de x -3 vermelha. Duas lanternas apontadas para a vermelha: A
+  `150,1.4,-2,-1,0,0` com um pilar 0,4 × 1,8 × 0,3 m atrás dela; B `150,1.4,2,-1,0,0` com o
+  jogador atrás (`gi_shadow_in`, olhando para -x). Pilar e jogador ficam fora do feixe, acesos só
+  pelo que a parede vermelha devolve, e fazem sombra no chão e na parede de x 3. Leituras
+  `shadow_a_*` e `shadow_b_*`: no chão logo atrás a 15, 40, 80 e 140 cm das costas
+  (`behind_*`) e as gêmeas 1,2 m ao lado (`open_*`), e na parede de x 3 a 0,9 m de altura
+  (`wall_behind`, `wall_open`). Vistas `gi_shadow_a` e `gi_shadow_b`.
+- Referência (`loco_tests reference x,y,z,dx,dy,dz [-player marcador]`, `tests/TorchReference.cpp`):
+  path tracing na CPU, sem aproximação, no nível `gi`. As caixas do nível com o albedo que a
+  lanterna usa (teto 0,92), o corpo do jogador pelas peças do ragdoll (cápsulas, caixas, esfera)
+  com albedo 0,5. O feixe igual ao `spotCone` do shader. Em cada leitura imprime `## ref`: luz
+  direta, primeira rebatida, todas as rebatidas (até 64, roleta depois da terceira), erro
+  padrão e as três primeiras (o que os pedaços do jogo representam), na mesma unidade do
+  `## torch`. Semente fixa, mesmo resultado em toda execução. `-image` faz uma foto da referência
+  (radiância × 20, curva sRGB). `torch_reference` confere fórmulas fechadas: o perfil contra o
+  `spotCone`, a luz no eixo, bloqueio, vidro, uma parede somada fina e a sala fechada cinza
+  (cada rebatida ρ da anterior, soma ρ/(1-ρ)). `render_checks -Only '^torch_ref$'` põe na mesma
+  tabela a referência, a foto (rebatida de tela desligada e ligada) e a soma dos pedaços, e a
+  sombra (atrás sobre ao lado) de cada um.
 - Rodar: `scripts\render_checks.ps1 -Only '^torch_gi$'` (e `'^torch$'`, que usa o túnel);
   `loco_tests run torch_` (`torch_level` roda neste nível); tour 102 com `LOCO_LEVEL=gi`
   (túnel, depois a sala de cores, rebatida liga e desliga a cada 4 s). Vistas em

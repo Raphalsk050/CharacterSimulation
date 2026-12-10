@@ -616,6 +616,7 @@ std::vector<kit::Scenario> TerrainScenarios();
 std::vector<kit::Scenario> SlopeScenarios();
 std::vector<kit::Scenario> MeleeScenarios();
 std::vector<kit::Scenario> TorchScenarios();
+std::vector<kit::Scenario> TorchReferenceScenarios();
 
 std::vector<kit::Scenario> AllScenarios() {
     std::vector<Scenario> all = All();
@@ -659,6 +660,7 @@ std::vector<kit::Scenario> AllScenarios() {
     for (auto& sc : SlopeScenarios()) all.push_back(sc);
     for (auto& sc : MeleeScenarios()) all.push_back(sc);
     for (auto& sc : TorchScenarios()) all.push_back(sc);
+    for (auto& sc : TorchReferenceScenarios()) all.push_back(sc);
     return all;
 }
 

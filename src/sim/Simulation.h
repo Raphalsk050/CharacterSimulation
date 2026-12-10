@@ -47,6 +47,8 @@ struct PlayerControls {
     bool      ragdoll = false;  // debug: knock the player over
     // Swimming (held): up towards the surface, down under it (from the surface: a dive).
     bool      swimUp = false, swimDown = false;
+    // A torch held up: standing, the body comes round after the view (CharacterInput::faceView).
+    bool      faceView = false;
     // Cars. `vehicle` is the get in / get out key. At the wheel, `move` drives (forward = gas,
     // back = brake then reverse, sideways = steer) unless these are given.
     bool  vehicle  = false;  // edge

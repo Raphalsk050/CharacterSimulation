@@ -197,6 +197,11 @@ std::vector<int> BoxesByBody(const Level& level) {
     return map;
 }
 
+glm::vec3 BoxAlbedo(const LevelBox& b) {
+    if (b.glass) return glm::vec3(0.0f);
+    return glm::min(b.color, glm::vec3(0.92f)) * (b.surface == Surface::Metal ? 0.6f : 1.0f);
+}
+
 FlashlightCast LevelFlashlightCast(const PhysicsWorld& physics, const Level& level, const std::vector<int>& boxOfBody, int holder) {
     return [&physics, &level, &boxOfBody, holder](const glm::vec3& from, const glm::vec3& to, FlashlightHit& out) {
         const glm::vec3 dir     = glm::normalize(to - from);
@@ -223,8 +228,7 @@ FlashlightCast LevelFlashlightCast(const PhysicsWorld& physics, const Level& lev
             out.through = through;
             out.surface = box >= 0 ? box : -2 - hit.body;
             out.sends   = hit.tag.kind == BodyKind::World;
-            // (As the bake takes it: LightBake.cpp, the boxes' albedo.)
-            out.albedo  = b ? glm::min(b->color, glm::vec3(0.92f)) * (b->surface == Surface::Metal ? 0.6f : 1.0f) : glm::vec3(0.3f);
+            out.albedo  = b ? BoxAlbedo(*b) : glm::vec3(0.3f);
             return true;
         }
         return false;

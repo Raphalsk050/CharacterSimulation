@@ -65,7 +65,8 @@ $views = [ordered]@{
     "lamp_cards"         = @("lab_lamp",       $labrow, @(80.6, 1.6, 2.6),   @(77.5, 1.0, 0.0))
     # The torch room (AddLabGi): the same room from two eyes, the dark chamber behind its thin wall, and the player in it.
     # The torch's lab (LOCO_LEVEL=gi, GiLab.cpp, render_checks torch_gi): world coordinates. The colour
-    # room (x 0), the wall alone (x 30), the tunnel (x 60), the room in rough concrete (x 90).
+    # room (x 0), the wall alone (x 30), the tunnel (x 60), the room in rough concrete (x 90), the
+    # shadow room (x 150, render_checks torch_ref).
     "gi_room_a"          = @("gi_color",       $gi, @(1.8, 2.6, -1.0),   @(-1.0, 0.0, -0.2),  "gi")
     "gi_room_b"          = @("gi_color",       $gi, @(-1.9, 2.7, -1.9),  @(0.6, 0.0, 0.3),    "gi")
     "gi_leak"            = @("gi_color",       $gi, @(4.6, 1.6, -1.6),   @(2.6, 0.6, 0.6),    "gi")
@@ -80,6 +81,10 @@ $views = [ordered]@{
     "gi_tex_a"           = @("gi_textured",    $gi, @(91.8, 2.6, -1.0),  @(89.0, 0.0, -0.2),  "gi")
     "gi_tex_b"           = @("gi_textured",    $gi, @(88.1, 2.7, -1.9),  @(90.6, 0.0, 0.3),   "gi")
     "gi_cubes_a"         = @("gi_cubes",       $gi, @(118.0, 2.2, -2.4), @(120.6, 0.7, 2.6),  "gi")
+    # The shadow room (x 150): the pillar and the floor and wall behind it, the player out on the
+    # pad; the player standing at gi_shadow_in and the floor and wall behind.
+    "gi_shadow_a"        = @("gi_shadow",      $gi, @(150.2, 2.6, 0.9),  @(152.2, 0.4, -1.4), "gi")
+    "gi_shadow_b"        = @("gi_shadow_in",   $gi, @(150.2, 2.6, -0.9), @(152.2, 0.4, 1.4),  "gi")
     "bake_noise"         = @("bake_noise",     $bake,   @(0.45, 2.5, -1.55),  @(3.0, 0.9, 1.4))
     "bake_dark"          = @("bake_dark",      $bake,   @(7.45, 2.5, -1.55),  @(10.0, 0.9, 1.4))
     "bake_window"        = @("bake_window",    $bake,   @(14.45, 2.5, -1.55), @(17.0, 0.9, 1.4))

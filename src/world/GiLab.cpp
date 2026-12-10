@@ -8,6 +8,8 @@
 //   gi_tunnel    a closed grey corridor with a branch that turns a corner (x 60)
 //   gi_textured  the colour room again in rough concrete, its normal map's bumps (x 90)
 //   gi_cubes     a closed room of coloured walls and cubes on a white floor, to walk round in (x 120)
+//   gi_shadow    a closed white room, one wall red, a pillar and the player's spot behind the torch:
+//                the shade of what stands in the bounced light alone (x 150, loco_tests reference)
 // Each reading says how its surface faces: the game sums the torch's patches there ("## torch").
 #include "world/Level.h"
 
@@ -86,7 +88,7 @@ Level BuildGiLabLevel() {
     // raised to where a wall lit by the bounce alone reads mid grey (the radiance there is near
     // 0.01): at the settings' a room lit by its walls came out at 1 of 255, too coarse to see
     // specks, steps or flicker in.
-    LevelZone zone{"gi", {-20.0f, -10.0f, -30.0f}, {150.0f, 30.0f, 30.0f}};
+    LevelZone zone{"gi", {-20.0f, -10.0f, -30.0f}, {180.0f, 30.0f, 30.0f}};
     zone.bands       = false;
     zone.openSky     = true;
     zone.sun         = 0.0f;
@@ -211,6 +213,48 @@ Level BuildGiLabLevel() {
                      {{-2.2f, 0.0f, -1.5f}, 0.7f, orange},  {{-2.3f, 0.0f, 0.4f}, 0.4f, white},   {{-1.9f, 0.8f, 2.0f}, 0.4f, cyan}};
         for (const auto& c : cubes) b.Span(c.at + glm::vec3(-0.5f * c.side, 0.0f, -0.5f * c.side), c.at + glm::vec3(0.5f * c.side, c.side, 0.5f * c.side), c.color);
         b.Marker("gi_cubes", {0.0f, 0.0f, 0.0f});
+    }
+
+    // gi_shadow (x 150): a closed room 6 x 3 x 7 m (x -3 to 3, z -3.5 to 3.5), white floor, pale
+    // walls and ceiling, the wall at x -3 red. Two torches, both along -x at the red wall: A at
+    // 0, 1.4, -2 with a pillar behind it (0.4 x 1.8 x 0.3 m round x 1.2, z -2), B at 0, 1.4, 2 with
+    // the player behind it (gi_shadow_in, facing -x). Each stands out of its beam, lit only by
+    // what the red wall sends back, and shades the floor and the wall at x 3 behind it.
+    // Readings: shadow_a_* (the pillar) and shadow_b_* (the player), on the floor straight behind
+    // at 15, 40, 80 and 140 cm past the back (behind_15 ...) and 1.2 m aside towards the room's
+    // middle (open_15 ...), and on the wall at x 3, 0.9 m up, behind and aside (wall_behind,
+    // wall_open). The player's back is taken as 0.15 m behind the marker (its ragdoll, idle: the
+    // trunk's back 0.12 m behind it, the heels 0.19).
+    {
+        Lab b{L, {150.0f, 0.0f, 0.0f}};
+        const glm::vec3 white{0.85f, 0.85f, 0.85f};
+        b.Span({-3.2f, -0.2f, -3.7f}, {3.2f, 0.0f, 3.7f}, white);  // floor
+        b.Span({-3.2f, 3.0f, -3.7f}, {3.2f, 3.2f, 3.7f}, kPale);   // ceiling
+        b.Span({-3.2f, 0.0f, -3.7f}, {-3.0f, 3.0f, 3.7f}, kRed);   // x -3: red
+        b.Span({3.0f, 0.0f, -3.7f}, {3.2f, 3.0f, 3.7f}, kPale);    // x 3
+        b.Span({-3.0f, 0.0f, -3.7f}, {3.0f, 3.0f, -3.5f}, kPale);  // z -3.5
+        b.Span({-3.0f, 0.0f, 3.5f}, {3.0f, 3.0f, 3.7f}, kPale);    // z 3.5
+        b.Span({1.0f, 0.0f, -2.15f}, {1.4f, 1.8f, -1.85f}, kPale); // the pillar
+        const glm::vec3 up(0.0f, 1.0f, 0.0f), toRoom(-1.0f, 0.0f, 0.0f);
+        const struct {
+            const char* tag;
+            float       back, z, aside;  // x of its back, its z, which way the room's middle is
+        } who[2] = {{"a", 1.4f, -2.0f, 1.0f}, {"b", 1.35f, 2.0f, -1.0f}};
+        const struct {
+            const char* tag;
+            float       past;
+        } steps[4] = {{"15", 0.15f}, {"40", 0.4f}, {"80", 0.8f}, {"140", 1.4f}};
+        for (const auto& o : who) {
+            const std::string pre = std::string("shadow_") + o.tag + "_";
+            for (const auto& s : steps) {
+                b.Read(pre + "behind_" + s.tag, {o.back + s.past, 0.0f, o.z}, up);
+                b.Read(pre + "open_" + s.tag, {o.back + s.past, 0.0f, o.z + 1.2f * o.aside}, up);
+            }
+            b.Read(pre + "wall_behind", {3.0f, 0.9f, o.z}, toRoom);
+            b.Read(pre + "wall_open", {3.0f, 0.9f, o.z + 1.2f * o.aside}, toRoom);
+        }
+        b.Marker("gi_shadow_in", {1.2f, 0.0f, 2.0f}, -0.5f * kPi);
+        b.Pad("gi_shadow", {0.0f, 0.0f, -6.0f});
     }
     return L;
 }

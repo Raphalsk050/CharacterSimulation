@@ -51,6 +51,10 @@ using FlashlightCast = std::function<bool(const glm::vec3& from, const glm::vec3
 
 class PhysicsWorld;
 struct Level;
+struct LevelBox;
+// The share of each colour a level box sends back, as the bake takes it (LightBake.cpp): its
+// colour capped at 0.92, metal 0.6 of that; glass none (the beam goes through it).
+glm::vec3 BoxAlbedo(const LevelBox& box);
 // For each body of the physics world, the level box it is (-1: none). Once per level.
 std::vector<int> BoxesByBody(const Level& level);
 // What the beam meets in a level: a box by its colour as the bake takes it (glass lets 85%

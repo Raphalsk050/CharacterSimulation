@@ -1737,6 +1737,7 @@ void Simulation::Step(const PlayerControls& controls, float dt) {
     in.walk      = controls.walk;
     in.crouch    = controls.crouch;
     in.aim       = controls.aim;
+    in.faceView  = controls.faceView;
     in.blindFire = controls.blindFire;
     in.fire      = controls.fire;
     // The aim button let go of: the weapon comes down now. (Shots fired while aiming keep it up a

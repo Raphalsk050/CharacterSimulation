@@ -4389,6 +4389,7 @@ void GameLayer::OnUpdate(float ts) {
         }
     }
 
+    controls.faceView = render_.FlashlightOn();
     // LOCO_TURN=<deg/s>: the camera turned round at that rate, nodding slowly up and down (a look
     // round a room, for a recording).
     {

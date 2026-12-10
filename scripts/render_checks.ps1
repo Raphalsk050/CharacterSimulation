@@ -178,13 +178,19 @@ public static class GiWall {
 "@
 
 $script:passed = 0; $script:failed = 0; $script:shots = @{}
-$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING"
+# Switches every picture of a section is taken with (unless it sets them itself).
+$script:pinned = @{}
+$all = "LOCO_DUST", "LOCO_AUTOEXPOSURE", "LOCO_CONTACT", "LOCO_BOUNCE", "LOCO_SSGI", "LOCO_SSR_BLUR", "LOCO_DECALS", "LOCO_GLASS", "LOCO_SKIN", "LOCO_DOF", "LOCO_MOTION_BLUR", "LOCO_CLUSTERS", "LOCO_SPIN", "LOCO_NIGHT_VISION", "LOCO_WALK_AT", "LOCO_SUN_MAP", "LOCO_CASCADE_CULL", "LOCO_GROUND_LAYERS", "LOCO_GROUND_DEBUG", "LOCO_GROUND_HARD", "LOCO_NATURE_DIR", "LOCO_WIND", "LOCO_OCEAN", "LOCO_PREPASS", "LOCO_SHADOW_LOD", "LOCO_TRAIL_LEVEL", "LOCO_COVER", "LOCO_COVER_IMPOSTORS", "LOCO_LOD_TIMED", "LOCO_AIR_KEEP", "LOCO_IMPOSTORS", "LOCO_IMPOSTOR_DEPTH", "LOCO_SHADOW_CARD", "LOCO_DEPTH_REUSE", "LOCO_FRUSTUM", "LOCO_FRAME_MS", "LOCO_WORLD_GI", "LOCO_RECORD", "LOCO_FLASHLIGHT", "LOCO_TORCH_BOUNCE", "LOCO_TORCH_FIX", "LOCO_TORCH_SWING", "LOCO_TORCH_FEEDBACK"
 
 # One picture of a view with these switches (kept: asked for again, it is not drawn again).
 # (Each switch removed, not set empty: PowerShell 7.7 keeps an empty variable, and the game reads
 # an empty LOCO_PREPASS as 0, the pre-pass off in every picture.)
 # With $next (seconds): a second picture that much later in the same run, as .NextPx.
 function Shot([string]$view, [hashtable]$with = @{}, [string]$seconds = "4", [string]$next = "") {
+    if ($script:pinned.Count -gt 0) {
+        $with = $with.Clone()
+        foreach ($k in $script:pinned.Keys) { if (-not $with.ContainsKey($k)) { $with[$k] = $script:pinned[$k] } }
+    }
     $key = $view + "|" + (($with.Keys | Sort-Object | ForEach-Object { "$_=$($with[$_])" }) -join ",") + "|" + $seconds + "|" + $next
     if ($script:shots.ContainsKey($key)) { return $script:shots[$key] }
     foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
@@ -880,7 +886,41 @@ if (Wanted "world_gi") {
     Check "a room with probes of its own: unchanged" (($r[0] + $r[1]) * $pct) "<=" 0.3 "%"
     Cost "the world volume (the city)" $on $off
 }
+# The torch's light traced on the processor (loco_tests reference: the beam and every bounce, by
+# paths), for the torch held at `torch` in the torch's lab; the readings matching `only`.
+$refExe = Join-Path $BuildDir "RelWithDebInfo\loco_tests.exe"
+function RefRun([string]$torch, [string]$player = "", [string]$view = "", [string]$png = "", [string]$only = "^shadow_") {
+    $a = @("reference", $torch, "-only", $only)
+    if ($player) { $a += @("-player", $player) }
+    if ($png) { $a += @("-image", $view, $png) }
+    foreach ($v in $all) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
+    Push-Location (Join-Path $BuildDir "run")
+    try { $out = @(& $refExe @a 2>&1 | ForEach-Object { "$_" }) } finally { Pop-Location }
+    $ref = @{}
+    foreach ($l in $out) {
+        if ($l -match '^## ref (\S+) direct (\S+) (\S+) (\S+) bounce1 (\S+) (\S+) (\S+) bounces (\S+) (\S+) (\S+) err (\S+) three (\S+) (\S+) (\S+)') {
+            $direct = [double]$Matches[2] + [double]$Matches[3] + [double]$Matches[4]
+            $light = ($direct + [double]$Matches[8] + [double]$Matches[9] + [double]$Matches[10]) / 3.0
+            $three = ($direct + [double]$Matches[12] + [double]$Matches[13] + [double]$Matches[14]) / 3.0
+            $ref[$Matches[1]] = [pscustomobject]@{ Light = $light; Three = $three; Err = [double]$Matches[11] }
+        }
+    }
+    [pscustomobject]@{ Ref = $ref; Notes = @($out | Where-Object { $_ -match '^## (ref(:| time| image)|FAIL)' }) }
+}
+# The light falling at a reading as the picture shows it (radiance x pi / albedo: the floor
+# 0.85, the walls 0.7); none where it is out of the picture or hidden.
+function SeenLight($shot, [string]$name) {
+    if (-not $shot.Readings.ContainsKey($name) -or $shot.Readings[$name].Hidden) { return $null }
+    $r = $shot.Readings[$name]; $rho = if ($name -match 'wall') { 0.7 } else { 0.85 }
+    ($r.R + $r.G + $r.B) / 3.0 * [Math]::PI / $rho
+}
+function SumLight($shot, [string]$name) { if ($shot.Torch.ContainsKey($name)) { $t = $shot.Torch[$name]; ($t.R + $t.G + $t.B) / 3.0 } else { $null } }
+function Ratio($x, $y) { if ($null -eq $x -or $null -eq $y -or $y -le 1e-12) { $null } else { $x / $y } }
+function Cell($x, [string]$f = "N3") { if ($null -eq $x) { "       -" } else { "{0,8:$f}" -f $x } }
+# The torch's sections below hold the old path against the game's own patch sums: its three
+# bounces sent as patches (LOCO_TORCH_FEEDBACK=0). As played (the probes' feedback): torch_ref.
 if (Wanted "torch") {
+    $script:pinned = @{ LOCO_TORCH_FEEDBACK = "0" }
     "## --- the torch (L): its beam, and the light the beam sends on (the torch's lab: the tunnel)"
     # In the torch's own lab (LOCO_LEVEL=gi: no sky, no sun, no lamp, nothing baked), the torch
     # held still in the tunnel and seen from behind it: the torch against none, and its beam alone
@@ -904,6 +944,7 @@ if (Wanted "torch") {
     "##        cost: ... what it sends on alone (GPU; the probes' passes {0:N2} ms) {1,9:N2} ms" -f $on.GiMs, ($on.GpuMs - $beam.GpuMs)
 }
 if (Wanted "torch_gi") {
+    $script:pinned = @{ LOCO_TORCH_FEEDBACK = "0" }
     "## --- the torch's bounced light, in the torch's lab (LOCO_LEVEL=gi: the torch the only light)"
     # The torch held at one point of the world (LOCO_TORCH_FIX), the camera free of it. What moves
     # is not bounced here (LOCO_BOUNCE=0: that pass reads the last frame's picture). Each reading's
@@ -1208,6 +1249,74 @@ if (Wanted "torch_gi") {
     GiRows $rows
     "##        (the concrete's own colour varies over its texture: these ratios are shown, not held)"
     GiCost "the torch's bounce, gi_textured" $x $x0
+}
+$script:pinned = @{}
+if (Wanted "torch_ref") {
+    "## --- the torch's bounced light against light traced on the processor (gi_shadow, x 150: loco_tests reference)"
+    # The shadow room: closed, white floor, pale walls, the wall at x -3 red; the torch along -x at
+    # it. Torch A with the pillar behind it (the player out on the pad), torch B with the player
+    # behind it (at gi_shadow_in). Each reading's light as traced (the beam and every bounce:
+    # loco_tests reference) against the game's: the picture's radiance there turned back into
+    # light falling (times pi over the surface's colour), with the screen's own bounce off
+    # (LOCO_BOUNCE=0) and on (as played); and the game's patches summed there ("## torch", 8 cm
+    # off the surface, three bounces). Then for each spot behind the pillar or the body, its light
+    # over that of the spot 1.2 m aside in the open: its shade. The shade is shown, not held.
+    $cases = @(
+        @{ Tag = "a"; What = "torch A, the pillar behind it (player on the pad)"; Torch = "150,1.4,-2,-1,0,0"; View = "gi_shadow_a"; Player = ""; Eye = "150.2,2.6,0.9,152.2,0.4,-1.4" },
+        @{ Tag = "b"; What = "torch B, the player behind it (gi_shadow_in)"; Torch = "150,1.4,2,-1,0,0"; View = "gi_shadow_b"; Player = "gi_shadow_in"; Eye = "150.2,2.6,-0.9,152.2,0.4,1.4" })
+    foreach ($c in $cases) {
+        "## --- $($c.What)"
+        $png = ""
+        if ($Keep) { New-Item -ItemType Directory -Force $Out | Out-Null; $png = Join-Path $Out "ref_$($c.View).png" }
+        $run = RefRun $c.Torch $c.Player $c.Eye $png
+        $run.Notes | ForEach-Object { "##        " + $_.Substring(3) }
+        $ref = $run.Ref
+        Check "traced readings ($($c.Tag))" $ref.Count ">=" 10
+        $off = Shot $c.View @{ LOCO_TORCH_FIX = $c.Torch; LOCO_BOUNCE = "0" }
+        $on  = Shot $c.View @{ LOCO_TORCH_FIX = $c.Torch }
+        NoErrors $off "torch_ref $($c.Tag), the screen's bounce off"
+        NoErrors $on "torch_ref $($c.Tag), as played"
+        $was = Shot $c.View @{ LOCO_TORCH_FIX = $c.Torch; LOCO_BOUNCE = "0"; LOCO_TORCH_FEEDBACK = "0" }
+        "##        the probes' passes on the GPU: {0:N2} ms (59 patches and the feedback), {1:N2} ms the old path (177 patches, LOCO_TORCH_FEEDBACK=0)" -f $off.GiMs, $was.GiMs
+        "##        {0,-24} {1,8} {2,6} {3,8} | {4,8} {5,8} | {6,8} {7,8} | {8,8} {9,8}" -f "reading", "traced", "err %", "3 of it", "bounce 0", "ratio", "played", "ratio", "patches", "ratio"
+        $names = @($ref.Keys | Where-Object { $_ -match "^shadow_$($c.Tag)_" } | Sort-Object)
+        $worst = @{ off = 0.0; on = 0.0 }; $held = @{ off = 0; on = 0 }
+        foreach ($n in $names) {
+            $t = $ref[$n].Light; $g0 = SeenLight $off $n; $g1 = SeenLight $on $n; $p = SumLight $off $n
+            "##        {0,-24} {1} {2,6:N2} {3} | {4} {5} | {6} {7} | {8} {9}" -f $n, (Cell $t "N5"), (100.0 * $ref[$n].Err / [Math]::Max($t, 1e-12)), (Cell ($ref[$n].Three / [Math]::Max($t, 1e-12)) "N2"), (Cell $g0 "N5"), (Cell (Ratio $g0 $t) "N2"), (Cell $g1 "N5"), (Cell (Ratio $g1 $t) "N2"), (Cell $p "N5"), (Cell (Ratio $p $t) "N2")
+            if ($n -match '_open') {
+                if ($null -ne $g0) { $worst.off = [Math]::Max($worst.off, [Math]::Abs($g0 / $t - 1.0)); $held.off++ }
+                if ($null -ne $g1) { $worst.on = [Math]::Max($worst.on, [Math]::Abs($g1 / $t - 1.0)); $held.on++ }
+            }
+        }
+        # Behind over open, each distance: the shade, traced, in the picture, in the patches summed.
+        "##        {0,-24} {1,8} | {2,8} | {3,8} | {4,8}   (behind over open)" -f "shade", "traced", "bounce 0", "played", "patches"
+        foreach ($s in @("15", "40", "80", "140", "wall")) {
+            $b = if ($s -eq "wall") { "shadow_$($c.Tag)_wall_behind" } else { "shadow_$($c.Tag)_behind_$s" }
+            $o = if ($s -eq "wall") { "shadow_$($c.Tag)_wall_open" } else { "shadow_$($c.Tag)_open_$s" }
+            if (-not $ref.ContainsKey($b) -or -not $ref.ContainsKey($o)) { continue }
+            "##        {0,-24} {1} | {2} | {3} | {4}" -f "$($c.Tag) $s", (Cell (Ratio $ref[$b].Light $ref[$o].Light)), (Cell (Ratio (SeenLight $off $b) (SeenLight $off $o))), (Cell (Ratio (SeenLight $on $b) (SeenLight $on $o))), (Cell (Ratio (SumLight $off $b) (SumLight $off $o)))
+        }
+        Check "open readings in the picture ($($c.Tag), the screen's bounce off)" $held.off ">=" 4
+        Check "... the worst off the traced light (share)" $worst.off "<=" 0.2
+        Check "open readings in the picture ($($c.Tag), as played)" $held.on ">=" 4
+        Check "... the worst off the traced light (share)" $worst.on "<=" 0.2
+    }
+    # The probes' feedback (as played) takes nothing through the 4 cm red wall of gi_color: the
+    # chamber behind it as dark as with no torch.
+    "## --- gi_color, the chamber behind the thin wall, as played (the probes' feedback on)"
+    $lumOf = { param($r) ($r.R + $r.G + $r.B) / 3.0 }
+    $with = @{ LOCO_TORCH_FIX = "0,1.4,-1.2,0,0,1"; LOCO_BOUNCE = "0" }
+    $room = & $lumOf (Shot "gi_room_a" $with).Readings["gi_floor_b"]
+    $leak = Shot "gi_leak" $with
+    foreach ($name in @("gi_leak_floor", "gi_leak_foot", "gi_leak_wall", "gi_leak_far")) {
+        if (-not $leak.Readings.ContainsKey($name)) { Check "the chamber: $name in view" 0 ">=" 1; continue }
+        "##        {0,-22} {1:E3} (the room's floor {2:N5})" -f $name, (& $lumOf $leak.Readings[$name]), $room
+        Check "the chamber behind the thin wall, $name`: of the room's floor" ((& $lumOf $leak.Readings[$name]) / $room * $pct) "<=" 0.0 "%"
+    }
+    $lk = Changed $leak (Shot "gi_leak" @{ LOCO_BOUNCE = "0" }) $whole 1
+    Check "... the whole picture of it, with the torch over none: brighter by 2 of 255 or more" ($lk[1] * $pct) "<=" 0.01 "%"
+    Check "... its mean, with over none (0..255)" ($lk[2] - $lk[3]) "<=" 0.1
 }
 if (Wanted "ssgi") {
     "## --- SSGI: the same bounce, out to 8 m (it takes the place of the 2 m one)"
