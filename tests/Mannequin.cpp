@@ -28,6 +28,11 @@
 #include <glm.hpp>
 #include <gtc/type_ptr.hpp>
 
+#include "engine/animation/SkinnedModelLoader.h"
+#include "engine/renderer/AutoLod.h"
+#include "engine/renderer/MeshLod.h"
+#include "engine/resources/ModelData.h"
+
 namespace {
 
 using glm::vec3;
@@ -689,12 +694,66 @@ int Build(const char* fbxPath, const char* outPath) {
     return WriteGlb(nodes, out, outPath);
 }
 
+// The levels of detail the engine makes for a skinned model (as SkinnedMesh::Create does), each
+// written as <prefix>_L<n>.obj in the model's bind pose, to be looked at outside the game. Prints,
+// for each, its triangles, its error and the distance from which it stands in for the whole.
+// `raw`: without the limits that keep a level sound (the error allowed, the volume kept), so
+// every ratio gives a level, to see what the limits turn away.
+int Lods(const char* modelPath, const char* prefix, bool raw) {
+    const auto data = se::SkinnedModelLoader::Load(modelPath);
+    if (!data) {
+        std::puts("## FAIL could not load the model");
+        return 1;
+    }
+    se::AutoLodOptions options;
+    if (raw) {
+        options.Lod.MaxError      = 1.0f;
+        options.Lod.MaxVolumeLoss = 0.0f;
+    }
+    const glm::vec3          size  = data->Bounds.Max - data->Bounds.Min;
+    const float              scale = 1.7f / std::max({size.x, size.y, size.z, 1e-6f});  // to metres: about 1.7 m tall
+    const float              fov   = glm::radians(60.0f), height = 1080.0f;
+    // Per mesh: level 0 and the coarser ones kept.
+    std::vector<std::vector<std::vector<uint32_t>>> levels;
+    std::vector<std::vector<float>>                 errors;
+    size_t                                          most = 1;
+    for (const se::SkinnedSubMeshData& mesh : data->SubMeshes) {
+        levels.push_back({mesh.Indices});
+        errors.push_back({0.0f});
+        for (se::MeshLodLevel& level : se::AutoLod::SkinnedLevels(mesh, options)) {
+            errors.back().push_back(level.Error);
+            levels.back().push_back(std::move(level.Indices));
+        }
+        most = std::max(most, levels.back().size());
+    }
+    for (size_t n = 0; n < most; ++n) {
+        const std::string path = std::string(prefix) + "_L" + std::to_string(n) + ".obj";
+        std::ofstream     f(path);
+        size_t            base = 1, tris = 0;
+        float             error = 0.0f;
+        for (size_t m = 0; m < data->SubMeshes.size(); ++m) {
+            const se::SkinnedSubMeshData&  mesh = data->SubMeshes[m];
+            const size_t                   k    = std::min(n, levels[m].size() - 1);
+            const std::vector<uint32_t>&   idx  = levels[m][k];
+            for (const se::SkinnedVertex& v : mesh.Vertices) f << "v " << v.Position.x * scale << ' ' << v.Position.y * scale << ' ' << v.Position.z * scale << '\n';
+            for (size_t i = 0; i + 2 < idx.size(); i += 3) f << "f " << base + idx[i] << ' ' << base + idx[i + 1] << ' ' << base + idx[i + 2] << '\n';
+            base += mesh.Vertices.size();
+            tris += idx.size() / 3;
+            error = std::max(error, errors[m][k]);
+        }
+        std::printf("## level %zu: %6zu triangles, error %.2f mm, drawn from %.1f m (1080 pixels tall, 60 deg) -> %s\n", n, tris, error * scale * 1000.0f,
+                    n == 0 ? 0.0f : se::MeshLod::Distance(error * scale, fov, height), path.c_str());
+    }
+    return 0;
+}
+
 }  // namespace
 
 int RunMannequin(int argc, char** argv) {
     if (argc > 3 && std::strcmp(argv[2], "dump") == 0) return Dump(argv[3], argc > 4 && std::strcmp(argv[4], "tracks") == 0);
     if (argc > 4 && std::strcmp(argv[2], "build") == 0) return Build(argv[3], argv[4]);
+    if (argc > 4 && std::strcmp(argv[2], "lods") == 0) return Lods(argv[3], argv[4], argc > 5 && std::strcmp(argv[5], "raw") == 0);
     if (argc > 4 && std::strcmp(argv[2], "convert") == 0) return Convert(argv[3], argv[4], argc > 5 ? argv[5] : "", argc > 6 ? argv[6] : "root");
-    std::puts("usage: loco_tests mannequin dump <fbx> [tracks] | build <fbx> <out.glb> | convert <model.fbx> <out.glb> [clip.fbx whose rest pose to take] [top bone, default root]");
+    std::puts("usage: loco_tests mannequin dump <fbx> [tracks] | build <fbx> <out.glb> | lods <model.glb> <out prefix> [raw] | convert <model.fbx> <out.glb> [clip.fbx whose rest pose to take] [top bone, default root]");
     return 0;
 }

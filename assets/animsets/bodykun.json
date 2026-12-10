@@ -1,0 +1,11 @@
+// Every clip of novo.json on the BodyKun figure (vinchau, CC0, BlendSwap 23521) instead of Epic's
+// mannequin. The figure was moved onto the UEFN skeleton (same 88 bones, same rest pose), so the
+// clips play on it exactly as they do on Epic's model; only "model" differs from novo.json.
+// LOCO_ANIMSET=animsets/bodykun.json, or scripts\run.ps1 -AnimSet animsets/bodykun.json
+{
+  "model": "packs/bodykun/BodyKun.glb",
+  "hinges": "clean",
+  "speeds": { "walk": 1.71, "jog": 4.64, "sprint": 6.8, "crouch": 1.15, "crouchRun": 2.5 },
+  "include": ["novo.json", "cover.json"],
+  "clips": {}
+}

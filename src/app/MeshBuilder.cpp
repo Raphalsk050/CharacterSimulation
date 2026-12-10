@@ -1,7 +1,9 @@
 #include "app/MeshBuilder.h"
 
 #include <algorithm>
+#include <cstdlib>
 
+#include "engine/renderer/AutoLod.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/VertexArray.h"
 
@@ -321,6 +323,17 @@ std::shared_ptr<se::VertexArray> MeshBuilder::Build() const {
             lo = glm::min(lo, q), hi = glm::max(hi, q);
         }
         va->SetLocalBounds(lo, hi);
+    }
+    // Its coarser levels (engine AutoLod): the render system draws the one its distance needs.
+    // LOCO_LOD=0: none, here or on the characters.
+    static const bool lodOff = [] {
+        const char* e = std::getenv("LOCO_LOD");
+        const bool  off = e && e[0] == '0';
+        if (off) se::AutoLod::SetEnabled(false);
+        return off;
+    }();
+    if (!lodOff && !vertices_.empty()) {
+        se::AutoLod::Attach(va, vertices_.data(), VertexCount(), 8 * sizeof(float), indices_.data(), indices_.size(), vertices_.data() + 3, 8 * sizeof(float));
     }
     return va;
 }

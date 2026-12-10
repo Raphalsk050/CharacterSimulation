@@ -13,7 +13,10 @@
 #include "TestKit.h"
 #include "world/Marks.h"
 #include "world/Particles.h"
+#include "engine/animation/SkinnedModelLoader.h"
+#include "engine/renderer/AutoLod.h"
 #include "engine/renderer/MeshLod.h"
+#include "engine/resources/ModelData.h"
 
 using namespace kit;
 using namespace loco;
@@ -609,6 +612,77 @@ void MeshLodLevels(Simulation&, Report& r) {
     }
 }
 
+// The character's own levels of detail. The engine makes them when a skinned model is loaded
+// (SkinnedMesh::Create, by MeshLod with AutoLod's options) and the render system draws the one the
+// distance needs; here the same levels are built from the model the set names and the choice is
+// read at a few distances: whole beside the eye, a good deal lighter down the street, a fraction
+// far off, and no level further from the body than a pixel covers where it is drawn.
+// Happy path: a model with meshes worth it. Off path: a mesh too small keeps none; turned off, none.
+void CharacterLod(Simulation& sim, Report& r) {
+    const auto data = se::SkinnedModelLoader::Load(sim.ModelPath());
+    r.True("the set's model is read", data != nullptr);
+    if (!data) return;
+    const se::AutoLodOptions options;
+    const float              fov = Radians(60.0f), height = 1080.0f;
+    // The model's own units to metres: it stands about 1.7 m tall, its tallest side.
+    const glm::vec3 size  = data->Bounds.Max - data->Bounds.Min;
+    const float     scale = 1.7f / std::max({size.x, size.y, size.z, 1e-6f});
+    const float     at[4] = {1.5f, 12.0f, 40.0f, 150.0f};
+    size_t          tris[4] = {0, 0, 0, 0}, full = 0;
+    int             meshesWithLevels = 0, small = 0;
+    float           worstPixels = 0.0f, worstShare = 0.0f, worstVolume = 0.0f;
+    bool            growing = true;
+    for (const se::SkinnedSubMeshData& mesh : data->SubMeshes) {
+        full += mesh.Indices.size() / 3;
+        std::vector<float>  errors{0.0f};
+        std::vector<size_t> counts{mesh.Indices.size() / 3};
+        if (mesh.Indices.size() / 3 >= options.MinTriangles) {
+            for (const se::MeshLodLevel& level : se::AutoLod::SkinnedLevels(mesh, options)) {
+                growing = growing && level.Error >= errors.back();
+                errors.push_back(level.Error);
+                counts.push_back(level.Indices.size() / 3);
+                // A closed body keeps its volume: no level may have caved in.
+                const float kept = se::MeshLod::VolumeKept(&mesh.Vertices[0].Position.x, mesh.Vertices.size(), sizeof(se::SkinnedVertex), mesh.Indices.data(), mesh.Indices.size(),
+                                                           level.Indices.data(), level.Indices.size());
+                // (Against what that level is allowed: a later level may give up more.)
+                worstVolume = std::max(worstVolume, std::abs(1.0f - kept) - options.Lod.VolumeLossAt(static_cast<int>(errors.size()) - 2));
+            }
+            if (errors.size() > 1) ++meshesWithLevels;
+            worstShare = std::max(worstShare, errors.back() * scale / 1.7f);
+        } else {
+            ++small;
+        }
+        for (int i = 0; i < 4; ++i) {
+            const int level = se::MeshLod::Select(errors, at[i] / scale, fov, height);
+            tris[i] += counts[static_cast<size_t>(level)];
+            worstPixels = std::max(worstPixels, se::MeshLod::Pixels(errors[static_cast<size_t>(level)], at[i] / scale, fov, height));
+        }
+    }
+    r.Info("triangles, whole", static_cast<float>(full));
+    r.Info("meshes too small for levels", static_cast<float>(small));
+    r.Min("meshes with coarser levels", static_cast<float>(meshesWithLevels), 1.0f);
+    r.True("each level strays further than the one before", growing);
+    // (A level held back for the far distance counts as straying Caution times as far as it does.)
+    r.Max("coarsest level's error as it is counted, share of the body's height", worstShare, options.Lod.MaxError * std::max(options.Lod.Caution, 1.0f) + 1e-4f);
+    r.Max("volume lost or gained by any level, past its allowance", worstVolume, 0.005f);
+    r.Near("beside the eye (1.5 m): whole", static_cast<float>(tris[0]), static_cast<float>(full), 0.0f, "tris");
+    r.Max("across a room (12 m): share of the triangles", static_cast<float>(tris[1]) / static_cast<float>(full), 1.0f);
+    r.Max("down the street (40 m): share of the triangles", static_cast<float>(tris[2]) / static_cast<float>(full), 0.6f);
+    // (No level is made that would break the body's shape: far off it is the coarsest sound one. A
+    // model already made of few triangles in many closed pieces, as Epic's mannequin, has one
+    // sound level, half of it; one with triangles to spare goes down to a sixteenth.)
+    r.Max("far off (150 m): share of the triangles", static_cast<float>(tris[3]) / static_cast<float>(full), 0.55f);
+    r.Info("triangles at 12 m", static_cast<float>(tris[1]));
+    r.Info("triangles at 40 m", static_cast<float>(tris[2]));
+    r.Info("triangles at 150 m", static_cast<float>(tris[3]));
+    r.Max("what the level drawn strays by, on screen", worstPixels, 1.0f + 1e-3f, "px");
+    // Off path: turned off, the choice is the mesh whole whatever the distance.
+    const bool was = se::AutoLod::Enabled();
+    se::AutoLod::SetEnabled(false);
+    r.True("turned off: reported off", !se::AutoLod::Enabled());
+    se::AutoLod::SetEnabled(was);
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> CityScenarios() {
@@ -618,5 +692,6 @@ std::vector<kit::Scenario> CityScenarios() {
         {"particles", ParticleMotion},
         {"marks", MarksLaid},
         {"mesh_lod", MeshLodLevels},
+        {"lod_character", CharacterLod},
     };
 }

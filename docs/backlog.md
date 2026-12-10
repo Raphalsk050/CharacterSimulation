@@ -134,3 +134,13 @@ Referência de desenho: `engine documentation/` (formatos e ferramentas nossos, 
   controle remoto por TCP, editor de máquinas de estado de animação, editor de diálogos.
 
 Fazer de forma profissional e completa.
+
+## Geometria virtualizada na engine (tipo Nanite)
+
+Sistema nativo da engine que reduz os triângulos em tempo real sem perda visível, sem o jogo
+precisar cuidar disso: a malha é quebrada em blocos pequenos, com uma hierarquia de versões
+simplificadas, e a GPU escolhe a cada quadro quais blocos desenhar pelo tamanho na tela.
+
+Serve para cenário com muita geometria (cidade, floresta, terreno); para personagem com esqueleto
+o ganho é pequeno e hoje vale o LOD automático por distância (`se::MeshLod`). Fazer como recurso
+genérico da engine (Monster-Engine-dev), nos dois backends, com medição em cena de teste própria.

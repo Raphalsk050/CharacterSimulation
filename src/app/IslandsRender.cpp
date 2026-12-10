@@ -18,6 +18,7 @@
 #include <gtc/quaternion.hpp>
 
 #include "engine/Log.h"
+#include "engine/renderer/AutoLod.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Material.h"
 #include "engine/renderer/SceneRenderer.h"
@@ -62,6 +63,11 @@ std::shared_ptr<se::VertexArray> Upload(const CpuMesh& m) {
     va->AddVertexBuffer(vb);
     va->SetIndexBuffer(ib);
     va->SetLocalBounds(m.lo, m.hi);
+    // Coarser levels for the distance (engine AutoLod). The open edges stay put: a piece of ground
+    // meets its neighbour along them.
+    se::AutoLodOptions lod;
+    lod.Lod.LockBorder = true;
+    if (!m.v.empty()) se::AutoLod::Attach(va, m.v.data(), m.v.size() / 8, 8 * sizeof(float), m.i.data(), m.i.size(), m.v.data() + 3, 8 * sizeof(float), lod);
     return va;
 }
 
