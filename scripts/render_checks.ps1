@@ -137,15 +137,17 @@ public static class Img {
     // without clouds by over thr, and an underside where the pixel under it is not. { underside
     // pixels, the share of them in straight runs of run pixels or more (the edge allowed to
     // wander one row) }: a cloud cut off by a plane shows long straight lines along its bottom.
-    public static double[] FlatBottoms(byte[] a, byte[] clear, int w, int h, int stride, double thr, int run) {
+    // Only rows over yMax (a share of the height): a far cloud's base seen edge on is flat anyway.
+    public static double[] FlatBottoms(byte[] a, byte[] clear, int w, int h, int stride, double thr, int run, double yMax) {
         System.Func<int, int, bool> cloud = (x, y) => {
             int i = y * stride + x * 4;
             return System.Math.Max(System.Math.Abs(a[i] - clear[i]), System.Math.Max(System.Math.Abs(a[i + 1] - clear[i + 1]), System.Math.Abs(a[i + 2] - clear[i + 2]))) > thr;
         };
         var under = new bool[w * h];
         long edges = 0, straight = 0;
-        for (int y = 0; y < h - 1; ++y) for (int x = 0; x < w; ++x) if (cloud(x, y) && !cloud(x, y + 1)) { under[y * w + x] = true; ++edges; }
-        for (int y = 0; y < h - 2; ++y) {
+        int  rows  = System.Math.Min(h - 1, (int)(yMax * h));
+        for (int y = 0; y < rows; ++y) for (int x = 0; x < w; ++x) if (cloud(x, y) && !cloud(x, y + 1)) { under[y * w + x] = true; ++edges; }
+        for (int y = 0; y < rows - 1; ++y) {
             int x = 0;
             while (x < w) {
                 if (!(under[y * w + x] || under[(y + 1) * w + x])) { ++x; continue; }
@@ -921,14 +923,34 @@ if (Wanted "cloud_base") {
     # Every cloud's density started at the layer's one base height: each was sliced flat at the same
     # height, long straight lines along their bottoms (0.29 of the underside in straight runs of
     # 24 px). Now the base varies from cloud to cloud and hangs in lobes under each (0.095).
+    # Counted only over 6 degrees up (the upper half of the picture): with the near air laid over
+    # the clouds as over the sky, the far ones now show in the haze over the horizon, their bases
+    # seen edge on and flat as a real cloud's are from afar (0.21 to 0.28 with them counted).
+    # Over 6 degrees: the base sliced flat 0.285, as now 0.165.
     $up = Shot "sea_sky"
     NoErrors $up "cloud_base"
     $clear = Shot "sea_sky" @{ LOCO_CLOUDS = "0" }
-    $fb = [Img]::FlatBottoms($up.Px, $clear.Px, $up.W, $up.H, $up.Stride, 10.0, 24)
+    $fb = [Img]::FlatBottoms($up.Px, $clear.Px, $up.W, $up.H, $up.Stride, 10.0, 24, 0.5)
     "##        cloud undersides: {0} pixels, {1:N3} of them in straight runs of 24 px" -f $fb[0], $fb[1]
     Check "cloud undersides seen (pixels)" $fb[0] ">=" 300
     Check "... in straight runs of 24 px (share)" $fb[1] "<=" 0.22
     "##        cost: the clouds {0:N2} ms ({1:N2} with, {2:N2} without)" -f ($up.Ms - $clear.Ms), $up.Ms, $clear.Ms
+}
+if (Wanted "cloud_fade") {
+    "## --- far clouds fade into the sky drawn behind them (the water lab's sky: clouds faded out at once, against none)"
+    # The near air was laid over the sky and not over the clouds drawn after it, which fade to the
+    # sky's own colour: at night each far cloud stood out as a flat light patch over darker gaps,
+    # a row of cut-outs along the horizon. With the near air over both: 0.001 of the sky's pixels
+    # off by over 6 codes at 22:00, 0 at noon; as it was (LOCO_ATMOSPHERE=0 still is): 0.094 and 0.049.
+    foreach ($h in @("12", "22")) {
+        $w = @{ LOCO_PHYSICAL_SKY = "1"; LOCO_DAY_CYCLE = "1"; LOCO_DAY_MINUTES = "100000"; LOCO_HOUR = $h }
+        $c = $w.Clone(); $c["LOCO_CLOUD_FADE"] = "0.001"; $faded = Shot "sea_sky" $c
+        NoErrors $faded "cloud_fade"
+        $c = $w.Clone(); $c["LOCO_CLOUDS"] = "0"; $clear = Shot "sea_sky" $c
+        $d = Changed $faded $clear @(0.0, 0.0, 1.0, 0.57) 6
+        "##        {0}:00, faded clouds against none: {1:N4} darker, {2:N4} brighter (means {3:N1} and {4:N1})" -f $h, $d[0], $d[1], $d[2], $d[3]
+        Check "$h`:00: sky pixels off the cloudless sky by over 6 codes (share)" ($d[0] + $d[1]) "<=" 0.01
+    }
 }
 if (Wanted "sky_swap") {
     "## --- the sky made again as the sun moves (the day's clock at 6 minutes a day: a new sky every third of a second)"

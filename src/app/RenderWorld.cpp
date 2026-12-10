@@ -2595,6 +2595,9 @@ void RenderWorld::Sync(Simulation& sim) {
             v.Drift   = c.wind * now;
             cs.Volumes.push_back(v);
         }
+        // LOCO_CLOUD_FADE=<m>: the distance over which a far cloud takes the sky's colour (a check
+        // sets it near nothing: the clouds must then vanish into the sky they are drawn over).
+        if (const char* fade = std::getenv("LOCO_CLOUD_FADE"); fade && fade[0]) cs.Fade = std::max(static_cast<float>(std::atof(fade)), 1e-3f);
         // Smoke, by the same march (Particles::Smokes): a blast's column, a burning car's plume.
         if (!off) {
             for (const Particles::Smoke& s : fx_.Smokes()) {
