@@ -122,7 +122,7 @@ Left out for licence or size. Copy them in before building.
 | `assets/sounds/` | recordings picked from the sound packs (`scripts\sounds.ps1`) |
 | `assets/vehicles/*/car.bin` | from Epic's Vehicle Variety Pack (Unreal-only licence); rebuild with `car_bake bake` |
 | `assets/weapons/`, `assets/props/` meshes | rebuild with `scripts\bake-weapons.ps1` and `scripts\bake-props.ps1` (Blender) |
-| `videos/`, `docs/video/`, `captures/` | size; the tour records them again |
+| `videos/`, `captures/` | size; the tour records them again |
 
 Full original packs live in `C:\dev\_assets`.
 
@@ -143,5 +143,3 @@ tools           car_bake and other offline tools
 ```
 
 `loco_core` has no rendering and is what the tests link. `loco_lab` is the game.
-
-Design notes, plans and the backlog are in `docs/` (Portuguese).

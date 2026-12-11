@@ -122,7 +122,7 @@ Editor completo de missões.
 ## Editor de mapas e pipeline de conteúdo
 
 Editor de mapas completo, no nível do Hammer, para editar os mapas. Montar os mapas no Blender.
-Referência de desenho: `engine documentation/` (formatos e ferramentas nossos, não os do GTA).
+Referência de desenho: a documentação da Monster Engine (formatos e ferramentas nossos, não os do GTA).
 
 - Pipeline de assets + bakers sem janela: compilar a cena exportada nos formatos da engine e gerar
   offline navmesh, grafo de ruas, mapa de altura e oclusão do som, usando a física da engine.

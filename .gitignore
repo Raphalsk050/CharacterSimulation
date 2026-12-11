@@ -13,7 +13,6 @@ __pycache__/
 
 # Videos: large, and remade by the tour (scripts\run.ps1 -Tour -Record)
 /videos/
-/docs/video/
 /captures/
 /gta.zip
 
