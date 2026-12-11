@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 #include <GLFW/glfw3.h>
@@ -61,6 +62,22 @@ std::string Env(const char* name) {
 int main() {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(PrintCrash);
+    // A copy taken to another computer (scripts/pack_test.ps1) keeps the game's files in dados\
+    // beside the exe. Everything is then found from the exe's own folder, whatever folder it was
+    // started from: the engine's assets\ and cache\ there, the game's in dados\assets and dados\nature.
+    {
+        namespace fs = std::filesystem;
+        wchar_t     exe[MAX_PATH];
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::error_code ec;
+        const fs::path  dir = n > 0 && n < MAX_PATH ? fs::path(exe).parent_path() : fs::path();
+        if (!dir.empty() && fs::is_directory(dir / "dados" / "assets", ec)) {
+            fs::current_path(dir, ec);
+            if (Env("LOCO_ASSETS_DIR").empty()) _wputenv_s(L"LOCO_ASSETS_DIR", (dir / "dados" / "assets").c_str());
+            if (Env("LOCO_NATURE_DIR").empty() && fs::is_directory(dir / "dados" / "nature", ec))
+                _wputenv_s(L"LOCO_NATURE_DIR", (dir / "dados" / "nature").c_str());
+        }
+    }
 #endif
     const auto                   started = std::chrono::steady_clock::now();
     se::ApplicationSpecification spec;
