@@ -127,13 +127,16 @@ void SoundSteps(Simulation&, Report& r) {
     r.Min("... more to the second than walking", static_cast<float>(ran) / 5.0f - static_cast<float>(walked) / 6.0f, 0.4f);
     r.Max("... a walk's among them", static_cast<float>(heard.Count(Cue::StepWalk)), 2.0f);
     r.Min("... cloth moving with them", static_cast<float>(heard.Count(Cue::Cloth)), 6.0f);
-    // A jump: the push, and the landing.
+    // A jump: the push, and the landing. Back at the spawn first: the walk and the runs above end
+    // near the floor's edge (60 m out), and a jump from there went over it (2026-12-11).
+    sim->TeleportPlayer(glm::vec3(0.0f), 0.0f);
     Listen(*sim, director, 1.5f, nullptr);
     const int landings = director.landings;
     heard = Listen(*sim, director, 2.5f, [](float t) { PlayerControls c = Move(1.0f); c.jump = t > 0.5f && t < 0.52f; return c; });
     r.Near("a jump: pushes off", static_cast<float>(heard.Count(Cue::Jump)), 1.0f, 0.0f);
     r.Near("... landings", static_cast<float>(director.landings - landings), 1.0f, 0.0f);
     r.True("... the push before the landing", heard.First(Cue::Jump) >= 0.0f && heard.First(Cue::Land) > heard.First(Cue::Jump));
+    r.True("... on its feet after it", sim->Player().State() != BodyState::Ragdoll && sim->Player().State() != BodyState::Dead);
     // Crouched: quieter.
     Listen(*sim, director, 1.0f, [](float) { PlayerControls c = Move(1.0f); c.walk = true; c.crouch = true; return c; });
     heard = Listen(*sim, director, 4.0f, [](float) { PlayerControls c = Move(1.0f); c.walk = true; c.crouch = true; return c; });
