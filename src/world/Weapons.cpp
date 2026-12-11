@@ -733,16 +733,16 @@ const HandField&      Hand(WeaponModel model, bool support) {
 }
 const char*           Name(WeaponModel model) {
     switch (model) {
-        case WeaponModel::Pistol: return "Pistola";
-        case WeaponModel::HeavyPistol: return "Pistola pesada";
-        case WeaponModel::MachinePistol: return "Pistola automática";
-        case WeaponModel::Smg: return "Submetralhadora";
-        case WeaponModel::Rifle: return "Fuzil";
-        case WeaponModel::Shotgun: return "Escopeta";
-        case WeaponModel::Marksman: return "Fuzil de precisão";
-        case WeaponModel::GrenadeLauncher: return "Lança-granadas";
-        case WeaponModel::PropGun: return "Lança-objetos";
-        default: return "Nenhuma";
+        case WeaponModel::Pistol: return "Pistol";
+        case WeaponModel::HeavyPistol: return "Heavy pistol";
+        case WeaponModel::MachinePistol: return "Machine pistol";
+        case WeaponModel::Smg: return "SMG";
+        case WeaponModel::Rifle: return "Rifle";
+        case WeaponModel::Shotgun: return "Shotgun";
+        case WeaponModel::Marksman: return "Marksman rifle";
+        case WeaponModel::GrenadeLauncher: return "Grenade launcher";
+        case WeaponModel::PropGun: return "Prop gun";
+        default: return "None";
     }
 }
 const char* Id(WeaponModel model) {

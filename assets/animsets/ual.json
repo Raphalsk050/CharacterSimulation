@@ -7,7 +7,7 @@
 //   "speed": 3.0         ground speed of an in-place clip, when the estimate is off
 //   "rate": 1.2          playback rate
 //   "convert": "position"   cross-rig clips: also place hands and feet where the source has them
-//                           (see README, "Conversão de animações de outro esqueleto")
+//                           (see src/anim/ClipImporter.cpp)
 //   "reference": "auto"  raw motion capture (BVH): build the reference pose from the take itself
 //   "trimStart"/"trimEnd", "closeLoop": true   a loop cut out of a longer take
 {

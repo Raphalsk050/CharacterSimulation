@@ -17,7 +17,7 @@ __pycache__/
 /gta.zip
 
 # Third-party assets whose licences do not allow putting the files in a repository
-# (see "Repositório" in the README for what each one is and where it comes from)
+# (see "Not in git" in the README for what each one is and where it comes from)
 /assets/packs/
 /assets/characters/
 /assets/vehicles/*/car.bin

@@ -33,6 +33,7 @@ Rules that the code does not show. How to run, levels, controls and layout are i
 
 ## Git
 
+- Everything in the repo is in English: code, comments, README, BACKLOG, scripts, test output.
 - Commit messages in English: short imperative subject, no trailers.
 - No mention of AI tools or model names in tracked files.
 - Push only when asked.

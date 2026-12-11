@@ -1,146 +1,147 @@
 # Backlog
 
-O que ficou para depois, do mais fácil ao mais difícil. Cada item sai daqui quando for feito (com o
-teste que o prova).
+Work left for later, easiest first. An item leaves this file when it is done, with the test that
+proves it.
 
-## Câmera com mais movimento
+## More camera motion
 
-A câmera precisa de mais movimento para parecer real.
+The camera needs more motion to look real.
 
-Estado (2026-12-07): primeira parte feita. A câmera balança devagar, como na mão (até 0,1° parado,
-0,2° andando, 0,35° correndo, 0,02° mirando), desce a cada passo (9 mm andando, 21 mm correndo,
-26 mm no sprint) e inclina para baixo no pouso (2,2° numa queda de 1,2 m, volta em 0,45 s). Teste
-`camera_motion`, tour 96; `LOCO_CAMERA_MOTION=0` desliga. Falta: inclinar nas curvas (a câmera
-não tem rolagem), tremor de tiro e de explosão, e você dizer se já parece real.
+State (2026-12-07): first part done. The camera sways slowly, as if hand-held (up to 0.1° standing,
+0.2° walking, 0.35° running, 0.02° aiming), dips on each step (9 mm walking, 21 mm running, 26 mm
+sprinting) and tilts down on landing (2.2° after a 1.2 m drop, back in 0.45 s). Test
+`camera_motion`, tour 96; `LOCO_CAMERA_MOTION=0` turns it off. Still to do: lean into turns (the
+camera has no roll), shake from shots and explosions, and the user's verdict on whether it looks
+real yet.
 
-## Braço girando no fuzil (testes das armas)
+## Arm spinning on the rifle (weapon tests)
 
-Duas checagens falham nos testes das armas (`loco_tests run weapon`, 2026-12-05, conjunto padrão
-uefn), as duas com o fuzil:
+Two checks fail in the weapon tests (`loco_tests run weapon`, 2026-12-05, default set uefn), both
+with the rifle:
 
-- `rifle jogging: upper arm spun about itself in a tick`: 14,2° (máximo 13°)
-- `rifle walking, camera turning: other arm: forearm spun about itself in a tick`: 12,4° (máximo 12°)
+- `rifle jogging: upper arm spun about itself in a tick`: 14.2° (max 13°)
+- `rifle walking, camera turning: other arm: forearm spun about itself in a tick`: 12.4° (max 12°)
 
-O braço gira sobre o próprio eixo num único tick. Não vem do lança-objetos (o modelo do fuzil não
-mudou). Olhar junto com a bandoleira: é o mesmo braço segurando o mesmo fuzil.
+The arm spins about its own axis in a single tick. It does not come from the prop gun (the rifle
+model did not change). Look at it together with the sling: same arm holding the same rifle.
 
-Situação em 2026-12-05: no conjunto uefn as duas passam (`weapon` 2428/2428). No conjunto novo,
-agora o padrão, o fuzil ainda falha em 41 checagens, entre elas braço e antebraço girando num tick
-(correndo, andando com a câmera girando), o fuzil na cintura (cano no chão, cano balançando) e o
-fuzil agachado.
+Status on 2026-12-05: on the uefn set both pass (`weapon` 2428/2428). On the novo set, now the
+default, the rifle still fails 41 checks, among them upper arm and forearm spinning in a tick
+(running, walking with the camera turning), the rifle at the hip (muzzle on the ground, muzzle
+swaying) and the rifle crouched.
 
-Estado (2026-12-07): `weapon_draw_holster` falha em 15 checagens; 4 delas são do braço girando:
-antebraço 12,4° andando com a câmera girando e 12,7° correndo com ela girando (o da arma, sempre
-0,12 s depois de começar a sacar), antebraço do outro braço 15,1° correndo com a câmera girando e
-14,2° no sprint (sempre 0,72 s depois, quando a mão de apoio pega o fuzil). Já falhava antes da
-câmera nova (igual com `LOCO_CAMERA_MOTION=0`). Parado para fazer as ferramentas de terreno.
+State (2026-12-07): `weapon_draw_holster` fails 15 checks; 4 of them are the spinning arm: forearm
+12.4° walking with the camera turning and 12.7° running with it turning (the gun arm, always
+0.12 s after the draw starts), the other arm's forearm 15.1° running with the camera turning and
+14.2° sprinting (always 0.72 s later, when the support hand takes the rifle). It already failed
+before the new camera (same with `LOCO_CAMERA_MOTION=0`). Paused to build the terrain tools.
 
-## Cobertura mais rápida e dinâmica
+## Faster, more dynamic cover
 
-Entrar, sair e trocar de cobertura mais rápido, com menos espera entre os estados.
+Enter, leave and switch cover faster, with less waiting between states.
 
-## Ícones das armas
+## Weapon icons
 
-Depois que a sessão das armas novas (`armas_fbx`) terminar, refazer os ícones de todas as armas.
-Criar uma ferramenta própria que põe a arma na posição, tira o print e gera o ícone no estilo do
-HUD (cinza sombreado, contorno preto, fundo transparente, como o do lança-objetos e o da roda de
-armas). Hoje os ícones da roda são desenhados a partir das peças do modelo em código
-(`DrawWeaponIcon` em `src/app/GameLayer.cpp`); com os modelos novos eles deixam de bater.
+Once the new weapons session (`armas_fbx`) is finished, redo the icons for every weapon. Build a
+dedicated tool that poses the weapon, takes the shot and makes the icon in the HUD style (shaded
+grey, black outline, transparent background, like the prop gun's and the weapon wheel's). Today
+the wheel icons are drawn in code from the model's parts (`DrawWeaponIcon` in
+`src/app/GameLayer.cpp`); with the new models they stop matching.
 
-## Animação de pegar a bolsa
+## Bag pick-up animation
 
-## Animação de guardar itens na bolsa
+## Animation for putting items in the bag
 
-## Animação de interagir com objetos
+## Object interaction animation
 
-Implementar direito a animação de interagir com objetos.
+Do the animation for interacting with objects properly.
 
-## Subir nos obstáculos
+## Climbing obstacles
 
-A movimentação para subir nos obstáculos está muito ruim, parece não funcionar mais.
+Climbing onto obstacles is very poor; it seems not to work any more.
 
-O que já se sabe (2026-12-05): no conjunto novo (`animsets/novo.json`) só 4 dos 10 clips `trav_`
-viram movimento; os outros são recusados, e a matriz de travessia falha com "no clip fits the
-distance and speed" em quase toda pista (mantle, climb, hurdle). O teste de travessia agora lista
-cada clip recusado e o motivo (`not usable: <slot> <motivo>`). No conjunto padrão (uefn) a matriz
-passa inteira.
+Known so far (2026-12-05): on the novo set (`animsets/novo.json`) only 4 of the 10 `trav_` clips
+become motion; the others are refused, and the traversal matrix fails with "no clip fits the
+distance and speed" on almost every course (mantle, climb, hurdle). The traversal test now lists
+each refused clip and the reason (`not usable: <slot> <reason>`). On the default set (uefn) the
+whole matrix passes.
 
-Situação em 2026-12-05: `climb_edges` passa inteiro nos dois conjuntos (725/725) e a matriz do novo
-passa 847 de 848 (falta `mantle0_5 walk`, aceleração da pose 3960 rad/s² contra 3000). Falta a
-saída das subidas no novo: `traverse_exit_feet` falha 13 vezes, nas que terminam numa parada (pé
-escorrega até 0,39 m, tornozelo acelera até 398 m/s²).
+Status on 2026-12-05: `climb_edges` passes in full on both sets (725/725) and the novo matrix
+passes 847 of 848 (missing `mantle0_5 walk`, pose acceleration 3960 rad/s² against 3000). Still
+missing on novo: the exit from climbs. `traverse_exit_feet` fails 13 times, on the ones that end in
+a stop (foot slides up to 0.39 m, ankle accelerates up to 398 m/s²).
 
-## Interação entre NPCs e jogador
+## NPC and player interaction
 
-## Sistema de missões
+## Mission system
 
-Começar por uma missão simples. Perguntar ao usuário antes de começar.
+Start with a simple mission. Ask the user before starting.
 
-## NPCs aliados
+## Allied NPCs
 
-Seguem o jogador, procuram cobertura, atiram nos inimigos e ajudam outros aliados jogando armas e
-munição para eles.
+They follow the player, take cover, shoot enemies and help other allies by throwing them weapons
+and ammo.
 
-## Qualidade da renderização
+## Rendering quality
 
-Melhorar a renderização da engine, principalmente a iluminação global.
+Improve the engine's rendering, above all global illumination.
 
-## Impostores e vegetação densa
+## Impostors and dense vegetation
 
-Referência (print de 2026-12-07): `C:\dev\_assets\reference\vegetation\beira_estrada_mato_denso.webp`.
-Beira de estrada com mato alto até a cintura, capim com espiga, flores amarelas e roxas, arbustos
-baixos e árvores ao fundo. Não aparece terra entre os tufos; o chão some debaixo do mato. É essa
-densidade que os nossos mapas precisam ter.
+Reference (screenshot from 2026-12-07):
+`C:\dev\_assets\reference\vegetation\beira_estrada_mato_denso.webp`. A roadside with waist-high
+weeds, seeded grass, yellow and purple flowers, low shrubs and trees behind. No soil shows between
+the clumps; the ground disappears under the growth. Our maps need that density.
 
-Impostores, como estão hoje (`src/app/NatureRender.cpp`):
+Impostors today (`src/app/NatureRender.cpp`):
 
-- Árvores trocam para card de impostor a partir de 8-14 m (`LOCO_IMPOSTOR_DEPTH`, padrão 4), com
-  troca por tempo de 0,3 s (`LOCO_LOD_TIMED`).
-- Impostor de grama existe, mas fica cerca de um décimo mais escuro que o modelo e a faixa de troca
-  custa tanto quanto os modelos; está desligado (`LOCO_COVER_IMPOSTORS=1` liga).
-- A melhorar: mesma cor e mesma luz do modelo, sem copa achatada cinza, troca que não se vê. Conferir
-  com `render_checks.ps1 -Only forest_ghosts`.
+- Trees switch to an impostor card from 8-14 m (`LOCO_IMPOSTOR_DEPTH`, default 4), with a 0.3 s
+  timed switch (`LOCO_LOD_TIMED`).
+- A grass impostor exists, but it is about a tenth darker than the model and its switch band costs
+  as much as the models; it is off (`LOCO_COVER_IMPOSTORS=1` turns it on).
+- To improve: same colour and light as the model, no flat grey canopy, a switch nobody sees. Check
+  with `render_checks.ps1 -Only forest_ghosts`.
 
-Vegetação, como está hoje (`se::GroundCover`, nível `LOCO_LEVEL=forest`):
+Vegetation today (`se::GroundCover`, level `LOCO_LEVEL=forest`):
 
-- 43 164 tufos, +2,2 ms de GPU na clareira. Os modelos de grama são do tamanho real (10-30 cm) e
-  entram com escala 1,4-2,8.
-- O custo vem dos lotes de desenho (um por variante, manter ~12) e dos 6 mil triângulos do tufo
-  largo.
-- Falta para chegar na referência: capim alto (50-100 cm) com espiga, flores, arbustos baixos,
-  espécies misturadas em manchas, densidade bem maior sem estourar a GPU, vento no mato.
+- 43,164 clumps, +2.2 ms of GPU in the clearing. The grass models are life size (10-30 cm) and go
+  in at scale 1.4-2.8.
+- The cost comes from the draw batches (one per variant, keep about 12) and from the wide clump's
+  6,000 triangles.
+- Missing to reach the reference: tall seeded grass (50-100 cm), flowers, low shrubs, species mixed
+  in patches, much higher density without blowing the GPU budget, wind in the growth.
 
-Por onde começar: medir quanto chão aparece numa vista baixa (fração de pixels de terra) na
-referência e no forest, e o custo por tufo. Depois decidir o mato distante (cards cruzados ou capim
-feito no shader) e o impostor de grama com a cor certa. Tudo como ferramenta genérica da engine
-(Monster-Engine-dev); o jogo só passa os dados.
+Where to start: measure how much ground shows in a low view (fraction of soil pixels) in the
+reference and in forest, and the cost per clump. Then decide the distant growth (crossed cards or
+shader grass) and the grass impostor with the right colour. All as a generic engine tool
+(Monster-Engine-dev); the game only passes the data.
 
-## Editor de missões
+## Mission editor
 
-Editor completo de missões.
+A complete mission editor.
 
-## Editor de mapas e pipeline de conteúdo
+## Map editor and content pipeline
 
-Editor de mapas completo, no nível do Hammer, para editar os mapas. Montar os mapas no Blender.
-Referência de desenho: a documentação da Monster Engine (formatos e ferramentas nossos, não os do GTA).
+A complete map editor, on the level of Hammer, for editing the maps. Build the maps in Blender.
+Design reference: the Monster Engine documentation (our own formats and tools, not GTA's).
 
-- Pipeline de assets + bakers sem janela: compilar a cena exportada nos formatos da engine e gerar
-  offline navmesh, grafo de ruas, mapa de altura e oclusão do som, usando a física da engine.
-- Blender como editor do mundo: geometria, cadeia de LOD (HD, LOD, SLOD), interiores com salas e
-  portais, luzes, oclusores, referências a outros arquivos; exportação dos assets e da cena.
-- Edição ao vivo Blender ↔ jogo: servidor HTTP no build de desenvolvimento que sincroniza mover,
-  escalar, remover e LOD nos dois sentidos.
-- Bancada de produção: mapa 3D, inspeção do streaming, edição ao vivo de metadados por esquema,
-  controle remoto por TCP, editor de máquinas de estado de animação, editor de diálogos.
+- Asset pipeline and windowless bakers: compile the exported scene into the engine's formats and
+  build navmesh, street graph, height map and sound occlusion offline, using the engine's physics.
+- Blender as the world editor: geometry, LOD chain (HD, LOD, SLOD), interiors with rooms and
+  portals, lights, occluders, references to other files; export of assets and scene.
+- Live editing Blender <-> game: an HTTP server in the development build that syncs move, scale,
+  remove and LOD both ways.
+- Production workbench: 3D map, streaming inspection, live schema-driven metadata editing, remote
+  control over TCP, animation state machine editor, dialogue editor.
 
-Fazer de forma profissional e completa.
+Do it professionally and completely.
 
-## Geometria virtualizada na engine (tipo Nanite)
+## Virtualized geometry in the engine (Nanite-like)
 
-Sistema nativo da engine que reduz os triângulos em tempo real sem perda visível, sem o jogo
-precisar cuidar disso: a malha é quebrada em blocos pequenos, com uma hierarquia de versões
-simplificadas, e a GPU escolhe a cada quadro quais blocos desenhar pelo tamanho na tela.
+A native engine system that cuts triangles at run time with no visible loss, without the game
+having to handle it: the mesh is split into small clusters with a hierarchy of simplified versions,
+and each frame the GPU picks which clusters to draw by their size on screen.
 
-Serve para cenário com muita geometria (cidade, floresta, terreno); para personagem com esqueleto
-o ganho é pequeno e hoje vale o LOD automático por distância (`se::MeshLod`). Fazer como recurso
-genérico da engine (Monster-Engine-dev), nos dois backends, com medição em cena de teste própria.
+It pays off for scenery with a lot of geometry (city, forest, terrain); for a skinned character the
+gain is small, and distance-based automatic LOD (`se::MeshLod`) is enough today. Build it as a
+generic engine feature (Monster-Engine-dev), on both backends, measured in its own test scene.
