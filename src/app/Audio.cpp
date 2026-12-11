@@ -401,6 +401,9 @@ std::vector<bool> OddOnesOut(const std::vector<StepLook>& set) {
     return odd;
 }
 
+// A foot sound's level, each time: up to this many dB either way of its own.
+constexpr float kFootLevelDb = 2.0f;
+
 struct Audio::Impl {
     bool                                owns = false;  // made the AudioSystem (tests bring their own)
     std::vector<const se::AudioClip*>   bank[static_cast<int>(Cue::Count)];
@@ -409,7 +412,10 @@ struct Audio::Impl {
     // scrapes [1]; a foot cue on that ground plays one of these in place of its own.
     std::vector<const se::AudioClip*>   groundSet[kGrounds][2];
     std::vector<float>                  groundGain[kGrounds][2];  // each one's level, to bring it to its set's middle
+    std::vector<std::string>            groundName[kGrounds][2];  // each one's file
     int                                 groundLast[kGrounds][2];
+    std::string                         lastRecording;   // the file the last foot sound on the surface pack played
+    float                               lastLevelDb = 0.0f;  // the level the last foot sound was given on top of its own, dB
     std::vector<std::string>            names;  // clips made here, unloaded at Shutdown
     // The engines (world/EngineSynth.h): each kind's loops, lowest revs first.
     const se::AudioClip* engine[static_cast<int>(EngineKind::Count)][kEngineLoops] = {};
@@ -453,11 +459,12 @@ struct Audio::Impl {
         auto*     set    = &bank[cue];
         int*      lastOf = &last[cue];
         float     ground = 1.0f;
-        const std::vector<float>* levels = nullptr;
+        const std::vector<float>*       levels = nullptr;
+        const std::vector<std::string>* files  = nullptr;
         // A foot on something other than concrete: that ground's steps (a scuff or a turn: its scrapes).
         if (s.ground != Ground::Concrete && IsFootCue(s.cue)) {
             const int g = static_cast<int>(s.ground), k = (s.cue == Cue::Scuff || s.cue == Cue::Pivot) ? 1 : 0;
-            if (!groundSet[g][k].empty()) set = &groundSet[g][k], lastOf = &groundLast[g][k], ground = Info(s.ground).gain, levels = &groundGain[g][k];
+            if (!groundSet[g][k].empty()) set = &groundSet[g][k], lastOf = &groundLast[g][k], ground = Info(s.ground).gain, levels = &groundGain[g][k], files = &groundName[g][k];
         }
         if (set->empty()) return;
         const CueInfo& info = Info(s.cue);
@@ -470,10 +477,14 @@ struct Audio::Impl {
         int       which = static_cast<int>(dice.Next() * static_cast<float>(n)) % n;
         if (n > 1 && which == *lastOf) which = (which + 1) % n;
         *lastOf = which;
+        // A foot: a little louder or quieter each time, as no two steps of a person are alike.
+        const float levelDb = IsFootCue(s.cue) ? kFootLevelDb * (dice.Next() * 2.0f - 1.0f) : 0.0f;
+        const float vary    = std::pow(10.0f, levelDb / 20.0f);
+        if (IsFootCue(s.cue)) lastLevelDb = levelDb, lastRecording = files ? (*files)[static_cast<size_t>(which)] : std::string();
         se::SoundDesc d;
         d.clip      = (*set)[static_cast<size_t>(which)];
         d.position  = s.pos;
-        d.volume    = levels ? std::min(gain * (*levels)[static_cast<size_t>(which)], 1.5f) : gain;
+        d.volume    = std::min((levels ? gain * (*levels)[static_cast<size_t>(which)] : gain) * vary, 1.5f);
         d.pitch     = std::clamp(s.pitch * (1.0f + info.jitter * (dice.Next() * 2.0f - 1.0f)), 0.25f, 4.0f);
         // The air takes the top over the way, by band (ISO 9613-1: a kilometre leaves the high
         // 40 dB down, the low nearly all); a wall between takes more of it.
@@ -588,14 +599,17 @@ bool Audio::Open(const std::string& soundsDir) {
     // pack is uneven; each set is made alike as it is read: clipped bits of a step (under 0.08 s)
     // and long runs of them (over 2 s) left out; each played from just before its peak to where it
     // has died away (LookAtStep); the ones unlike the rest of their set left out (OddOnesOut: a
-    // puddle's plop among mud steps); the others brought to the set's middle level.
+    // puddle's plop among mud steps); the others brought to the set's middle level. Steps the user
+    // picked (GroundInfo::picked): all of them, down to crunches of 20 ms.
     int         perGround[kGrounds] = {};
     std::string unlike;
     for (int g = 0; g < kGrounds; ++g) {
         for (int k = 0; k < 2; ++k) {
             a.groundLast[g][k] = -1;
-            const GroundInfo& gi   = Info(static_cast<Ground>(g));
-            const std::string list = k == 0 ? gi.steps : gi.scuffs;
+            const GroundInfo& gi     = Info(static_cast<Ground>(g));
+            const std::string list   = k == 0 ? gi.steps : gi.scuffs;
+            const bool        picked = k == 0 && gi.picked;
+            const float       least  = picked ? 0.02f : 0.08f;  // s
             struct Read {
                 std::string name;
                 se::PcmData pcm;
@@ -626,16 +640,16 @@ bool Audio::Open(const std::string& soundsDir) {
                     if (!se::DecodeWavFile(r.name, r.pcm)) continue;
                     se::MixToMono(r.pcm);
                     ++a.recordings;
-                    if (r.pcm.Seconds() < 0.08f || r.pcm.Seconds() > 2.0f) continue;
+                    if (r.pcm.Seconds() < least || r.pcm.Seconds() > 2.0f) continue;
                     HighPass(r.pcm.samples, r.pcm.sampleRate, kStepFloorHz);
                     r.look = LookAtStep(r.pcm.samples.data(), r.pcm.Frames(), r.pcm.sampleRate);
-                    if (r.look.end < r.look.start + static_cast<size_t>(r.pcm.sampleRate / 25)) continue;  // (under 40 ms left)
+                    if (r.look.end < r.look.start + static_cast<size_t>(least / 2.0f * static_cast<float>(r.pcm.sampleRate))) continue;  // (under 40 ms left; 10 ms picked)
                     reads.push_back(std::move(r));
                 }
             }
             std::vector<StepLook> looks;
             for (const Read& r : reads) looks.push_back(r.look);
-            const std::vector<bool> odd = OddOnesOut(looks);
+            const std::vector<bool> odd = picked ? std::vector<bool>(looks.size(), false) : OddOnesOut(looks);
             std::vector<float>      levels;
             for (size_t i = 0; i < reads.size(); ++i)
                 if (!odd[i]) levels.push_back(reads[i].look.level);
@@ -650,7 +664,7 @@ bool Audio::Open(const std::string& soundsDir) {
                     continue;
                 }
                 if (const se::AudioClip* clip = a.Made(r.name, CutStep(r.pcm, r.look))) {
-                    a.groundSet[g][k].push_back(clip), ++perGround[g];
+                    a.groundSet[g][k].push_back(clip), a.groundName[g][k].push_back(r.name), ++perGround[g];
                     a.groundGain[g][k].push_back(std::clamp(std::pow(10.0f, (middle - r.look.level) / 20.0f), 0.3f, 3.0f));
                 }
             }
@@ -883,5 +897,8 @@ void  Audio::SetMuted(bool muted) {
 bool Audio::Muted() const { return impl_->muted; }
 int  Audio::Recordings() const { return impl_->recordings; }
 int  Audio::Playing() const { return Impl::Sys() ? Impl::Sys()->Stats().playing : 0; }
+int  Audio::GroundRecordings(Ground ground, bool scrapes) const { return static_cast<int>(impl_->groundSet[static_cast<int>(ground)][scrapes ? 1 : 0].size()); }
+const std::string& Audio::LastFootRecording() const { return impl_->lastRecording; }
+float Audio::LastFootLevelDb() const { return impl_->lastLevelDb; }
 
 }  // namespace loco

@@ -75,7 +75,8 @@ int AcousticMaterial(Ground g) {
         case Ground::Tile: return Named("ceramic");
         case Ground::Wood: return Named("wood");
         case Ground::Metal: return Named("metal");
-        case Ground::Grass: return Named("grass");
+        case Ground::Grass:
+        case Ground::Leaves: return Named("grass");  // (a bed of dry leaves: soft as grass)
         case Ground::Dirt:
         case Ground::Mud:
         case Ground::Sand: return Named("soil");

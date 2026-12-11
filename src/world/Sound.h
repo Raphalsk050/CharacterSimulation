@@ -76,7 +76,7 @@ const CueInfo& Info(Cue cue);
 // What a foot comes down on. Concrete: the sneaker-on-concrete set each foot cue has (walk, run,
 // sideways, backwards, scuff, jump, land); the others: the surface pack in assets/sounds/passos,
 // one set of steps and one of scrapes each, played for every foot cue on that ground.
-enum class Ground : uint8_t { Concrete, Asphalt, Tile, Wood, Metal, Grass, Dirt, Mud, Gravel, Sand, Carpet, Puddle, Snow, Count };
+enum class Ground : uint8_t { Concrete, Asphalt, Tile, Wood, Metal, Grass, Dirt, Mud, Gravel, Sand, Carpet, Puddle, Snow, Leaves, Count };
 constexpr int kGrounds = static_cast<int>(Ground::Count);
 
 struct GroundInfo {
@@ -84,6 +84,9 @@ struct GroundInfo {
     const char* steps;   // the recordings of a foot coming down on it: "folder/name prefix", ';' between
     const char* scuffs;  // ... of a shoe scraping on it
     float       gain;    // its level against the concrete set's (the pack's files are not at one level)
+    // Its steps picked by the user, file by file: every one plays, none left out as too short or
+    // unlike the rest (app/Audio.cpp); still levelled to the set's middle and cut where they die.
+    bool picked = false;
 };
 const GroundInfo& Info(Ground ground);
 // The foot cues: what the ground under them changes.
@@ -163,11 +166,23 @@ class SoundDirector {
     int steps = 0, shots = 0, impacts = 0, whizzes = 0, blasts = 0, landings = 0, falls = 0, handling = 0;
     int splashes = 0, wades = 0, bubbles = 0;  // the water's
     int stepsOn[kGrounds] = {};                // the steps, by what they came down on
+    int stepsAtStrike = 0;                     // ... heard as the heel struck the ground
+    float strikeLead = 0.0f;                   // s those came before the clip's flag said the foot was down, in all
+    int   strikeLeads = 0;                     // ... how many of them the flag came after
 
    private:
     struct Body {
         bool  down[2]  = {true, true};
         float since[2] = {1.0f, 1.0f};
+        // The heel striking (Step): each ankle's height over the feet last tick (m, -1 not yet), the
+        // fastest it came down this swing (m/s), its height with the foot planted (m, learnt), the
+        // lowest since its step was heard, and whether it has been this stance.
+        float ankle[2] = {-1.0f, -1.0f};
+        float drop[2]  = {0.0f, 0.0f};
+        float rest[2]  = {-1.0f, -1.0f};
+        float low[2]   = {0.0f, 0.0f};
+        bool  heard[2] = {true, true};
+        bool  atStrike[2] = {false, false};  // heard at the strike, the clip's flag not up yet
         int   state    = 0;
         float fallSpeed = 0.0f, speedWas = 0.0f, yawWas = 0.0f, scuffIn = 0.0f;
         bool  reloading = false, out = false, in = false, locked = false, dry = false, drawing = false, climbing = false;

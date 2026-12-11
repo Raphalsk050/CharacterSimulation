@@ -3683,7 +3683,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         case 98:     // footsteps by ground: the terrain demo's painted layers walked to one after another
         case 100: {  // ... the ground sounds level's patches, in the file's order
-            static const char* kPt[kGrounds] = {"concreto", "asfalto", "piso", "madeira", "metal", "grama", "terra", "lama", "cascalho", "areia", "carpete", "poca", "neve"};
+            static const char* kPt[kGrounds] = {"concreto", "asfalto", "piso", "madeira", "metal", "grama", "terra", "lama", "cascalho", "areia", "carpete", "poca", "neve", "folhas"};
             static std::vector<glm::vec2>   stops;
             static std::vector<std::string> layerOf;
             static float                    stopFrom = 0.0f;

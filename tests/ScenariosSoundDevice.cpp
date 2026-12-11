@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -685,6 +686,78 @@ void SoundDeviceWalk(Simulation&, Report& r) {
     audio.Shutdown();
 }
 
+// The steps the user picked by hand (2026-12-10): on sand the seven compact steps (three are
+// crunches of 40 to 80 ms, under what the pack's sets keep), on dry leaves five, on wood fourteen
+// hollow ones; every one of them, picked at random and never the same twice running, each a little
+// louder or quieter than the last; and each heard.
+void SoundDevicePicked(Simulation&, Report& r) {
+    const std::filesystem::path sounds = std::filesystem::path(LOCO_ASSETS_DIR) / "sounds";
+    std::error_code             ec;
+    if (!std::filesystem::exists(sounds / "passos", ec)) {
+        r.Info("recordings: none installed (scripts\\sounds.ps1)", 0.0f);
+        return;
+    }
+    Device d(r, 16);
+    if (!d.ok) return;
+    Audio audio;
+    r.True("the loudspeaker starts with the recordings", audio.Init(sounds.string()) && audio.Ready());
+    audio.SetListener({0.0f, 1.6f, 0.0f}, {0.0f, 0.0f, 1.0f});
+    for (const auto& [ground, prefix, want] : {std::tuple{Ground::Sand, "footstep_sand_compact_step_", 7}, std::tuple{Ground::Leaves, "footstep_leaves_step_", 5},
+                                                std::tuple{Ground::Wood, "footstep_wood_hollow_step_", 14}, std::tuple{Ground::Gravel, "footstep_gravel_", 19}}) {
+        const std::string on = std::string(Info(ground).name) + ": ";
+        r.Near((on + "the user's steps, every one kept").c_str(), static_cast<float>(audio.GroundRecordings(ground, false)), static_cast<float>(want), 0.0f);
+        r.Min((on + "its scrapes there").c_str(), static_cast<float>(audio.GroundRecordings(ground, true)), 1.0f);
+        std::map<std::string, std::vector<float>> heard;  // each file: the loudest 20 ms of each time it played, dB
+        std::string was;
+        int         twice = 0, foreign = 0;
+        float       lo = 1e9f, hi = -1e9f;
+        const int   plays = 12 * want;
+        for (int i = 0; i < plays; ++i) {
+            Sound s;
+            s.cue = Cue::StepWalk, s.pos = {0.0f, 0.0f, 1.5f}, s.ground = ground;
+            audio.Play({s});
+            const std::string file = std::filesystem::path(audio.LastFootRecording()).filename().string();
+            twice += file == was ? 1 : 0, was = file;
+            foreign += file.rfind(prefix, 0) == 0 ? 0 : 1;
+            lo = std::min(lo, audio.LastFootLevelDb()), hi = std::max(hi, audio.LastFootLevelDb());
+            const Heard2 out  = Mix(*d, 0.45f);
+            float        loud = 0.0f;
+            for (size_t at = 0; at + kRate / 50 <= out.Frames(); at += kRate / 200) loud = std::max(loud, std::max(out.Rms(0, at, at + kRate / 50), out.Rms(1, at, at + kRate / 50)));
+            heard[file].push_back(20.0f * std::log10(std::max(loud, 1e-9f)));
+        }
+        r.Near((on + "all of them played in " + std::to_string(plays) + " steps").c_str(), static_cast<float>(heard.size()), static_cast<float>(want), 0.0f);
+        r.Near((on + "never the same recording twice running").c_str(), static_cast<float>(twice), 0.0f, 0.0f);
+        r.Near((on + "none but those").c_str(), static_cast<float>(foreign), 0.0f, 0.0f);
+        r.Max((on + "each step's own level: no more than 2 dB under").c_str(), -lo, 2.0f, "dB");
+        r.Max("... nor over", hi, 2.0f, "dB");
+        r.Min("... and it does vary: spread over most of those 4 dB", hi - lo, 3.0f, "dB");
+        float quietest = 1e9f, loudest = -1e9f;
+        for (const auto& [file, db] : heard) {
+            float sum = 0.0f;
+            for (float v : db) sum += v;
+            const float mean = sum / static_cast<float>(db.size());
+            quietest = std::min(quietest, mean), loudest = std::max(loudest, mean);
+            std::printf("##   %s: played %zu times, loudest 20 ms %.1f dB\n", file.c_str(), db.size(), mean);
+            r.Min(("heard: " + file).c_str(), mean, -50.0f, "dB");
+        }
+        std::printf("##   %sloudest 20 ms on average: %.1f dB apart\n", on.c_str(), loudest - quietest);
+    }
+    // A stop from a run (Scuff) and a sharp turn (Pivot) on gravel: its three deep scrapes, never a step.
+    std::map<std::string, int> scraped;
+    int                        notScrape = 0;
+    for (int i = 0; i < 24; ++i) {
+        Sound s;
+        s.cue = i % 2 ? Cue::Pivot : Cue::Scuff, s.pos = {0.0f, 0.0f, 1.5f}, s.ground = Ground::Gravel;
+        audio.Play({s});
+        const std::string file = std::filesystem::path(audio.LastFootRecording()).filename().string();
+        ++scraped[file], notScrape += file.rfind("footstep_gravel_deep_scuff_", 0) == 0 ? 0 : 1;
+        Mix(*d, 0.6f);
+    }
+    r.Near("gravel: a stop or a turn plays one of its scrapes, never a step", static_cast<float>(notScrape), 0.0f, 0.0f);
+    r.Near("... all three of them", static_cast<float>(scraped.size()), 3.0f, 0.0f);
+    audio.Shutdown();
+}
+
 }  // namespace
 
 std::vector<kit::Scenario> AcousticsScenarios();  // (ScenariosAcoustics.cpp)
@@ -695,7 +768,7 @@ std::vector<kit::Scenario> SoundDeviceScenarios() {
         {"sound_device_open", SoundDeviceOpen},         {"sound_device_pan", SoundDevicePan},   {"sound_device_distance", SoundDeviceDistance},
         {"sound_device_lowpass", SoundDeviceLowpass},   {"sound_device_time", SoundDeviceTime}, {"sound_device_voices", SoundDeviceVoices},
         {"sound_device_game", SoundDeviceGame},       {"sound_device_reverb", SoundDeviceReverb}, {"sound_device_tail", SoundDeviceTail},
-        {"sound_device_walk", SoundDeviceWalk}, {"sound_device_steps", SoundDeviceSteps},
+        {"sound_device_walk", SoundDeviceWalk}, {"sound_device_steps", SoundDeviceSteps}, {"sound_device_picked", SoundDevicePicked},
          })
         all.push_back(sc);
     return all;

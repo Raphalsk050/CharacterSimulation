@@ -146,6 +146,55 @@ void SoundSteps(Simulation&, Report& r) {
     r.Max("... their level", n ? crouched / static_cast<float>(n) : 9.0f, 0.42f);
 }
 
+// When a step is heard (2026-12-10, the user: the steps sounded late): as the heel strikes, not
+// once the whole sole is down and still (the clip's contact flag). Measured 2026-12-11: walking,
+// the heel comes within 1 cm of the floor 170 to 200 ms before the flag, so most walking steps are
+// heard at the strike, ahead of it but less than half a step (0.25 s) ahead; running, the flag
+// comes with the heel, so a run's steps are heard with it, never well ahead. Both: as many steps
+// as the flag has feet coming down (none twice, none lost).
+void SoundStepTiming(Simulation&, Report& r) {
+    auto sim = Flat(r);
+    if (!sim) return;
+    Run(*sim, 0.5f, nullptr);
+    for (const bool sprint : {false, true}) {
+        const std::string gait = sprint ? "running: " : "walking: ";
+        auto              script = [&] {
+            PlayerControls c = Move(1.0f);
+            c.walk = !sprint, c.sprint = sprint;
+            return c;
+        };
+        SoundDirector      director;
+        std::vector<Sound> now;
+        for (int i = 0; i < 90; ++i) sim->Step(script(), kDt), now.clear(), director.Step(*sim, sim->Player().HeadWorld(), kDt, now);  // (up to speed)
+        const int   steps0 = director.steps, strike0 = director.stepsAtStrike, leads0 = director.strikeLeads;
+        const float lead0  = director.strikeLead;
+        bool        down[2] = {true, true};
+        int         edges   = 0;
+        for (int i = 0; i < 6 * 60; ++i) {
+            sim->Step(script(), kDt);
+            now.clear();
+            director.Step(*sim, sim->Player().HeadWorld(), kDt, now);
+            const auto& db = sim->Player().Debug();
+            for (int s = 0; s < 2; ++s) {
+                const bool on = db.contact[s] > (down[s] ? 0.35f : 0.65f);
+                edges += on && !down[s] ? 1 : 0, down[s] = on;
+            }
+        }
+        const int   steps = director.steps - steps0, strikes = director.stepsAtStrike - strike0, leads = director.strikeLeads - leads0;
+        const float lead  = leads > 0 ? (director.strikeLead - lead0) / static_cast<float>(leads) : 0.0f;
+        std::printf("##   %s%d steps, %d at the heel's strike, the flag %d feet down; heard %.0f ms ahead of it on average\n", gait.c_str(), steps, strikes, edges, lead * 1000.0f);
+        r.Min((gait + "steps in six seconds").c_str(), static_cast<float>(steps), sprint ? 10.0f : 8.0f);
+        r.Max((gait + "as many as the flag has feet down (none twice, none lost)").c_str(), std::abs(static_cast<float>(steps - edges)), 2.0f);
+        if (!sprint) {
+            r.Min((gait + "most heard as the heel strikes").c_str(), steps > 0 ? static_cast<float>(strikes) / static_cast<float>(steps) : 0.0f, 0.7f);
+            r.Min((gait + "... ahead of the flag").c_str(), lead, 0.02f, "s");
+            r.Max("... but less than half a step ahead", lead, 0.25f, "s");
+        } else {
+            r.Max((gait + "heard with the flag, the heel down with it").c_str(), lead, 0.05f, "s");
+        }
+    }
+}
+
 void SoundWeapons(Simulation&, Report& r) {
     auto sim = Flat(r);
     if (!sim) return;
@@ -745,8 +794,8 @@ void SoundGround(Simulation& sim, Report& r) {
     const struct {
         Surface surface;
         Ground  ground;
-    } kBoxes[] = {{Surface::Wood, Ground::Wood},       {Surface::Grain, Ground::Wood},     {Surface::Metal, Ground::Metal},       {Surface::Stone, Ground::Tile},
-                  {Surface::Slab, Ground::Tile},       {Surface::Fabric, Ground::Carpet},  {Surface::Asphalt, Ground::Asphalt},   {Surface::Grass, Ground::Grass},
+    } kBoxes[] = {{Surface::Wood, Ground::Wood},       {Surface::Grain, Ground::Wood},     {Surface::Metal, Ground::Metal},       {Surface::Stone, Ground::Concrete},
+                  {Surface::Slab, Ground::Concrete},      {Surface::Fabric, Ground::Carpet},  {Surface::Asphalt, Ground::Asphalt},   {Surface::Grass, Ground::Grass},
                   {Surface::Water, Ground::Puddle},    {Surface::Floor, Ground::Concrete}, {Surface::Concrete, Ground::Concrete}, {Surface::Brick, Ground::Concrete},
                   {Surface::Rubber, Ground::Concrete}, {Surface::Paint, Ground::Concrete}};
     for (const auto& k : kBoxes)
@@ -756,10 +805,11 @@ void SoundGround(Simulation& sim, Report& r) {
         Ground      ground;
     } kRoles[] = {{"mud", Ground::Mud},         {"mud_rocks", Ground::Mud},       {"mud_leaves", Ground::Mud},    {"trail_rocks", Ground::Gravel},     {"seabed_rocks", Ground::Gravel},
                   {"beach", Ground::Sand},      {"seabed", Ground::Sand},         {"rock", Ground::Concrete},     {"mossy_rock", Ground::Concrete},    {"trail", Ground::Dirt},
-                  {"forest_soil", Ground::Dirt}, {"forest_floor", Ground::Grass}, {"forest_litter", Ground::Grass}, {"forest", Ground::Grass},       {"leafy_grass", Ground::Grass},
+                  {"forest_soil", Ground::Dirt}, {"forest_floor", Ground::Leaves}, {"forest_litter", Ground::Leaves}, {"forest", Ground::Leaves},   {"leafy_grass", Ground::Grass},
+                  {"dry_leaves", Ground::Leaves},
                   {"grass", Ground::Grass},     {"Ground.MUD", Ground::Mud},      {"road_asphalt", Ground::Asphalt}, {"something_else", Ground::Dirt}, {"", Ground::Dirt},
                   // The kits made from the user's texture pack (scripts/ground_kits.py).
-                  {"ground.kit.grass", Ground::Grass}, {"ground.kit.forest_floor", Ground::Grass}, {"ground.kit.moss", Ground::Grass}, {"ground.kit.mud", Ground::Mud},
+                  {"ground.kit.grass", Ground::Grass}, {"ground.kit.forest_floor", Ground::Leaves}, {"ground.kit.moss", Ground::Grass}, {"ground.kit.mud", Ground::Mud},
                   {"ground.kit.dirt", Ground::Dirt}, {"ground.kit.dirt_road", Ground::Dirt}, {"ground.kit.soil_mixed", Ground::Dirt}, {"ground.kit.sand", Ground::Sand},
                   {"ground.kit.desert_sand", Ground::Sand}, {"ground.kit.beach_sand", Ground::Sand}, {"ground.kit.gravel", Ground::Gravel}, {"ground.kit.rubble", Ground::Gravel},
                   {"ground.kit.river_rock", Ground::Gravel}, {"ground.kit.snow", Ground::Snow}, {"ground.kit.rock", Ground::Concrete}, {"ground.kit.cliff_rock", Ground::Concrete},
@@ -922,7 +972,7 @@ void SoundGroundLevel(Simulation&, Report& r) {
     r.Min("the floor between the patches: concrete (places)", static_cast<float>(between), 6.0f);
     r.Near("... concrete at each", static_cast<float>(betweenRight), static_cast<float>(between), 0.0f);
     std::string missing;
-    for (Ground g : {Ground::Grass, Ground::Dirt, Ground::Mud, Ground::Gravel, Ground::Sand, Ground::Concrete, Ground::Asphalt, Ground::Snow, Ground::Puddle})
+    for (Ground g : {Ground::Grass, Ground::Leaves, Ground::Dirt, Ground::Mud, Ground::Gravel, Ground::Sand, Ground::Concrete, Ground::Asphalt, Ground::Snow, Ground::Puddle})
         if (!seen[static_cast<int>(g)]) missing += std::string(missing.empty() ? "" : ", ") + Info(g).name;
     r.True(("every ground a terrain can sound like has a patch" + (missing.empty() ? std::string() : ": missing " + missing)).c_str(), missing.empty());
 
@@ -957,7 +1007,7 @@ void SoundGroundLevel(Simulation&, Report& r) {
 
 std::vector<kit::Scenario> SoundScenarios() {
     return {
-        {"sound_hear", SoundHear}, {"sound_steps", SoundSteps}, {"sound_weapons", SoundWeapons}, {"sound_impacts", SoundImpacts},
+        {"sound_hear", SoundHear}, {"sound_steps", SoundSteps}, {"sound_step_timing", SoundStepTiming},{"sound_weapons", SoundWeapons}, {"sound_impacts", SoundImpacts},
         {"sound_engines", SoundEngines}, {"sound_engine_loops", SoundEngineLoops}, {"sound_assets", SoundAssets}, {"sound_cost", SoundCost}, {"sound_rooms", SoundRooms},
         {"sound_water", SoundWater}, {"sound_ground", SoundGround}, {"sound_ground_level", SoundGroundLevel},
     };

@@ -4,7 +4,7 @@
  *
  * The recordings are read once from assets/sounds/<cue>/ (scripts/sounds.ps1 fills it); each sound
  * asked for plays one of its cue's recordings (never the same twice running), a little higher or
- * lower each time, placed left or right of the listener, as loud, as dull and as late as its
+ * lower each time (a foot's also a little louder or quieter), placed left or right of the listener, as loud, as dull and as late as its
  * distance makes it. Three things are made instead of recorded, because no pack had them: an
  * engine (two loops, low and high in the revs, each played at the pitch of the revs and mixed by
  * them), tyres sliding, and a car's body taking a knock.
@@ -87,6 +87,12 @@ class Audio {
     bool  Muted() const;
     int   Recordings() const;  // read at Init
     int   Playing() const;     // voices sounding now
+    // The surface pack's recordings kept for a ground (its steps, or its scrapes).
+    int GroundRecordings(Ground ground, bool scrapes) const;
+    // The last foot sound: the surface pack's file it played ("" the concrete set), and the level
+    // it was given on top of its own (dB, up to 2 either way).
+    const std::string& LastFootRecording() const;
+    float              LastFootLevelDb() const;
 
    private:
     bool Open(const std::string& soundsDir);

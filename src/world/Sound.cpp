@@ -82,17 +82,24 @@ const GroundInfo kGround[kGrounds] = {
     {"concrete", "", "", 1.0f},
     {"asphalt", "passos/concreto_asfalto_pedra/footstep_asphalt_step", "passos/concreto_asfalto_pedra/footstep_asphalt_scuff", 1.3f},
     {"tile", "passos/concreto_asfalto_pedra/footstep_tile_step", "passos/concreto_asfalto_pedra/footstep_concrete_scuff", 1.0f},
-    {"wood", "passos/madeira/footstep_wood_step;passos/madeira/footstep_wood_creak_walk", "passos/madeira/footstep_wood_creak_scuff", 1.1f},
+    // (Wood: the fourteen hollow steps the user chose, 2026-12-10; loud recordings (RMS 5100), so
+    // turned down to where the old set was.)
+    {"wood", "passos/madeira/footstep_wood_hollow_step", "passos/madeira/footstep_wood_creak_scuff", 0.6f, true},
     {"metal", "passos/metal/footstep_metal_step;passos/metal/footstep_metal_hollow_step", "passos/metal/footstep_metal_grate_scuff;passos/metal/footstep_metal_hollow_scuff", 0.8f},
     {"grass", "passos/grama_e_folhagem/footstep_foliage_step", "passos/grama_e_folhagem/footstep_foliage_scuff", 0.9f},
     {"dirt", "passos/terra_e_barro/footstep_grit_walk", "passos/areia/footstep_sand_scuff", 1.3f},
     {"mud", "passos/terra_e_barro/footstep_mud_step", "passos/terra_e_barro/footstep_mud_scuff", 1.2f},
-    {"gravel", "passos/cascalho/footstep_gravel_step;passos/cascalho/footstep_gravel_deep_step", "passos/cascalho/footstep_gravel_deep_scuff", 0.85f},
-    {"sand", "passos/areia/footstep_sand_step;passos/areia/footstep_sand_compact_step", "passos/areia/footstep_sand_scuff", 0.85f},
+    // (Gravel: the user's nineteen steps, nine shallow and ten deep, two of them under 0.08 s,
+    // 2026-12-10; the three deep scrapes for a stop or a turn.)
+    {"gravel", "passos/cascalho/footstep_gravel_step;passos/cascalho/footstep_gravel_deep_step", "passos/cascalho/footstep_gravel_deep_scuff", 0.85f, true},
+    // (Sand: the seven compact steps the user chose, 2026-12-10, three of them crunches of 40 to 80 ms.)
+    {"sand", "passos/areia/footstep_sand_compact_step", "passos/areia/footstep_sand_scuff", 0.85f, true},
     {"carpet", "passos/carpete_e_tecido/footstep_carpet_step;passos/carpete_e_tecido/footstep_soft_walk", "passos/carpete_e_tecido/footstep_carpet_scuff", 0.8f},
     {"puddle", "passos/agua_e_poca/footstep_wet_walk;passos/agua_e_poca/footstep_water_step", "passos/agua_e_poca/footstep_water_scuff", 1.2f},
     // (The pack has only crunches of a shoe in snow, kept with the sand: steps and scrapes alike.)
     {"snow", "passos/areia/footstep_snow_crunch_scuff", "passos/areia/footstep_snow_crunch_scuff", 1.0f},
+    // (Dry leaves: the five the user chose, 2026-12-10, quiet ones (RMS 1750); scrapes the grass's.)
+    {"leaves", "passos/madeira/footstep_leaves_step", "passos/grama_e_folhagem/footstep_foliage_scuff", 1.4f, true},
 };
 
 // The 26 ways out of a point: towards the faces, edges and corners of a cube round it.
@@ -129,13 +136,14 @@ Ground GroundOf(Surface surface) {
         case Surface::Metal: return Ground::Metal;
         case Surface::Wood:
         case Surface::Grain: return Ground::Wood;  // (wood showing its grain)
-        case Surface::Stone:
-        case Surface::Slab: return Ground::Tile;   // (stone tiles, a stone slab)
         case Surface::Fabric: return Ground::Carpet;
         case Surface::Asphalt: return Ground::Asphalt;
         case Surface::Grass: return Ground::Grass;
         case Surface::Water: return Ground::Puddle;
-        default: return Ground::Concrete;  // the floor, concrete, paint, plaster, cast, brick, rubber
+        // The floor, concrete, paint, plaster, cast, brick, rubber; and stone tiles and slabs, which
+        // only the test level has (its apartment, the PBR lab): the user wants the concrete set
+        // there (2026-12-10).
+        default: return Ground::Concrete;
     }
 }
 
@@ -148,7 +156,8 @@ Ground GroundOfRole(const char* role) {
         return false;
     };
     // (In this order: "mud_rocks" is mud, "trail_rocks" and "river_rock" gravel, "dirt_road" dirt,
-    // "mossy_rock" rock, "forest_soil" soil.)
+    // "mossy_rock" rock, "forest_soil" soil, "mud_leaves" mud, "leafy_grass" grass, "forest_litter"
+    // leaves.)
     if (has({"puddle", "water"})) return Ground::Puddle;
     if (has({"snow", "ice"})) return Ground::Snow;
     if (has({"mud"})) return Ground::Mud;
@@ -159,7 +168,8 @@ Ground GroundOfRole(const char* role) {
     if (has({"asphalt", "road"})) return Ground::Asphalt;
     if (has({"tile"})) return Ground::Tile;
     if (has({"wood", "plank"})) return Ground::Wood;
-    if (has({"grass", "leaf", "leaves", "litter", "forest", "moss", "meadow"})) return Ground::Grass;
+    if (has({"leaves", "litter", "forest"})) return Ground::Leaves;
+    if (has({"grass", "leaf", "moss", "meadow"})) return Ground::Grass;
     return Ground::Dirt;
 }
 
@@ -252,13 +262,13 @@ bool GroundOfTerrain(const Level& L, const glm::vec3& at, Ground& out) {
         if (f.look == "forest") {
             // Its paint: R the trail, G the clearing's grass, B mud, A rocky ground; none, the
             // forest floor's leaves.
-            if (!f.paint || f.paintSize <= 0) return is(Ground::Grass);
+            if (!f.paint || f.paintSize <= 0) return is(Ground::Leaves);
             const float w  = static_cast<float>(f.columns - 1) * f.spacing, d = static_cast<float>(f.rows - 1) * f.spacing;
             const int   tx = std::clamp(static_cast<int>((x - f.corner.x) / w * static_cast<float>(f.paintSize)), 0, f.paintSize - 1);
             const int   tz = std::clamp(static_cast<int>((z - f.corner.y) / d * static_cast<float>(f.paintSize)), 0, f.paintSize - 1);
             const uint8_t* px = &(*f.paint)[(static_cast<size_t>(tz) * static_cast<size_t>(f.paintSize) + static_cast<size_t>(tx)) * 4];
             const int      ch = static_cast<int>(std::max_element(px, px + 4) - px);
-            if (px[ch] < 100) return is(Ground::Grass);
+            if (px[ch] < 100) return is(Ground::Leaves);
             static const Ground kByChannel[4] = {Ground::Dirt, Ground::Grass, Ground::Mud, Ground::Gravel};
             return is(kByChannel[ch]);
         }
@@ -383,11 +393,37 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
         };
         auto foot = [&](Cue cue, float gain) { say(cue, feet, gain, who, 1.0f, 0.0f, under()); };
         if (state == BodyState::Locomotion || state == BodyState::Land) {
-            // A foot coming down.
+            // A foot coming down: heard as its heel strikes. The clip's contact flag says a foot is
+            // down only once the ankle is still, the whole sole on the ground (user, 2026-12-10: the
+            // steps sounded late). Measured 2026-12-11 on the default set: walking, the heel comes
+            // within 1 cm of the floor 170 to 200 ms before the flag; running, the flag comes with
+            // the heel, so a run's steps keep the flag's timing. The strike:
+            // the ankle, coming down, stopped by the ground (its fall cut to a quarter in a tick)
+            // within 4 cm of where it rests when planted. Missed (a shuffle, a foot set down
+            // softly), the flag still gives the step.
             const auto& db = c.Debug();
             for (int s = 0; s < 2; ++s) {
-                const bool on = db.contact[s] > (b.down[s] ? 0.35f : 0.65f);
-                if (on && !b.down[s] && b.since[s] > 0.16f && speed > 0.35f && state == BodyState::Locomotion) {
+                const bool  on   = db.contact[s] > (b.down[s] ? 0.35f : 0.65f);
+                const int   bone = c.Skel().Map().foot[s];
+                const float h    = bone >= 0 ? c.BoneWorld(bone).pos.y - feet.y : -1.0f;
+                const float fall = b.ankle[s] >= 0.0f && h >= 0.0f && dt > 0.0f ? (b.ankle[s] - h) / dt : 0.0f;  // m/s down
+                b.ankle[s]       = h;
+                if (on && b.down[s] && h >= 0.0f) b.rest[s] = b.rest[s] < 0.0f ? h : b.rest[s] + 0.1f * (h - b.rest[s]);
+                if (!b.heard[s]) b.drop[s] = std::max(b.drop[s], fall);
+                // Lifted: off the ground by the flag (the toe leaving it), or back up 5 cm without
+                // the flag ever saying it was down.
+                if (b.heard[s] && !on && (b.down[s] || h > b.low[s] + 0.05f)) b.heard[s] = false, b.drop[s] = 0.0f, b.atStrike[s] = false;
+                if (b.heard[s]) b.low[s] = std::min(b.low[s], h);
+                const bool strike = !b.heard[s] && h >= 0.0f && b.rest[s] >= 0.0f && b.drop[s] > 0.2f && fall < 0.25f * b.drop[s] && h < b.rest[s] + 0.04f;
+                const bool flag   = on && !b.down[s];
+                if (flag && b.atStrike[s]) strikeLead += b.since[s], ++strikeLeads, b.atStrike[s] = false;
+                if ((strike || flag) && !b.heard[s]) {
+                    b.heard[s] = true, b.low[s] = h, b.atStrike[s] = strike && !flag;
+                } else {
+                    b.down[s] = on;
+                    continue;
+                }
+                if (b.since[s] > 0.16f && speed > 0.35f && state == BodyState::Locomotion) {
                     const float along = glm::dot(vel, c.Forward()) / std::max(speed, 0.01f);
                     const bool  fast  = speed > 3.6f;
                     Cue         cue   = fast ? Cue::StepRun : Cue::StepWalk;
@@ -407,6 +443,9 @@ void SoundDirector::Step(Simulation& sim, const glm::vec3& ear, float dt, std::v
                     b.since[s] = 0.0f;
                     ++steps;
                     ++stepsOn[static_cast<int>(under())];
+                    stepsAtStrike += b.atStrike[s] ? 1 : 0;
+                } else {
+                    b.atStrike[s] = false;
                 }
                 b.down[s] = on;
             }
