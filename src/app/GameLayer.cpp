@@ -726,202 +726,202 @@ PlayerControls GameLayer::TourControls(float t) {
         const char* caption;
     };
     static const Segment kSegments[] = {
-        {12.0f, "front34", "Andar, trote, corrida e parar"},
-        {11.5f, "side", "Agachar e pulo"},
-        {22.0f, "front34", "Pistola: pegar, guardar, sacar, mirar andando em todas as direções, atirar"},
-        {9.5f, "side", "Parede: a arma recolhe e não atira"},
-        {21.0f, "front34", "Rifle: mirar andando em todas as direções, atirar, correr, agachar"},
-        {12.5f, "front34", "Lata numa mão, pistola na outra: mirar, atirar, agachar"},
-        {10.0f, "front34", "Caixote com as duas mãos e arremesso"},
-        {13.0f, "", "Tiros em NPCs: reação física e ragdoll"},
-        {8.0f, "front34", "Ragdoll do jogador e levantar"},
+        {12.0f, "front34", "Walk, jog, run and stop"},
+        {11.5f, "side", "Crouch and jump"},
+        {22.0f, "front34", "Pistol: pick up, holster, draw, aim walking in every direction, fire"},
+        {9.5f, "side", "Wall: the gun pulls back and does not fire"},
+        {21.0f, "front34", "Rifle: aim walking in every direction, fire, run, crouch"},
+        {12.5f, "front34", "Can in one hand, pistol in the other: aim, fire, crouch"},
+        {10.0f, "front34", "Crate in both hands, and a throw"},
+        {13.0f, "", "Shots at NPCs: physical reaction and ragdoll"},
+        {8.0f, "front34", "Player ragdoll and getting up"},
         // Cars (segments 9 and on)
-        {19.0f, "", "Carro: ir até a porta, abrir, entrar, fechar, dirigir, parar, sair e fechar"},
-        {15.0f, "", "Esportivo: arrancada, curvas e freio de mão"},
-        {13.0f, "", "Picape: pesada e alta, inclina nas curvas"},
-        {9.5f, "look:146.5,2.0,173.5,140.5,0.8,178.2", "Batida de frente na parede: lataria, capô, vidros"},
-        {9.5f, "", "Batida na lateral de outro carro"},
-        {9.0f, "look:212,2.2,70,200,1.6,60", "Rampa: voo e pouso na suspensão"},
-        {13.0f, "", "Tirar o motorista de dentro do carro"},
+        {19.0f, "", "Car: walk to the door, open, get in, close, drive, stop, get out and close"},
+        {15.0f, "", "Sports car: launch, corners and handbrake"},
+        {13.0f, "", "Pickup: heavy and tall, leans in corners"},
+        {9.5f, "look:146.5,2.0,173.5,140.5,0.8,178.2", "Head-on crash into a wall: body panels, bonnet, glass"},
+        {9.5f, "", "Crash into the side of another car"},
+        {9.0f, "look:212,2.2,70,200,1.6,60", "Ramp: flight and landing on the suspension"},
+        {13.0f, "", "Pull the driver out of the car"},
         {8.0f, "look:86,2.0,22,80,1.0,30", "Atropelamento"},
-        {9.0f, "", "Pular do carro em movimento"},
+        {9.0f, "", "Jump out of a moving car"},
         // The active body (segments 18 and on)
-        {13.0f, "front34", "Empurrões: o corpo ativo se equilibra e dá passos"},
-        {14.0f, "front34", "Empurrões fortes: cai com os braços à frente e levanta"},
-        {7.0f, "side", "Queda de 1 m: a animação aterrissa"},
-        {9.0f, "side", "Queda de 2,5 m: o corpo assume no ar e aterrissa"},
-        {10.0f, "side", "Queda de 5 m: braços girando, impacto, machucado"},
-        {9.0f, "side", "Queda de 10 m: fatal"},
-        {8.0f, "side", "Morto correndo: o embalo leva o corpo"},
-        {30.0f, "front34", "Objetos lançados"},
-        {19.0f, "front34", "Tiros"},
+        {13.0f, "front34", "Pushes: the active body balances and takes steps"},
+        {14.0f, "front34", "Hard pushes: falls with the arms out in front and gets up"},
+        {7.0f, "side", "1 m drop: the animation lands"},
+        {9.0f, "side", "2.5 m drop: the body takes over in the air and lands"},
+        {10.0f, "side", "5 m drop: arms wheeling, impact, hurt"},
+        {9.0f, "side", "10 m drop: fatal"},
+        {8.0f, "side", "Killed while running: momentum carries the body"},
+        {30.0f, "front34", "Thrown objects"},
+        {19.0f, "front34", "Shots"},
         // Getting over things (segment 27)
-        {41.0f, "", "Subir nas coisas: 1 m correndo, 1,5 e 2,5 m, muro, ângulo, dois degraus, tiro no meio"},
+        {41.0f, "", "Climbing: 1 m running, 1.5 and 2.5 m, wall, angle, two steps, shot halfway"},
         // Weapons on the move (segment 28)
-        {28.5f, "front34", "Armas andando: ombros e braços acompanham o passo"},
+        {28.5f, "front34", "Guns while walking: shoulders and arms follow the step"},
         // The same unaimed (segment 29)
-        {31.5f, "front34", "Arma sem mirar: parado, andando, parando, correndo"},
+        {31.5f, "front34", "Gun not aimed: standing, walking, stopping, running"},
         // Hands close up, the trigger and the shot (segment 30)
-        {27.0f, "front34", "Mãos na arma, gatilho e tiro"},
+        {27.0f, "front34", "Hands on the gun, trigger and shot"},
         // Aiming over walls (segment 31) and the climb edges station (segment 32)
-        {33.0f, "", "Mirar por cima de muros: 1 m e 1,4 m, agachado atrás de 1,2 m (levanta), rifle em 1,4 m, 1,8 m (posição alta)"},
-        {31.0f, "", "Quinas marcadas: pirâmide de degraus, muro de 1,4 m, viga, contêiner de 2,6 m, bloco de 3,4 m (não sobe)"},
+        {33.0f, "", "Aiming over walls: 1 m and 1.4 m, crouched behind 1.2 m (stands up), rifle at 1.4 m, 1.8 m (high stance)"},
+        {31.0f, "", "Marked edges: stepped pyramid, 1.4 m wall, beam, 2.6 m container, 3.4 m block (no climb)"},
         // The two places behind the pads (segments 33 and 34)
-        {34.0f, "", "Apartamento de dia: pad, corredor, subir na ilha da cozinha, pistola na sala, vidro da sacada, pad de volta"},
-        {29.0f, "", "Pátio à noite, visão noturna: pad, cano agachado, sem visão (N), subir no contêiner, entrar no contêiner aberto"},
+        {34.0f, "", "Apartment by day: pad, hallway, up on the kitchen island, pistol in the living room, balcony glass, pad back"},
+        {29.0f, "", "Yard at night, night vision: pad, pipe crouched, no vision (N), up on the container, into the open container"},
         // Things to work with the interact key (segment 35)
-        {27.0f, "", "Itens: abrir a geladeira, fazer café, pegar a caneca e beber, pôr a bolsa, guardar espólio"},
+        {27.0f, "", "Items: open the fridge, make coffee, take the mug and drink, put on the bag, stash loot"},
         // The city (segments 36 to 38): they need LOCO_LEVEL=city.
-        {13.0f, "", "Cidade: lança-granadas na fachada e num carro estacionado"},
-        {30.0f, "", "Cidade: uma volta de carro no quarteirão"},
-        {9.0f, "look:55.5,2.6,-6.0,67.0,1.0,2.4", "Cidade: batida na fachada"},
+        {13.0f, "", "City: grenade launcher on a facade and a parked car"},
+        {30.0f, "", "City: a drive round the block"},
+        {9.0f, "look:55.5,2.6,-6.0,67.0,1.0,2.4", "City: crash into a facade"},
         // The police yard (segments 39 to 41): they need LOCO_LEVEL=police.
         // (The camera goes with one officer at a time, a few metres off: see the cases below.)
-        {42.0f, "", "Polícia: o jogador foge (sem tiros, para ver a manobra). Em cima de cada um: papel | o que faz"},
-        {34.0f, "", "Polícia, por cima do ombro de quem persegue o jogador que foge, agora atirando"},
-        {38.0f, "", "Polícia: o jogador some no quarto dos fundos; a câmera segue quem vai procurar e entra na casa"},
-        {30.0f, "", "Polícia, de frente: agachado atrás da cobertura, levanta, atira, abaixa"},
+        {42.0f, "", "Police: the player runs (no shots, to see the manoeuvre). Over each: role | what it does"},
+        {34.0f, "", "Police, over the shoulder of one chasing the fleeing player, now shooting"},
+        {38.0f, "", "Police: the player vanishes into the back room; the camera follows the searcher into the house"},
+        {30.0f, "", "Police, from the front: crouched behind cover, rises, fires, ducks"},
         // (43 and 44: the same yard.)
-        {58.0f, "", "Polícia: o jogador foge de carro; os mais próximos dos carros pegam um e vão atrás; ele para e desce, eles também"},
-        {40.0f, "", "Polícia: granada no meio deles (correm); depois, com medo, atiram por cima da cobertura sem olhar"},
-        {40.0f, "", "Polícia reage ao jogador: arma apontada para um deles (aos 6 s), depois corrida para cima de outro (aos 18 s). Perfil | papel | o que faz | humor"},
+        {58.0f, "", "Police: the player flees by car; those nearest the cars take one and follow; he stops and gets out, so do they"},
+        {40.0f, "", "Police: a grenade among them (they run); then, afraid, they fire blind over cover"},
+        {40.0f, "", "Police react to the player: gun pointed at one (at 6 s), then a charge at another (at 18 s). Profile | role | what it does | mood"},
         // Putting the weapons away and drawing them on the move (segment 46)
-        {35.0f, "back34", "Guardar e sacar: rifle nas costas e pistola no coldre, parado, andando, trotando, agachado e com a camera girando"},
+        {35.0f, "back34", "Holster and draw: rifle on the back and pistol in the holster, standing, walking, jogging, crouched and with the camera turning"},
         // The long gun on its sling (segment 47)
-        {44.0f, "back34", "Fuzil na bandoleira: balanca com o corpo, e cai com ele"},
+        {44.0f, "back34", "Rifle on the sling: swings with the body, and falls with it"},
         // Firing from the hip, the left button only (segment 48); sharp changes of direction (segment 49)
-        {24.0f, "front34", "Tiro do quadril, so o botao esquerdo (sem mirar): pistola e rifle"},
-        {30.0f, "", "Mudanca brusca de direcao: 180 e 90 graus andando, trotando e correndo"},
+        {24.0f, "front34", "Hip fire, left button only (no aim): pistol and rifle"},
+        {30.0f, "", "Sharp turns: 180 and 90 degrees walking, jogging and running"},
         // The rifle on its sling and the pistol in its holster through everything brusque (segment 50)
-        {62.0f, "back34", "Fuzil nas costas e pistola no coldre: arrancadas, viradas, desvios, pulos e quedas"},
+        {62.0f, "back34", "Rifle on the back and pistol in the holster: starts, turns, sidesteps, jumps and falls"},
         // Picking things up (segment 51)
-        {36.0f, "side", "Pegar itens"},
+        {36.0f, "side", "Picking up items"},
         // The active body's rules (segments 52 to 58): each as its check in tests/ScenariosBodyRules.cpp does it
-        {9.0f, "front34", "Corpo: solto carregando o caixote (bracos partem da pose, nao do idle)"},
-        {9.0f, "side", "Corpo: caixote no caminho do passo (o pe nao sobe nem chuta)"},
-        {9.0f, "side", "Corpo: um pe deixado a frente por um passo, depois ajeita a postura"},
-        {9.0f, "front34", "Corpo: empurrao forte de lado (as pernas cedem uma depois da outra)"},
-        {9.0f, "side", "Corpo: cai sobre uma caixa alta (larga o equilibrio)"},
-        {15.0f, "side", "Corpo: derrubado, caixote ao lado, levanta sem empurrar o caixote"},
-        {7.0f, "front34", "Corpo: passo largo demais para a perna (o pe desce mais curto, nao fica no ar)"},
+        {9.0f, "front34", "Body: let go while carrying the crate (arms start from the pose, not the idle)"},
+        {9.0f, "side", "Body: crate in the step's path (the foot neither climbs nor kicks)"},
+        {9.0f, "side", "Body: a foot left forward for one step, then the stance settles"},
+        {9.0f, "front34", "Body: hard push from the side (the legs give one after the other)"},
+        {9.0f, "side", "Body: falls over a tall box (gives up balance)"},
+        {15.0f, "side", "Body: knocked down, crate beside it, gets up without pushing the crate"},
+        {7.0f, "front34", "Body: a step too long for the leg (the foot lands shorter, not left in the air)"},
         // Turning on the move (segment 59): the capsule goes where the stick says (turn_on_the_move)
-        {26.0f, "side", "Viradas: a capsula segue o stick; meia-volta com clip, 90 graus sem clip"},
+        {26.0f, "side", "Turns: the capsule follows the stick; half turn with a clip, 90 degrees without"},
         // The same with motion matching, drawn (segment 60; match_on_the_move)
-        {26.0f, "side", "Motion matching: ciano = para onde a capsula vai, laranja = o frame que toca"},
+        {26.0f, "side", "Motion matching: cyan = where the capsule goes, orange = the frame playing"},
         // Motion matching played as a player plays (segments 61 and 62; match_player)
-        {30.0f, "", "Motion matching: correndo em circulo com a camera girando (o passo curva, sem clip de virada)"},
-        {31.0f, "", "Motion matching: A e D martelados, W+A / W+D trocados (cada virada vai ate o fim)"},
+        {30.0f, "", "Motion matching: running in a circle with the camera turning (the step curves, no turn clip)"},
+        {31.0f, "", "Motion matching: A and D hammered, W+A / W+D swapped (each turn finishes)"},
         // Aiming and strafing as a player does (segments 63 and 64; aim_player): the legs
-        {29.0f, "front34", "Rifle mirando e andando de lado (blend): as pernas"},
-        {29.0f, "front34", "Rifle mirando e andando de lado (motion matching): as pernas"},
+        {29.0f, "front34", "Rifle aimed, walking sideways (blend): the legs"},
+        {29.0f, "front34", "Rifle aimed, walking sideways (motion matching): the legs"},
         // Getting up as it lies (segment 65; body_gets_up_as_it_lies)
-        {17.0f, "side", "Corpo: derrubado de costas, depois de brucos: levanta como caiu e fica de pe sem saltar"},
+        {17.0f, "side", "Body: knocked onto its back, then face down: gets up as it fell and stands without a jump"},
         // The squad's orders (segments 66 and 67; police_falls_back, police_stand_off): LOCO_LEVEL=police
-        {40.0f, "", "Policia: dois caem juntos aos 8 s (um terco do esquadrao): ordem de recuar, todos ficam longe"},
-        {50.0f, "", "Policia: impasse atras do muro de 1,4 m; 10 s sem visada limpa: metade dos tiros; 6 s depois um terco cobre e o resto entra pelos lados"},
+        {40.0f, "", "Police: two fall together at 8 s (a third of the squad): order to fall back, all keep away"},
+        {50.0f, "", "Police: standoff behind the 1.4 m wall; 10 s with no clear line: half the shots; 6 s later a third covers and the rest go in from the sides"},
         // Going round the player's line of fire (segment 68; police_flanks): LOCO_LEVEL=police
-        {40.0f, "", "Policia: caminho azul contorna a linha de tiro do jogador (cinza: o mais curto); circulo vermelho: onde um policial se feriu no caminho, os outros desviam"},
+        {40.0f, "", "Police: blue path goes round the player's line of fire (grey: the shortest); red circle: where an officer was hit on the way, the others avoid it"},
         // Searching in file (segment 69; police_file): LOCO_LEVEL=police
-        {34.0f, "", "Policia em fila: o jogador some no quarto dos fundos; o lider para na esquina cega, agacha e varre com a arma; os outros pisam onde ele pisou"},
+        {34.0f, "", "Police in file: the player vanishes into the back room; the leader stops at the blind corner, crouches and sweeps it; the others step where he stepped"},
         // The first look of a search, fanned out the way they were going (segment 70; police_fan): LOCO_LEVEL=police
-        {40.0f, "", "Policia em leque: o jogador foge correndo para oeste e some; onde o perderam, os lideres se abrem em leque na direcao da fuga (linhas laranja, a partir do X vermelho atras); o raio da busca encolhe"},
+        {40.0f, "", "Police fanning out: the player runs west and vanishes; where they lost him, the leaders fan out in the direction he ran (orange lines, from the red X behind); the search radius shrinks"},
         // The sweep's middle drifting the way the player really is (segment 71; police_drift): LOCO_LEVEL=police
-        {44.0f, "", "Policia: o jogador some atras do muro norte; o meio da busca (ponto cinza) anda devagar, 0,8 m/s, para onde ele esta de verdade, e os policiais procuram cada vez mais perto"},
+        {44.0f, "", "Police: the player vanishes behind the north wall; the search centre (grey dot) drifts at 0.8 m/s towards where he really is, and the officers search ever closer"},
         // Staggering (segment 72; body_stagger): a shove past what the matrix gives
-        {36.0f, "side", "Corpo: cambaleio. Empurrao forte: passos cada vez mais longos, pernas cansam, bracos a frente, cai. Depois o mesmo sem cambaleio, e um pela frente (bracos giram)"},
+        {36.0f, "side", "Body: stagger. Hard push: ever longer steps, legs tire, arms forward, falls. Then the same without the stagger, and one from the front (arms wheel)"},
         // Catching a fall on the hands (segment 73; body_catch_fall)
-        {28.0f, "side", "Corpo: maos aparam a queda. Bracos quase retos ao tocar, palma no chao, braco cede aos poucos. Depois os bracos de antes (dobrados, cedem de uma vez), e uma queda sobre um caixote"},
+        {28.0f, "side", "Body: hands break the fall. Arms nearly straight on contact, palm on the ground, arm gives slowly. Then the old arms (bent, give at once), and a fall onto a crate"},
         // Covering a blow with an elbow (segment 74; body_hit_flex)
-        {26.0f, "front34", "Corpo: golpe no tronco, o cotovelo daquele lado dobra na frente do peito; golpe no braco, o outro braco sobe ate o rosto. Depois o mesmo sem cobrir, e um empurrao forte por tras (bracos abrem)"},
+        {26.0f, "front34", "Body: hit on the torso, that side's elbow folds across the chest; hit on the arm, the other arm rises to the face. Then the same without covering, and a hard push from behind (arms open)"},
         // Landing a drop standing still (segment 75; body_drop_landing)
-        {33.0f, "side", "Corpo: queda parado de 2, 3 e 3,5 m: as pernas freiam agachando, tronco sobre os joelhos, levanta. 5 m: as pernas freiam, cedem, maos no chao"},
+        {33.0f, "side", "Body: standing drops of 2, 3 and 3.5 m: the legs brake by crouching, torso over the knees, gets up. 5 m: the legs brake, give, hands on the ground"},
         // The archipelago from the air (segment 76): LOCO_LEVEL=islands. The camera flies the map's
         // own path (IslandMap::flight): over the reef, along the long bridge, low over a mangrove
         // islet, into the cove, over the forest, up to the whole of it.
-        {72.0f, "look:0,300,0,0,0,1", "Ilhas: voo sobre o arquipelago (recife, ponte longa, mangue, enseada, mata, vista do alto)"},
+        {72.0f, "look:0,300,0,0,0,1", "Islands: flight over the archipelago (reef, long bridge, mangrove, cove, woods, view from above)"},
         // The water lab (segments 77 and 78): LOCO_LEVEL=water. On foot: into the sea from the beach,
         // treading water, off the tower, things thrown in from the pier; then a car off the quay.
-        {47.0f, "side", "Agua: entrar no mar (mais fundo, mais lento), boiar onde nao da pe, pular da torre de 6,6 m, coisas jogadas do pier"},
-        {75.0f, "look:12,5,47,25,0,40", "Agua: carro cai do cais. Boia no ar da cabine, cofre aberto puxa o bico, cabine enche pelas frestas, afunda de bico"},
+        {47.0f, "side", "Water: into the sea (deeper, slower), floating out of one's depth, jump from the 6.6 m tower, things thrown from the pier"},
+        {75.0f, "look:12,5,47,25,0,40", "Water: a car falls off the quay. Floats on the cabin's air, open boot pulls the nose, cabin fills through the gaps, sinks nose first"},
         // Under the water (segment 79, LOCO_LEVEL=water): the camera goes down into it.
-        {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Agua: debaixo d'agua (o vermelho some primeiro, a superficie vista de baixo, raios de sol, coisas jogadas do pier, o poco de 40 m)"},
+        {44.0f, "look:-3.5,-2.6,6,0,-0.3,10", "Water: underwater (red goes first, the surface from below, sun rays, things thrown from the pier, the 40 m well)"},
         // Foam and ripples (segment 80, LOCO_LEVEL=water): things thrown in, wading, rounds into it, the shore.
-        {43.0f, "look:11.5,2.6,24.5,15.5,0,29.5", "Agua: espuma e ondulacao (cratera, anel, espuma que estoura; esteira de quem anda; tiros; a beira)"},
+        {43.0f, "look:11.5,2.6,24.5,15.5,0,29.5", "Water: foam and ripples (crater, ring, foam that pops; a walker's wake; shots; the shore)"},
         // Real waves (segment 81, LOCO_LEVEL=water): the wind's sea, a floater on it, the surf, the
         // swash up the sand.
-        {52.0f, "look:0,6,47,0,0,90", "Agua: ondas de verdade (vento 7 m/s): 32 ondas espalhadas em volta do vento, caixote subindo e descendo, no raso a onda freia, vira para a praia, cresce e arrebenta, a agua sobe a areia e volta"},
+        {52.0f, "look:0,6,47,0,0,90", "Water: real waves (wind 7 m/s): 32 waves spread round the wind, a crate rising and falling, in the shallows the wave slows, turns to the beach, grows and breaks, the water runs up the sand and back"},
         // The forest (segment 82, LOCO_LEVEL=forest): the trail walked from the south wall to the
         // crest, through the puddle at the bend, a turn all the way round in the clearing, the valley.
-        {60.0f, "", "Floresta: a trilha do muro ate a crista"},
+        {60.0f, "", "Forest: the trail from the wall to the ridge"},
         // The forest's ground cover (segment 83, LOCO_LEVEL=forest): through the clearing's grass
         // off the trail, a slow turn round near the ground, across the trail into the grass again.
-        {30.0f, "", "Floresta: a grama da clareira (touceiras finas de longe, cheias de perto)"},
+        {30.0f, "", "Forest: the clearing's grass (thin clumps far off, full ones close)"},
         // How the water answers what goes into it (segment 84, LOCO_LEVEL=water): someone dropping in,
         // a crate, a jog knee deep, rounds, a car flat from 2 m; close up, with the numbers.
-        {50.0f, "look:-9.5,1.4,12.5,-6,0.6,16", "Agua: reacoes (spray, jato, trem de aneis, onda de proa, espuma) medidas contra agua de verdade"},
+        {50.0f, "look:-9.5,1.4,12.5,-6,0.6,16", "Water: reactions (spray, jet, ring train, bow wave, foam) measured against real water"},
         // The test gun (segment 85; prop_gun): each load in turn, as the mouse wheel picks it, then a
         // barrel at the one down the range.
-        {29.0f, "", "Lança-objetos: a roda do mouse troca o projétil; sai reto pela mira, a parábola vem da inclinação da arma"},
+        {29.0f, "", "Prop gun: the mouse wheel picks the load; it leaves straight along the sight, the arc comes from the gun's tilt"},
         // Each weapon model in the hand, aimed and fired (segment 86; weapon_grips). LOCO_TOUR_WEAPON=<id>: that one alone.
-        {80.0f, "grip", "Armas"},
+        {80.0f, "grip", "Weapons"},
         // The shooting lab (segments 87 to 90): LOCO_LEVEL=range. What a round goes through (87;
         // shots_through), what breaks where it is struck (88; shots_break), the trail along a
         // round's whole way (89; shots_trails), holes that stay drawn however many (90; shots_marks).
-        {36.0f, "look:-4.5,2.6,2,0,1.2,8", "Tiros atravessam: tabuas, vidro, tabua de lado, oito tabuas, um carro"},
-        {30.0f, "look:19.5,2.2,2.5,25.5,1.1,7", "Quebra onde acerta: vidro duas vezes, tabua presa nas pontas, compensado"},
-        {22.0f, "look:56.5,2.1,3.5,60,1.5,30", "Rastro do tiro: da boca do cano ate onde parou, some aos poucos"},
-        {30.0f, "", "Marcas: 600 furos na parede; a camera gira e anda, os furos na tela ficam"},
-        {24.0f, "", "Bolsa pesada (duffel): pegar no banco, nas costas parado, andando, trotando, correndo, tirar"},
-        {52.0f, "", "Carros novos: seda, cupe, SUV grande, picape grande. Ir ate a porta, abrir, entrar, fechar, sair"},
+        {36.0f, "look:-4.5,2.6,2,0,1.2,8", "Rounds go through: planks, glass, a plank edge-on, eight planks, a car"},
+        {30.0f, "look:19.5,2.2,2.5,25.5,1.1,7", "Breaks where hit: glass twice, a plank held at the ends, plywood"},
+        {22.0f, "look:56.5,2.1,3.5,60,1.5,30", "Round trail: from the muzzle to where it stopped, fades out"},
+        {30.0f, "", "Decals: 600 holes in the wall; the camera turns and moves, the holes on screen stay"},
+        {24.0f, "", "Heavy duffel: pick it up from the bench, on the back standing, walking, jogging, running, take it off"},
+        {52.0f, "", "New cars: saloon, coupe, large SUV, large pickup. Walk to the door, open, get in, close, get out"},
         // Cover (segment 93; cover_ scenarios): the cover row, a high wall with the rifle, a low one
         // (up over it, blind, over it), then the pistol at another high one.
         {39.0f, "", "Cobertura (Q)"},
         // Every bag of the bag pack (segment 94; bags_all): on the night yard's workbench, each put
         // on, seen from behind and put down.
-        {57.0f, "", "Todas as bolsas: as 12 na bancada do galpao; cada uma vestida e tirada"},
+        {57.0f, "", "Every bag: the 12 on the shed's bench; each put on and taken off"},
         // Cover's shoulder (segment 95; cover_shoulder): aimed out of each end of a high wall, the
         // camera over the shoulder on that end's side; off the wall, back over the right one.
-        {17.0f, "", "Cobertura: a camera vai para o ombro do lado aberto"},
+        {17.0f, "", "Cover: the camera moves to the shoulder on the open side"},
         // The camera held by hand (segment 96; camera_motion): standing, walking, running,
         // sprinting, aiming, a drop; then the same run with it off (LOCO_CAMERA_MOTION=0).
-        {30.0f, "", "Camera na mao: parado, andando, correndo, sprint, mirando, queda; depois desligada"},
+        {30.0f, "", "Hand-held camera: standing, walking, running, sprint, aiming, a drop; then switched off"},
         // The terrain made in Blender (segment 97; LOCO_LEVEL=scene:maps/terrain_demo/scene.json,
         // scene_terrain_demo): the path walked between hills, a turn round, then into a tree.
-        {50.0f, "", "Terreno do Blender: relevo, camadas pintadas, vegetacao pintada (arvores e pedras com colisao)"},
+        {50.0f, "", "Blender terrain: relief, painted layers, painted vegetation (trees and rocks with collision)"},
         // Footsteps by ground (segment 98; same map, sound_ground): each painted layer walked to in
         // turn; the caption says what the feet are on and the steps on each.
-        {90.0f, "", "Passos por superficie: cada camada pintada do terreno, o som do passo muda com o chao"},
+        {90.0f, "", "Steps by surface: each painted terrain layer, the step sound changes with the ground"},
         // Ground without repeats (segment 99; same map): hex tiling, a camera going round low over
         // the painted layers and far over the grass, where a tiled picture shows its grid.
-        {30.0f, "orbit:-6,0,4,16,2.5,9,0,0.6", "Chao sem repeticao: cada textura em hexagonos girados ao acaso, nada se repete nem de perto nem longe"},
+        {30.0f, "orbit:-6,0,4,16,2.5,9,0,0.6", "Ground without repeats: each texture in randomly turned hexagons, nothing repeats near or far"},
         // Footsteps on every ground (segment 100; LOCO_LEVEL=scene:maps/ground_sounds/scene.json,
         // sound_ground_level): a patch for each ground role, the kits from the user's pack among
         // them, walked in turn; the caption says the patch, what the feet are on and the steps.
-        {240.0f, "", "Sons de chao: cada chao do jogo, um depois do outro, o passo muda com o chao"},
+        {240.0f, "", "Ground sounds: every ground in the game, one after the other, the step changes with the ground"},
         // The light that comes back from the city round (segment 101; LOCO_LEVEL=city, light_world):
         // the shop fronts under their awnings, the world volume on and off every 3 s.
-        {27.0f, "look:-3.2,1.7,21.0,-7.6,1.4,2.0", "Luz indireta da cidade (volume do mundo, tijolos finos onde precisa)"},
+        {27.0f, "look:-3.2,1.7,21.0,-7.6,1.4,2.0", "City indirect light (world volume, fine bricks where needed)"},
         // The torch (segment 102; LOCO_LEVEL=gi, torch_*, render checks torch and torch_gi): in the
         // lab's tunnel, then in its colour room, the beam swept slowly; the light it sends on off
         // what it lights on and off every 4 s.
-        {32.0f, "", "Lanterna (L): feixe com sombra, a luz que ele acende rebate nas superficies (tunel, sala de cores)"},
+        {32.0f, "", "Torch (L): beam with shadow, the light it casts bounces off surfaces (tunnel, colour room)"},
         // Swimming (segment 103; LOCO_LEVEL=scene:maps/test/scene.json, swim_*): off the pool's wall
         // into the water, treading it, the strokes on top, a dive, along under it, up again, and out
         // over the wall.
-        {30.0f, "", "Natacao: boiar, nadar, mergulhar (C), nadar submerso para onde a camera olha, subir (Espaco), sair pela borda"},
+        {30.0f, "", "Swimming: float, swim, dive (C), swim underwater where the camera looks, rise (Space), climb out at the edge"},
         // Cluster geometry (segment 104; LOCO_LEVEL=clusters, render checks cluster_lod): the camera
         // low through the lab's field of rocks and logs, then up over it; from 24 s the error a
         // cluster may show goes from 1 pixel to 16 and back every 3 s, so what the choice does shows.
-        {36.0f, "", "Geometria em clusters: detalhe escolhido por cluster na GPU, erro abaixo de 1 pixel"},
+        {36.0f, "", "Cluster geometry: detail chosen per cluster on the GPU, error under 1 pixel"},
         // Every static mesh as cluster geometry (segment 105; the test level, se::AutoClusters,
         // loco_tests autoclusters, render checks auto_clusters): the gym from its spawn drawn back
         // to 60 m, then the apartment's living room (lightmapped); the debug view (F9) in turn:
         // off, triangles, clusters, groups, levels, 3.6 s each.
-        {36.0f, "", "Clusters automaticos: toda malha estatica da cena de teste vira geometria em clusters"},
+        {36.0f, "", "Automatic clusters: every static mesh of the test scene becomes cluster geometry"},
         // A crowd as cluster geometry (segment 106; LOCO_LEVEL=crowd, LOCO_CROWD figures,
         // loco_tests autoclusters, render checks skinned_clusters): along its first row, then up
         // over all of it; from 24 s the debug view (F9) in turn, 2.4 s each.
-        {36.0f, "", "Multidao em clusters: cada figurante posado pelos ossos dentro da busca de vertices, poses de um banco"},
+        {36.0f, "", "Cluster crowd: each extra posed by its bones inside the vertex fetch, poses from a bank"},
     };
     const int      last = std::min(dev_.tourTo, static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) - 1);
     PlayerControls c;
@@ -979,16 +979,16 @@ PlayerControls GameLayer::TourControls(float t) {
         static const char* kDrops[] = {"drop1", "drop2_5", "drop5", "drop10"};
         if (index >= 20 && index <= 23) sim_.TeleportPlayerTo(kDrops[index - 20]);
         if (index == 24) sim_.TeleportPlayerTo("track");
-        if (((index >= 77 && index <= 81) || index == 84) && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("agua_praia"))) {
+        if (((index >= 77 && index <= 81) || index == 84) && (!sim_.GetWater() || sim_.GetWater()->Volumes().empty() || !sim_.GetLevel().FindMarker("water_beach"))) {
             std::printf("## tour: segments 77 to 80 are the water lab's: run with LOCO_LEVEL=water\n");
             se::Application::Get().Close();
             return c;
         }
-        if (index == 77) sim_.TeleportPlayerTo("agua_praia");
-        if (index == 78) seat("hatchback", "agua_cais_carro");
-        if (index == 79) sim_.TeleportPlayerTo("agua_fundo");
-        if (index == 80) sim_.TeleportPlayerTo("agua_pier");
-        if (index == 81) sim_.TeleportPlayerTo("agua_praia");
+        if (index == 77) sim_.TeleportPlayerTo("water_beach");
+        if (index == 78) seat("hatchback", "water_quay_car");
+        if (index == 79) sim_.TeleportPlayerTo("water_deep");
+        if (index == 80) sim_.TeleportPlayerTo("water_pier");
+        if (index == 81) sim_.TeleportPlayerTo("water_beach");
         if ((index == 82 || index == 83) && !sim_.GetLevel().FindMarker("floresta_saida")) {
             std::printf("## tour: segments 82 and 83 are the forest's: run with LOCO_LEVEL=forest%c", 10);
             se::Application::Get().Close();
@@ -1103,13 +1103,13 @@ PlayerControls GameLayer::TourControls(float t) {
         if (const IslandsRender* ir = render_.Islands()) {
             const auto& st = ir->GetStats();
             char        line[220];
-            std::snprintf(line, sizeof line, "   |   %s%salt %.0f m, chao %d + plantas %d malhas, %.1f M tri, %d na GPU (%.0f MB)", where ? where->name.c_str() : "", where ? ", " : "", k.eye.y,
+            std::snprintf(line, sizeof line, "   |   %s%salt %.0f m, ground %d + plants %d meshes, %.1f M tri, %d on the GPU (%.0f MB)", where ? where->name.c_str() : "", where ? ", " : "", k.eye.y,
                           st.terrainDraws, st.plantDraws, static_cast<double>(st.trianglesSubmitted) / 1e6, st.resident, static_cast<double>(st.gpuBytes) / 1048576.0);
             caption_ += line;
         }
         return c;
     }
-    auto whence = [](float deg) { return (deg < 45.0f || deg > 315.0f) ? "de trás" : deg < 135.0f ? "da direita" : deg < 225.0f ? "da frente" : "da esquerda"; };
+    auto whence = [](float deg) { return (deg < 45.0f || deg > 315.0f) ? "from behind" : deg < 135.0f ? "from the right" : deg < 225.0f ? "from the front" : "from the left"; };
     // Things thrown at the player: real bodies that fly in from 1.8 m away and land on the part
     // aimed at (deg: 0 = from behind, 90 = from the right). The collision is what moves him.
     auto throwAt = [&](const PropDef& def, int part, float deg, float speed, const char* what) {
@@ -1200,7 +1200,7 @@ PlayerControls GameLayer::TourControls(float t) {
             dev_.camera       = cam;
             const bool coarse = lt >= 24.0f && lt < 35.0f && static_cast<int>((lt - 24.0f) / 3.0f) % 2 == 1;
             se::ClusterRenderer::Pixels() = coarse ? 16.0f : 1.0f;
-            caption_ = std::string(kSegments[index].caption) + (coarse ? "   |   ERRO ATE 16 PIXELS: agora a troca de detalhe aparece" : "");
+            caption_ = std::string(kSegments[index].caption) + (coarse ? "   |   ERROR UP TO 16 PIXELS: now the detail switch shows" : "");
             break;
         }
         case 105: {  // the gym drawn back from its spawn, then the apartment's living room; F9's views in turn
@@ -1220,7 +1220,7 @@ PlayerControls GameLayer::TourControls(float t) {
             dev_.camera = cam;
             const float inPart = gym ? lt : lt - 18.0f;
             se::ClusterRenderer::View() = lt >= 35.0f ? 0 : std::min(static_cast<int>(inPart / 3.6f), se::ClusterRenderer::kViewModes - 1);
-            caption_ = std::string(kSegments[index].caption) + "   |   " + (gym ? "academia, camera se afastando" : "apartamento (com lightmap)");
+            caption_ = std::string(kSegments[index].caption) + "   |   " + (gym ? "academia, camera se afastando" : "apartment (with lightmap)");
             break;
         }
         case 106: {  // along the crowd's first row, then up over all of it; F9's views in turn from 24 s
@@ -1265,26 +1265,26 @@ PlayerControls GameLayer::TourControls(float t) {
                 sim_.TeleportPlayer({-6.4f, 4.02f, 4.4f}, west);
                 sim_.Camera().SetAngles(west, -0.15f);
             }
-            if (lt < 1.6f) what = "do alto da parede para dentro d'agua";
+            if (lt < 1.6f) what = "from the top of the wall into the water";
             if (lt >= 0.6f && lt < 1.6f) c.move.y = 1.0f;
-            if (lt >= 1.6f && lt < 4.5f) what = "parado: boia, a cabeca fora d'agua";
+            if (lt >= 1.6f && lt < 4.5f) what = "still: floats, head out of the water";
             if (lt >= 4.5f && lt < 10.5f) {
-                what     = lt < 8.5f ? "nadando na superficie" : "nadando rapido (Shift)";
+                what     = lt < 8.5f ? "swimming on the surface" : "swimming fast (Shift)";
                 c.move.y = 1.0f;
                 c.sprint = lt >= 8.5f;
             }
             if (at(10.5f)) sim_.Camera().SetAngles(east, -0.15f);
-            if (lt >= 10.5f && lt < 12.0f) what = "volta", c.move.y = 1.0f;
+            if (lt >= 10.5f && lt < 12.0f) what = "back", c.move.y = 1.0f;
             if (lt >= 12.0f && lt < 13.2f) what = "mergulho (C)", c.move.y = 1.0f, c.swimDown = true;
-            if (lt >= 13.2f && lt < 15.5f) what = "submerso: a camera olha para baixo, ele desce", c.move.y = 1.0f, sim_.Camera().SetAngles(east, Radians(-25.0f));
-            if (lt >= 15.5f && lt < 18.0f) what = "submerso: camera no nivel, ele segue na mesma altura", c.move.y = 1.0f, sim_.Camera().SetAngles(east, Radians(-3.0f));
-            if (lt >= 18.0f && lt < 21.0f) what = "camera para cima: ele sobe e sai na superficie", c.move.y = 1.0f, sim_.Camera().SetAngles(north, Radians(35.0f));
+            if (lt >= 13.2f && lt < 15.5f) what = "underwater: the camera looks down, he goes down", c.move.y = 1.0f, sim_.Camera().SetAngles(east, Radians(-25.0f));
+            if (lt >= 15.5f && lt < 18.0f) what = "underwater: camera level, he keeps his depth", c.move.y = 1.0f, sim_.Camera().SetAngles(east, Radians(-3.0f));
+            if (lt >= 18.0f && lt < 21.0f) what = "camera up: he rises and surfaces", c.move.y = 1.0f, sim_.Camera().SetAngles(north, Radians(35.0f));
             if (at(21.0f)) sim_.Camera().SetAngles(north, -0.15f);
-            if (lt >= 21.0f && lt < 23.0f) what = "parado de novo: boia";
+            if (lt >= 21.0f && lt < 23.0f) what = "still again: floats";
             if (at(23.0f)) sim_.Camera().SetAngles(east, -0.15f);
-            if (lt >= 23.0f && lt < 27.0f) what = "ate a borda e para fora (Espaco)", c.move.y = 1.0f;
+            if (lt >= 23.0f && lt < 27.0f) what = "to the edge and out (Space)", c.move.y = 1.0f;
             if (at(26.0f)) c.jump = true;
-            if (lt >= 27.0f) what = "fora d'agua, em pe na parede";
+            if (lt >= 27.0f) what = "out of the water, standing on the wall";
             const SwimStatus& s = p->Swim();
             // Where each phase ends, as numbers (the run's log: no picture needed to see it went right).
             for (const float mark : {1.55f, 4.45f, 10.45f, 13.15f, 15.45f, 17.95f, 20.95f, 22.95f, 29.9f})
@@ -1293,14 +1293,14 @@ PlayerControls GameLayer::TourControls(float t) {
                                 p->Swimming() ? (s.under ? "under" : "on top") : "out", s.depth, s.vel.y, Degrees(s.pitch), p->Position().x, p->Position().y, p->Position().z,
                                 s.clip.c_str(), 10);
             char buf[160];
-            std::snprintf(buf, sizeof(buf), "   |   %s   |   %s  pes a %.2f m  vy %.2f", what, p->Swimming() ? (s.under ? "SUBMERSO" : "SUPERFICIE") : "FORA", s.depth, s.vel.y);
+            std::snprintf(buf, sizeof(buf), "   |   %s   |   %s  feet at %.2f m  vy %.2f", what, p->Swimming() ? (s.under ? "SUBMERSO" : "SUPERFICIE") : "FORA", s.depth, s.vel.y);
             caption_ = std::string(kSegments[index].caption) + buf;
             break;
         }
         case 101: {  // the world volume's light on and off, every 3 s (on at the start and the end)
             const bool on = static_cast<int>(lt / 3.0f) % 2 == 0;
             render_.SetWorldGi(on);
-            caption_ = std::string(kSegments[index].caption) + (on ? "   |   LIGADO: o ceu cortado pelo que se ve dele, mais a luz rebatida" : "   |   DESLIGADO: o ceu inteiro em todo lugar");
+            caption_ = std::string(kSegments[index].caption) + (on ? "   |   ON: the sky cut by what can be seen of it, plus the bounced light" : "   |   OFF: the whole sky everywhere");
             break;
         }
         case 36:  // the city on foot: the launcher at a wall across the street, then at a parked car
@@ -1758,15 +1758,15 @@ PlayerControls GameLayer::TourControls(float t) {
             };
             const float       x = 9.0f, z = -7.0f;
             static const Pick picks[] = {
-                {"pilha: caixote do meio, com outro em cima", {0.20f, 0.555f, 22.0f}, {0.20f, 0.0f, 20.8f}},
-                {"pilha: caixote de cima", {-0.04f, 0.92f, 22.0f}, {-0.04f, 0.0f, 20.8f}},
-                {"pilha: caixote de baixo, na ponta", {0.44f, 0.19f, 22.0f}, {0.44f, 0.0f, 20.8f}},
+                {"stack: middle crate, another on top", {0.20f, 0.555f, 22.0f}, {0.20f, 0.0f, 20.8f}},
+                {"stack: top crate", {-0.04f, 0.92f, 22.0f}, {-0.04f, 0.0f, 20.8f}},
+                {"stack: bottom crate, at the end", {0.44f, 0.19f, 22.0f}, {0.44f, 0.0f, 20.8f}},
                 {"mesa de 0,80 m: lata", {x + 0.15f, 0.87f, z}, {x + 0.15f, 0.0f, z + 1.15f}},
                 {"mesa de 0,45 m: tijolo", {x - 2.7f, 0.49f, z}, {x - 2.7f, 0.0f, z + 1.1f}},
                 {"mesa de 1,12 m: rifle", {x + 3.2f, 1.15f, z}, {x + 3.2f, 0.0f, z + 1.1f}},
-                {"chao: bola", {x - 1.5f, 0.12f, z + 1.2f}, {x - 1.5f, 0.0f, z + 2.3f}},
-                {"chao: caixote", {x + 2.2f, 0.19f, z + 1.6f}, {x + 2.2f, 0.0f, z + 2.8f}},
-                {"em cima: caixote sobre dois barris", {-15.2f, 1.08f, -20.3f}, {-15.2f, 0.0f, -19.1f}},
+                {"ground: ball", {x - 1.5f, 0.12f, z + 1.2f}, {x - 1.5f, 0.0f, z + 2.3f}},
+                {"ground: crate", {x + 2.2f, 0.19f, z + 1.6f}, {x + 2.2f, 0.0f, z + 2.8f}},
+                {"up: crate on two barrels", {-15.2f, 1.08f, -20.3f}, {-15.2f, 0.0f, -19.1f}},
             };
             constexpr float kEach  = 4.0f;
             constexpr int   kCount = static_cast<int>(sizeof(picks) / sizeof(picks[0]));
@@ -1824,20 +1824,20 @@ PlayerControls GameLayer::TourControls(float t) {
                 float       turn = 0.0f;  // rad/s the camera is swung, one way and back every 0.8 s (weapon_draw_holster's turning modes)
             };
             static const Beat beats[] = {
-                {3.0f, 5.0f, 0, true, false, 0, "back34", "parado: rifle para as costas"},
-                {5.0f, 7.0f, 0, true, false, 2, "back34", "parado: saca o rifle"},
-                {7.0f, 9.5f, 1, true, false, 0, "back34", "andando: guarda o rifle"},
-                {9.5f, 12.0f, 1, true, false, 2, "back34", "andando: saca o rifle"},
-                {12.0f, 14.5f, 1, false, false, 0, "back34", "trotando: guarda o rifle"},
-                {14.5f, 17.0f, 1, false, false, 2, "back34", "trotando: saca o rifle"},
-                {17.0f, 19.5f, 0, true, true, 0, "back34", "agachado: guarda o rifle"},
-                {19.5f, 22.0f, 0, true, true, 2, "back34", "agachado: saca o rifle"},
-                {22.0f, 24.0f, 0, true, false, 1, "near", "troca para a pistola"},
-                {24.0f, 26.0f, 1, true, false, 0, "near", "andando: pistola no coldre"},
-                {26.0f, 28.0f, 1, false, false, 1, "near", "trotando: saca a pistola"},
-                {28.0f, 30.0f, 0, true, false, 2, "back34", "troca de volta para o rifle"},
-                {30.0f, 32.5f, 1, false, false, 0, "back34", "trotando, camera girando: guarda o rifle", 5.0f},
-                {32.5f, 35.0f, 1, false, false, 2, "back34", "trotando, camera girando: saca o rifle", 5.0f},
+                {3.0f, 5.0f, 0, true, false, 0, "back34", "standing: rifle to the back"},
+                {5.0f, 7.0f, 0, true, false, 2, "back34", "standing: draws the rifle"},
+                {7.0f, 9.5f, 1, true, false, 0, "back34", "walking: puts the rifle away"},
+                {9.5f, 12.0f, 1, true, false, 2, "back34", "walking: draws the rifle"},
+                {12.0f, 14.5f, 1, false, false, 0, "back34", "jogging: puts the rifle away"},
+                {14.5f, 17.0f, 1, false, false, 2, "back34", "jogging: draws the rifle"},
+                {17.0f, 19.5f, 0, true, true, 0, "back34", "crouched: puts the rifle away"},
+                {19.5f, 22.0f, 0, true, true, 2, "back34", "crouched: draws the rifle"},
+                {22.0f, 24.0f, 0, true, false, 1, "near", "switches to the pistol"},
+                {24.0f, 26.0f, 1, true, false, 0, "near", "walking: pistol to the holster"},
+                {26.0f, 28.0f, 1, false, false, 1, "near", "jogging: draws the pistol"},
+                {28.0f, 30.0f, 0, true, false, 2, "back34", "switches back to the rifle"},
+                {30.0f, 32.5f, 1, false, false, 0, "back34", "jogging, camera turning: puts the rifle away", 5.0f},
+                {32.5f, 35.0f, 1, false, false, 2, "back34", "jogging, camera turning: draws the rifle", 5.0f},
             };
             for (const Beat& b : beats) {
                 if (at(b.from) && b.equip >= 0) c.equip = b.equip;
@@ -1863,16 +1863,16 @@ PlayerControls GameLayer::TourControls(float t) {
                 float       turn = 0.0f;
             };
             static const Beat beats[] = {
-                {3.0f, 6.0f, 0, true, false, false, "back34", "parado"},
-                {6.0f, 10.0f, 1, true, false, false, "back34", "andando"},
-                {10.0f, 14.0f, 1, false, false, false, "back34", "trotando"},
-                {14.0f, 18.0f, 1, false, true, false, "back34", "correndo"},
-                {18.0f, 21.0f, 1, false, false, false, "back34", "trotando, camera girando", 5.0f},
-                {21.0f, 23.0f, 0, true, false, true, "back34", "agachado"},
-                {23.0f, 31.0f, 0, true, false, false, "side", "empurrado de frente: cai de costas em cima do fuzil, levanta"},
-                {31.0f, 33.0f, 1, true, false, false, "back34", "andando de novo"},
-                {33.0f, 41.0f, 0, true, false, false, "side", "empurrado por tras: cai de brucos, levanta"},
-                {41.0f, 44.0f, 1, true, false, false, "back34", "andando de novo"},
+                {3.0f, 6.0f, 0, true, false, false, "back34", "standing"},
+                {6.0f, 10.0f, 1, true, false, false, "back34", "walking"},
+                {10.0f, 14.0f, 1, false, false, false, "back34", "jogging"},
+                {14.0f, 18.0f, 1, false, true, false, "back34", "running"},
+                {18.0f, 21.0f, 1, false, false, false, "back34", "jogging, camera turning", 5.0f},
+                {21.0f, 23.0f, 0, true, false, true, "back34", "crouched"},
+                {23.0f, 31.0f, 0, true, false, false, "side", "pushed from the front: falls on its back onto the rifle, gets up"},
+                {31.0f, 33.0f, 1, true, false, false, "back34", "walking again"},
+                {33.0f, 41.0f, 0, true, false, false, "side", "pushed from behind: falls face down, gets up"},
+                {41.0f, 44.0f, 1, true, false, false, "back34", "walking again"},
             };
             if (at(23.5f)) p->ForceRagdoll(-p->Forward() * 70.0f + kUp * 10.0f);
             if (at(33.5f)) p->ForceRagdoll(p->Forward() * 70.0f + kUp * 10.0f);
@@ -1900,14 +1900,14 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* what;
             };
             static const Beat beats[] = {
-                {3.0f, 5.0f, 0, 0.0f, false, "pistola, parado: tiros do quadril"},
-                {5.0f, 7.0f, 0, -0.30f, false, "pistola: mirando mais para baixo"},
-                {7.0f, 9.0f, 0, 0.55f, false, "pistola: mirando para cima"},
-                {9.0f, 12.0f, 1, -0.25f, false, "pistola, andando: tiros do quadril"},
-                {13.5f, 16.0f, 0, 0.0f, true, "rifle, parado: rajadas do quadril"},
-                {16.0f, 18.0f, 0, -0.30f, true, "rifle: mais para baixo"},
-                {18.0f, 20.0f, 0, 0.55f, true, "rifle: para cima"},
-                {20.0f, 24.0f, 1, -0.25f, true, "rifle, andando: rajadas do quadril"},
+                {3.0f, 5.0f, 0, 0.0f, false, "pistol, standing: hip shots"},
+                {5.0f, 7.0f, 0, -0.30f, false, "pistol: aiming lower"},
+                {7.0f, 9.0f, 0, 0.55f, false, "pistol: aiming up"},
+                {9.0f, 12.0f, 1, -0.25f, false, "pistol, walking: hip shots"},
+                {13.5f, 16.0f, 0, 0.0f, true, "rifle, standing: hip bursts"},
+                {16.0f, 18.0f, 0, -0.30f, true, "rifle: lower"},
+                {18.0f, 20.0f, 0, 0.55f, true, "rifle: up"},
+                {20.0f, 24.0f, 1, -0.25f, true, "rifle, walking: hip bursts"},
             };
             for (const Beat& b : beats) {
                 if (lt < b.from || lt >= b.to) continue;
@@ -1929,13 +1929,13 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* what;
             };
             static const Beat beats[] = {
-                {1.0f, 3.5f, {0, 1}, 0, "andando para frente"},     {3.5f, 6.0f, {0, -1}, 0, "andando: vira 180"},
-                {6.0f, 8.0f, {1, 0}, 0, "andando: vira 90 a direita"}, {8.0f, 10.0f, {0, 1}, 0, "andando: vira 90 a esquerda"},
-                {10.0f, 12.5f, {0, 1}, 1, "trotando"},              {12.5f, 15.0f, {0, -1}, 1, "trotando: vira 180"},
-                {15.0f, 17.0f, {1, 0}, 1, "trotando: vira 90"},     {17.0f, 19.0f, {-1, 0}, 1, "trotando: vira 180"},
-                {19.0f, 21.5f, {0, 1}, 2, "correndo"},              {21.5f, 24.0f, {0, -1}, 2, "correndo: vira 180"},
-                {24.0f, 26.0f, {1, 0}, 2, "correndo: vira 90"},     {26.0f, 28.0f, {0, 1}, 2, "correndo: vira 90"},
-                {28.0f, 30.0f, {0, 0}, 0, "para"},
+                {1.0f, 3.5f, {0, 1}, 0, "walking forward"},     {3.5f, 6.0f, {0, -1}, 0, "walking: turns 180"},
+                {6.0f, 8.0f, {1, 0}, 0, "walking: turns 90 right"}, {8.0f, 10.0f, {0, 1}, 0, "walking: turns 90 left"},
+                {10.0f, 12.5f, {0, 1}, 1, "jogging"},              {12.5f, 15.0f, {0, -1}, 1, "jogging: turns 180"},
+                {15.0f, 17.0f, {1, 0}, 1, "jogging: turns 90"},     {17.0f, 19.0f, {-1, 0}, 1, "jogging: turns 180"},
+                {19.0f, 21.5f, {0, 1}, 2, "running"},              {21.5f, 24.0f, {0, -1}, 2, "running: turns 180"},
+                {24.0f, 26.0f, {1, 0}, 2, "running: turns 90"},     {26.0f, 28.0f, {0, 1}, 2, "running: turns 90"},
+                {28.0f, 30.0f, {0, 0}, 0, "stops"},
             };
             for (const Beat& b : beats) {
                 if (lt < b.from || lt >= b.to) continue;
@@ -1961,21 +1961,21 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        crouch = false;
             };
             static const Beat beats[] = {
-                {3.0f, 5.0f, {0, 0}, 0, "back34", "parado"},
-                {5.0f, 7.0f, {0, 1}, 2, "back34", "arranca correndo"},
-                {7.0f, 8.0f, {0, 0}, 0, "back34", "para de golpe"},
-                {8.0f, 9.5f, {0, 1}, 2, "back34", "arranca de novo"},
-                {9.5f, 14.0f, {0, 1}, 2, "back34", "correndo, vira 180 sem parar", 1.1f},
-                {14.0f, 18.0f, {0, 1}, 1, "back34", "trotando, desvia esquerda e direita", 0.0f, 0.5f},
-                {18.0f, 21.0f, {0, 1}, 1, "back34", "trotando e pulando"},
-                {21.0f, 24.0f, {0, 1}, 1, "back34", "trotando, camera girando", 0.0f, 0.0f, 5.0f},
-                {24.0f, 26.0f, {0, 1}, 0, "back34", "agachado, andando", 0.0f, 0.0f, 0.0f, true},
-                {26.0f, 34.0f, {0, 0}, 0, "side", "empurrado de frente: cai de costas em cima do fuzil, levanta"},
-                {34.0f, 42.0f, {0, 0}, 0, "side", "empurrado por tras: cai de brucos, levanta"},
-                {42.0f, 50.0f, {0, 0}, 0, "back34", "empurrado pela esquerda: cai de lado, levanta"},
-                {50.0f, 52.0f, {0, 1}, 2, "side", "correndo..."},
-                {52.0f, 59.0f, {0, 0}, 0, "side", "derrubado correndo, levanta"},
-                {59.0f, 62.0f, {0, 1}, 0, "back34", "andando de novo"},
+                {3.0f, 5.0f, {0, 0}, 0, "back34", "standing"},
+                {5.0f, 7.0f, {0, 1}, 2, "back34", "sets off running"},
+                {7.0f, 8.0f, {0, 0}, 0, "back34", "stops dead"},
+                {8.0f, 9.5f, {0, 1}, 2, "back34", "sets off again"},
+                {9.5f, 14.0f, {0, 1}, 2, "back34", "running, turns 180 without stopping", 1.1f},
+                {14.0f, 18.0f, {0, 1}, 1, "back34", "jogging, sidesteps left and right", 0.0f, 0.5f},
+                {18.0f, 21.0f, {0, 1}, 1, "back34", "jogging and jumping"},
+                {21.0f, 24.0f, {0, 1}, 1, "back34", "jogging, camera turning", 0.0f, 0.0f, 5.0f},
+                {24.0f, 26.0f, {0, 1}, 0, "back34", "crouched, walking", 0.0f, 0.0f, 0.0f, true},
+                {26.0f, 34.0f, {0, 0}, 0, "side", "pushed from the front: falls on its back onto the rifle, gets up"},
+                {34.0f, 42.0f, {0, 0}, 0, "side", "pushed from behind: falls face down, gets up"},
+                {42.0f, 50.0f, {0, 0}, 0, "back34", "pushed from the left: falls on its side, gets up"},
+                {50.0f, 52.0f, {0, 1}, 2, "side", "running..."},
+                {52.0f, 59.0f, {0, 0}, 0, "side", "knocked down running, gets up"},
+                {59.0f, 62.0f, {0, 1}, 0, "back34", "walking again"},
             };
             if (at(26.5f)) p->ForceRagdoll(-p->Forward() * 70.0f + kUp * 10.0f);
             if (at(34.5f)) p->ForceRagdoll(p->Forward() * 70.0f + kUp * 10.0f);
@@ -2079,10 +2079,10 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        aim, crouch;
                 const char* what;
             };
-            static const Beat beats[] = {{4.2f, 6.7f, 0, 1, false, false, "rifle baixo, andando"},          {6.9f, 9.4f, 0, -1, true, false, "rifle mirando, andando de costas"},
-                                         {9.6f, 12.7f, 0, 1, false, true, "rifle baixo, agachado andando"}, {12.9f, 15.4f, 0, -1, true, true, "rifle mirando, agachado"},
-                                         {17.0f, 19.5f, 0, 1, false, false, "pistola baixa, andando"},      {19.7f, 22.2f, 0, -1, true, false, "pistola mirando, andando"},
-                                         {22.4f, 25.5f, 0, 1, true, true, "pistola mirando, agachado"},     {25.7f, 28.5f, 1, 0, true, false, "pistola mirando, de lado"}};
+            static const Beat beats[] = {{4.2f, 6.7f, 0, 1, false, false, "rifle low, walking"},          {6.9f, 9.4f, 0, -1, true, false, "rifle aimed, walking backwards"},
+                                         {9.6f, 12.7f, 0, 1, false, true, "rifle low, crouched walking"}, {12.9f, 15.4f, 0, -1, true, true, "rifle aimed, crouched"},
+                                         {17.0f, 19.5f, 0, 1, false, false, "pistol low, walking"},      {19.7f, 22.2f, 0, -1, true, false, "pistol aimed, walking"},
+                                         {22.4f, 25.5f, 0, 1, true, true, "pistol aimed, crouched"},     {25.7f, 28.5f, 1, 0, true, false, "pistol aimed, sideways"}};
             c.walk = true;
             for (const Beat& b : beats) {
                 if (lt < b.from || lt >= b.to) continue;
@@ -2105,13 +2105,13 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        walk;
                 const char* what;
             };
-            static const Beat beats[] = {{2.4f, 6.0f, 0, 0, true, "rifle parado, sem mirar"},  {6.0f, 8.5f, 0, 1, true, "rifle andando"},
-                                         {8.5f, 9.5f, 0, 0, true, "parando: a arma segue o embalo"}, {9.5f, 11.5f, 0, -1, true, "andando de costas"},
-                                         {11.5f, 13.5f, 0, 1, false, "rifle correndo"},           {13.5f, 14.5f, 0, 0, false, "freando"},
-                                         {14.5f, 16.0f, 1, 0, false, "correndo de lado"},         {16.0f, 17.5f, -1, 0, false, "correndo para o outro lado"},
-                                         {19.0f, 21.5f, 0, 0, true, "pistola parada"},            {21.5f, 23.5f, 0, -1, true, "pistola andando"},
-                                         {23.5f, 26.0f, 0, 1, false, "pistola correndo"},     {26.5f, 29.0f, 0, 0, true, "atirando sem mirar: sobe e atira"},
-                                         {29.0f, 31.5f, 0, 1, true, "volta para o lado e anda"}};
+            static const Beat beats[] = {{2.4f, 6.0f, 0, 0, true, "rifle standing, not aimed"},  {6.0f, 8.5f, 0, 1, true, "rifle walking"},
+                                         {8.5f, 9.5f, 0, 0, true, "stopping: the gun carries on with the momentum"}, {9.5f, 11.5f, 0, -1, true, "walking backwards"},
+                                         {11.5f, 13.5f, 0, 1, false, "rifle running"},           {13.5f, 14.5f, 0, 0, false, "freando"},
+                                         {14.5f, 16.0f, 1, 0, false, "running sideways"},         {16.0f, 17.5f, -1, 0, false, "running the other way"},
+                                         {19.0f, 21.5f, 0, 0, true, "pistol standing"},            {21.5f, 23.5f, 0, -1, true, "pistol walking"},
+                                         {23.5f, 26.0f, 0, 1, false, "pistol running"},     {26.5f, 29.0f, 0, 0, true, "firing without aiming: raises and fires"},
+                                         {29.0f, 31.5f, 0, 1, true, "back to the side and walks"}};
             for (const Beat& b : beats) {
                 if (lt < b.from || lt >= b.to) continue;
                 c.move   = {b.x, b.y};
@@ -2135,17 +2135,17 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        aim, fire;
                 const char* what;
             };
-            static const Shot shots[] = {{2.4f, 4.8f, "handr", false, false, "rifle: mão direita no grip, dedo fora do gatilho"},
-                                         {4.8f, 7.0f, "handl", false, false, "rifle: mão esquerda por baixo do guarda-mão"},
-                                         {7.0f, 8.6f, "profile", false, false, "rifle: ponta sem mirar"},
-                                         {8.6f, 11.0f, "handr", true, false, "rifle mirando: dedo no gatilho"},
-                                         {11.0f, 13.0f, "handr", true, true, "rifle atirando: o dedo puxa"},
-                                         {13.0f, 16.0f, "front34", true, true, "rifle atirando: ombros e tronco"},
-                                         {17.0f, 19.0f, "handr", true, false, "pistola mirando: dedo no gatilho"},
-                                         {19.0f, 21.0f, "handr", true, true, "pistola atirando: o dedo puxa"},
-                                         {21.0f, 23.5f, "front34", true, true, "pistola atirando: ombros e tronco"},
+            static const Shot shots[] = {{2.4f, 4.8f, "handr", false, false, "rifle: right hand on the grip, finger off the trigger"},
+                                         {4.8f, 7.0f, "handl", false, false, "rifle: left hand under the handguard"},
+                                         {7.0f, 8.6f, "profile", false, false, "rifle: muzzle not aimed"},
+                                         {8.6f, 11.0f, "handr", true, false, "rifle aimed: finger on the trigger"},
+                                         {11.0f, 13.0f, "handr", true, true, "rifle firing: the finger pulls"},
+                                         {13.0f, 16.0f, "front34", true, true, "rifle firing: shoulders and torso"},
+                                         {17.0f, 19.0f, "handr", true, false, "pistol aimed: finger on the trigger"},
+                                         {19.0f, 21.0f, "handr", true, true, "pistol firing: the finger pulls"},
+                                         {21.0f, 23.5f, "front34", true, true, "pistol firing: shoulders and torso"},
                                          {23.5f, 25.0f, "front34", false, false, "abaixa"},
-                                         {25.0f, 27.0f, "front34", false, true, "atirando sem mirar: sobe e atira"}};
+                                         {25.0f, 27.0f, "front34", false, true, "firing without aiming: raises and fires"}};
             dev_.camera = "front34";
             for (const Shot& s : shots) {
                 if (lt < s.from || lt >= s.to) continue;
@@ -2161,20 +2161,20 @@ PlayerControls GameLayer::TourControls(float t) {
                 float       from;
                 const char* what;
             };
-            static const Beat beats[] = {{0.0f, "rifle, de frente para uma parede de 2,2 m"},
-                                         {1.5f, "Q: costas na parede"},
-                                         {3.0f, "ao longo dela, até a quina"},
-                                         {5.0f, "mirar: sai pela quina e atira"},
-                                         {7.5f, "soltou: volta para trás dela"},
-                                         {9.0f, "para o outro lado"},
-                                         {11.0f, "Q de novo: sai"},
-                                         {13.5f, "parede de 1,2 m: agachado atrás dela"},
-                                         {18.5f, "mirar: levanta e atira por cima"},
-                                         {22.5f, "às cegas: só a arma por cima"},
-                                         {25.5f, "pulo: por cima dela"},
-                                         {30.0f, "pistola, parede de 1,6 m"},
-                                         {33.5f, "sai pela quina com a pistola"},
-                                         {36.5f, "analógico para trás: sai andando"}};
+            static const Beat beats[] = {{0.0f, "rifle, facing a 2.2 m wall"},
+                                         {1.5f, "Q: back to the wall"},
+                                         {3.0f, "along it, to the corner"},
+                                         {5.0f, "aim: leans out round the corner and fires"},
+                                         {7.5f, "released: back behind it"},
+                                         {9.0f, "to the other side"},
+                                         {11.0f, "Q again: leaves"},
+                                         {13.5f, "1.2 m wall: crouched behind it"},
+                                         {18.5f, "aim: rises and fires over it"},
+                                         {22.5f, "blind: only the gun over it"},
+                                         {25.5f, "jump: over it"},
+                                         {30.0f, "pistol, 1.6 m wall"},
+                                         {33.5f, "leans out round the corner with the pistol"},
+                                         {36.5f, "stick back: walks away"}};
             const char* what = beats[0].what;
             for (const Beat& b : beats) {
                 if (lt >= b.from) what = b.what;
@@ -2222,11 +2222,11 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        aim, fire;
                 const char* what;
             };
-            const Shot shots[] = {{0.0f, "grip", false, false, "na mão, sem mirar: a mão direita fecha no cabo"},
-                                  {2.6f, longGun ? "handl" : "handr", false, false, longGun ? "a mão esquerda sob o guarda-mão" : "os dedos em volta do cabo"},
-                                  {4.4f, "grip", true, false, "mirando: o dedo no gatilho"},
-                                  {6.4f, "grip", true, true, "atirando: o tiro sai da boca do cano"},
-                                  {8.4f, "front34", true, true, "atirando: ombros e tronco"}};
+            const Shot shots[] = {{0.0f, "grip", false, false, "in the hand, not aimed: the right hand closes on the grip"},
+                                  {2.6f, longGun ? "handl" : "handr", false, false, longGun ? "the left hand under the handguard" : "the fingers round the grip"},
+                                  {4.4f, "grip", true, false, "aiming: the finger on the trigger"},
+                                  {6.4f, "grip", true, true, "firing: the round leaves the muzzle"},
+                                  {8.4f, "front34", true, true, "firing: shoulders and torso"}};
             for (const Shot& s : shots) {
                 if (st < s.from) continue;
                 dev_.camera = s.camera;
@@ -2275,23 +2275,23 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* what;
             };
             static const Beat kBeats[] = {
-                {0.0f, {0.0f, 1.0f}, false, false, "trotando para frente"},
-                {2.2f, {0.0f, -1.0f}, false, false, "meia-volta trotando: freia na hora, clip so posa o corpo"},
-                {4.0f, {0.0f, 0.0f}, false, false, "parado"},
-                {4.8f, {0.0f, 1.0f}, false, true, "correndo (sprint)"},
-                {7.3f, {0.0f, -1.0f}, false, true, "meia-volta correndo"},
-                {9.5f, {0.0f, 0.0f}, false, false, "parado"},
-                {10.3f, {0.0f, 1.0f}, true, false, "andando"},
-                {12.3f, {0.0f, -1.0f}, true, false, "meia-volta andando"},
-                {14.3f, {0.0f, 0.0f}, false, false, "parado"},
-                {15.0f, {0.0f, 1.0f}, false, false, "trotando"},
-                {17.0f, {1.0f, 0.0f}, false, false, "90 graus a direita: sem clip, dobra no passo"},
-                {18.5f, {0.0f, 1.0f}, false, false, "90 graus a esquerda"},
-                {20.0f, {0.0f, 0.0f}, false, false, "parado"},
-                {21.0f, {0.0f, 1.0f}, false, false, "trotando"},
-                {23.0f, {0.0f, -1.0f}, false, false, "meia-volta..."},
-                {23.4f, {1.0f, 0.0f}, false, false, "...e o stick para a direita no meio dela: o giro cede na hora"},
-                {25.0f, {0.0f, 0.0f}, false, false, "parado"},
+                {0.0f, {0.0f, 1.0f}, false, false, "jogging forward"},
+                {2.2f, {0.0f, -1.0f}, false, false, "half turn jogging: brakes at once, the clip only poses the body"},
+                {4.0f, {0.0f, 0.0f}, false, false, "standing"},
+                {4.8f, {0.0f, 1.0f}, false, true, "running (sprint)"},
+                {7.3f, {0.0f, -1.0f}, false, true, "half turn running"},
+                {9.5f, {0.0f, 0.0f}, false, false, "standing"},
+                {10.3f, {0.0f, 1.0f}, true, false, "walking"},
+                {12.3f, {0.0f, -1.0f}, true, false, "half turn walking"},
+                {14.3f, {0.0f, 0.0f}, false, false, "standing"},
+                {15.0f, {0.0f, 1.0f}, false, false, "jogging"},
+                {17.0f, {1.0f, 0.0f}, false, false, "90 degrees right: no clip, bends into the step"},
+                {18.5f, {0.0f, 1.0f}, false, false, "90 degrees left"},
+                {20.0f, {0.0f, 0.0f}, false, false, "standing"},
+                {21.0f, {0.0f, 1.0f}, false, false, "jogging"},
+                {23.0f, {0.0f, -1.0f}, false, false, "half turn..."},
+                {23.4f, {1.0f, 0.0f}, false, false, "...and the stick to the right halfway: the turn gives way at once"},
+                {25.0f, {0.0f, 0.0f}, false, false, "standing"},
             };
             const Beat* b = &kBeats[0];
             for (const Beat& k : kBeats)
@@ -2320,15 +2320,15 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* what;
             };
             static const Beat kBeats[] = {
-                {0.0f, 0, 0.0f, 0.0f, false, "pega o rifle"},
-                {2.0f, 1, -1.0f, 0.0f, false, "mirando: A segurado"},
-                {5.0f, 1, 1.0f, 0.0f, false, "mirando: D segurado"},
-                {8.0f, 2, 0.0f, 0.0f, false, "mirando: A e D trocados a cada 0.5 s"},
-                {12.0f, 3, 0.0f, 0.0f, false, "mirando: direcional dando a volta (90 graus/s)"},
-                {16.0f, 1, -1.0f, 60.0f, false, "mirando: A segurado, camera girando 60 graus/s"},
-                {20.0f, 4, 0.0f, 0.0f, false, "mirando: W+A e S+A trocados a cada 0.6 s"},
-                {24.0f, 2, 0.0f, 0.0f, true, "mirando com corrida: A e D a cada 0.5 s"},
-                {28.0f, 0, 0.0f, 0.0f, false, "parado"},
+                {0.0f, 0, 0.0f, 0.0f, false, "takes the rifle"},
+                {2.0f, 1, -1.0f, 0.0f, false, "aiming: A held"},
+                {5.0f, 1, 1.0f, 0.0f, false, "aiming: D held"},
+                {8.0f, 2, 0.0f, 0.0f, false, "aiming: A and D swapped every 0.5 s"},
+                {12.0f, 3, 0.0f, 0.0f, false, "aiming: stick going round (90 degrees/s)"},
+                {16.0f, 1, -1.0f, 60.0f, false, "aiming: A held, camera turning 60 degrees/s"},
+                {20.0f, 4, 0.0f, 0.0f, false, "aiming: W+A and S+A swapped every 0.6 s"},
+                {24.0f, 2, 0.0f, 0.0f, true, "aiming while running: A and D every 0.5 s"},
+                {28.0f, 0, 0.0f, 0.0f, false, "standing"},
             };
             const int   n = static_cast<int>(sizeof(kBeats) / sizeof(kBeats[0]));
             const Beat* b = &kBeats[0];
@@ -2360,25 +2360,25 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* what;
             };
             static const Beat kCircles[] = {
-                {0.0f, 1, {0.0f, 1.0f}, 1, 0.0f, "trotando para frente"},
-                {1.5f, 1, {0.0f, 1.0f}, 1, 90.0f, "trotando, camera girando 90 graus/s: o passo curva junto"},
-                {9.0f, 0, {}, 1, 0.0f, "parado"},
-                {10.0f, 1, {0.0f, 1.0f}, 0, -120.0f, "andando, camera girando 120 graus/s para o outro lado"},
-                {17.5f, 0, {}, 1, 0.0f, "parado"},
-                {18.5f, 1, {0.0f, 1.0f}, 2, 60.0f, "correndo (sprint), camera 60 graus/s"},
-                {23.5f, 1, {0.0f, 1.0f}, 2, 120.0f, "correndo, camera 120 graus/s"},
-                {28.5f, 0, {}, 1, 0.0f, "parado"},
+                {0.0f, 1, {0.0f, 1.0f}, 1, 0.0f, "jogging forward"},
+                {1.5f, 1, {0.0f, 1.0f}, 1, 90.0f, "jogging, camera turning 90 degrees/s: the step curves with it"},
+                {9.0f, 0, {}, 1, 0.0f, "standing"},
+                {10.0f, 1, {0.0f, 1.0f}, 0, -120.0f, "walking, camera turning 120 degrees/s the other way"},
+                {17.5f, 0, {}, 1, 0.0f, "standing"},
+                {18.5f, 1, {0.0f, 1.0f}, 2, 60.0f, "running (sprint), camera 60 degrees/s"},
+                {23.5f, 1, {0.0f, 1.0f}, 2, 120.0f, "running, camera 120 degrees/s"},
+                {28.5f, 0, {}, 1, 0.0f, "standing"},
             };
             static const Beat kMashed[] = {
-                {0.0f, 1, {-1.0f, 0.0f}, 1, 0.0f, "trotando para a esquerda"},
-                {1.0f, 2, {}, 1, 0.45f, "A e D trocados a cada 0.45 s, trotando"},
-                {8.0f, 0, {}, 1, 0.0f, "parado"},
-                {9.0f, 2, {}, 2, 0.8f, "A e D a cada 0.8 s, correndo (sprint)"},
-                {16.5f, 0, {}, 1, 0.0f, "parado"},
-                {17.5f, 3, {}, 1, 0.4f, "W+A e W+D trocados a cada 0.4 s"},
-                {23.5f, 0, {}, 1, 0.0f, "parado"},
-                {24.5f, 2, {}, 1, 0.25f, "A e D martelados a cada 0.25 s"},
-                {30.0f, 0, {}, 1, 0.0f, "parado"},
+                {0.0f, 1, {-1.0f, 0.0f}, 1, 0.0f, "jogging left"},
+                {1.0f, 2, {}, 1, 0.45f, "A and D swapped every 0.45 s, jogging"},
+                {8.0f, 0, {}, 1, 0.0f, "standing"},
+                {9.0f, 2, {}, 2, 0.8f, "A and D every 0.8 s, running (sprint)"},
+                {16.5f, 0, {}, 1, 0.0f, "standing"},
+                {17.5f, 3, {}, 1, 0.4f, "W+A and W+D swapped every 0.4 s"},
+                {23.5f, 0, {}, 1, 0.0f, "standing"},
+                {24.5f, 2, {}, 1, 0.25f, "A and D hammered every 0.25 s"},
+                {30.0f, 0, {}, 1, 0.0f, "standing"},
             };
             const Beat* beats = index == 61 ? kCircles : kMashed;
             const int   n     = index == 61 ? static_cast<int>(sizeof(kCircles) / sizeof(kCircles[0])) : static_cast<int>(sizeof(kMashed) / sizeof(kMashed[0]));
@@ -2422,33 +2422,33 @@ PlayerControls GameLayer::TourControls(float t) {
             if (index == 52) {
                 if (at(0.3f)) spawn(PropLibrary::Crate(), 0.19f, 0.7f);
                 c.interact = at(0.8f);
-                if (at(3.5f)) shove(fwd, 15.0f, "empurrao por tras, carregando");
+                if (at(3.5f)) shove(fwd, 15.0f, "push from behind, carrying");
             } else if (index == 53) {
                 if (at(0.3f)) sim_.AddProp(PropLibrary::Crate(), {p->Position() + fwd * 0.55f + kUp * 0.19f, YawQuat(p->Yaw())});
-                if (at(1.5f)) shove(fwd, 30.0f, "empurrao por tras, caixote na frente");
+                if (at(1.5f)) shove(fwd, 30.0f, "push from behind, crate in front");
             } else if (index == 54) {
                 if (at(1.0f)) {
                     p->Push(Ragdoll::Torso, fwd * 0.001f, p->ChestWorld());
                     p->Body().TestStep(kLeft, glm::vec3(0.0f, 0.0f, 0.40f));
-                    shoveText_  = "pe esquerdo 0.40 m a frente (forcado)";
+                    shoveText_  = "left foot 0.40 m forward (forced)";
                     shoveUntil_ = t + 3.0f;
                 }
             } else if (index == 55) {
-                if (at(1.0f)) shove(left, 75.0f, "empurrao forte da direita");
+                if (at(1.0f)) shove(left, 75.0f, "hard push from the right");
             } else if (index == 56) {
                 if (at(0.3f)) spawn(PropLibrary::BigCrate(), 0.45f, 0.65f);
-                if (at(1.5f)) shove(fwd, 80.0f, "empurrao por tras, caixa alta na frente");
+                if (at(1.5f)) shove(fwd, 80.0f, "push from behind, tall box in front");
             } else if (index == 58) {
                 if (at(1.0f)) {
                     p->Push(Ragdoll::Torso, fwd * 0.001f, p->ChestWorld());
                     p->Body().TestStep(kLeft, glm::vec3(0.28f, 0.0f, 0.0f));
-                    shoveText_  = "passo largo para a esquerda (forcado)";
+                    shoveText_  = "long step to the left (forced)";
                     shoveUntil_ = t + 3.0f;
                 }
             } else if (index == 57) {
                 if (at(1.0f)) {
                     p->ForceRagdoll(fwd * 70.0f + kUp * 10.0f);
-                    shoveText_  = "derrubado por tras";
+                    shoveText_  = "knocked down from behind";
                     shoveUntil_ = t + 3.0f;
                 }
                 if (at(4.5f) && p->GetRagdoll().Simulated()) {
@@ -2467,7 +2467,7 @@ PlayerControls GameLayer::TourControls(float t) {
                         if (close > room) room = close, best = spot;
                     }
                     sim_.AddProp(PropLibrary::Crate(), {best + kUp * (p->Position().y + 0.19f), kQuatIdentity});
-                    shoveText_  = "caixote posto ao lado do corpo";
+                    shoveText_  = "crate placed beside the body";
                     shoveUntil_ = t + 3.0f;
                 }
             }
@@ -2500,9 +2500,9 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        stagger;
                 const char* what;
             };
-            static const Beat kBeats[] = {{1.0f, 1.0f, true, "empurrao forte por tras: cambaleia"},
-                                          {13.0f, 1.0f, false, "o mesmo empurrao sem cambaleio (como era)"},
-                                          {24.0f, -1.0f, true, "empurrao forte pela frente: bracos giram"}};
+            static const Beat kBeats[] = {{1.0f, 1.0f, true, "hard push from behind: staggers"},
+                                          {13.0f, 1.0f, false, "the same push without the stagger (as it was)"},
+                                          {24.0f, -1.0f, true, "hard push from the front: arms wheel"}};
             for (const Beat& b : kBeats) {
                 if (!at(b.at)) continue;
                 const glm::vec3 dir = p->Forward() * b.sign, chest = p->ChestWorld();
@@ -2520,7 +2520,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (p->State() == BodyState::Ragdoll && p->Body().Mode() == BodyMode::Balance && p->Body().State().stagger > 0.0f && shoveUntil_ < t + 0.2f) {
                 const auto& st = p->Body().State();
                 char        buf[160];
-                std::snprintf(buf, sizeof buf, "cambaleio %.2f | passo %d | forca das pernas %.0f%%", st.stagger, st.staggerSteps, st.legStrength * 100.0f);
+                std::snprintf(buf, sizeof buf, "stagger %.2f | step %d | leg strength %.0f%%", st.stagger, st.staggerSteps, st.legStrength * 100.0f);
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.2f;
             }
@@ -2545,9 +2545,9 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        now, crate;
                 const char* what;
             };
-            static const Beat kBeats[] = {{1.0f, true, false, "empurrao por tras: maos aparam"},
-                                          {10.0f, false, false, "o mesmo com os bracos de antes"},
-                                          {19.0f, true, true, "sobre um caixote"}};
+            static const Beat kBeats[] = {{1.0f, true, false, "push from behind: hands break the fall"},
+                                          {10.0f, false, false, "the same with the old arms"},
+                                          {19.0f, true, true, "onto a crate"}};
             for (const Beat& b : kBeats) {
                 if (b.crate && at(b.at - 0.6f)) {
                     PropDef crate      = PropLibrary::BigCrate();
@@ -2570,7 +2570,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (p->State() == BodyState::Ragdoll && p->Body().Mode() == BodyMode::Fall && shoveUntil_ < t + 0.2f) {
                 const auto& st = p->Body().State();
                 char        buf[160];
-                std::snprintf(buf, sizeof buf, "caindo | braco E %.0f%% D %.0f%% | palma E %.0f%% D %.0f%%", st.armStrength[0] * 100.0f, st.armStrength[1] * 100.0f,
+                std::snprintf(buf, sizeof buf, "falling | arm L %.0f%% R %.0f%% | palm L %.0f%% R %.0f%%", st.armStrength[0] * 100.0f, st.armStrength[1] * 100.0f,
                               st.palmOn[0] * 100.0f, st.palmOn[1] * 100.0f);
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.6f;
@@ -2587,11 +2587,11 @@ PlayerControls GameLayer::TourControls(float t) {
                 bool        cover;
                 const char* what;
             };
-            static const Beat kBeats[] = {{5.0f, 0.12f, 20.0f, Ragdoll::Torso, true, "golpe no lado esquerdo do peito"},
-                                          {9.0f, -0.12f, 20.0f, Ragdoll::Torso, true, "golpe no lado direito do peito"},
-                                          {13.0f, 0.0f, 20.0f, Ragdoll::UpperArmL, true, "golpe no braco esquerdo: o direito sobe"},
-                                          {17.0f, 0.0f, 20.0f, Ragdoll::Torso, false, "o mesmo golpe no meio sem cobrir (como era)"},
-                                          {21.0f, 0.0f, 55.0f, Ragdoll::Torso, true, "empurrao forte por tras: bracos abrem para o equilibrio"}};
+            static const Beat kBeats[] = {{5.0f, 0.12f, 20.0f, Ragdoll::Torso, true, "hit on the left of the chest"},
+                                          {9.0f, -0.12f, 20.0f, Ragdoll::Torso, true, "hit on the right of the chest"},
+                                          {13.0f, 0.0f, 20.0f, Ragdoll::UpperArmL, true, "hit on the left arm: the right one rises"},
+                                          {17.0f, 0.0f, 20.0f, Ragdoll::Torso, false, "the same hit in the middle without covering (as it was)"},
+                                          {21.0f, 0.0f, 55.0f, Ragdoll::Torso, true, "hard push from behind: arms open for balance"}};
             for (const Beat& b : kBeats) {
                 if (!at(b.at)) continue;
                 T.hitFlexOn             = b.cover;
@@ -2613,7 +2613,7 @@ PlayerControls GameLayer::TourControls(float t) {
             const auto& st = p->Body().State();
             if (p->State() == BodyState::Ragdoll && std::max(st.hitFlex[0], st.hitFlex[1]) > 0.0f && shoveUntil_ < t + 0.2f) {
                 char buf[160];
-                std::snprintf(buf, sizeof buf, "cobrindo | braco E %.0f%% D %.0f%%", st.hitFlex[0] * 100.0f, st.hitFlex[1] * 100.0f);
+                std::snprintf(buf, sizeof buf, "covering | arm L %.0f%% R %.0f%%", st.hitFlex[0] * 100.0f, st.hitFlex[1] * 100.0f);
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.4f;
             }
@@ -2634,14 +2634,14 @@ PlayerControls GameLayer::TourControls(float t) {
             if (lt < 16.0f) c.move = {0.0f, 1.0f};
             // Off the end of the tower's board: 6.6 m over the blue hole's 40 m of water.
             if (at(21.0f)) {
-                sim_.TeleportPlayerTo("agua_torre");
+                sim_.TeleportPlayerTo("water_tower");
                 p           = &sim_.Player();
                 dev_.camera = "look:-7,4.5,31,-20,2.5,37";
             }
             if (lt > 22.5f && lt < 23.5f) c.move = {0.0f, 1.0f};
             // From the end of the pier, things thrown in one by one: what floats, how deep, what sinks.
             if (at(32.0f)) {
-                sim_.TeleportPlayerTo("agua_pier");
+                sim_.TeleportPlayerTo("water_pier");
                 p           = &sim_.Player();
                 dev_.camera = "look:9,3,25,15.5,0,31";
             }
@@ -2656,12 +2656,12 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* what;
             };
             const Throw kThrows[] = {
-                {33.5f, -2.0f, PropLibrary::Crate(), "caixote de 9 kg: boia alto, 15% embaixo"},
-                {35.5f, 0.0f, block("plank", {1.5f, 0.025f, 0.12f}, 9.0f, {0.66f, 0.52f, 0.34f}), "tabua de pinho: deita na agua"},
+                {33.5f, -2.0f, PropLibrary::Crate(), "9 kg crate: floats high, 15% under"},
+                {35.5f, 0.0f, block("plank", {1.5f, 0.025f, 0.12f}, 9.0f, {0.66f, 0.52f, 0.34f}), "pine plank: lies flat on the water"},
                 {37.5f, 2.0f, PropLibrary::Brick(), "tijolo: afunda"},
                 {39.5f, -1.0f, block("steel_block", {0.12f, 0.12f, 0.12f}, 108.0f, {0.45f, 0.46f, 0.48f}), "bloco de aco de 108 kg: afunda a 5 m/s"},
                 {41.5f, 1.0f, PropLibrary::Barrel(), "barril vazio: boia deitado"},
-                {43.5f, 3.0f, PropLibrary::Ball(), "bola: quase toda fora d'agua"},
+                {43.5f, 3.0f, PropLibrary::Ball(), "ball: almost all out of the water"},
             };
             for (const Throw& th : kThrows) {
                 if (!at(th.at)) continue;
@@ -2673,7 +2673,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (t >= shoveUntil_) {
                 const float d = std::max(sim_.WaterDepth(p->Position()), 0.0f);
                 char        buf[120];
-                std::snprintf(buf, sizeof buf, "agua: %.2f m nos pes | %.1f m/s%s", d, glm::length(glm::vec2(p->Velocity().x, p->Velocity().z)), d > 1.2f ? " | boiando" : "");
+                std::snprintf(buf, sizeof buf, "water: %.2f m at the feet | %.1f m/s%s", d, glm::length(glm::vec2(p->Velocity().x, p->Velocity().z)), d > 1.2f ? " | boiando" : "");
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.02f;
             }
@@ -2704,7 +2704,7 @@ PlayerControls GameLayer::TourControls(float t) {
                     const WaterState* s     = sim_.GetWater()->State(w.vehicle.Body());
                     const float       pitch = Degrees(std::asin(std::clamp((o.rot * glm::vec3(0.0f, 0.0f, 1.0f)).y, -1.0f, 1.0f)));
                     char              buf[200];
-                    std::snprintf(buf, sizeof buf, "%.0f s | agua dentro %.2f m3 | bico %.0f graus | %.0f%% embaixo%s", lt, s ? s->flooded : 0.0f, pitch, s ? 100.0f * s->submerged : 0.0f,
+                    std::snprintf(buf, sizeof buf, "%.0f s | water inside %.2f m3 | nose %.0f degrees | %.0f%% under%s", lt, s ? s->flooded : 0.0f, pitch, s ? 100.0f * s->submerged : 0.0f,
                                   sim_.CarDrowned(watched) ? " | motor afogado" : "");
                     shoveText_  = buf;
                     shoveUntil_ = t + 0.02f;
@@ -2727,15 +2727,15 @@ PlayerControls GameLayer::TourControls(float t) {
                 // straight up (Snell's window), the rest a dark mirror of the water.
                 look({-3.5f + 0.12f * lt, -2.6f, 6.0f}, {0.0f, -0.3f, 10.0f});
                 if (lt > 2.0f && lt < 5.0f) c.move = {0.0f, 1.0f};
-                if (at(0.3f)) say("a superficie vista de baixo: o ceu so numa janela em cima (Snell, 48,6 graus); fora dela, espelho escuro", 5.0f);
+                if (at(0.3f)) say("the surface from below: the sky only in a window overhead (Snell, 48.6 degrees); outside it, a dark mirror", 5.0f);
             } else if (lt < 21.0f) {
                 // Along the bottom toward the beach: what is far fades into the water's own colour.
                 look({0.0f, -2.2f, 14.0f - 0.4f * (lt - 11.0f)}, {0.0f, -2.5f, -12.0f});
-                if (at(11.2f)) say("olhando pro raso: o longe some na cor da agua, o vermelho vai antes", 4.0f);
+                if (at(11.2f)) say("looking to the shallows: the distance fades into the water's colour, red goes first", 4.0f);
             } else if (lt < 34.0f) {
                 // Under the pier: things thrown in, seen from below.
                 if (at(21.0f)) {
-                    sim_.TeleportPlayerTo("agua_pier");
+                    sim_.TeleportPlayerTo("water_pier");
                     p = &sim_.Player();
                 }
                 look({11.0f, -2.6f, 26.5f}, {15.5f, -1.4f, 29.0f});
@@ -2750,9 +2750,9 @@ PlayerControls GameLayer::TourControls(float t) {
                     const char* what;
                 };
                 const Throw kThrows[] = {
-                    {22.0f, -1.5f, PropLibrary::Crate(), "caixote boiando, visto de baixo"},
-                    {24.5f, 0.5f, block("plank", {1.5f, 0.025f, 0.12f}, 9.0f, {0.66f, 0.52f, 0.34f}), "tabua deitada na superficie"},
-                    {27.0f, -0.5f, block("steel_block", {0.12f, 0.12f, 0.12f}, 108.0f, {0.45f, 0.46f, 0.48f}), "bloco de aco descendo ate o fundo"},
+                    {22.0f, -1.5f, PropLibrary::Crate(), "crate floating, seen from below"},
+                    {24.5f, 0.5f, block("plank", {1.5f, 0.025f, 0.12f}, 9.0f, {0.66f, 0.52f, 0.34f}), "plank lying on the surface"},
+                    {27.0f, -0.5f, block("steel_block", {0.12f, 0.12f, 0.12f}, 108.0f, {0.45f, 0.46f, 0.48f}), "steel block sinking to the bottom"},
                     {29.5f, 1.5f, PropLibrary::Barrel(), "barril vazio boiando"},
                 };
                 for (const Throw& th : kThrows) {
@@ -2763,12 +2763,12 @@ PlayerControls GameLayer::TourControls(float t) {
             } else {
                 // Down in the pit, 8.5 m under: the light has lost its red, the surface far above.
                 if (at(34.0f)) {
-                    sim_.TeleportPlayerTo("agua_poco");
+                    sim_.TeleportPlayerTo("water_well");
                     p = &sim_.Player();
                 }
                 const float a = Radians(20.0f * (lt - 34.0f));
                 look({-20.0f + 3.0f * std::cos(a), -8.5f, 32.0f + 3.0f * std::sin(a)}, {-20.0f, -0.5f, 32.0f});
-                if (at(34.2f)) say("no poco, 8,5 m embaixo: so azul e verde, a superficie la em cima", 4.0f);
+                if (at(34.2f)) say("in the well, 8.5 m down: only blue and green, the surface far above", 4.0f);
             }
             // The rest of the time: how deep the camera is.
             if (t >= shoveUntil_) {
@@ -2777,7 +2777,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 if (std::sscanf(dev_.camera.c_str(), "look:%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6 && sim_.GetWater() &&
                     sim_.GetWater()->Surface(v[0], v[2], top)) {
                     char buf[120];
-                    std::snprintf(buf, sizeof buf, "camera %.1f m embaixo d'agua", std::max(top - v[1], 0.0f));
+                    std::snprintf(buf, sizeof buf, "camera %.1f m underwater", std::max(top - v[1], 0.0f));
                     shoveText_  = buf;
                     shoveUntil_ = t + 0.02f;
                 }
@@ -2806,8 +2806,8 @@ PlayerControls GameLayer::TourControls(float t) {
                 PropDef steel;
                 steel.name = "steel_block", steel.shape.type = ShapeDesc::Box, steel.shape.half = {0.12f, 0.12f, 0.12f}, steel.mass = 108.0f, steel.color = {0.45f, 0.46f, 0.48f};
                 const Throw kThrows[] = {
-                    {0.6f, 0.0f, PropLibrary::Crate(), "caixote: cratera, anel correndo pra fora, espuma que estoura aos poucos"},
-                    {4.6f, -1.5f, steel, "aco 108 kg: entra rapido, mais espuma, anel maior"},
+                    {0.6f, 0.0f, PropLibrary::Crate(), "crate: crater, ring running outwards, foam that pops bit by bit"},
+                    {4.6f, -1.5f, steel, "108 kg steel: goes in fast, more foam, bigger ring"},
                     {8.6f, 1.5f, PropLibrary::Barrel(), "barril: boia balancando, aneis pequenos enquanto assenta"},
                 };
                 for (const Throw& th : kThrows) {
@@ -2819,15 +2819,15 @@ PlayerControls GameLayer::TourControls(float t) {
                 // Wading out from the beach: the wake behind the legs, ripples round them, a trail of
                 // foam left on the water.
                 if (at(13.0f)) {
-                    sim_.TeleportPlayerTo("agua_raso");
+                    sim_.TeleportPlayerTo("water_shallows");
                     p = &sim_.Player();
-                    say("andando na agua: esteira atras das pernas, aneis em volta, rastro de espuma", 5.0f);
+                    say("walking in the water: wake behind the legs, rings around, a trail of foam", 5.0f);
                 }
                 if (lt > 13.6f && lt < 21.0f) c.move = {0.0f, 1.0f};
                 if (lt > 21.5f && lt < 25.5f) c.move = {std::sin(0.8f * (lt - 21.5f)), std::cos(0.8f * (lt - 21.5f))};
                 const glm::vec3 me = p->Position();
                 look(me + glm::vec3(-3.2f, 2.0f, -2.6f), me + glm::vec3(0.0f, -0.2f, 1.2f));
-                if (at(21.5f)) say("virando: a esteira faz curva, a espuma de antes fica onde estava", 4.0f);
+                if (at(21.5f)) say("turning: the wake curves, the earlier foam stays where it was", 4.0f);
             } else if (lt < 35.0f) {
                 // Rounds into the water: a small ring and a fleck of white each.
                 const glm::vec3 aim{-6.0f, 0.0f, 16.0f};
@@ -2842,17 +2842,17 @@ PlayerControls GameLayer::TourControls(float t) {
                     shot.dir     = glm::normalize(hit - shot.from);
                     sim_.Fire(shot);
                 }
-                if (at(27.2f)) say("tiros na agua: um anel pequeno e um pingo de espuma cada", 4.0f);
+                if (at(27.2f)) say("shots into the water: a small ring and a speck of foam each", 4.0f);
             } else {
                 // The shore: foam where the water runs thin, coming and going with the swell.
                 look({-6.0f, 1.4f, -31.0f}, {2.0f, 0.0f, -26.0f});
-                if (at(35.0f)) say("a beira: espuma onde a agua fica rasa, indo e voltando com a onda", 5.0f);
+                if (at(35.0f)) say("the shore: foam where the water gets shallow, coming and going with the wave", 5.0f);
             }
             // The rest of the time: the ripples and the foam on the water now, as measured.
             if (t >= shoveUntil_ && sim_.Ripples()) {
                 const auto& st = sim_.Ripples()->GetStats();
                 char        buf[160];
-                std::snprintf(buf, sizeof buf, "ondulacao mais alta %.0f cm | espuma %.1f m2 | %.2f ms", 100.0f * st.most, st.foam, st.ms);
+                std::snprintf(buf, sizeof buf, "highest ripple %.0f cm | foam %.1f m2 | %.2f ms", 100.0f * st.most, st.foam, st.ms);
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.02f;
             }
@@ -2873,13 +2873,13 @@ PlayerControls GameLayer::TourControls(float t) {
                 const glm::vec2 spot{-6.0f, 16.0f};
                 if (at(0.5f) || at(5.5f)) sim_.TeleportPlayer({spot.x, 1.5f, spot.y}, 0.0f), p = &sim_.Player();
                 look({spot.x - 3.5f, 1.4f, spot.y - 3.5f}, {spot.x, 0.6f, spot.y});
-                if (at(0.6f)) say("pessoa cai de pe de 1,5 m: entra a 5,4 m/s; coroa de spray, jato no meio quando o buraco fecha", 4.0f);
+                if (at(0.6f)) say("a person drops feet first from 1.5 m: enters at 5.4 m/s; a crown of spray, a jet in the middle when the hole closes", 4.0f);
             } else if (lt < 18.0f) {
                 // A crate from 3 m.
                 const glm::vec2 spot{2.0f, 14.0f};
                 if (at(10.3f)) sim_.AddProp(PropLibrary::Crate(), {{spot.x, 3.3f, spot.y}, kQuatIdentity});
                 look({spot.x - 4.0f, 1.6f, spot.y - 4.0f}, {spot.x, 0.5f, spot.y});
-                if (at(10.3f)) say("caixote de 3 m (7,7 m/s): spray ate 2 m, trem de aneis, os longos na frente", 4.0f);
+                if (at(10.3f)) say("crate from 3 m (7.7 m/s): spray up to 2 m, a ring train, the long ones ahead", 4.0f);
             } else if (lt < 32.0f) {
                 // Jogging knee deep along the beach, then walking back.
                 if (at(18.0f)) sim_.TeleportPlayer({-16.0f, sim_.GetLevel().fields.empty() ? 0.0f : sim_.GetLevel().fields[0].Height(-16.0f, -19.5f) + 0.05f, -19.5f}, 1.5707963f), p = &sim_.Player();
@@ -2887,8 +2887,8 @@ PlayerControls GameLayer::TourControls(float t) {
                 if (lt > 25.5f && lt < 31.5f) c.move = {0.0f, -1.0f}, c.walk = true;
                 const glm::vec3 me = p->Position();
                 look(me + glm::vec3(0.0f, 1.3f, -3.6f), me + glm::vec3(0.0f, 0.3f, 0.0f));
-                if (at(18.8f)) say("correndo com agua no joelho: a agua sobe na frente das pernas (v^2/2g) e voa", 5.0f);
-                if (at(25.5f)) say("andando: onda de proa, esteira em V, pouco spray", 5.0f);
+                if (at(18.8f)) say("running knee-deep: the water climbs in front of the legs (v^2/2g) and flies", 5.0f);
+                if (at(25.5f)) say("walking: bow wave, V wake, little spray", 5.0f);
             } else if (lt < 38.0f) {
                 // Rounds into the water.
                 const glm::vec3 aim{-10.0f, 0.0f, 20.0f};
@@ -2903,7 +2903,7 @@ PlayerControls GameLayer::TourControls(float t) {
                     shot.dir  = glm::normalize(hit - shot.from);
                     sim_.Fire(shot);
                 }
-                if (at(32.2f)) say("tiros: pluma fina de meio metro a metro e meio, anel pequeno", 4.0f);
+                if (at(32.2f)) say("shots: a thin plume of half a metre to a metre and a half, a small ring", 4.0f);
             } else {
                 // A car flat from 2 m.
                 const glm::vec2 spot{8.0f, 16.0f};
@@ -2913,14 +2913,14 @@ PlayerControls GameLayer::TourControls(float t) {
                     sim_.Physics().SetVelocity(body, glm::vec3(0.0f), glm::vec3(0.0f));
                 }
                 look({spot.x - 9.0f, 2.4f, spot.y - 6.0f}, {spot.x, 0.3f, spot.y});
-                if (at(38.3f)) say("carro de chapa a 2 m: folha de spray larga, sem jato (buraco largo), ondas de palmo", 5.0f);
+                if (at(38.3f)) say("sheet-metal car from 2 m: a wide sheet of spray, no jet (wide hole), hand-high waves", 5.0f);
             }
             // The rest of the time: the spray and the ripples now, as measured.
             if (t >= shoveUntil_ && sim_.Ripples()) {
                 const auto& st = sim_.Ripples()->GetStats();
                 char        buf[200];
                 const WaterSpray* sp = sim_.Spray();
-                std::snprintf(buf, sizeof buf, "spray %.1f m acima, %.1f kg no ar | ondulacao mais alta %.0f cm | espuma %.1f m2", sp ? sp->GetStats().highest : 0.0f,
+                std::snprintf(buf, sizeof buf, "spray %.1f m up, %.1f kg in the air | highest ripple %.0f cm | foam %.1f m2", sp ? sp->GetStats().highest : 0.0f,
                               sp ? sp->GetStats().aloft : 0.0f, 100.0f * st.most, st.foam);
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.02f;
@@ -2950,11 +2950,11 @@ PlayerControls GameLayer::TourControls(float t) {
             if (std::floor(lt / 4.0f) != std::floor(tourPrev_ / 4.0f))
                 std::printf("## forest walk: %.0f s at (%.1f, %.2f, %.1f), speed %.2f m/s, heading for bend %d%c", lt, feet.x, feet.y, feet.z, glm::length(Flatten(p->Velocity())), tourPick_, 10);
             if (lt < 2.5f) {
-                what = "o muro sul: a mata fecha na altura do olho";
+                what = "the south wall: the woods close in at eye height";
             } else if (turning) {
                 // Round once on the spot: the trees all about, near and far (the far ones are cards,
                 // swapped in where nobody sees it).
-                what = "clareira: uma volta inteira (as arvores longe viram cartoes sem aparecer)";
+                what = "clearing: a full turn (far trees become cards unseen)";
                 cam.SetAngles(cam.Yaw() + 2.0f * kPi / (kRound * 60.0f), -0.05f);
             } else if (tourPick_ < kWays) {
                 const glm::vec2 to2  = kWay[tourPick_] - at2;
@@ -2963,10 +2963,10 @@ PlayerControls GameLayer::TourControls(float t) {
                 cam.SetAngles(cam.Yaw() + glm::clamp(turn, -1.6f / 60.0f, 1.6f / 60.0f), -0.12f);
                 c.move = {glm::dot(to, cam.FlatRight()), glm::dot(to, cam.FlatForward())};
                 c.walk = true;
-                if (glm::length(at2 - glm::vec2(-6.6f, -11.6f)) < 3.0f) what = "a poca na curva da trilha: lama em volta, a agua espelha so o ceu que se ve dali";
-                else if (tourPick_ >= kClearing + 2) what = "a subida para a crista: pedras, raizes";
+                if (glm::length(at2 - glm::vec2(-6.6f, -11.6f)) < 3.0f) what = "the puddle at the trail's bend: mud around, the water mirrors only the sky seen from there";
+                else if (tourPick_ >= kClearing + 2) what = "the climb to the ridge: rocks, roots";
             } else {
-                what = "a crista: o vale na nevoa, raios de sol";
+                what = "the ridge: the valley in mist, sun rays";
                 cam.SetAngles(cam.Yaw() + glm::clamp(AngleDiff(0.0f, cam.Yaw()), -1.0f / 60.0f, 1.0f / 60.0f), -0.10f);
             }
             // What it costs, frame by frame: plants drawn and how, the GPU's passes.
@@ -2974,7 +2974,7 @@ PlayerControls GameLayer::TourControls(float t) {
             if (const NatureRender* nr = render_.Nature()) {
                 const auto  n  = nr->LastFrame();
                 const auto& rs = se::Application::Get().GetRenderer().GetSceneRenderer().GetStats();
-                std::snprintf(line, sizeof line, " | plantas %d de %d, %.1f M tri, %zu lotes, %zu cartoes | GPU sombra %.1f + cena %.1f ms", n.drawn, n.plants,
+                std::snprintf(line, sizeof line, " | plants %d of %d, %.1f M tri, %zu batches, %zu cards | GPU shadow %.1f + scene %.1f ms", n.drawn, n.plants,
                               static_cast<double>(n.triangles) / 1e6, n.batches, n.impostors, rs.ShadowGpuMs, rs.SceneGpuMs);
             }
             shoveText_  = std::string(what) + line;
@@ -2997,11 +2997,11 @@ PlayerControls GameLayer::TourControls(float t) {
                 if (tourPick_ == kRoundAt) roundFrom = lt;
             }
             const bool  turning = roundFrom >= 0.0f && lt < roundFrom + kRound;
-            const char* what    = "pela grama, fora da trilha";
+            const char* what    = "through the grass, off the trail";
             if (turning) {
                 // Round once, looking low over the grass: whole tufts near, thinner and fewer (each
                 // grown) further off, none past 25 m in the mist.
-                what = "uma volta: touceiras cheias perto, mais finas e mais raras longe (sem pular)";
+                what = "a full turn: full clumps close, thinner and sparser far off (no popping)";
                 cam.SetAngles(cam.Yaw() + 2.0f * kPi / (kRound * 60.0f), 0.02f);
             } else if (tourPick_ < kWays) {
                 const glm::vec2 to2  = kWay[tourPick_] - at2;
@@ -3010,9 +3010,9 @@ PlayerControls GameLayer::TourControls(float t) {
                 cam.SetAngles(cam.Yaw() + glm::clamp(turn, -1.6f / 60.0f, 1.6f / 60.0f), -0.10f);
                 c.move = {glm::dot(to, cam.FlatRight()), glm::dot(to, cam.FlatForward())};
                 c.walk = true;
-                if (tourPick_ == kRoundAt) what = "atravessando a trilha: pisada, sem grama no meio";
+                if (tourPick_ == kRoundAt) what = "crossing the trail: trodden, no grass in the middle";
             } else {
-                what = "a grama da clareira";
+                what = "the clearing's grass";
             }
             if (std::floor(lt / 4.0f) != std::floor(tourPrev_ / 4.0f))
                 std::printf("## forest grass: %.0f s at (%.1f, %.2f, %.1f), heading for point %d%c", lt, feet.x, feet.y, feet.z, tourPick_, 10);
@@ -3037,22 +3037,22 @@ PlayerControls GameLayer::TourControls(float t) {
             const char* what   = "";
             glm::vec3   target = {0.0f, 0.0f, 90.0f};
             if (lt < 12.0f) {
-                what = "mar aberto, vento 7 m/s: cristas pontudas e cavados largos; carneirinhos onde a crista dobra, a espuma fica e se desfaz";
+                what = "open sea, wind 7 m/s: sharp crests and wide troughs; whitecaps where the crest folds, the foam stays and breaks up";
                 look({0.0f, 6.0f, 47.0f}, target);
             } else if (lt < 22.0f) {
-                what   = "caixote boiando: sobe na crista, desce no cavado (a mesma conta na fisica e no desenho)";
+                what   = "crate floating: rises on the crest, falls in the trough (the same sum in physics and drawing)";
                 target = {-6.0f, 0.2f, 34.0f};
                 look({-9.5f, 1.6f, 28.0f}, target);
             } else if (lt < 32.0f) {
-                what   = "no raso a onda freia (3,2 m/s a 1 m de fundo, 8 m/s no fundo), encurta, vira para a praia, cresce e arrebenta: a crista tomba para a frente e a espuma fica atras";
+                what   = "in the shallows the wave slows (3.2 m/s at 1 m deep, 8 m/s in deep water), shortens, turns to the beach, grows and breaks: the crest tips forward and the foam stays behind";
                 target = {3.0f, 0.0f, -14.0f};
                 look({7.0f, 2.4f, -29.0f}, target);
             } else if (lt < 42.0f) {
-                what   = "na areia: a onda quebrada sobe a rampa e volta (espraiamento), ate uns 0,5 m acima do nivel, como medido em praias";
+                what   = "on the sand: the broken wave runs up the slope and back (swash), up to about 0.5 m above the level, as measured on beaches";
                 target = {0.0f, 0.1f, -24.0f};
                 look({5.0f, 1.3f, -33.0f}, target);
             } else {
-                what   = "do alto: os carneirinhos espalhados, cada um com o rastro de espuma atras";
+                what   = "from above: whitecaps scattered, each with its trail of foam behind";
                 target = {0.0f, 0.0f, 75.0f};
                 look({0.0f, 24.0f, 30.0f}, target);
             }
@@ -3086,36 +3086,36 @@ PlayerControls GameLayer::TourControls(float t) {
                 const char* text;
             };
             static const Station k87[] = {
-                {0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, "look:-4.5,2.6,2,0,1.2,8", "duas tabuas de pinho de 25 mm e a parede"},
-                {6.0f, {4.0f, 0.0f, 0.0f}, 0.0f, "look:0.3,2.4,2.5,4,1.3,8", "vidro, e a parede 4 m atras"},
-                {12.0f, {8.0f, 0.0f, 0.0f}, 0.0f, "look:3.8,2.8,3.5,8,1.2,8", "tabua quase de lado (8 graus): o tiro resvala"},
+                {0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, "look:-4.5,2.6,2,0,1.2,8", "two 25 mm pine planks and the wall"},
+                {6.0f, {4.0f, 0.0f, 0.0f}, 0.0f, "look:0.3,2.4,2.5,4,1.3,8", "glass, and the wall 4 m behind"},
+                {12.0f, {8.0f, 0.0f, 0.0f}, 0.0f, "look:3.8,2.8,3.5,8,1.2,8", "plank nearly edge-on (8 degrees): the round glances off"},
                 {16.0f, {9.46f, 0.0f, 0.15f}, -12.0f, "look:3.8,2.8,3.5,8,1.2,8", "a mesma tabua a 20 graus: atravessa"},
-                {20.0f, {12.0f, 0.0f, 0.0f}, 0.0f, "look:7.5,2.8,2.5,12,1.2,9", "oito tabuas: pistola para na sexta; fuzil passa todas"},
-                {28.0f, {17.0f, 0.0f, 0.0f}, 0.0f, "look:12.5,2.5,3,17,1,9", "carro de lado: pistola fica na porta de la; fuzil atravessa"},
+                {20.0f, {12.0f, 0.0f, 0.0f}, 0.0f, "look:7.5,2.8,2.5,12,1.2,9", "eight planks: the pistol stops at the sixth; the rifle goes through all"},
+                {28.0f, {17.0f, 0.0f, 0.0f}, 0.0f, "look:12.5,2.5,3,17,1,9", "car side-on: the pistol stops in the far door; the rifle goes through"},
             };
             static const Round r87[] = {
-                {2.5f, {0.0f, 1.2f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {4.0f, {0.25f, 1.0f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {8.5f, {4.0f, 1.3f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {10.0f, {4.25f, 1.55f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {14.0f, {8.0f, 1.2f, 7.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
-                {18.0f, {8.0f, 1.2f, 7.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
-                {22.5f, {12.0f, 1.2f, 4.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {25.5f, {12.0f, 1.0f, 4.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
-                {30.5f, {16.8f, 0.85f, 6.2f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {33.5f, {17.2f, 0.85f, 6.2f}, WeaponModel::Rifle, 0.0f, "fuzil"},
+                {2.5f, {0.0f, 1.2f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {4.0f, {0.25f, 1.0f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {8.5f, {4.0f, 1.3f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {10.0f, {4.25f, 1.55f, 6.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {14.0f, {8.0f, 1.2f, 7.0f}, WeaponModel::Rifle, 0.0f, "rifle"},
+                {18.0f, {8.0f, 1.2f, 7.0f}, WeaponModel::Rifle, 0.0f, "rifle"},
+                {22.5f, {12.0f, 1.2f, 4.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {25.5f, {12.0f, 1.0f, 4.0f}, WeaponModel::Rifle, 0.0f, "rifle"},
+                {30.5f, {16.8f, 0.85f, 6.2f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {33.5f, {17.2f, 0.85f, 6.2f}, WeaponModel::Rifle, 0.0f, "rifle"},
             };
             static const Station k88[] = {
                 {0.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:19.5,2.2,2.5,25.5,1.1,7", "vidro: quebra a partir do furo"},
-                {9.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:21.5,2.0,3,25.9,1.1,6.5", "tabua presa nas pontas: aguenta quatro tiros, quebra no quinto"},
+                {9.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:21.5,2.0,3,25.9,1.1,6.5", "plank held at the ends: takes four rounds, breaks on the fifth"},
                 {18.0f, {27.0f, 0.0f, 0.0f}, 0.0f, "look:23.5,2.2,2.5,28.6,1.2,7", "compensado: escopeta"},
-                {25.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:24,1.1,3,25,0.1,7", "os pedacos caem e assentam"},
+                {25.0f, {25.5f, 0.0f, 0.0f}, 0.0f, "look:24,1.1,3,25,0.1,7", "the pieces fall and settle"},
             };
             static const Round r88[] = {
-                {2.0f, {22.0f, 1.3f, 6.0f}, WeaponModel::Pistol, 0.0f, "vidro: primeiro tiro"},
-                {4.0f, {22.3f, 1.6f, 6.0f}, WeaponModel::Pistol, 0.0f, "vidro: segundo tiro, onde ainda esta inteiro"},
-                {6.0f, {21.75f, 0.95f, 6.0f}, WeaponModel::Pistol, 0.0f, "vidro: terceiro tiro, embaixo"},
-                {7.5f, {23.6f, 1.15f, 6.0f}, WeaponModel::Pistol, 0.0f, "o outro vidro"},
+                {2.0f, {22.0f, 1.3f, 6.0f}, WeaponModel::Pistol, 0.0f, "glass: first round"},
+                {4.0f, {22.3f, 1.6f, 6.0f}, WeaponModel::Pistol, 0.0f, "glass: second round, where it is still whole"},
+                {6.0f, {21.75f, 0.95f, 6.0f}, WeaponModel::Pistol, 0.0f, "glass: third round, low"},
+                {7.5f, {23.6f, 1.15f, 6.0f}, WeaponModel::Pistol, 0.0f, "the other pane"},
                 {11.0f, {25.2f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 1"},
                 {12.2f, {25.3f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 2"},
                 {13.4f, {26.5f, 1.1f, 6.0f}, WeaponModel::Pistol, 0.0f, "tabua: 3"},
@@ -3125,24 +3125,24 @@ PlayerControls GameLayer::TourControls(float t) {
                 {22.5f, {28.3f, 1.0f, 6.0f}, WeaponModel::Shotgun, 0.0f, "escopeta"},
             };
             static const Station k89[] = {
-                {0.0f, {60.0f, 0.0f, 0.0f}, 0.0f, "look:56.5,2.1,3.5,60,1.5,30", "85 m ate a parede: o rastro vai da boca do cano ao impacto"},
-                {13.0f, {12.0f, 0.0f, 0.0f}, 0.0f, "look:7.5,2.8,2.5,12,1.2,9", "atraves das tabuas: o rastro segue o desvio"},
+                {0.0f, {60.0f, 0.0f, 0.0f}, 0.0f, "look:56.5,2.1,3.5,60,1.5,30", "85 m to the wall: the trail runs from the muzzle to the impact"},
+                {13.0f, {12.0f, 0.0f, 0.0f}, 0.0f, "look:7.5,2.8,2.5,12,1.2,9", "through the planks: the trail follows the deflection"},
             };
             static const Round r89[] = {
-                {2.0f, {60.0f, 1.6f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {3.5f, {59.0f, 1.2f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {5.0f, {61.0f, 2.0f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
-                {7.5f, {60.0f, 1.6f, 85.0f}, WeaponModel::Rifle, 1.4f, "fuzil em rajada (um tracante a cada quatro)"},
-                {15.5f, {12.0f, 1.1f, 4.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
-                {17.5f, {12.1f, 1.3f, 4.0f}, WeaponModel::Rifle, 0.0f, "fuzil"},
-                {19.5f, {11.9f, 1.0f, 4.0f}, WeaponModel::Pistol, 0.0f, "pistola"},
+                {2.0f, {60.0f, 1.6f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {3.5f, {59.0f, 1.2f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {5.0f, {61.0f, 2.0f, 85.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
+                {7.5f, {60.0f, 1.6f, 85.0f}, WeaponModel::Rifle, 1.4f, "rifle in bursts (one tracer every four)"},
+                {15.5f, {12.0f, 1.1f, 4.0f}, WeaponModel::Rifle, 0.0f, "rifle"},
+                {17.5f, {12.1f, 1.3f, 4.0f}, WeaponModel::Rifle, 0.0f, "rifle"},
+                {19.5f, {11.9f, 1.0f, 4.0f}, WeaponModel::Pistol, 0.0f, "pistol"},
             };
             static const Station k90[] = {
-                {0.0f, {43.0f, 0.0f, 3.0f}, 0.0f, "", "600 furos postos de uma vez na parede"},
+                {0.0f, {43.0f, 0.0f, 3.0f}, 0.0f, "", "600 holes put on the wall at once"},
             };
             static const Round r90[] = {
-                {23.0f, {40.0f, 2.0f, 15.0f}, WeaponModel::Rifle, 1.2f, "fuzil: mais furos"},
-                {26.0f, {46.0f, 1.2f, 15.0f}, WeaponModel::Rifle, 1.2f, "fuzil: mais furos"},
+                {23.0f, {40.0f, 2.0f, 15.0f}, WeaponModel::Rifle, 1.2f, "rifle: more holes"},
+                {26.0f, {46.0f, 1.2f, 15.0f}, WeaponModel::Rifle, 1.2f, "rifle: more holes"},
             };
             const Station* stations = index == 87 ? k87 : index == 88 ? k88 : index == 89 ? k89 : k90;
             const Round*   rounds   = index == 87 ? r87 : index == 88 ? r88 : index == 89 ? r89 : r90;
@@ -3206,13 +3206,13 @@ PlayerControls GameLayer::TourControls(float t) {
                 }
                 if (lt >= 4.0f && lt < 14.0f) {
                     sim_.Camera().SetAngles(Radians(36.0f * (lt - 4.0f)), -0.05f);
-                    if (at(4.0f)) shoveText_ = "a camera gira no lugar", shoveUntil_ = t + 3.0f;
+                    if (at(4.0f)) shoveText_ = "the camera turns on the spot", shoveUntil_ = t + 3.0f;
                 }
                 if (lt >= 14.0f && lt < 21.0f) {
                     sim_.Camera().SetAngles(0.0f, -0.08f);
                     c.move = {lt < 17.5f ? 1.0f : -1.0f, 0.0f};
                     c.walk = true;
-                    if (at(14.0f)) shoveText_ = "andando ao longo da parede", shoveUntil_ = t + 3.0f;
+                    if (at(14.0f)) shoveText_ = "walking along the wall", shoveUntil_ = t + 3.0f;
                 }
             }
             break;
@@ -3233,12 +3233,12 @@ PlayerControls GameLayer::TourControls(float t) {
                 if (at(from)) {
                     c.gunLoad = k;
                     sim_.Camera().SetAngles(yaw, k == n - 1 ? 0.3f : 0.0f);
-                    shoveText_  = std::string("roda do mouse: ") + PropLibrary::GunLoads()[static_cast<size_t>(k)].label + (k == n - 1 ? "" : ", mira reta");
+                    shoveText_  = std::string("roda do mouse: ") + PropLibrary::GunLoads()[static_cast<size_t>(k)].label + (k == n - 1 ? "" : ", aim level");
                     shoveUntil_ = t + 1.6f;
                 }
                 if (k < n - 1 && at(from + 2.0f)) {
                     sim_.Camera().SetAngles(yaw, 0.3f);
-                    shoveText_  = "arma inclinada para cima";
+                    shoveText_  = "gun tilted up";
                     shoveUntil_ = t + 1.2f;
                 }
                 if (at(from + 1.4f) || (k < n - 1 && at(from + 2.6f))) c.fire = true;
@@ -3256,7 +3256,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 p = &sim_.Player();
                 sim_.TeleportPlayer(p->Position() + kUp * b.height, p->Yaw());
                 char buf[160];
-                std::snprintf(buf, sizeof buf, "queda de %.1f m, parado", b.height);
+                std::snprintf(buf, sizeof buf, "%.1f m drop, standing", b.height);
                 shoveText_  = buf;
                 shoveUntil_ = t + 1.5f;
             }
@@ -3264,7 +3264,7 @@ PlayerControls GameLayer::TourControls(float t) {
             const auto& st = p->Body().State();
             if (p->State() == BodyState::Ragdoll && st.landing > 0.0f && shoveUntil_ < t + 0.2f) {
                 char buf[160];
-                std::snprintf(buf, sizeof buf, "aterrissando | quadril a %.0f cm | %s | impacto %.1f m/s", st.hipsHeight * 100.0f, st.landGave ? "pernas cederam" : "pernas seguram",
+                std::snprintf(buf, sizeof buf, "landing | hips at %.0f cm | %s | impact %.1f m/s", st.hipsHeight * 100.0f, st.landGave ? "legs gave" : "legs hold",
                               st.impactSpeed);
                 shoveText_  = buf;
                 shoveUntil_ = t + 0.3f;
@@ -3278,29 +3278,29 @@ PlayerControls GameLayer::TourControls(float t) {
             static const Shove kShoves[] = {{1.0f, 0.0f, 20.0f}, {3.5f, 90.0f, 30.0f}, {6.0f, 180.0f, 30.0f}, {8.5f, 270.0f, 30.0f}, {11.0f, 0.0f, 45.0f}};
             // (The ram leaves 1.8 m away: launched a little before the time the shove is due.)
             for (const Shove& s : kShoves) {
-                if (at(s.at)) throwAt(ram(), Ragdoll::Torso, s.deg, s.impulse / 6.0f, "aríete");
+                if (at(s.at)) throwAt(ram(), Ragdoll::Torso, s.deg, s.impulse / 6.0f, "battering ram");
             }
             break;
         }
         case 19: {  // hard shoves: from the front, then from the right
-            if (at(1.0f) || at(7.5f)) throwAt(ram(), Ragdoll::Torso, lt < 5.0f ? 180.0f : 90.0f, 75.0f / 6.0f, "aríete");
+            if (at(1.0f) || at(7.5f)) throwAt(ram(), Ragdoll::Torso, lt < 5.0f ? 180.0f : 90.0f, 75.0f / 6.0f, "battering ram");
             break;
         }
         case 25: {  // things of every weight and speed, on several parts of the body
-            if (at(1.0f)) throwAt(thing("tennis", 0.058f, {0.80f, 0.90f, 0.20f}, 0.033f), Ragdoll::Torso, 180.0f, 25.0f, "bola de tênis no peito");
+            if (at(1.0f)) throwAt(thing("tennis", 0.058f, {0.80f, 0.90f, 0.20f}, 0.033f), Ragdoll::Torso, 180.0f, 25.0f, "tennis ball to the chest");
             if (at(4.0f)) throwAt(thing("football", 0.43f, {0.95f, 0.95f, 0.95f}, 0.11f), Ragdoll::Torso, 180.0f, 20.0f, "bola de futebol no peito");
-            if (at(7.0f)) throwAt(thing("football", 0.43f, {0.95f, 0.95f, 0.95f}, 0.11f), Ragdoll::Head, 90.0f, 18.0f, "bola de futebol na cabeça");
+            if (at(7.0f)) throwAt(thing("football", 0.43f, {0.95f, 0.95f, 0.95f}, 0.11f), Ragdoll::Head, 90.0f, 18.0f, "football to the head");
             if (at(10.0f)) throwAt(thing("medball", 3.0f, {0.90f, 0.50f, 0.10f}, 0.12f), Ragdoll::Torso, 180.0f, 8.0f, "bola medicinal no peito");
-            if (at(13.5f)) throwAt(thing("medball", 6.0f, {0.75f, 0.30f, 0.10f}, 0.15f), Ragdoll::Torso, 0.0f, 8.0f, "bola medicinal nas costas");
-            if (at(17.5f)) throwAt(thing("sandbag", 12.0f, {0.55f, 0.48f, 0.35f}, 0.0f, {0.16f, 0.11f, 0.24f}), Ragdoll::ThighL, 270.0f, 6.0f, "saco de areia na coxa");
+            if (at(13.5f)) throwAt(thing("medball", 6.0f, {0.75f, 0.30f, 0.10f}, 0.15f), Ragdoll::Torso, 0.0f, 8.0f, "medicine ball to the back");
+            if (at(17.5f)) throwAt(thing("sandbag", 12.0f, {0.55f, 0.48f, 0.35f}, 0.0f, {0.16f, 0.11f, 0.24f}), Ragdoll::ThighL, 270.0f, 6.0f, "sandbag to the thigh");
             if (at(22.0f)) throwAt(PropLibrary::Barrel(), Ragdoll::Torso, 180.0f, 5.0f, "barril no peito");
             break;
         }
         case 26: {  // bullets
-            if (at(1.0f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::ForeArmL, 180.0f, "tiro de pistola no antebraço esquerdo");
-            if (at(4.5f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::ThighR, 180.0f, "tiro de pistola na coxa direita");
-            if (at(9.0f)) shootAt(PropLibrary::Rifle().weapon, Ragdoll::Torso, 135.0f, "tiro de rifle no peito");
-            if (at(13.0f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::Head, 180.0f, "tiro de pistola na cabeça");
+            if (at(1.0f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::ForeArmL, 180.0f, "pistol round to the left forearm");
+            if (at(4.5f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::ThighR, 180.0f, "pistol round to the right thigh");
+            if (at(9.0f)) shootAt(PropLibrary::Rifle().weapon, Ragdoll::Torso, 135.0f, "rifle round to the chest");
+            if (at(13.0f)) shootAt(PropLibrary::Pistol().weapon, Ragdoll::Head, 180.0f, "pistol round to the head");
             break;
         }
         case 20:  // walk off the edge of a tower
@@ -3370,7 +3370,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 shoveTo_    = h.point - h.dir * 0.25f;
                 shoveFrom_  = shoveTo_ - h.dir * 0.8f;
                 arrowUntil_ = t + 0.9f;
-                shoveText_  = "tiro no peito no meio da escalada";
+                shoveText_  = "round to the chest halfway up a climb";
                 shoveUntil_ = t + 3.0f;
             }
             // What each lane ended in, in text: the tour is checked without watching it.
@@ -3651,15 +3651,15 @@ PlayerControls GameLayer::TourControls(float t) {
                 float       from;
                 const char* what;
             };
-            static const Beat beats[] = {{0.0f, "rifle, parede de 2,2 m"},
-                                         {1.5f, "Q: costas na parede"},
-                                         {3.0f, "olha para a direita"},
-                                         {4.5f, "mirar: sai pela direita, camera no ombro direito"},
+            static const Beat beats[] = {{0.0f, "rifle, 2.2 m wall"},
+                                         {1.5f, "Q: back to the wall"},
+                                         {3.0f, "looks right"},
+                                         {4.5f, "aim: leans out right, camera on the right shoulder"},
                                          {7.0f, "soltou"},
-                                         {8.5f, "olha para a esquerda"},
-                                         {10.0f, "mirar: sai pela esquerda, camera no ombro esquerdo"},
+                                         {8.5f, "looks left"},
+                                         {10.0f, "aim: leans out left, camera on the left shoulder"},
                                          {12.5f, "soltou"},
-                                         {14.0f, "Q: sai da parede, camera volta ao ombro direito"}};
+                                         {14.0f, "Q: leaves the wall, camera back on the right shoulder"}};
             const char* what = beats[0].what;
             for (const Beat& b : beats) {
                 if (lt >= b.from) what = b.what;
@@ -3683,7 +3683,7 @@ PlayerControls GameLayer::TourControls(float t) {
         }
         case 98:     // footsteps by ground: the terrain demo's painted layers walked to one after another
         case 100: {  // ... the ground sounds level's patches, in the file's order
-            static const char* kPt[kGrounds] = {"concreto", "asfalto", "piso", "madeira", "metal", "grama", "terra", "lama", "cascalho", "areia", "carpete", "poca", "neve", "folhas"};
+            static const char* kGroundName[kGrounds] = {"concrete", "asphalt", "tile", "wood", "metal", "grass", "dirt", "mud", "gravel", "sand", "carpet", "puddle", "snow", "leaves"};
             static std::vector<glm::vec2>   stops;
             static std::vector<std::string> layerOf;
             static float                    stopFrom = 0.0f;
@@ -3748,7 +3748,7 @@ PlayerControls GameLayer::TourControls(float t) {
             auto steps = [&] {
                 std::string s;
                 for (int g = 0; g < kGrounds; ++g)
-                    if (const int n = soundDirector_.stepsOn[g] - stepsAt[g]) s += std::string(s.empty() ? "" : ", ") + kPt[g] + " " + std::to_string(n);
+                    if (const int n = soundDirector_.stepsOn[g] - stepsAt[g]) s += std::string(s.empty() ? "" : ", ") + kGroundName[g] + " " + std::to_string(n);
                 return s.empty() ? std::string("nenhum") : s;
             };
             if (tourPick_ < static_cast<int>(stops.size())) {
@@ -3765,7 +3765,7 @@ PlayerControls GameLayer::TourControls(float t) {
                     c.walk = tourSegment_ == 100 || lt - stopFrom < 4.0f;  // walking to it, running the rest of the way (the patches: walked)
                 }
             }
-            shoveText_ = std::string("pisando em: ") + kPt[static_cast<int>(SoundDirector::GroundUnder(sim_, feet))] + "   |   passos: " + steps();
+            shoveText_ = std::string("standing on: ") + kGroundName[static_cast<int>(SoundDirector::GroundUnder(sim_, feet))] + "   |   steps: " + steps();
             if (tourSegment_ == 100 && tourPick_ >= 0 && tourPick_ < static_cast<int>(layerOf.size()))
                 shoveText_ = std::to_string(tourPick_ + 1) + "/" + std::to_string(layerOf.size()) + "  " + layerOf[static_cast<size_t>(tourPick_)].substr(7) + "   |   " + shoveText_;
             shoveUntil_ = t + 0.02f;
@@ -3783,7 +3783,7 @@ PlayerControls GameLayer::TourControls(float t) {
             ThirdPersonCamera& cam  = sim_.Camera();
             const glm::vec3    feet = p->Position();
             const glm::vec2    at2{feet.x, feet.z};
-            const char*        what = "a trilha entre os morros";
+            const char*        what = "the trail between the hills";
             if (tourPick_ < kWays && glm::length(kWay[tourPick_] - at2) < 1.2f) {
                 std::printf("## terrain walk: bend %d reached at %.1f s%c", tourPick_, lt, 10);
                 ++tourPick_;
@@ -3799,7 +3799,7 @@ PlayerControls GameLayer::TourControls(float t) {
                 c.walk = true;
             };
             if (turning) {
-                what = "uma volta: grama pintada, samambaias, arvores e pedras nos morros";
+                what = "a full turn: painted grass, ferns, trees and rocks on the hills";
                 cam.SetAngles(cam.Yaw() + 2.0f * kPi / (kRound * 60.0f), -0.06f);
             } else if (tourPick_ < kWays) {
                 head(kWay[tourPick_]);
@@ -3813,7 +3813,7 @@ PlayerControls GameLayer::TourControls(float t) {
                     }
                     std::printf("## terrain walk: into the tree at (%.1f, %.1f), post %.2f m, %.1f m away%c", trunk.x, trunk.z, trunkR, best, 10);
                 }
-                what = "andando contra uma arvore pintada: o tronco segura";
+                what = "walking into a painted tree: the trunk stops him";
                 if (lt < pushFrom + kPush) head({trunk.x, trunk.z});
                 if (at(pushFrom + kPush - 0.1f))
                     std::printf("## terrain walk: against the tree, feet %.2f m from its middle (post %.2f m)%c", glm::length(glm::vec2(trunk.x, trunk.z) - at2), trunkR, 10);
@@ -3834,9 +3834,9 @@ PlayerControls GameLayer::TourControls(float t) {
                 float       from;
                 const char* what;
             };
-            static const Beat beats[] = {{0.0f, "parado"},  {3.0f, "andando"},           {7.0f, "correndo"},
-                                         {11.0f, "sprint"}, {15.0f, "mirando, parado"},  {18.0f, "mirando, andando"},
-                                         {21.0f, "queda de 1,2 m"}, {24.0f, "correndo, movimento desligado"}};
+            static const Beat beats[] = {{0.0f, "standing"},  {3.0f, "walking"},           {7.0f, "running"},
+                                         {11.0f, "sprint"}, {15.0f, "aiming, standing"},  {18.0f, "aiming, walking"},
+                                         {21.0f, "1.2 m drop"}, {24.0f, "running, motion off"}};
             const char* what = beats[0].what;
             for (const Beat& b : beats) {
                 if (lt >= b.from) what = b.what;
@@ -3966,42 +3966,42 @@ struct GalleryStage {
 
 const GalleryStage kGallery[] = {
     {.name = "idle"},
-    {.name = "andar", .walk = true, .move = {0.0f, 1.0f}},
-    {.name = "trote", .move = {0.0f, 1.0f}},
-    {.name = "corrida", .sprint = true, .move = {0.0f, 1.0f}},
-    {.name = "parando_da_corrida", .sprint = true, .move = {0.0f, 1.0f}, .special = "stop", .hold = 1.6f},
-    {.name = "agachado_parado", .crouch = true},
-    {.name = "agachado_andando", .crouch = true, .move = {0.0f, 1.0f}},
-    {.name = "pistola_guardada_sacando", .weapon = 1, .special = "draw", .hold = 0.2f},
-    {.name = "pistola_baixa", .weapon = 1},
-    {.name = "pistola_mirando", .weapon = 1, .aim = true},
-    {.name = "pistola_mirando_lado", .weapon = 1, .aim = true, .camera = "side"},
-    {.name = "pistola_atirando", .weapon = 1, .aim = true, .fire = true, .camera = "side"},
-    {.name = "pistola_mirando_agachado", .weapon = 1, .crouch = true, .aim = true},
-    {.name = "pistola_mirando_andando_lado", .weapon = 1, .aim = true, .move = {1.0f, 0.0f}},
-    {.name = "pistola_mirando_recuando", .weapon = 1, .aim = true, .move = {0.0f, -1.0f}},
-    {.name = "pistola_mirando_diagonal_frente", .weapon = 1, .aim = true, .move = {0.7f, 0.7f}},
-    {.name = "pistola_mirando_diagonal_tras", .weapon = 1, .aim = true, .move = {-0.7f, -0.7f}},
-    {.name = "pistola_agachado_andando_lado", .weapon = 1, .crouch = true, .aim = true, .move = {1.0f, 0.0f}},
-    {.name = "pistola_trote_sem_mirar", .weapon = 1, .move = {0.0f, 1.0f}},
-    {.name = "pistola_com_lata_mirando", .weapon = 1, .can = true, .aim = true},
-    {.name = "pistola_com_lata_agachado", .weapon = 1, .can = true, .crouch = true, .aim = true},
-    {.name = "pistola_na_parede", .weapon = 1, .aim = true, .camera = "side", .special = "wall"},
-    {.name = "rifle_baixo", .weapon = 2},
-    {.name = "rifle_mirando", .weapon = 2, .aim = true},
-    {.name = "rifle_mirando_lado", .weapon = 2, .aim = true, .camera = "side"},
-    {.name = "rifle_atirando", .weapon = 2, .aim = true, .fire = true, .camera = "side"},
-    {.name = "rifle_mirando_agachado", .weapon = 2, .crouch = true, .aim = true},
-    {.name = "rifle_mirando_andando_lado", .weapon = 2, .aim = true, .move = {-1.0f, 0.0f}},
-    {.name = "rifle_mirando_correndo_diagonal", .weapon = 2, .aim = true, .sprint = true, .move = {-0.7f, 0.7f}},
-    {.name = "rifle_agachado_recuando", .weapon = 2, .crouch = true, .aim = true, .move = {0.0f, -1.0f}},
-    {.name = "rifle_trote_sem_mirar", .weapon = 2, .move = {0.0f, 1.0f}},
-    {.name = "rifle_corrida", .weapon = 2, .sprint = true, .move = {0.0f, 1.0f}},
-    {.name = "rifle_com_lata_mirando", .weapon = 2, .can = true, .aim = true},
-    {.name = "rifle_na_parede", .weapon = 2, .aim = true, .camera = "side", .special = "wall"},
-    {.name = "carregando_caixote", .crate = true, .walk = true, .move = {0.0f, 1.0f}},
-    {.name = "carregando_caixote_parado", .crate = true, .camera = "side"},
-    {.name = "pegando_do_chao", .camera = "side", .special = "pickup", .hold = 0.75f},
+    {.name = "walk", .walk = true, .move = {0.0f, 1.0f}},
+    {.name = "jog", .move = {0.0f, 1.0f}},
+    {.name = "run", .sprint = true, .move = {0.0f, 1.0f}},
+    {.name = "stopping_from_run", .sprint = true, .move = {0.0f, 1.0f}, .special = "stop", .hold = 1.6f},
+    {.name = "crouch_still", .crouch = true},
+    {.name = "crouch_walk", .crouch = true, .move = {0.0f, 1.0f}},
+    {.name = "pistol_holstered_drawing", .weapon = 1, .special = "draw", .hold = 0.2f},
+    {.name = "pistol_low", .weapon = 1},
+    {.name = "pistol_aim", .weapon = 1, .aim = true},
+    {.name = "pistol_aim_side", .weapon = 1, .aim = true, .camera = "side"},
+    {.name = "pistol_fire", .weapon = 1, .aim = true, .fire = true, .camera = "side"},
+    {.name = "pistol_aim_crouched", .weapon = 1, .crouch = true, .aim = true},
+    {.name = "pistol_aim_strafe", .weapon = 1, .aim = true, .move = {1.0f, 0.0f}},
+    {.name = "pistol_aim_backing", .weapon = 1, .aim = true, .move = {0.0f, -1.0f}},
+    {.name = "pistol_aim_diagonal_forward", .weapon = 1, .aim = true, .move = {0.7f, 0.7f}},
+    {.name = "pistol_aim_diagonal_back", .weapon = 1, .aim = true, .move = {-0.7f, -0.7f}},
+    {.name = "pistol_crouched_strafe", .weapon = 1, .crouch = true, .aim = true, .move = {1.0f, 0.0f}},
+    {.name = "pistol_jog_unaimed", .weapon = 1, .move = {0.0f, 1.0f}},
+    {.name = "pistol_with_can_aim", .weapon = 1, .can = true, .aim = true},
+    {.name = "pistol_with_can_crouched", .weapon = 1, .can = true, .crouch = true, .aim = true},
+    {.name = "pistol_at_wall", .weapon = 1, .aim = true, .camera = "side", .special = "wall"},
+    {.name = "rifle_low", .weapon = 2},
+    {.name = "rifle_aim", .weapon = 2, .aim = true},
+    {.name = "rifle_aim_side", .weapon = 2, .aim = true, .camera = "side"},
+    {.name = "rifle_fire", .weapon = 2, .aim = true, .fire = true, .camera = "side"},
+    {.name = "rifle_aim_crouched", .weapon = 2, .crouch = true, .aim = true},
+    {.name = "rifle_aim_strafe", .weapon = 2, .aim = true, .move = {-1.0f, 0.0f}},
+    {.name = "rifle_aim_run_diagonal", .weapon = 2, .aim = true, .sprint = true, .move = {-0.7f, 0.7f}},
+    {.name = "rifle_crouched_backing", .weapon = 2, .crouch = true, .aim = true, .move = {0.0f, -1.0f}},
+    {.name = "rifle_jog_unaimed", .weapon = 2, .move = {0.0f, 1.0f}},
+    {.name = "rifle_run", .weapon = 2, .sprint = true, .move = {0.0f, 1.0f}},
+    {.name = "rifle_with_can_aim", .weapon = 2, .can = true, .aim = true},
+    {.name = "rifle_at_wall", .weapon = 2, .aim = true, .camera = "side", .special = "wall"},
+    {.name = "carrying_crate", .crate = true, .walk = true, .move = {0.0f, 1.0f}},
+    {.name = "carrying_crate_still", .crate = true, .camera = "side"},
+    {.name = "picking_up_from_ground", .camera = "side", .special = "pickup", .hold = 0.75f},
     {.name = "ragdoll", .special = "ragdoll", .hold = 1.6f},
 };
 constexpr int kGalleryCount = static_cast<int>(sizeof(kGallery) / sizeof(kGallery[0]));
@@ -5255,12 +5255,12 @@ void GameLayer::DrawWeaponWheel(ImDrawList* dl, const glm::vec2& centre) {
             std::snprintf(buf, sizeof(buf), "%d  %d", ammo >= 0 ? ammo : def.weapon.magazine, ammo >= 0 ? reserve : def.weapon.reserve);
             centred(x, y + 14.0f * grow, 17.0f, white, buf, alpha);
         }
-        std::snprintf(buf, sizeof(buf), model == now ? "[%d] na mão" : "[%d]", (i + 1) % 10);
+        std::snprintf(buf, sizeof(buf), model == now ? "[%d] in hand" : "[%d]", (i + 1) % 10);
         centred(x, y + 14.0f * grow + 20.0f, 14.0f, gold, buf, alpha);
     }
     const WeaponModel hot = wheel_.hover >= 0 ? WheelModel(wheel_.hover) : now;
-    centred(c.x, c.y - 20.0f, 26.0f, IM_COL32(255, 255, 255, 255), hot == WeaponModel::None ? "Desarmado" : Weapons::Name(hot), 255);
-    centred(c.x, c.y + 12.0f, 15.0f, IM_COL32(220, 220, 220, 255), "solte Tab para pegar", 255);
+    centred(c.x, c.y - 20.0f, 26.0f, IM_COL32(255, 255, 255, 255), hot == WeaponModel::None ? "Unarmed" : Weapons::Name(hot), 255);
+    centred(c.x, c.y + 12.0f, 15.0f, IM_COL32(220, 220, 220, 255), "release Tab to take it", 255);
     // Where the pointer is (once it has moved off the middle, where the name is).
     if (glm::length(wheel_.pointer) > 28.0f) {
         dl->AddCircleFilled(ImVec2(c.x + wheel_.pointer.x * 0.5f, c.y + wheel_.pointer.y * 0.5f), 5.0f, IM_COL32(0, 0, 0, 255));
@@ -5410,16 +5410,16 @@ void GameLayer::DrawHud() {
             dl->AddRectFilled(ImVec2(x, y + 60.0f), ImVec2(x + 210.0f * k, y + 66.0f), IM_COL32(255, 235, 150, 230), 2.0f);
             text(x + 120.0f, y + 2.0f, IM_COL32(255, 235, 150, 230), "recarregando");
         } else if (ammo == 0 && spare == 0) {
-            text(x + 120.0f, y + 2.0f, IM_COL32(255, 90, 70, 255), "sem munição");
+            text(x + 120.0f, y + 2.0f, IM_COL32(255, 90, 70, 255), "no ammo");
         } else if (ammo * 4 <= mag && spare > 0) {
-            text(x + 120.0f, y + 2.0f, IM_COL32(255, 200, 90, 255), "[R] recarregar");
+            text(x + 120.0f, y + 2.0f, IM_COL32(255, 200, 90, 255), "[R] reload");
         }
     }
     if (!sim_.PlayerCar() && p.State() == BodyState::Locomotion && p.VehiclePhase() == CarPhase::None) {
         // Near a car door: say so.
         for (auto& carPtr : sim_.Cars()) {
             if (carPtr->NearestDoor(p.Position(), 2.6f) >= 0) {
-                text(c.x + 22.0f, c.y + 36.0f, IM_COL32(255, 235, 150, 255), "[F] entrar no carro");
+                text(c.x + 22.0f, c.y + 36.0f, IM_COL32(255, 235, 150, 255), "[F] get in the car");
                 break;
             }
         }
@@ -5427,7 +5427,7 @@ void GameLayer::DrawHud() {
     // The squad, said over each officer's head: its part in it, and what it is doing.
     if (dev_.showPolice && sim_.Police()) {
         static const char* kRole[]  = {"base de fogo", "flanco", "corta a fuga"};
-        static const char* kState[] = {"parado", "indo para a cobertura", "escondido", "atirando", "em campo aberto", "buscando linha de tiro", "indo ao último lugar", "varrendo", "fugindo da granada", "de carro", "caído"};
+        static const char* kState[] = {"standing", "going to cover", "escondido", "firing", "em campo aberto", "seeking a line of fire", "going to the last place", "varrendo", "fleeing the grenade", "by car", "down"};
         static const ImU32 kTint[]  = {IM_COL32(255, 226, 120, 255), IM_COL32(120, 220, 255, 255), IM_COL32(255, 150, 90, 255)};
         const glm::mat4    viewProj = camera_.getProjectionMatrix(io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f)) * camera_.getViewMatrix();
         // The way each officer is on, drawn on the floor (blue: found going round the player's line
@@ -5541,15 +5541,15 @@ void GameLayer::DrawHud() {
             if (std::abs(ndc.x) > 0.98f || std::abs(ndc.y) > 0.96f) continue;
             // Who it is | its part | what it is doing | how it is (and what got to it).
             static const char* kKind[]  = {"firme", "novato", "veterano", "esquentado", "cauteloso"};
-            static const char* kMood[]  = {"calmo", "atento", "com medo", "em pânico", "irritado", "com raiva", "furioso", "assustado"};
-            static const char* kStim[]  = {"", "tiro rente", "ferido", "colega caído", "explosão", "granada", "na mira", "investida", "carro!", "descoberto", ""};
+            static const char* kMood[]  = {"calmo", "atento", "afraid", "panicking", "irritado", "angry", "furioso", "assustado"};
+            static const char* kStim[]  = {"", "near miss", "ferido", "partner down", "explosion", "grenade", "in the sights", "investida", "car!", "descoberto", ""};
             char line[200];
             const bool planned = sim_.Police()->Alerted() && !sim_.Police()->Searching();
             const auto& files = sim_.Police()->Files();
             const bool  inLine = cop.file >= 0 && cop.file < static_cast<int>(files.size()) && files[static_cast<size_t>(cop.file)].who.size() > 1;
-            const char* filed  = cop.fanning ? "leque: vai na direcao da fuga" : cop.sweepFor > 0.0f ? "agachado, varre a esquina" : !inLine ? nullptr : cop.rank == 0 ? "lidera a fila" : cop.rank == 1 ? "2º da fila" : "3º da fila";
-            const char* doing = cop.dodgeFor > 0.0f ? "saindo da frente do carro" : cop.reactIn > 0.0f ? "surpreendido" : cop.backing ? "recuando" : cop.blind ? "atirando sem olhar"
-                              : cop.steadyFor > 0.0f ? "parou para mirar" : filed ? filed : kState[static_cast<int>(cop.state)];
+            const char* filed  = cop.fanning ? "fan: heads where he ran" : cop.sweepFor > 0.0f ? "crouched, sweeps the corner" : !inLine ? nullptr : cop.rank == 0 ? "lidera a fila" : cop.rank == 1 ? "2nd in file" : "3rd in file";
+            const char* doing = cop.dodgeFor > 0.0f ? "getting out of the car's way" : cop.reactIn > 0.0f ? "surpreendido" : cop.backing ? "recuando" : cop.blind ? "firing blind"
+                              : cop.steadyFor > 0.0f ? "stopped to aim" : filed ? filed : kState[static_cast<int>(cop.state)];
             const char* kind = kKind[static_cast<int>(sim_.Police()->Who(cop).Read())];
             const char* mood = kMood[static_cast<int>(sim_.Police()->How(cop).Read())];
             const char* stim = cop.stimulusAge < 2.5f ? kStim[static_cast<int>(cop.stimulus)] : "";
@@ -5566,7 +5566,7 @@ void GameLayer::DrawHud() {
         }
         // The squad's order, under the caption.
         if (sim_.Police()->Alerted()) {
-            static const char* kOrder[] = {"normal", "RECUAR", "IMPASSE (metade dos tiros)", "ENTRAR (um terco cobre)"};
+            static const char* kOrder[] = {"normal", "RECUAR", "STANDOFF (half the shots)", "GO IN (a third covers)"};
             const PoliceSquad& squad    = *sim_.Police();
             char               line[160];
             std::snprintf(line, sizeof line, "esquadrao: %s ha %.0f s | visada limpa ha %.0f s", kOrder[static_cast<int>(squad.Order())], squad.OrderTime(), squad.ClearAgo());
@@ -5996,7 +5996,7 @@ void GameLayer::IslandsPerf(float ts) {
         const char* name;
         float       hold;  // s; 0: the fly-over's length
     };
-    static const Phase kPhases[] = {{"chao", 8.0f}, {"ponte", 8.0f}, {"alto", 8.0f}, {"voo", 0.0f}};
+    static const Phase kPhases[] = {{"ground", 8.0f}, {"bridge", 8.0f}, {"high", 8.0f}, {"flight", 0.0f}};
     static int                phase = 0;
     static float              t = 0.0f, settled = -1.0f;
     static std::vector<float> ms;

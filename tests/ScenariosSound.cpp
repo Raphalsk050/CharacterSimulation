@@ -729,7 +729,7 @@ void SoundWater(Simulation&, Report& r) {
     r.Max("... now and then, not on and on", static_cast<float>(heard.Count(Cue::Wade)), 6.0f);
     r.Near("... no steps", static_cast<float>(heard.Count(Cue::StepWalk) + heard.Count(Cue::StepRun)), 0.0f, 0.0f);
     // ---- Off the tower into the pit: a big splash, bubbles under ----
-    if (sim->TeleportPlayerTo("agua_torre")) {
+    if (sim->TeleportPlayerTo("water_tower")) {
         Listen(*sim, director, 1.0f, nullptr);
         heard = Listen(*sim, director, 7.0f, [](float t) { return t < 1.0f ? Move(1.0f) : PlayerControls{}; });
         r.Near("off the tower: a big splash", static_cast<float>(heard.Count(Cue::SplashBig)), 1.0f, 0.0f);
@@ -759,7 +759,7 @@ void SoundWater(Simulation&, Report& r) {
     // ---- A round into the water ----
     {
         // (from 2 m over open water, down into it)
-        sim->TeleportPlayerTo("agua_pier");
+        sim->TeleportPlayerTo("water_pier");
         Listen(*sim, director, 1.0f, nullptr);
         BulletShot shot;
         shot.weapon  = PropLibrary::Weapon(WeaponModel::Pistol).weapon;

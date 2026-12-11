@@ -275,7 +275,7 @@ void WaterPeople(Simulation& sim, Report& r) {
     r.Info("swim back: ended at z", end.z, "m");
     r.Max("swim back: reached the shallows", sim.WaterDepth(end), 0.6f, "m");
     // ---- Off the diving tower: 6.6 m into the blue hole's 40 m of water ----
-    sim.TeleportPlayerTo("agua_torre");
+    sim.TeleportPlayerTo("water_tower");
     Step(sim, 0.5f);
     float fastIn = 0.0f, deepest = 1e9f;
     Run(sim, 8.0f, [](float t) { return t < 1.2f ? Move(1.0f) : PlayerControls{}; }, nullptr, [&](float t) {

@@ -54,7 +54,7 @@ $views = [ordered]@{
     "gym_track"          = @("track",       $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # behind the player on the running track
     "gym_walk"           = @("",            $gym,       @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0))   # the game's own camera at the spawn (with LOCO_WALK_AT: walking away)
     "sky_horizon"        = @("",            $gym,       @(0.0, 1.7, 0.0),    @(0.0, 12.3, -100.0), "scene:maps/test/scene.json")  # the edited map's sky layer from eye height, 6 degrees up, down to the horizon
-    "sea_sky"            = @("agua_praia",     $water,  @(0.0, 2.0, 46.0),   @(0.0, 12.0, 146.0),  "water")  # the open sea's sky from just over the water, 6 degrees up: the clouds' undersides to the horizon
+    "sea_sky"            = @("water_beach",     $water,  @(0.0, 2.0, 46.0),   @(0.0, 12.0, 146.0),  "water")  # the open sea's sky from just over the water, 6 degrees up: the clouds' undersides to the horizon
     "lab_furnace"        = @("pbr_furnace",  $furnace,  @(0.0, 4.9, -4.6),   @(0.0, 4.9, 0.0))
     # The occlusion room: a ball on the floor, a wall, an inside corner, a far wall behind a box and a pole.
     "ao_ball"            = @("lab_ao",         $labrow, @(0.0, 0.9, 1.2),    @(0.0, 0.0, 0.0))
@@ -98,16 +98,16 @@ $views = [ordered]@{
     "bake_ladder"        = @("bake_ladder",    $bake,   @(35.45, 2.5, -1.55), @(38.0, 1.2, 1.8))
     "bake_mirror"        = @("bake_mirror",    $bake,   @(42.45, 2.2, -1.55), @(45.0, 0.5, 1.4))
     # The water lab: the beach going down from ankle deep to 4.5 m, and the 11 m pit from its edge.
-    "water_slope"        = @("agua_praia",     $water,  @(0.0, 3.2, -23.0),  @(0.0, -2.5, -4.0),  "water")
-    "water_pit"          = @("agua_praia",     $water,  @(-20.0, 5.0, 19.0), @(-20.0, -7.0, 31.0), "water")
+    "water_slope"        = @("water_beach",     $water,  @(0.0, 3.2, -23.0),  @(0.0, -2.5, -4.0),  "water")
+    "water_pit"          = @("water_beach",     $water,  @(-20.0, 5.0, 19.0), @(-20.0, -7.0, 31.0), "water")
     # The water lab's ground (its layered material): dry sand, wet sand, the water's edge, the sand under it.
-    "ground_shore"       = @("agua_praia",     $water,  @(5.0, 2.2, -36.0),  @(0.0, -0.3, -24.0),  "water")
+    "ground_shore"       = @("water_beach",     $water,  @(5.0, 2.2, -36.0),  @(0.0, -0.3, -24.0),  "water")
     # ... and the east bank from above, where sand, rock on its slope and grass on its top meet.
-    "ground_bank"        = @("agua_praia",     $water,  @(34.0, 9.0, -36.0), @(44.0, 0.0, -24.0),  "water")
+    "ground_bank"        = @("water_beach",     $water,  @(34.0, 9.0, -36.0), @(44.0, 0.0, -24.0),  "water")
     # ... and the top of the beach from above, flat: sand turning to grass by height alone (no crease, no water).
-    "ground_top"         = @("agua_praia",     $water,  @(6.0, 8.0, -36.0),  @(6.0, 0.6, -45.0),   "water")
-    "sea_crate"          = @("agua_praia",     $water,  @(-6.0, 2.6, 27.0),  @(-6.0, 0.2, 34.0),   "water")
-    "sea_open"           = @("agua_praia",     $water,  @(0.0, 14.0, 46.0),  @(0.0, 0.0, 112.0),   "water")
+    "ground_top"         = @("water_beach",     $water,  @(6.0, 8.0, -36.0),  @(6.0, 0.6, -45.0),   "water")
+    "sea_crate"          = @("water_beach",     $water,  @(-6.0, 2.6, 27.0),  @(-6.0, 0.2, 34.0),   "water")
+    "sea_open"           = @("water_beach",     $water,  @(0.0, 14.0, 46.0),  @(0.0, 0.0, 112.0),   "water")
     # The archipelago's ground, from the game's own camera behind the player: the big island's forest, a beach.
     "islands_forest"     = @("ilhas_mata",     $gym,    @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "islands")
     "islands_beach"      = @("ilhas_praia",    $gym,    @(0.0, 0.0, 0.0),    @(0.0, 0.0, 0.0),    "islands")

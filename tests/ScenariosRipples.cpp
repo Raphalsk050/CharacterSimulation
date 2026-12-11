@@ -134,7 +134,7 @@ void Ripples(Simulation& sim, Report& r) {
     r.Max("... never more energy than the splash put in (no blow-up)", later - energy0, energyPeak - energy0, "J");
     r.Max("... what it put in has died down", w.GetStats().energy - energy0, 0.1f * (energyPeak - energy0), "J");
     // ---- Someone wading ----
-    sim.TeleportPlayerTo("agua_raso");
+    sim.TeleportPlayerTo("water_shallows");
     const glm::vec3 start = sim.Player().Position();
     sim.SetRippleFocus(start);
     Step(sim, 1.0f);

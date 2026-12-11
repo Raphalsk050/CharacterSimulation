@@ -181,15 +181,15 @@ Level BuildWaterLevel() {
     L.playerSpawn = {0.0f, ground(0.0f, -40.0f) + 0.05f, -40.0f};
     L.playerYaw   = 0.0f;
     L.markers.push_back({"spawn", L.playerSpawn, 0.0f});
-    L.markers.push_back({"agua_praia", {0.0f, ground(0.0f, -27.0f) + 0.05f, -27.0f}, 0.0f});
-    L.markers.push_back({"agua_raso", {0.0f, ground(0.0f, -14.0f) + 0.05f, -14.0f}, 0.0f});
-    L.markers.push_back({"agua_fundo", {0.0f, 0.2f, 10.0f}, 0.0f});
-    L.markers.push_back({"agua_pier", {15.5f, 0.95f, 22.0f}, 0.0f});
-    L.markers.push_back({"agua_torre", {-20.0f, 6.65f, 41.0f}, 3.14159f});
-    L.markers.push_back({"agua_poco", {-20.0f, 0.2f, 32.0f}, 0.0f});
-    L.markers.push_back({"agua_rampa", {rampX, ground(rampX, -38.0f) + 0.5f, -38.0f}, 0.0f});
-    L.markers.push_back({"agua_cais", {0.0f, 1.55f, 45.0f}, 3.14159f});
-    L.markers.push_back({"agua_cais_carro", {25.0f, 2.0f, 49.5f}, 3.14159f});  // a car on the quay, facing the edge
+    L.markers.push_back({"water_beach", {0.0f, ground(0.0f, -27.0f) + 0.05f, -27.0f}, 0.0f});
+    L.markers.push_back({"water_shallows", {0.0f, ground(0.0f, -14.0f) + 0.05f, -14.0f}, 0.0f});
+    L.markers.push_back({"water_deep", {0.0f, 0.2f, 10.0f}, 0.0f});
+    L.markers.push_back({"water_pier", {15.5f, 0.95f, 22.0f}, 0.0f});
+    L.markers.push_back({"water_tower", {-20.0f, 6.65f, 41.0f}, 3.14159f});
+    L.markers.push_back({"water_well", {-20.0f, 0.2f, 32.0f}, 0.0f});
+    L.markers.push_back({"water_ramp", {rampX, ground(rampX, -38.0f) + 0.5f, -38.0f}, 0.0f});
+    L.markers.push_back({"water_quay", {0.0f, 1.55f, 45.0f}, 3.14159f});
+    L.markers.push_back({"water_quay_car", {25.0f, 2.0f, 49.5f}, 3.14159f});  // a car on the quay, facing the edge
     return L;
 }
 

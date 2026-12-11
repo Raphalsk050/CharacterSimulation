@@ -1,5 +1,5 @@
 # Captures gallery stages with renderer diagnosis switches, one folder per variant.
-#   scripts\shot.ps1 -Only caixote -Out C:\dev\_build\gta-loco\cap\box -Variants "normal=;normals=LOCO_RENDER_DEBUG:2"
+#   scripts\shot.ps1 -Only crate -Out C:\dev\_build\gta-loco\cap\box -Variants "normal=;normals=LOCO_RENDER_DEBUG:2"
 param(
     [string]$Only = "",
     [string]$Out = "C:\dev\_build\gta-loco\cap\shot",
