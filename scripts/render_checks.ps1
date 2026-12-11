@@ -158,6 +158,60 @@ public static class Img {
         }
         return new double[] { edges, edges > 0 ? (double)straight / edges : 0.0 };
     }
+    // A float picture (PFM, RGB): { width, height, the floats, rows as written }.
+    static float[] Pfm(string path, out int w, out int h) {
+        byte[] b = System.IO.File.ReadAllBytes(path);
+        int at = 0, lines = 0;
+        while (lines < 3) if (b[at++] == (byte)'\n') ++lines;
+        string[] size = System.Text.Encoding.ASCII.GetString(b, 0, at).Split('\n')[1].Trim().Split(' ');
+        w = int.Parse(size[0]); h = int.Parse(size[1]);
+        float[] f = new float[w * h * 3];
+        System.Buffer.BlockCopy(b, at, f, 0, f.Length * 4);
+        return f;
+    }
+    // The sky lit with (a panorama, LOCO_SKY_DUMP: the lowest row first) against the sky drawn (the
+    // GPU's sky table, SE_ATM_DUMP), every texel over 1 degree up read from the table the way
+    // skybox.frag reads it (r: the eye's km from the planet's middle; sx, sz: the sun's bearing).
+    // { median of the luma's relative difference, its 95th percentile, mean luma lit with over drawn }.
+    public static double[] SkyMatch(string pano, string table, double r, double bottom, double sx, double sz) {
+        int pw, ph, tw, th;
+        float[] p = Pfm(pano, out pw, out ph), t = Pfm(table, out tw, out th);
+        System.Func<double, double, double> lumaAt = (u, v) => {
+            double x = u * tw - 0.5, y = v * th - 0.5;
+            int x0 = (int)System.Math.Floor(x), y0 = (int)System.Math.Floor(y);
+            double fx = x - x0, fy = y - y0, sum = 0.0;
+            double[] wt = { 0.2126, 0.7152, 0.0722 };
+            for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+                int xi = System.Math.Min(System.Math.Max(x0 + i, 0), tw - 1), yj = System.Math.Min(System.Math.Max(y0 + j, 0), th - 1);
+                double a = (i == 1 ? fx : 1.0 - fx) * (j == 1 ? fy : 1.0 - fy);
+                for (int c = 0; c < 3; ++c) sum += a * wt[c] * t[(yj * tw + xi) * 3 + c];
+            }
+            return sum;
+        };
+        double sl = System.Math.Sqrt(sx * sx + sz * sz); if (sl < 1e-9) { sx = 1; sz = 0; sl = 1; }
+        double zha = System.Math.PI - System.Math.Acos(System.Math.Sqrt(System.Math.Max(r * r - bottom * bottom, 0.0)) / r);
+        var rel = new System.Collections.Generic.List<double>();
+        double lit = 0.0, drawn = 0.0;
+        for (int y = 0; y < ph; ++y) {
+            double theta = ((y + 0.5) / ph - 0.5) * System.Math.PI;
+            if (theta < System.Math.PI / 180.0) continue;
+            for (int x = 0; x < pw; ++x) {
+                double phi = ((x + 0.5) / pw - 0.5) * 2.0 * System.Math.PI;
+                double dx = System.Math.Cos(theta) * System.Math.Cos(phi), dz = System.Math.Cos(theta) * System.Math.Sin(phi), hl = System.Math.Sqrt(dx * dx + dz * dz);
+                double lvc = hl > 1e-9 ? (dx * sx + dz * sz) / (hl * sl) : 1.0;
+                double a = System.Math.PI / 2.0 - theta;
+                double v = (1.0 - System.Math.Sqrt(System.Math.Max(1.0 - a / zha, 0.0))) * 0.5;
+                double u = System.Math.Sqrt(System.Math.Min(System.Math.Max(-lvc * 0.5 + 0.5, 0.0), 1.0));
+                double d = lumaAt((u * (tw - 1) + 0.5) / tw, (v * (th - 1) + 0.5) / th);
+                int i = (y * pw + x) * 3;
+                double l = 0.2126 * p[i] + 0.7152 * p[i + 1] + 0.0722 * p[i + 2];
+                rel.Add(System.Math.Abs(l - d) / System.Math.Max(d, 1e-6));
+                lit += l; drawn += d;
+            }
+        }
+        rel.Sort();
+        return new double[] { rel[rel.Count / 2], rel[(int)(rel.Count * 0.95)], lit / System.Math.Max(drawn, 1e-9) };
+    }
     // The mean step in brightness from one picture to the next, pixel by pixel (0..255).
     public static double Flicker(byte[] a, byte[] b, int w, int h, int stride, double x0, double y0, double x1, double y1) {
         double s = 0; long n = 0;
@@ -935,6 +989,27 @@ if (Wanted "cloud_base") {
     Check "cloud undersides seen (pixels)" $fb[0] ">=" 300
     Check "... in straight runs of 24 px (share)" $fb[1] "<=" 0.22
     "##        cost: the clouds {0:N2} ms ({1:N2} with, {2:N2} without)" -f ($up.Ms - $clear.Ms), $up.Ms, $clear.Ms
+}
+if (Wanted "ibl_air") {
+    "## --- the sky the world is lit with against the sky drawn (water lab, the day's clock held)"
+    # The sky the light maps were made from was the CPU's own single-scattering sky while the GPU's
+    # air drew another: 0.07 of a texel's light off at noon (median), ten times as bright at sunset
+    # and 1.8 times at night (LOCO_IBL_AIR=0 still makes it). Now it is read from the same air
+    # (AtmosphereModel): 0.0002 at noon, sunset and night.
+    foreach ($h in @("12", "18", "22")) {
+        $dir = Join-Path $Out "ibl_air_$h"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Get-ChildItem $dir -File | Remove-Item -Force
+        $w = @{ LOCO_PHYSICAL_SKY = "1"; LOCO_DAY_CYCLE = "1"; LOCO_DAY_MINUTES = "100000"; LOCO_HOUR = $h; SE_ATM_DUMP = $dir; LOCO_SKY_DUMP = $dir }
+        $shot = Shot "sea_sky" $w "8"
+        NoErrors $shot "ibl_air"
+        $inp = @{}; foreach ($l in Get-Content (Join-Path $dir "atm_inputs.txt")) { $k, $v = $l -split " ", 2; $inp[$k] = @($v -split " " | ForEach-Object { [double]$_ }) }
+        $sun = @((Get-Content (Join-Path $dir "sky_ibl.txt"))[0] -split " " | Select-Object -Skip 1 | ForEach-Object { [double]$_ })
+        $m = [Img]::SkyMatch((Join-Path $dir "sky_ibl.pfm"), (Join-Path $dir "atm_skyview.pfm"), $inp["cameraR"][0], 6360.0, $sun[0], $sun[2])
+        "##        {0}:00: light off the drawn sky's, median {1:N4}, 95% {2:N4}; mean lit with / drawn {3:N4}" -f $h, $m[0], $m[1], $m[2]
+        Check "$h`:00: the sky lit with against the sky drawn, median (relative)" $m[0] "<=" 0.01
+        Check "$h`:00: ... 95th percentile (relative)" $m[1] "<=" 0.03
+    }
 }
 if (Wanted "cloud_fade") {
     "## --- far clouds fade into the sky drawn behind them (the water lab's sky: clouds faded out at once, against none)"

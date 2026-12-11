@@ -36,6 +36,7 @@
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
 #include "engine/renderer/ColorGradingPass.h"
+#include "engine/renderer/AtmosphereModel.h"
 #include "engine/renderer/IBLProcessor.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/TonemappingPass.h"
@@ -933,10 +934,9 @@ se::AtmosphereSettings RenderWorld::Air() const {
     return air;
 }
 
-void RenderWorld::SyncAtmosphere() {
-    auto&                  renderer = se::Application::Get().GetRenderer().GetSceneRenderer();
-    se::AtmosphereSettings air      = Air();
-    air.Enabled                     = AtmosphereOn();
+se::AtmosphereSettings RenderWorld::AirNow() const {
+    se::AtmosphereSettings air = Air();
+    air.Enabled                = AtmosphereOn();
     if (air.Enabled) {
         // The light above the air: the level's noon sun divided by what the air lets through at
         // noon. The moon's the same way, from its own light.
@@ -951,8 +951,41 @@ void RenderWorld::SyncAtmosphere() {
         air.MatchSkyLight = dayGroundLight_;
         air.MatchToSun    = ToSunFromAngles(glm::vec2(settings.sunAngles));
     }
-    renderer.SetAtmosphere(air);
+    return air;
 }
+
+void RenderWorld::SyncAtmosphere() { se::Application::Get().GetRenderer().GetSceneRenderer().SetAtmosphere(AirNow()); }
+
+namespace {
+// The sky the GPU's air draws (its sky table, worked out on the CPU; the sun's disc left out: the
+// sun is a light of its own) as MakeDaySky's panorama, to light with and to see in a mirror: the
+// sun's and the moon's light as AtmospherePass has them (`gain`: its match to the level's sky).
+// Under the horizon the level's ground `below`, by the light MakeDaySky gives it.
+DaySkyPicture MakeAirSky(const se::AtmosphereModel& model, const se::AtmosphereSettings& air, const DayLight& day, float gain, float moonShare,
+                         const glm::vec3& below, int width, int height, int threads) {
+    const auto    started = std::chrono::steady_clock::now();
+    DaySkyPicture out;
+    out.width = std::max(width, 8), out.height = std::max(height, 4);
+    out.rgb.assign(static_cast<size_t>(out.width) * out.height * 3, 0.0f);
+    const se::AtmosphereModel::Sky sky = model.MakeSky(0.002f, day.toSun, air.SunLight * gain, day.toMoon, air.MoonLight * gain, threads);
+    glm::vec3                      ground(0.0f);
+    if (day.sunElevation > -18.0f) ground += below * day.skyLight;
+    if (day.moonUp > 0.0f && moonShare > 0.0f) ground += below * (moonShare * day.moonUp);
+    for (int y = 0; y < out.height; ++y) {
+        for (int x = 0; x < out.width; ++x) {
+            const glm::vec3 dir = PanoramaDirection(x, y, out.width, out.height);
+            glm::vec3       c   = sky.Radiance({dir.x, std::max(dir.y, 0.0f), dir.z});
+            if (dir.y < 0.0f) c = glm::mix(c, ground, std::clamp(-dir.y * 8.0f, 0.0f, 1.0f));
+            float* o = &out.rgb[(static_cast<size_t>(y) * out.width + x) * 3];
+            o[0] = c.r, o[1] = c.g, o[2] = c.b;
+        }
+    }
+    SkyIrradiance(out.rgb.data(), out.width, out.height, 3, 2, 8.0f, out.nine);
+    out.zenith  = glm::dot(sky.Radiance({0.0f, 1.0f, 0.0f}), glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
+    return out;
+}
+}  // namespace
 
 void RenderWorld::SyncDay(Simulation& sim) {
     // The clock runs by the simulation's time: a paused game holds the hour.
@@ -1000,6 +1033,7 @@ void RenderWorld::SyncSky() {
         skyPending_ = skyJob_.get();
         skyBusy_    = false;
         skyGain_    = skyPending_.gain;
+        skyAir_     = skyPending_.air;
         const auto           started = std::chrono::steady_clock::now();
         const DaySkyPicture& p       = skyPending_.picture;
         skyBuilding_                 = skyMaps_.Begin(p.rgb.data(), p.width, p.height, 256);
@@ -1029,9 +1063,25 @@ void RenderWorld::SyncSky() {
             skyCpuMs_         = p.seconds * 1000.0f;
             skySinceSwap_     = 0;
             appliedLook_      = -1;  // (drawn with it from this frame)
+            // LOCO_SKY_DUMP=<folder>: the first sky lit with, as a float picture (PFM, its rows as
+            // made: the lowest first), and what it was made for; checks set it against the sky drawn.
+            if (const char* dump = std::getenv("LOCO_SKY_DUMP"); dump && dump[0] && skiesMade_ == 0) {
+                const std::string dir(dump);
+                if (FILE* f = std::fopen((dir + "/sky_ibl.pfm").c_str(), "wb")) {
+                    std::fprintf(f, "PF\n%d %d\n-1.0\n", p.width, p.height);
+                    std::fwrite(p.rgb.data(), sizeof(float), p.rgb.size(), f);
+                    std::fclose(f);
+                }
+                if (FILE* f = std::fopen((dir + "/sky_ibl.txt").c_str(), "w")) {
+                    std::fprintf(f, "toSun %.6f %.6f %.6f\ngain %.6f\nmodel %s\n", dayLight_.toSun.x, dayLight_.toSun.y, dayLight_.toSun.z, skyGain_,
+                                 skyAir_ ? "air" : "single");
+                    std::fclose(f);
+                }
+            }
             if (++skiesMade_ <= 3 || skiesMade_ % 50 == 0)
-                std::printf("## sky: made for the sun at %.1f deg (%s), %.1f ms on its thread, %.2f ms for the maps on this one, zenith %.4f\n", dayLight_.sunElevation,
-                            dayLight_.moon ? "moonlit" : "sunlit", skyCpuMs_, skyGpuMs_, skyZenith_);
+                std::printf("## sky: made for the sun at %.1f deg (%s, %s, gain %.3f), %.1f ms on its thread, %.2f ms for the maps on this one, zenith %.4f\n",
+                            dayLight_.sunElevation, dayLight_.moon ? "moonlit" : "sunlit", skyAir_ ? "the GPU's air" : "single scattering", skyGain_, skyCpuMs_,
+                            skyGpuMs_, skyZenith_);
         }
     }
     if (skyBusy_ || skyBuilding_) return;
@@ -1039,10 +1089,14 @@ void RenderWorld::SyncSky() {
     // a day that takes 24 minutes), or the noon it is matched to changed.
     const DayLight& d     = dayLight_;
     const glm::vec2 noon  = glm::vec2(settings.sunAngles);
+    // Under the GPU's air the sky is read from the same air (made again when the haze changes).
+    const bool      airOn = AtmosphereOn() && settings.iblAir;
+    const bool      newAir = airOn && (!skyAir_ || settings.haze != skyHazeFor_);
     const bool      moved = !skyMade_ || glm::dot(d.toSun, skyFor_.toSun) < std::cos(Radians(0.33f)) || std::abs(d.moonUp - skyFor_.moonUp) > 0.02f ||
-                       std::abs(d.skyLight - skyFor_.skyLight) > 0.02f * std::max(skyFor_.skyLight, 0.05f) || noon != skyGainFor_;
+                       std::abs(d.skyLight - skyFor_.skyLight) > 0.02f * std::max(skyFor_.skyLight, 0.05f) || noon != skyGainFor_ || newAir ||
+                       airOn != (skyAir_ != nullptr);
     if (!moved) return;
-    const bool  newGain = noon != skyGainFor_;
+    const bool  newGain = noon != skyGainFor_ || newAir || airOn != (skyAir_ != nullptr);
     const float gain = skyGain_, ground = dayGroundLight_ > 0.0f ? dayGroundLight_ : 1.0f;
     const float moonShare = settings.nightIbl / std::max(settings.iblIntensity, 1e-3f);
     const glm::vec3 below = dayBelow_;
@@ -1051,7 +1105,22 @@ void RenderWorld::SyncSky() {
     skyGainFor_ = noon;
     skyMade_    = true;
     skyBusy_    = true;
-    skyJob_     = std::async(std::launch::async, [d, noon, newGain, gain, ground, moonShare, below, threads] {
+    if (airOn) {
+        // (The air's two still tables once per haze; its gain once per noon, as AtmospherePass's.)
+        const se::AtmosphereSettings                 air  = AirNow();
+        const std::shared_ptr<const se::AtmosphereModel> kept = newAir ? nullptr : skyAir_;
+        skyHazeFor_                                           = settings.haze;
+        skyJob_ = std::async(std::launch::async, [d, air, kept, newGain, gain, moonShare, below, threads] {
+            SkyResult r;
+            const auto model = kept ? kept : std::make_shared<const se::AtmosphereModel>(air, threads);
+            r.air            = model;
+            r.gain    = newGain ? model->SkyGain(0.002f, threads) : gain;
+            r.picture = MakeAirSky(*model, air, d, r.gain, moonShare, below, 512, 256, threads);
+            return r;
+        });
+        return;
+    }
+    skyJob_ = std::async(std::launch::async, [d, noon, newGain, gain, ground, moonShare, below, threads] {
         SkyResult r;
         r.gain    = newGain ? DaySkyGain(noon, ground, threads) : gain;
         r.picture = MakeDaySky(d, r.gain, moonShare, below, 512, 256, threads);
@@ -1360,6 +1429,8 @@ void RenderWorld::InitStep(se::Scene& scene, Simulation& sim, int step) {
                 settings.exposureEv     = EnvFloat("LOCO_EXPOSURE_EV", settings.exposureEv);
                 const char* air = std::getenv("LOCO_ATMOSPHERE");
                 if (air && air[0]) settings.atmosphere = air[0] != '0';
+                const char* iblAir = std::getenv("LOCO_IBL_AIR");
+                if (iblAir && iblAir[0]) settings.iblAir = iblAir[0] != '0';
                 settings.haze = std::max(EnvFloat("LOCO_HAZE", settings.haze), 0.0f);
             }
             SetupLighting();

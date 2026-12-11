@@ -28,6 +28,7 @@
 #include "world/Particles.h"
 
 namespace se {
+class AtmosphereModel;
 class Scene;
 class Material;
 class Texture;
@@ -57,8 +58,9 @@ struct RenderSettings {
     // AtmospherePass), drawing the sky, the sun's disc and the air over the world and the clouds,
     // and giving the sun its colour on the ground. LOCO_ATMOSPHERE=0: the sky made on the CPU.
     // haze: the Angstrom turbidity (0.05 a clear summer's day; the sun's colour was set by it).
-    // LOCO_HAZE=<turbidity>.
-    bool      atmosphere     = true;
+    // LOCO_HAZE=<turbidity>. iblAir: the sky lit with read from the same air (AtmosphereModel);
+    // LOCO_IBL_AIR=0: from the CPU's own single-scattering sky, as before.
+    bool      atmosphere     = true, iblAir = true;
     float     haze           = 0.05f;
     float     starLight      = 40.0f;  // a bright star's peak, in skies straight up at that hour
     float     sunIntensity   = 3.6f;
@@ -386,6 +388,8 @@ class RenderWorld {
     void SyncAtmosphere();
     bool AtmosphereOn() const { return PhysicalSkyOn() && settings.atmosphere && !night_; }
     se::AtmosphereSettings Air() const;
+    // ... with this hour's sun and moon and the match to the level's sky: what the renderer is given.
+    se::AtmosphereSettings AirNow() const;
     void SyncSky();
     void FreeLiveSky();
     DayLight dayLight_;
@@ -393,12 +397,16 @@ class RenderWorld {
     struct SkyResult {
         DaySkyPicture picture;
         float         gain = 1.0f;
+        // Under the GPU's air: the same air worked out here, the sky lit with read from it.
+        std::shared_ptr<const se::AtmosphereModel> air;
     };
     std::future<SkyResult>       skyJob_;
     bool                         skyBusy_ = false, skyMade_ = false;
     DayLight                     skyFor_;                       // the light the last sky was started for
     float                        skyGain_ = 0.0f;               // noon's air sky to the level's own (DaySkyGain)
     glm::vec2                    skyGainFor_{-999.0f};          // ... for this noon
+    std::shared_ptr<const se::AtmosphereModel> skyAir_;         // the air the last sky was read from (null: the old sky)
+    float                        skyHazeFor_ = -1.0f;           // ... made for this haze
     float                        dayGroundLight_ = 0.0f;        // the photographed sky's light on level ground
     glm::vec3                    dayBelow_{0.03f, 0.07f, 0.06f};// ... and what it shows under the horizon
     std::shared_ptr<se::IBLData> liveSky_;                      // the sky made for the sun now (null: none yet)
